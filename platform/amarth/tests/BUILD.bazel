@@ -47,6 +47,7 @@ py_test(
     deps = [
         "//platform/amarth/src/amarth",
         "@pip//networkx",
+        "@pip//pytest",
     ],
 )
 

@@ -443,3 +443,7 @@ def test_target_resolution_interval_and_cycle_helpers() -> None:
     cycle.add_edge("b", "a", confidence_score=0.1)
     clean = router._break_cycles(cycle)
     assert list(clean.edges) == [("a", "b")]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

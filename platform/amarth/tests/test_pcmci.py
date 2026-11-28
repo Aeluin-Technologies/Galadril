@@ -44,3 +44,7 @@ def test_pcmci_rejects_invalid_lag_and_short_or_univariate_data() -> None:
     univariate = pd.DataFrame({"x": np.arange(20, dtype=float)})
     assert PcmciDiscoverer(tau_max=1).fit(short).number_of_edges() == 0
     assert PcmciDiscoverer(tau_max=1).fit(univariate).number_of_edges() == 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
