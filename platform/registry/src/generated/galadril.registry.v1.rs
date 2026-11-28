@@ -18,7 +18,8 @@ pub struct ListTenantsResponse {
     #[prost(string, repeated, tag = "1")]
     pub tenant_ids: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(string, optional, tag = "2")]
-    pub next_page_token: ::core::option::Option<::prost::alloc::string::String>,
+    pub next_page_token:
+        ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct TenantValidation {
@@ -68,7 +69,8 @@ pub struct Pipeline {
     #[prost(string, tag = "4")]
     pub head_revision_id: ::prost::alloc::string::String,
     #[prost(string, optional, tag = "5")]
-    pub published_revision_id: ::core::option::Option<::prost::alloc::string::String>,
+    pub published_revision_id:
+        ::core::option::Option<::prost::alloc::string::String>,
     #[prost(bytes = "vec", tag = "6")]
     pub definition_json: ::prost::alloc::vec::Vec<u8>,
     #[prost(string, tag = "7")]
@@ -82,8 +84,10 @@ pub struct Pipeline {
     #[prost(int64, optional, tag = "11")]
     pub deleted_at_ms: ::core::option::Option<i64>,
     #[prost(string, optional, tag = "12")]
-    pub previous_revision_id: ::core::option::Option<::prost::alloc::string::String>,
-    /// Versioned collaboration state, independent from execution configuration.
+    pub previous_revision_id:
+        ::core::option::Option<::prost::alloc::string::String>,
+    /// Versioned collaboration state, independent from execution
+    /// configuration.
     #[prost(bytes = "vec", tag = "13")]
     pub authoring_json: ::prost::alloc::vec::Vec<u8>,
 }
@@ -104,12 +108,15 @@ pub struct PutPipelineRequest {
     #[prost(string, tag = "7")]
     pub message: ::prost::alloc::string::String,
     #[prost(string, optional, tag = "8")]
-    pub expected_revision_id: ::core::option::Option<::prost::alloc::string::String>,
+    pub expected_revision_id:
+        ::core::option::Option<::prost::alloc::string::String>,
     #[prost(bool, tag = "9")]
     pub create_only: bool,
-    /// A strictly typed AuthoringCommand; absent retains the legacy strict write.
+    /// A strictly typed AuthoringCommand; absent retains the legacy strict
+    /// write.
     #[prost(bytes = "vec", optional, tag = "10")]
-    pub authoring_command_json: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+    pub authoring_command_json:
+        ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetPipelineRequest {
@@ -221,9 +228,11 @@ pub struct GolSummary {
     #[prost(string, tag = "3")]
     pub source_revision: ::prost::alloc::string::String,
     #[prost(string, optional, tag = "4")]
-    pub active_generation: ::core::option::Option<::prost::alloc::string::String>,
+    pub active_generation:
+        ::core::option::Option<::prost::alloc::string::String>,
     #[prost(string, optional, tag = "5")]
-    pub active_source_revision: ::core::option::Option<::prost::alloc::string::String>,
+    pub active_source_revision:
+        ::core::option::Option<::prost::alloc::string::String>,
     #[prost(string, tag = "6")]
     pub status: ::prost::alloc::string::String,
     #[prost(message, optional, tag = "7")]
@@ -275,7 +284,8 @@ pub struct SaveGolOntologyRequest {
     #[prost(string, tag = "5")]
     pub author: ::prost::alloc::string::String,
     #[prost(string, optional, tag = "6")]
-    pub expected_revision: ::core::option::Option<::prost::alloc::string::String>,
+    pub expected_revision:
+        ::core::option::Option<::prost::alloc::string::String>,
     /// Populated only by Gateway from the deployed inventory.
     #[prost(message, optional, tag = "7")]
     pub origin: ::core::option::Option<GolPackageOrigin>,
@@ -287,7 +297,8 @@ pub struct GetGolWorkspaceRequest {
     #[prost(string, tag = "2")]
     pub ontology_id: ::prost::alloc::string::String,
     #[prost(string, optional, tag = "3")]
-    pub source_revision: ::core::option::Option<::prost::alloc::string::String>,
+    pub source_revision:
+        ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ValidateGolOntologyRequest {
@@ -300,7 +311,8 @@ pub struct ValidateGolOntologyRequest {
     #[prost(string, tag = "4")]
     pub plan_pin: ::prost::alloc::string::String,
     #[prost(string, repeated, tag = "5")]
-    pub approved_owners: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    pub approved_owners:
+        ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PublishGolOntologyRequest {
@@ -311,14 +323,16 @@ pub struct PublishGolOntologyRequest {
     #[prost(string, tag = "3")]
     pub source_revision: ::prost::alloc::string::String,
     #[prost(string, optional, tag = "4")]
-    pub expected_generation: ::core::option::Option<::prost::alloc::string::String>,
+    pub expected_generation:
+        ::core::option::Option<::prost::alloc::string::String>,
     /// Authenticated actor supplied only by Gateway, never browser input.
     #[prost(string, tag = "5")]
     pub author_id: ::prost::alloc::string::String,
     #[prost(string, tag = "6")]
     pub plan_pin: ::prost::alloc::string::String,
     #[prost(string, repeated, tag = "7")]
-    pub approved_owners: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    pub approved_owners:
+        ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PreviewGolDependenciesRequest {
@@ -329,12 +343,14 @@ pub struct PreviewGolDependenciesRequest {
     #[prost(string, tag = "3")]
     pub source_revision: ::prost::alloc::string::String,
     #[prost(string, repeated, tag = "4")]
-    pub approved_owners: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    pub approved_owners:
+        ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GolDependencyPreview {
     #[prost(string, repeated, tag = "1")]
-    pub required_owners: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    pub required_owners:
+        ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(string, optional, tag = "2")]
     pub plan_pin: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(message, repeated, tag = "3")]
@@ -433,18 +449,21 @@ pub mod registry_client {
         dead_code,
         missing_docs,
         clippy::wildcard_imports,
-        clippy::let_unit_value,
+        clippy::let_unit_value
     )]
-    use tonic::codegen::*;
     use tonic::codegen::http::Uri;
-    /// Registry owns ontology and pipeline persistence and semantic validation.
+    use tonic::codegen::*;
+    /// Registry owns ontology and pipeline persistence and semantic
+    /// validation.
     #[derive(Debug, Clone)]
     pub struct RegistryClient<T> {
         inner: tonic::client::Grpc<T>,
     }
     impl RegistryClient<tonic::transport::Channel> {
         /// Attempt to create a new client by connecting to a given endpoint.
-        pub async fn connect<D>(dst: D) -> Result<Self, tonic::transport::Error>
+        pub async fn connect<D>(
+            dst: D,
+        ) -> Result<Self, tonic::transport::Error>
         where
             D: TryInto<tonic::transport::Endpoint>,
             D::Error: Into<StdError>,
@@ -464,10 +483,12 @@ pub mod registry_client {
             let inner = tonic::client::Grpc::new(inner);
             Self { inner }
         }
+
         pub fn with_origin(inner: T, origin: Uri) -> Self {
             let inner = tonic::client::Grpc::with_origin(inner, origin);
             Self { inner }
         }
+
         pub fn with_interceptor<F>(
             inner: T,
             interceptor: F,
@@ -487,21 +508,30 @@ pub mod registry_client {
         {
             RegistryClient::new(InterceptedService::new(inner, interceptor))
         }
+
         /// Compress requests with the given encoding.
         ///
-        /// This requires the server to support it otherwise it might respond with an
-        /// error.
+        /// This requires the server to support it otherwise it might respond
+        /// with an error.
         #[must_use]
-        pub fn send_compressed(mut self, encoding: CompressionEncoding) -> Self {
+        pub fn send_compressed(
+            mut self,
+            encoding: CompressionEncoding,
+        ) -> Self {
             self.inner = self.inner.send_compressed(encoding);
             self
         }
+
         /// Enable decompressing responses.
         #[must_use]
-        pub fn accept_compressed(mut self, encoding: CompressionEncoding) -> Self {
+        pub fn accept_compressed(
+            mut self,
+            encoding: CompressionEncoding,
+        ) -> Self {
             self.inner = self.inner.accept_compressed(encoding);
             self
         }
+
         /// Limits the maximum size of a decoded message.
         ///
         /// Default: `4MB`
@@ -510,6 +540,7 @@ pub mod registry_client {
             self.inner = self.inner.max_decoding_message_size(limit);
             self
         }
+
         /// Limits the maximum size of an encoded message.
         ///
         /// Default: `usize::MAX`
@@ -518,7 +549,9 @@ pub mod registry_client {
             self.inner = self.inner.max_encoding_message_size(limit);
             self
         }
-        /// Internal workload discovery; never exposed to browser or Gateway callers.
+
+        /// Internal workload discovery; never exposed to browser or Gateway
+        /// callers.
         pub async fn list_tenants(
             &mut self,
             request: impl tonic::IntoRequest<super::ListTenantsRequest>,
@@ -526,23 +559,24 @@ pub mod registry_client {
             tonic::Response<super::ListTenantsResponse>,
             tonic::Status,
         > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/ListTenants",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(GrpcMethod::new("galadril.registry.v1.Registry", "ListTenants"));
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ListTenants",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         /// Validates only supplied tenants; an empty set is invalid.
         pub async fn validate_tenants(
             &mut self,
@@ -551,70 +585,74 @@ pub mod registry_client {
             tonic::Response<super::ValidateTenantsResponse>,
             tonic::Status,
         > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/ValidateTenants",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("galadril.registry.v1.Registry", "ValidateTenants"),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ValidateTenants",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         /// Reads one initialized tenant without exposing storage coordinates.
         pub async fn get_tenant(
             &mut self,
             request: impl tonic::IntoRequest<super::GetTenantRequest>,
-        ) -> std::result::Result<tonic::Response<super::Tenant>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+        ) -> std::result::Result<tonic::Response<super::Tenant>, tonic::Status>
+        {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/GetTenant",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(GrpcMethod::new("galadril.registry.v1.Registry", "GetTenant"));
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "GetTenant",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         /// Idempotently initializes the tenant's S3 and lakeFS state.
         pub async fn put_tenant(
             &mut self,
             request: impl tonic::IntoRequest<super::PutTenantRequest>,
-        ) -> std::result::Result<tonic::Response<super::Tenant>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+        ) -> std::result::Result<tonic::Response<super::Tenant>, tonic::Status>
+        {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/PutTenant",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(GrpcMethod::new("galadril.registry.v1.Registry", "PutTenant"));
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "PutTenant",
+            ));
             self.inner.unary(req, path, codec).await
         }
-        /// Permanently purges all Registry data for one tenant for GDPR compliance.
+
+        /// Permanently purges all Registry data for one tenant for GDPR
+        /// compliance.
         pub async fn delete_tenant(
             &mut self,
             request: impl tonic::IntoRequest<super::DeleteTenantRequest>,
@@ -622,67 +660,70 @@ pub mod registry_client {
             tonic::Response<super::DeleteTenantResponse>,
             tonic::Status,
         > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/DeleteTenant",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("galadril.registry.v1.Registry", "DeleteTenant"),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "DeleteTenant",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn put_pipeline(
             &mut self,
             request: impl tonic::IntoRequest<super::PutPipelineRequest>,
-        ) -> std::result::Result<tonic::Response<super::Pipeline>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+        ) -> std::result::Result<tonic::Response<super::Pipeline>, tonic::Status>
+        {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/PutPipeline",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(GrpcMethod::new("galadril.registry.v1.Registry", "PutPipeline"));
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "PutPipeline",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn get_pipeline(
             &mut self,
             request: impl tonic::IntoRequest<super::GetPipelineRequest>,
-        ) -> std::result::Result<tonic::Response<super::Pipeline>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+        ) -> std::result::Result<tonic::Response<super::Pipeline>, tonic::Status>
+        {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/GetPipeline",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(GrpcMethod::new("galadril.registry.v1.Registry", "GetPipeline"));
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "GetPipeline",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn list_pipelines(
             &mut self,
             request: impl tonic::IntoRequest<super::ListPipelinesRequest>,
@@ -690,48 +731,47 @@ pub mod registry_client {
             tonic::Response<super::ListPipelinesResponse>,
             tonic::Status,
         > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/ListPipelines",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("galadril.registry.v1.Registry", "ListPipelines"),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ListPipelines",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn publish_pipeline(
             &mut self,
             request: impl tonic::IntoRequest<super::PublishPipelineRequest>,
-        ) -> std::result::Result<tonic::Response<super::Pipeline>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+        ) -> std::result::Result<tonic::Response<super::Pipeline>, tonic::Status>
+        {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/PublishPipeline",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("galadril.registry.v1.Registry", "PublishPipeline"),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "PublishPipeline",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn delete_pipeline(
             &mut self,
             request: impl tonic::IntoRequest<super::DeletePipelineRequest>,
@@ -739,25 +779,24 @@ pub mod registry_client {
             tonic::Response<super::DeletePipelineResponse>,
             tonic::Status,
         > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/DeletePipeline",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("galadril.registry.v1.Registry", "DeletePipeline"),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "DeletePipeline",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn list_published_pipelines(
             &mut self,
             request: impl tonic::IntoRequest<super::ListPublishedPipelinesRequest>,
@@ -765,101 +804,99 @@ pub mod registry_client {
             tonic::Response<super::ListPipelinesResponse>,
             tonic::Status,
         > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/ListPublishedPipelines",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new(
-                        "galadril.registry.v1.Registry",
-                        "ListPublishedPipelines",
-                    ),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ListPublishedPipelines",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn get_runtime_pipeline(
             &mut self,
             request: impl tonic::IntoRequest<super::GetRuntimePipelineRequest>,
-        ) -> std::result::Result<tonic::Response<super::Pipeline>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+        ) -> std::result::Result<tonic::Response<super::Pipeline>, tonic::Status>
+        {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/GetRuntimePipeline",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new(
-                        "galadril.registry.v1.Registry",
-                        "GetRuntimePipeline",
-                    ),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "GetRuntimePipeline",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn save_gol_ontology(
             &mut self,
             request: impl tonic::IntoRequest<super::SaveGolOntologyRequest>,
-        ) -> std::result::Result<tonic::Response<super::GolWorkspace>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+        ) -> std::result::Result<
+            tonic::Response<super::GolWorkspace>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/SaveGolOntology",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("galadril.registry.v1.Registry", "SaveGolOntology"),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "SaveGolOntology",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn get_gol_workspace(
             &mut self,
             request: impl tonic::IntoRequest<super::GetGolWorkspaceRequest>,
-        ) -> std::result::Result<tonic::Response<super::GolWorkspace>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+        ) -> std::result::Result<
+            tonic::Response<super::GolWorkspace>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/GetGolWorkspace",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("galadril.registry.v1.Registry", "GetGolWorkspace"),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "GetGolWorkspace",
+            ));
             self.inner.unary(req, path, codec).await
         }
-        /// Syntax-only import planning; only Gateway may approve source owners.
+
+        /// Syntax-only import planning; only Gateway may approve source
+        /// owners.
         pub async fn preview_gol_dependencies(
             &mut self,
             request: impl tonic::IntoRequest<super::PreviewGolDependenciesRequest>,
@@ -867,80 +904,74 @@ pub mod registry_client {
             tonic::Response<super::GolDependencyPreview>,
             tonic::Status,
         > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/PreviewGolDependencies",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new(
-                        "galadril.registry.v1.Registry",
-                        "PreviewGolDependencies",
-                    ),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "PreviewGolDependencies",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn validate_gol_ontology(
             &mut self,
             request: impl tonic::IntoRequest<super::ValidateGolOntologyRequest>,
-        ) -> std::result::Result<tonic::Response<super::GolValidation>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+        ) -> std::result::Result<
+            tonic::Response<super::GolValidation>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/ValidateGolOntology",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new(
-                        "galadril.registry.v1.Registry",
-                        "ValidateGolOntology",
-                    ),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ValidateGolOntology",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn publish_gol_ontology(
             &mut self,
             request: impl tonic::IntoRequest<super::PublishGolOntologyRequest>,
-        ) -> std::result::Result<tonic::Response<super::GolPublication>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+        ) -> std::result::Result<
+            tonic::Response<super::GolPublication>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/PublishGolOntology",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new(
-                        "galadril.registry.v1.Registry",
-                        "PublishGolOntology",
-                    ),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "PublishGolOntology",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn delete_gol_ontology(
             &mut self,
             request: impl tonic::IntoRequest<super::DeleteGolOntologyRequest>,
@@ -948,25 +979,24 @@ pub mod registry_client {
             tonic::Response<super::DeleteGolOntologyResponse>,
             tonic::Status,
         > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/DeleteGolOntology",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("galadril.registry.v1.Registry", "DeleteGolOntology"),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "DeleteGolOntology",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn list_gol_ontologies(
             &mut self,
             request: impl tonic::IntoRequest<super::ListGolOntologiesRequest>,
@@ -974,46 +1004,49 @@ pub mod registry_client {
             tonic::Response<super::ListGolOntologiesResponse>,
             tonic::Status,
         > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/ListGolOntologies",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("galadril.registry.v1.Registry", "ListGolOntologies"),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ListGolOntologies",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn put_binding(
             &mut self,
             request: impl tonic::IntoRequest<super::PutBindingRequest>,
-        ) -> std::result::Result<tonic::Response<super::GolBinding>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+        ) -> std::result::Result<
+            tonic::Response<super::GolBinding>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/PutBinding",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(GrpcMethod::new("galadril.registry.v1.Registry", "PutBinding"));
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "PutBinding",
+            ));
             self.inner.unary(req, path, codec).await
         }
+
         pub async fn list_bindings(
             &mut self,
             request: impl tonic::IntoRequest<super::ListBindingsRequest>,
@@ -1021,47 +1054,48 @@ pub mod registry_client {
             tonic::Response<super::ListBindingsResponse>,
             tonic::Status,
         > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/ListBindings",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("galadril.registry.v1.Registry", "ListBindings"),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ListBindings",
+            ));
             self.inner.unary(req, path, codec).await
         }
-        /// Trusted runtime mapping only; metadata disclosure is gated by Gateway.
+
+        /// Trusted runtime mapping only; metadata disclosure is gated by
+        /// Gateway.
         pub async fn get_gol_binding(
             &mut self,
             request: impl tonic::IntoRequest<super::GetGolBindingRequest>,
-        ) -> std::result::Result<tonic::Response<super::GolBinding>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
+        ) -> std::result::Result<
+            tonic::Response<super::GolBinding>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/galadril.registry.v1.Registry/GetGolBinding",
             );
             let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("galadril.registry.v1.Registry", "GetGolBinding"),
-                );
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "GetGolBinding",
+            ));
             self.inner.unary(req, path, codec).await
         }
     }
@@ -1073,13 +1107,17 @@ pub mod registry_server {
         dead_code,
         missing_docs,
         clippy::wildcard_imports,
-        clippy::let_unit_value,
+        clippy::let_unit_value
     )]
     use tonic::codegen::*;
-    /// Generated trait containing gRPC methods that should be implemented for use with RegistryServer.
+    /// Generated trait containing gRPC methods that should be implemented for
+    /// use with RegistryServer.
     #[async_trait]
-    pub trait Registry: std::marker::Send + std::marker::Sync + 'static {
-        /// Internal workload discovery; never exposed to browser or Gateway callers.
+    pub trait Registry:
+        std::marker::Send + std::marker::Sync + 'static
+    {
+        /// Internal workload discovery; never exposed to browser or Gateway
+        /// callers.
         async fn list_tenants(
             &self,
             request: tonic::Request<super::ListTenantsRequest>,
@@ -1105,7 +1143,8 @@ pub mod registry_server {
             &self,
             request: tonic::Request<super::PutTenantRequest>,
         ) -> std::result::Result<tonic::Response<super::Tenant>, tonic::Status>;
-        /// Permanently purges all Registry data for one tenant for GDPR compliance.
+        /// Permanently purges all Registry data for one tenant for GDPR
+        /// compliance.
         async fn delete_tenant(
             &self,
             request: tonic::Request<super::DeleteTenantRequest>,
@@ -1153,12 +1192,19 @@ pub mod registry_server {
         async fn save_gol_ontology(
             &self,
             request: tonic::Request<super::SaveGolOntologyRequest>,
-        ) -> std::result::Result<tonic::Response<super::GolWorkspace>, tonic::Status>;
+        ) -> std::result::Result<
+            tonic::Response<super::GolWorkspace>,
+            tonic::Status,
+        >;
         async fn get_gol_workspace(
             &self,
             request: tonic::Request<super::GetGolWorkspaceRequest>,
-        ) -> std::result::Result<tonic::Response<super::GolWorkspace>, tonic::Status>;
-        /// Syntax-only import planning; only Gateway may approve source owners.
+        ) -> std::result::Result<
+            tonic::Response<super::GolWorkspace>,
+            tonic::Status,
+        >;
+        /// Syntax-only import planning; only Gateway may approve source
+        /// owners.
         async fn preview_gol_dependencies(
             &self,
             request: tonic::Request<super::PreviewGolDependenciesRequest>,
@@ -1169,11 +1215,17 @@ pub mod registry_server {
         async fn validate_gol_ontology(
             &self,
             request: tonic::Request<super::ValidateGolOntologyRequest>,
-        ) -> std::result::Result<tonic::Response<super::GolValidation>, tonic::Status>;
+        ) -> std::result::Result<
+            tonic::Response<super::GolValidation>,
+            tonic::Status,
+        >;
         async fn publish_gol_ontology(
             &self,
             request: tonic::Request<super::PublishGolOntologyRequest>,
-        ) -> std::result::Result<tonic::Response<super::GolPublication>, tonic::Status>;
+        ) -> std::result::Result<
+            tonic::Response<super::GolPublication>,
+            tonic::Status,
+        >;
         async fn delete_gol_ontology(
             &self,
             request: tonic::Request<super::DeleteGolOntologyRequest>,
@@ -1191,7 +1243,10 @@ pub mod registry_server {
         async fn put_binding(
             &self,
             request: tonic::Request<super::PutBindingRequest>,
-        ) -> std::result::Result<tonic::Response<super::GolBinding>, tonic::Status>;
+        ) -> std::result::Result<
+            tonic::Response<super::GolBinding>,
+            tonic::Status,
+        >;
         async fn list_bindings(
             &self,
             request: tonic::Request<super::ListBindingsRequest>,
@@ -1199,13 +1254,18 @@ pub mod registry_server {
             tonic::Response<super::ListBindingsResponse>,
             tonic::Status,
         >;
-        /// Trusted runtime mapping only; metadata disclosure is gated by Gateway.
+        /// Trusted runtime mapping only; metadata disclosure is gated by
+        /// Gateway.
         async fn get_gol_binding(
             &self,
             request: tonic::Request<super::GetGolBindingRequest>,
-        ) -> std::result::Result<tonic::Response<super::GolBinding>, tonic::Status>;
+        ) -> std::result::Result<
+            tonic::Response<super::GolBinding>,
+            tonic::Status,
+        >;
     }
-    /// Registry owns ontology and pipeline persistence and semantic validation.
+    /// Registry owns ontology and pipeline persistence and semantic
+    /// validation.
     #[derive(Debug)]
     pub struct RegistryServer<T> {
         inner: Arc<T>,
@@ -1218,6 +1278,7 @@ pub mod registry_server {
         pub fn new(inner: T) -> Self {
             Self::from_arc(Arc::new(inner))
         }
+
         pub fn from_arc(inner: Arc<T>) -> Self {
             Self {
                 inner,
@@ -1227,6 +1288,7 @@ pub mod registry_server {
                 max_encoding_message_size: None,
             }
         }
+
         pub fn with_interceptor<F>(
             inner: T,
             interceptor: F,
@@ -1236,18 +1298,28 @@ pub mod registry_server {
         {
             InterceptedService::new(Self::new(inner), interceptor)
         }
+
         /// Enable decompressing requests with the given encoding.
         #[must_use]
-        pub fn accept_compressed(mut self, encoding: CompressionEncoding) -> Self {
+        pub fn accept_compressed(
+            mut self,
+            encoding: CompressionEncoding,
+        ) -> Self {
             self.accept_compression_encodings.enable(encoding);
             self
         }
-        /// Compress responses with the given encoding, if the client supports it.
+
+        /// Compress responses with the given encoding, if the client supports
+        /// it.
         #[must_use]
-        pub fn send_compressed(mut self, encoding: CompressionEncoding) -> Self {
+        pub fn send_compressed(
+            mut self,
+            encoding: CompressionEncoding,
+        ) -> Self {
             self.send_compression_encodings.enable(encoding);
             self
         }
+
         /// Limits the maximum size of a decoded message.
         ///
         /// Default: `4MB`
@@ -1256,6 +1328,7 @@ pub mod registry_server {
             self.max_decoding_message_size = Some(limit);
             self
         }
+
         /// Limits the maximum size of an encoded message.
         ///
         /// Default: `usize::MAX`
@@ -1271,44 +1344,52 @@ pub mod registry_server {
         B: Body + std::marker::Send + 'static,
         B::Error: Into<StdError> + std::marker::Send + 'static,
     {
-        type Response = http::Response<tonic::body::Body>;
         type Error = std::convert::Infallible;
         type Future = BoxFuture<Self::Response, Self::Error>;
+        type Response = http::Response<tonic::body::Body>;
+
         fn poll_ready(
             &mut self,
             _cx: &mut Context<'_>,
         ) -> Poll<std::result::Result<(), Self::Error>> {
             Poll::Ready(Ok(()))
         }
+
         fn call(&mut self, req: http::Request<B>) -> Self::Future {
             match req.uri().path() {
                 "/galadril.registry.v1.Registry/ListTenants" => {
                     #[allow(non_camel_case_types)]
                     struct ListTenantsSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::ListTenantsRequest>
-                    for ListTenantsSvc<T> {
-                        type Response = super::ListTenantsResponse;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<super::ListTenantsRequest>
+                        for ListTenantsSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::ListTenantsResponse;
+
                         fn call(
                             &mut self,
                             request: tonic::Request<super::ListTenantsRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::list_tenants(&inner, request).await
+                                <T as Registry>::list_tenants(&inner, request)
+                                    .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ListTenantsSvc(inner);
@@ -1326,34 +1407,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/ValidateTenants" => {
                     #[allow(non_camel_case_types)]
                     struct ValidateTenantsSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::ValidateTenantsRequest>
-                    for ValidateTenantsSvc<T> {
-                        type Response = super::ValidateTenantsResponse;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::ValidateTenantsRequest,
+                        > for ValidateTenantsSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::ValidateTenantsResponse;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::ValidateTenantsRequest>,
+                            request: tonic::Request<
+                                super::ValidateTenantsRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::validate_tenants(&inner, request).await
+                                <T as Registry>::validate_tenants(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ValidateTenantsSvc(inner);
@@ -1371,34 +1463,40 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/GetTenant" => {
                     #[allow(non_camel_case_types)]
                     struct GetTenantSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::GetTenantRequest>
-                    for GetTenantSvc<T> {
-                        type Response = super::Tenant;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<super::GetTenantRequest>
+                        for GetTenantSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::Tenant;
+
                         fn call(
                             &mut self,
                             request: tonic::Request<super::GetTenantRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::get_tenant(&inner, request).await
+                                <T as Registry>::get_tenant(&inner, request)
+                                    .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetTenantSvc(inner);
@@ -1416,34 +1514,40 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/PutTenant" => {
                     #[allow(non_camel_case_types)]
                     struct PutTenantSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::PutTenantRequest>
-                    for PutTenantSvc<T> {
-                        type Response = super::Tenant;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<super::PutTenantRequest>
+                        for PutTenantSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::Tenant;
+
                         fn call(
                             &mut self,
                             request: tonic::Request<super::PutTenantRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::put_tenant(&inner, request).await
+                                <T as Registry>::put_tenant(&inner, request)
+                                    .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = PutTenantSvc(inner);
@@ -1461,34 +1565,42 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/DeleteTenant" => {
                     #[allow(non_camel_case_types)]
                     struct DeleteTenantSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::DeleteTenantRequest>
-                    for DeleteTenantSvc<T> {
-                        type Response = super::DeleteTenantResponse;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<super::DeleteTenantRequest>
+                        for DeleteTenantSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::DeleteTenantResponse;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::DeleteTenantRequest>,
+                            request: tonic::Request<
+                                super::DeleteTenantRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::delete_tenant(&inner, request).await
+                                <T as Registry>::delete_tenant(&inner, request)
+                                    .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = DeleteTenantSvc(inner);
@@ -1506,34 +1618,40 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/PutPipeline" => {
                     #[allow(non_camel_case_types)]
                     struct PutPipelineSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::PutPipelineRequest>
-                    for PutPipelineSvc<T> {
-                        type Response = super::Pipeline;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<super::PutPipelineRequest>
+                        for PutPipelineSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::Pipeline;
+
                         fn call(
                             &mut self,
                             request: tonic::Request<super::PutPipelineRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::put_pipeline(&inner, request).await
+                                <T as Registry>::put_pipeline(&inner, request)
+                                    .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = PutPipelineSvc(inner);
@@ -1551,34 +1669,40 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/GetPipeline" => {
                     #[allow(non_camel_case_types)]
                     struct GetPipelineSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::GetPipelineRequest>
-                    for GetPipelineSvc<T> {
-                        type Response = super::Pipeline;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<super::GetPipelineRequest>
+                        for GetPipelineSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::Pipeline;
+
                         fn call(
                             &mut self,
                             request: tonic::Request<super::GetPipelineRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::get_pipeline(&inner, request).await
+                                <T as Registry>::get_pipeline(&inner, request)
+                                    .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetPipelineSvc(inner);
@@ -1596,34 +1720,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/ListPipelines" => {
                     #[allow(non_camel_case_types)]
                     struct ListPipelinesSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::ListPipelinesRequest>
-                    for ListPipelinesSvc<T> {
-                        type Response = super::ListPipelinesResponse;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::ListPipelinesRequest,
+                        > for ListPipelinesSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::ListPipelinesResponse;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::ListPipelinesRequest>,
+                            request: tonic::Request<
+                                super::ListPipelinesRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::list_pipelines(&inner, request).await
+                                <T as Registry>::list_pipelines(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ListPipelinesSvc(inner);
@@ -1641,34 +1776,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/PublishPipeline" => {
                     #[allow(non_camel_case_types)]
                     struct PublishPipelineSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::PublishPipelineRequest>
-                    for PublishPipelineSvc<T> {
-                        type Response = super::Pipeline;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::PublishPipelineRequest,
+                        > for PublishPipelineSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::Pipeline;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::PublishPipelineRequest>,
+                            request: tonic::Request<
+                                super::PublishPipelineRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::publish_pipeline(&inner, request).await
+                                <T as Registry>::publish_pipeline(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = PublishPipelineSvc(inner);
@@ -1686,34 +1832,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/DeletePipeline" => {
                     #[allow(non_camel_case_types)]
                     struct DeletePipelineSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::DeletePipelineRequest>
-                    for DeletePipelineSvc<T> {
-                        type Response = super::DeletePipelineResponse;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::DeletePipelineRequest,
+                        > for DeletePipelineSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::DeletePipelineResponse;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::DeletePipelineRequest>,
+                            request: tonic::Request<
+                                super::DeletePipelineRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::delete_pipeline(&inner, request).await
+                                <T as Registry>::delete_pipeline(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = DeletePipelineSvc(inner);
@@ -1731,35 +1888,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/ListPublishedPipelines" => {
                     #[allow(non_camel_case_types)]
                     struct ListPublishedPipelinesSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::ListPublishedPipelinesRequest>
-                    for ListPublishedPipelinesSvc<T> {
-                        type Response = super::ListPipelinesResponse;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::ListPublishedPipelinesRequest,
+                        > for ListPublishedPipelinesSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::ListPipelinesResponse;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::ListPublishedPipelinesRequest>,
+                            request: tonic::Request<
+                                super::ListPublishedPipelinesRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::list_published_pipelines(&inner, request)
-                                    .await
+                                <T as Registry>::list_published_pipelines(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ListPublishedPipelinesSvc(inner);
@@ -1777,34 +1944,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/GetRuntimePipeline" => {
                     #[allow(non_camel_case_types)]
                     struct GetRuntimePipelineSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::GetRuntimePipelineRequest>
-                    for GetRuntimePipelineSvc<T> {
-                        type Response = super::Pipeline;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::GetRuntimePipelineRequest,
+                        > for GetRuntimePipelineSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::Pipeline;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::GetRuntimePipelineRequest>,
+                            request: tonic::Request<
+                                super::GetRuntimePipelineRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::get_runtime_pipeline(&inner, request).await
+                                <T as Registry>::get_runtime_pipeline(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetRuntimePipelineSvc(inner);
@@ -1822,34 +2000,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/SaveGolOntology" => {
                     #[allow(non_camel_case_types)]
                     struct SaveGolOntologySvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::SaveGolOntologyRequest>
-                    for SaveGolOntologySvc<T> {
-                        type Response = super::GolWorkspace;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::SaveGolOntologyRequest,
+                        > for SaveGolOntologySvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::GolWorkspace;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::SaveGolOntologyRequest>,
+                            request: tonic::Request<
+                                super::SaveGolOntologyRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::save_gol_ontology(&inner, request).await
+                                <T as Registry>::save_gol_ontology(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = SaveGolOntologySvc(inner);
@@ -1867,34 +2056,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/GetGolWorkspace" => {
                     #[allow(non_camel_case_types)]
                     struct GetGolWorkspaceSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::GetGolWorkspaceRequest>
-                    for GetGolWorkspaceSvc<T> {
-                        type Response = super::GolWorkspace;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::GetGolWorkspaceRequest,
+                        > for GetGolWorkspaceSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::GolWorkspace;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::GetGolWorkspaceRequest>,
+                            request: tonic::Request<
+                                super::GetGolWorkspaceRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::get_gol_workspace(&inner, request).await
+                                <T as Registry>::get_gol_workspace(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetGolWorkspaceSvc(inner);
@@ -1912,35 +2112,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/PreviewGolDependencies" => {
                     #[allow(non_camel_case_types)]
                     struct PreviewGolDependenciesSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::PreviewGolDependenciesRequest>
-                    for PreviewGolDependenciesSvc<T> {
-                        type Response = super::GolDependencyPreview;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::PreviewGolDependenciesRequest,
+                        > for PreviewGolDependenciesSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::GolDependencyPreview;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::PreviewGolDependenciesRequest>,
+                            request: tonic::Request<
+                                super::PreviewGolDependenciesRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::preview_gol_dependencies(&inner, request)
-                                    .await
+                                <T as Registry>::preview_gol_dependencies(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = PreviewGolDependenciesSvc(inner);
@@ -1958,35 +2168,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/ValidateGolOntology" => {
                     #[allow(non_camel_case_types)]
                     struct ValidateGolOntologySvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::ValidateGolOntologyRequest>
-                    for ValidateGolOntologySvc<T> {
-                        type Response = super::GolValidation;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::ValidateGolOntologyRequest,
+                        > for ValidateGolOntologySvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::GolValidation;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::ValidateGolOntologyRequest>,
+                            request: tonic::Request<
+                                super::ValidateGolOntologyRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::validate_gol_ontology(&inner, request)
-                                    .await
+                                <T as Registry>::validate_gol_ontology(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ValidateGolOntologySvc(inner);
@@ -2004,34 +2224,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/PublishGolOntology" => {
                     #[allow(non_camel_case_types)]
                     struct PublishGolOntologySvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::PublishGolOntologyRequest>
-                    for PublishGolOntologySvc<T> {
-                        type Response = super::GolPublication;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::PublishGolOntologyRequest,
+                        > for PublishGolOntologySvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::GolPublication;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::PublishGolOntologyRequest>,
+                            request: tonic::Request<
+                                super::PublishGolOntologyRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::publish_gol_ontology(&inner, request).await
+                                <T as Registry>::publish_gol_ontology(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = PublishGolOntologySvc(inner);
@@ -2049,34 +2280,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/DeleteGolOntology" => {
                     #[allow(non_camel_case_types)]
                     struct DeleteGolOntologySvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::DeleteGolOntologyRequest>
-                    for DeleteGolOntologySvc<T> {
-                        type Response = super::DeleteGolOntologyResponse;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::DeleteGolOntologyRequest,
+                        > for DeleteGolOntologySvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::DeleteGolOntologyResponse;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::DeleteGolOntologyRequest>,
+                            request: tonic::Request<
+                                super::DeleteGolOntologyRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::delete_gol_ontology(&inner, request).await
+                                <T as Registry>::delete_gol_ontology(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = DeleteGolOntologySvc(inner);
@@ -2094,34 +2336,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/ListGolOntologies" => {
                     #[allow(non_camel_case_types)]
                     struct ListGolOntologiesSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::ListGolOntologiesRequest>
-                    for ListGolOntologiesSvc<T> {
-                        type Response = super::ListGolOntologiesResponse;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::ListGolOntologiesRequest,
+                        > for ListGolOntologiesSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::ListGolOntologiesResponse;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::ListGolOntologiesRequest>,
+                            request: tonic::Request<
+                                super::ListGolOntologiesRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::list_gol_ontologies(&inner, request).await
+                                <T as Registry>::list_gol_ontologies(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ListGolOntologiesSvc(inner);
@@ -2139,34 +2392,40 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/PutBinding" => {
                     #[allow(non_camel_case_types)]
                     struct PutBindingSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::PutBindingRequest>
-                    for PutBindingSvc<T> {
-                        type Response = super::GolBinding;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<super::PutBindingRequest>
+                        for PutBindingSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::GolBinding;
+
                         fn call(
                             &mut self,
                             request: tonic::Request<super::PutBindingRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::put_binding(&inner, request).await
+                                <T as Registry>::put_binding(&inner, request)
+                                    .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = PutBindingSvc(inner);
@@ -2184,34 +2443,42 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/ListBindings" => {
                     #[allow(non_camel_case_types)]
                     struct ListBindingsSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::ListBindingsRequest>
-                    for ListBindingsSvc<T> {
-                        type Response = super::ListBindingsResponse;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<super::ListBindingsRequest>
+                        for ListBindingsSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::ListBindingsResponse;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::ListBindingsRequest>,
+                            request: tonic::Request<
+                                super::ListBindingsRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::list_bindings(&inner, request).await
+                                <T as Registry>::list_bindings(&inner, request)
+                                    .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ListBindingsSvc(inner);
@@ -2229,34 +2496,45 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
+                },
                 "/galadril.registry.v1.Registry/GetGolBinding" => {
                     #[allow(non_camel_case_types)]
                     struct GetGolBindingSvc<T: Registry>(pub Arc<T>);
-                    impl<
-                        T: Registry,
-                    > tonic::server::UnaryService<super::GetGolBindingRequest>
-                    for GetGolBindingSvc<T> {
-                        type Response = super::GolBinding;
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::GetGolBindingRequest,
+                        > for GetGolBindingSvc<T>
+                    {
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
+                        type Response = super::GolBinding;
+
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::GetGolBindingRequest>,
+                            request: tonic::Request<
+                                super::GetGolBindingRequest,
+                            >,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as Registry>::get_gol_binding(&inner, request).await
+                                <T as Registry>::get_gol_binding(
+                                    &inner, request,
+                                )
+                                .await
                             };
                             Box::pin(fut)
                         }
                     }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetGolBindingSvc(inner);
@@ -2274,26 +2552,21 @@ pub mod registry_server {
                         Ok(res)
                     };
                     Box::pin(fut)
-                }
-                _ => {
-                    Box::pin(async move {
-                        let mut response = http::Response::new(
-                            tonic::body::Body::default(),
-                        );
-                        let headers = response.headers_mut();
-                        headers
-                            .insert(
-                                tonic::Status::GRPC_STATUS,
-                                (tonic::Code::Unimplemented as i32).into(),
-                            );
-                        headers
-                            .insert(
-                                http::header::CONTENT_TYPE,
-                                tonic::metadata::GRPC_CONTENT_TYPE,
-                            );
-                        Ok(response)
-                    })
-                }
+                },
+                _ => Box::pin(async move {
+                    let mut response =
+                        http::Response::new(tonic::body::Body::default());
+                    let headers = response.headers_mut();
+                    headers.insert(
+                        tonic::Status::GRPC_STATUS,
+                        (tonic::Code::Unimplemented as i32).into(),
+                    );
+                    headers.insert(
+                        http::header::CONTENT_TYPE,
+                        tonic::metadata::GRPC_CONTENT_TYPE,
+                    );
+                    Ok(response)
+                }),
             }
         }
     }
@@ -2302,7 +2575,8 @@ pub mod registry_server {
             let inner = self.inner.clone();
             Self {
                 inner,
-                accept_compression_encodings: self.accept_compression_encodings,
+                accept_compression_encodings: self
+                    .accept_compression_encodings,
                 send_compression_encodings: self.send_compression_encodings,
                 max_decoding_message_size: self.max_decoding_message_size,
                 max_encoding_message_size: self.max_encoding_message_size,
