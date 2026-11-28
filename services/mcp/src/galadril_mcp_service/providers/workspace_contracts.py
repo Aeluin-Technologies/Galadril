@@ -3,8 +3,8 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
+from galadril_mcp_core.mail_draft import DraftInput
 from galadril_plugins.document_templates import TemplateDraft
-from galadril_plugins.utils.models import DraftInput
 from pydantic import BaseModel, ConfigDict, Field
 
 Identifier = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
