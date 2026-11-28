@@ -11,6 +11,7 @@ mkdir "$stage/templates"
 cp -RL "$(dirname "$(dirname "$4")")/." "$stage/templates"
 cd "$stage"
 "$root/$1" registry generate --v2 --quiet -r registry -t templates contracts output
+"$root/${11}" --edition 2024 --config-path "$root/${12}" output/contracts.rs
 cmp output/contracts.py "$root/$5"
 cmp output/contracts.rs "$root/$6"
 cmp output/contracts.ts "$root/$7"

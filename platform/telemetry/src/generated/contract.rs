@@ -237,7 +237,8 @@ impl VisionResourceClass {
 pub enum VisionTimingPhase {
     /// Encode the command before Ray submission.
     Serialization,
-    /// Submit the command and await its reply including queue time and computation.
+    /// Submit the command and await its reply including queue time and
+    /// computation.
     RayRoundTrip,
     /// Run the validated command inside the actor.
     Execution,
@@ -270,7 +271,8 @@ pub const ATTR_AUTH_OPERATION: &str = "galadril.auth.operation";
 /// Terminal result of the authentication attempt.
 pub const ATTR_AUTH_OUTCOME: &str = "galadril.auth.outcome";
 /// Result of an authority evaluation.
-pub const ATTR_AUTHORIZATION_DECISION: &str = "galadril.authorization.decision";
+pub const ATTR_AUTHORIZATION_DECISION: &str =
+    "galadril.authorization.decision";
 /// Stable application error code assigned at the originating boundary.
 pub const ATTR_ERROR_CODE: &str = "galadril.error.code";
 /// Random UUID created once at the failure origin and preserved by adapters.
@@ -290,13 +292,16 @@ pub const ATTR_VISION_PHASE: &str = "galadril.vision.phase";
 /// Scheduler pool of the pipeline step.
 pub const ATTR_VISION_RESOURCE_CLASS: &str = "galadril.vision.resource_class";
 /// The worker confirmed publication of a subsequent attempt.
-pub const ATTR_VISION_RETRY_SCHEDULED: &str = "galadril.vision.retry_scheduled";
+pub const ATTR_VISION_RETRY_SCHEDULED: &str =
+    "galadril.vision.retry_scheduled";
 /// Fixed timing boundary for a Vision command.
 pub const ATTR_VISION_TIMING_PHASE: &str = "galadril.vision.timing_phase";
 /// Estimates an effect against an admitted causal specification.
-pub const SPAN_AMARTH_EFFECT_ESTIMATE: &str = "galadril.amarth.effect.estimate";
+pub const SPAN_AMARTH_EFFECT_ESTIMATE: &str =
+    "galadril.amarth.effect.estimate";
 /// Evaluates structural and contextual authority for an operation.
-pub const SPAN_GATEWAY_AUTHORIZATION_EVALUATE: &str = "galadril.gateway.authorization.evaluate";
+pub const SPAN_GATEWAY_AUTHORIZATION_EVALUATE: &str =
+    "galadril.gateway.authorization.evaluate";
 /// Installs a versioned plugin source package in a tenant.
 pub const SPAN_GOL_PACKAGE_INSTALL: &str = "galadril.gol.package.install";
 /// Acquires the ontology binding for an admitted execution.
@@ -304,23 +309,30 @@ pub const SPAN_GOL_RUNTIME_BIND: &str = "galadril.gol.runtime.bind";
 /// Evaluates a proposed information flow under the active policy.
 pub const SPAN_IFC_FLOW_EVALUATE: &str = "galadril.ifc.flow.evaluate";
 /// Admits and normalizes a source observation before broker publication.
-pub const SPAN_INTAKE_OBSERVATION_INGEST: &str = "galadril.intake.observation.ingest";
+pub const SPAN_INTAKE_OBSERVATION_INGEST: &str =
+    "galadril.intake.observation.ingest";
 /// Materializes authorized evidence in the graph.
-pub const SPAN_LI_ESKG_OBSERVATION_PERSIST: &str = "galadril.li_eskg.observation.persist";
+pub const SPAN_LI_ESKG_OBSERVATION_PERSIST: &str =
+    "galadril.li_eskg.observation.persist";
 /// Invokes an admitted plugin capability in the host.
-pub const SPAN_PLUGIN_CAPABILITY_INVOKE: &str = "galadril.plugin.capability.invoke";
+pub const SPAN_PLUGIN_CAPABILITY_INVOKE: &str =
+    "galadril.plugin.capability.invoke";
 /// Publishes an immutable pipeline revision for execution.
-pub const SPAN_REGISTRY_REVISION_PUBLISH: &str = "galadril.registry.revision.publish";
+pub const SPAN_REGISTRY_REVISION_PUBLISH: &str =
+    "galadril.registry.revision.publish";
 /// Executes an agent generation across model and permitted tool calls.
-pub const SPAN_SCRIBE_GENERATION_EXECUTE: &str = "galadril.scribe.generation.execute";
+pub const SPAN_SCRIBE_GENERATION_EXECUTE: &str =
+    "galadril.scribe.generation.execute";
 /// Dispatches an admitted command to an execution pool and awaits its result.
 pub const SPAN_VISION_STEP_DISPATCH: &str = "galadril.vision.step.dispatch";
 /// Executes a validated command inside the Ray worker.
 pub const SPAN_VISION_STEP_EXECUTE: &str = "galadril.vision.step.execute";
 /// Reports the decision of a Gateway authorization evaluation.
-pub const EVENT_GATEWAY_AUTHORIZATION_CHECK: &str = "galadril.gateway.authorization.check";
+pub const EVENT_GATEWAY_AUTHORIZATION_CHECK: &str =
+    "galadril.gateway.authorization.check";
 /// Reports completion of a plugin ontology installation.
-pub const EVENT_GOL_PACKAGE_INSTALL_COMPLETED: &str = "galadril.gol.package.install_completed";
+pub const EVENT_GOL_PACKAGE_INSTALL_COMPLETED: &str =
+    "galadril.gol.package.install_completed";
 /// Reports the safe failure returned at the private Gateway worker boundary.
 pub const EVENT_GOL_WORKER_FAILED: &str = "galadril.gol.worker.failed";
 /// Reports the safe failure identity at the phase observing it.
@@ -329,8 +341,10 @@ pub const EVENT_VISION_STEP_FAILED: &str = "galadril.vision.step.failed";
 pub const METRIC_AUTH_ATTEMPTS: &str = "galadril.auth.attempts";
 /// Unit of measurement.
 pub const METRIC_AUTH_ATTEMPTS_UNIT: &str = "{attempt}";
-/// Wall time spent in a fixed Vision boundary. Ray round trip includes execution.
-pub const METRIC_VISION_PHASE_DURATION: &str = "galadril.vision.phase.duration";
+/// Wall time spent in a fixed Vision boundary. Ray round trip includes
+/// execution.
+pub const METRIC_VISION_PHASE_DURATION: &str =
+    "galadril.vision.phase.duration";
 /// Unit of measurement.
 pub const METRIC_VISION_PHASE_DURATION_UNIT: &str = "s";
 /// End-to-end processing duration of a Vision message.
@@ -346,7 +360,8 @@ pub const METRIC_VISION_TASK_ACTIVE: &str = "galadril.vision.task.active";
 /// Unit of measurement.
 pub const METRIC_VISION_TASK_ACTIVE_UNIT: &str = "{task}";
 /// Terminal Ray task attempts by pool.
-pub const METRIC_VISION_TASK_COMPLETED: &str = "galadril.vision.task.completed";
+pub const METRIC_VISION_TASK_COMPLETED: &str =
+    "galadril.vision.task.completed";
 /// Unit of measurement.
 pub const METRIC_VISION_TASK_COMPLETED_UNIT: &str = "{task}";
 
@@ -368,9 +383,7 @@ pub fn emit_gateway_authorization_check(
 }
 
 /// Reports completion of a plugin ontology installation.
-pub fn emit_gol_package_install_completed(
-    error_code: Option<ErrorCode>,
-) {
+pub fn emit_gol_package_install_completed(error_code: Option<ErrorCode>) {
     tracing::info!(
         name: EVENT_GOL_PACKAGE_INSTALL_COMPLETED,
         {
