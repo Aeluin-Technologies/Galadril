@@ -85,18 +85,32 @@ class RegistryClientTenantTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await client.list_tenants()
 
-    async def test_gol_binding_transports_only_pins_and_logical_candidates(self) -> None:
-        channel = FakeChannel([registry_pb2.GolBinding(
-            pipeline_id="mail",block_id="extract",ontology_id="communication.mail",
-            generation="a"*32,source_revision="b"*40,symbols=["communication.mail::Message"],
-        ).SerializeToString()])
-        with patch("grpc.aio.insecure_channel",return_value=channel):
-            client=RegistryClient(RegistryConfig())
-        binding=await client.get_gol_binding("tenant_a","mail","c"*40,"extract")
-        self.assertEqual(binding.symbols,("communication.mail::Message",))
-        self.assertEqual(binding.generation,"a"*32)
-        self.assertFalse(hasattr(binding,"ontology_json"))
-        self.assertEqual(channel.calls,["/galadril.registry.v1.Registry/GetGolBinding"])
+    async def test_gol_binding_transports_only_pins_and_logical_candidates(
+        self,
+    ) -> None:
+        channel = FakeChannel(
+            [
+                registry_pb2.GolBinding(
+                    pipeline_id="mail",
+                    block_id="extract",
+                    ontology_id="communication.mail",
+                    generation="a" * 32,
+                    source_revision="b" * 40,
+                    symbols=["communication.mail::Message"],
+                ).SerializeToString()
+            ]
+        )
+        with patch("grpc.aio.insecure_channel", return_value=channel):
+            client = RegistryClient(RegistryConfig())
+        binding = await client.get_gol_binding(
+            "tenant_a", "mail", "c" * 40, "extract"
+        )
+        self.assertEqual(binding.symbols, ("communication.mail::Message",))
+        self.assertEqual(binding.generation, "a" * 32)
+        self.assertFalse(hasattr(binding, "ontology_json"))
+        self.assertEqual(
+            channel.calls, ["/galadril.registry.v1.Registry/GetGolBinding"]
+        )
 
     async def test_empty_validation_is_rejected_locally(self) -> None:
         channel = FakeChannel([])
