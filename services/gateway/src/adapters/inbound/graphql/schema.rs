@@ -4481,9 +4481,7 @@ mod tests {
                 ],
             ),
             (
-                include_str!(
-                    "../../../../../../tests/e2e/pipeline_search.py"
-                ),
+                include_str!("../../../../../../tests/e2e/pipeline_search.py"),
                 &["PublicQueries"],
             ),
             (

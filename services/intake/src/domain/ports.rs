@@ -15,11 +15,11 @@ pub const HEADER_PIPELINE_REVISION: &str = "galadril-pipeline-revision";
 /// Rejects ambiguous tenant identifiers before touching a shared connection.
 pub fn validate_pipeline_tenant(tenant: &str) -> Result<()> {
     ensure!(
-        !tenant.is_empty()
-            && tenant.len() <= 64
-            && tenant
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        !tenant.is_empty() &&
+            tenant.len() <= 64 &&
+            tenant.bytes().all(|b| b.is_ascii_alphanumeric() ||
+                b == b'_' ||
+                b == b'-'),
         "Invalid pipeline tenant"
     );
     Ok(())
@@ -27,11 +27,11 @@ pub fn validate_pipeline_tenant(tenant: &str) -> Result<()> {
 
 fn validate_identity_segment(value: &str, label: &str) -> Result<()> {
     ensure!(
-        !value.is_empty()
-            && value.len() <= 128
-            && value.bytes().all(|byte| byte.is_ascii_alphanumeric()
-                || byte == b'_'
-                || byte == b'-'),
+        !value.is_empty() &&
+            value.len() <= 128 &&
+            value.bytes().all(|byte| byte.is_ascii_alphanumeric() ||
+                byte == b'_' ||
+                byte == b'-'),
         "Invalid {label}"
     );
     Ok(())
@@ -242,10 +242,10 @@ impl AuthzHints {
             .filter(|value| !value.is_empty())
             .context("delegation identifier is required")?;
         if self.gol_admission.as_deref().is_some_and(|handle| {
-            handle.is_empty()
-                || handle.len() > 4096
-                || handle.chars().any(char::is_whitespace)
-                || handle.chars().any(char::is_control)
+            handle.is_empty() ||
+                handle.len() > 4096 ||
+                handle.chars().any(char::is_whitespace) ||
+                handle.chars().any(char::is_control)
         }) {
             anyhow::bail!("invalid GOL admission handle");
         }

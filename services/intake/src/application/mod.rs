@@ -48,9 +48,9 @@ impl IngestionService {
         if value.is_empty() || value.chars().any(char::is_whitespace) {
             anyhow::bail!("authorization subject is invalid");
         }
-        let typed = if value.starts_with("user:")
-            || value.starts_with("role:")
-            || value.starts_with("group:")
+        let typed = if value.starts_with("user:") ||
+            value.starts_with("role:") ||
+            value.starts_with("group:")
         {
             value.to_owned()
         } else {
@@ -70,9 +70,9 @@ impl IngestionService {
         match subject_type {
             "user" if relation.is_none() => {},
             "role" | "group"
-                if !owner_only
-                    && relation == Some("member")
-                    && subject_id.starts_with(&format!("{tenant}/")) => {},
+                if !owner_only &&
+                    relation == Some("member") &&
+                    subject_id.starts_with(&format!("{tenant}/")) => {},
             _ => anyhow::bail!("authorization subject relation is invalid"),
         }
         Ok(typed)
