@@ -15,14 +15,25 @@ class DiscoveryMethod(Enum):
 
 
 def discover_graph(
-    df: pd.DataFrame, method: DiscoveryMethod = DiscoveryMethod.PCMCI, **kwargs
+    df: pd.DataFrame,
+    method: DiscoveryMethod | str = DiscoveryMethod.PCMCI,
+    *,
+    tau_max: int = 5,
+    pc_alpha: float = 0.05,
+    mci_alpha: float = 0.05,
+    min_effect_size: float = 0.05,
+    max_conditioning_dimension: int = 5,
 ) -> nx.DiGraph:
     """Discovers a causal DAG from data using the specified method.
 
     Args:
         df: Input dataframe.
-        method: The discovery algorithm. Only PCMCI is supported.
-        **kwargs: Additional parameters passed to the underlying discoverer.
+        method: PCMCI as an enum member or its canonical wire name.
+        tau_max: Maximum tested lag in observations.
+        pc_alpha: Significance threshold for selecting conditioning variables.
+        mci_alpha: Significance threshold for the final dependence test.
+        min_effect_size: Minimum absolute dependence retained as an edge.
+        max_conditioning_dimension: Maximum number of conditioning variables.
 
     Returns:
         A NetworkX DiGraph representing the causal structure.
@@ -30,17 +41,19 @@ def discover_graph(
     Raises:
         ValueError: If an unsupported method is specified.
     """
-    if method != DiscoveryMethod.PCMCI:
+    try:
+        DiscoveryMethod(method)
+    except ValueError as error:
         raise ValueError(
             f"PCMCI is the only supported discovery method, received: {method}"
-        )
+        ) from error
 
     discoverer = PcmciDiscoverer(
-        tau_max=kwargs.get("tau_max", 5),
-        pc_alpha=kwargs.get("pc_alpha", 0.05),
-        mci_alpha=kwargs.get("mci_alpha", 0.05),
-        min_effect_size=kwargs.get("min_effect_size", 0.05),
-        max_conditioning_dimension=kwargs.get("max_conditioning_dimension", 5),
+        tau_max=tau_max,
+        pc_alpha=pc_alpha,
+        mci_alpha=mci_alpha,
+        min_effect_size=min_effect_size,
+        max_conditioning_dimension=max_conditioning_dimension,
     )
 
     return discoverer.fit(df)
