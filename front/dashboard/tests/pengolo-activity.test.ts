@@ -44,6 +44,38 @@ test("source warnings survive replay without accepting private error details", (
   );
 });
 
+test("replayed plans keep the root task and a named agent task independent", () => {
+  const plan = (
+    sequence: number,
+    agentId: string | null,
+    operation: "upsert" | "delete",
+  ) => ({
+    sequence,
+    kind: "activity",
+    content: JSON.stringify({
+      type: "plan",
+      operation,
+      agent_id: agentId,
+      task: { id: "shared", content: "Inspect sources", status: "pending" },
+    }),
+  });
+  const root = plan(1, null, "upsert");
+  const agent = plan(2, "orchestrator", "upsert");
+  const deleted = plan(3, "orchestrator", "delete");
+
+  const tasks = projectActivities([agent, root, agent]).tasks;
+  assert.deepEqual(
+    tasks.map((task) => task.agentId),
+    [null, "orchestrator"],
+  );
+  assert.equal(new Set(tasks.map((task) => task.key)).size, 2);
+  assert.deepEqual(projectActivities([root, agent]).tasks, tasks);
+
+  assert.deepEqual(projectActivities([deleted, agent, root, agent]).tasks, [
+    required(tasks[0]),
+  ]);
+});
+
 test("plans and human questions survive interleaved text, tools and duplicate replay", () => {
   const question = {
     type: "question",

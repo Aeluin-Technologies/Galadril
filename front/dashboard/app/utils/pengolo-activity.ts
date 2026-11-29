@@ -1,7 +1,9 @@
 import { parseActivity } from "./pengolo-activity-codec.ts";
 import type {
   ActivityProjection,
+  AgentActivity,
   EmailProposal,
+  PythonActivity,
   PythonExecution,
   ToolActivity,
   UsageActivity,
@@ -11,116 +13,198 @@ import type {
   WebSite,
 } from "../types/pengolo-activity.ts";
 
+type ProjectionState = {
+  usage: UsageActivity | null;
+  tools: Map<string, ToolActivity>;
+  billing: ActivityProjection["billing"];
+  python: Map<string, PythonExecution>;
+  emails: Map<string, EmailProposal>;
+  warnings: Set<WarningSource>;
+  phase: ActivityProjection["phase"];
+  tasks: Map<string, VisibleTask>;
+  questions: Map<string, VisibleQuestion>;
+  resolutions: Map<string, boolean>;
+};
+
+type ActivityEvent = { sequence: number; kind: string; content: string };
+
+function retainTool(
+  tools: Map<string, ToolActivity>,
+  tool: ToolActivity,
+): void {
+  tools.set(tool.id, tool);
+  if (tools.size <= 64) return;
+
+  for (const [id, previous] of tools) {
+    if (previous.status !== "started") {
+      tools.delete(id);
+      return;
+    }
+  }
+
+  const oldest = tools.keys().next();
+  if (!oldest.done) tools.delete(oldest.value);
+}
+
+const pythonBufferLimits = { code: 16384, image: 174764, output: 131072 };
+
+function appendPython(
+  executions: Map<string, PythonExecution>,
+  activity: PythonActivity,
+): void {
+  let execution = executions.get(activity.id);
+  if (!execution) {
+    if (executions.size >= 32) return;
+    execution = {
+      id: activity.id,
+      code: "",
+      output: "",
+      image: "",
+      status: "running",
+    };
+    executions.set(activity.id, execution);
+  }
+
+  if (activity.channel === "status") {
+    execution.status = activity.data;
+    return;
+  }
+
+  const { channel, data } = activity;
+  if (execution[channel].length + data.length > pythonBufferLimits[channel]) {
+    execution.status = "failed";
+    return;
+  }
+
+  execution[channel] += data;
+}
+
+function updatePlan(
+  tasks: Map<string, VisibleTask>,
+  activity: Extract<AgentActivity, { type: "plan" }>,
+): void {
+  const scope =
+    activity.agent_id === null ? "orchestrator" : `agent:${activity.agent_id}`;
+  const key = `${scope}:${activity.task.id}`;
+  if (activity.operation === "delete") {
+    tasks.delete(key);
+    return;
+  }
+
+  if (tasks.has(key) || tasks.size < 64) {
+    tasks.set(key, { ...activity.task, key, agentId: activity.agent_id });
+  }
+}
+
+function showQuestion(
+  state: Pick<ProjectionState, "questions" | "resolutions">,
+  activity: Extract<AgentActivity, { type: "question" }>,
+): void {
+  if (!state.questions.has(activity.id) && state.questions.size >= 32) return;
+
+  const cancelled = state.resolutions.get(activity.id);
+  state.questions.set(activity.id, {
+    id: activity.id,
+    questions: activity.questions,
+    resolved: cancelled !== undefined,
+    cancelled: cancelled ?? false,
+  });
+}
+
+function resolveQuestion(
+  state: Pick<ProjectionState, "questions" | "resolutions">,
+  activity: Extract<AgentActivity, { type: "question_resolved" }>,
+): void {
+  if (state.resolutions.has(activity.id) || state.resolutions.size < 32) {
+    state.resolutions.set(activity.id, activity.cancelled);
+  }
+
+  const pending = state.questions.get(activity.id);
+  if (pending) {
+    pending.resolved = true;
+    pending.cancelled = activity.cancelled;
+  }
+}
+
+function applyActivity(state: ProjectionState, activity: AgentActivity): void {
+  switch (activity.type) {
+    case "usage":
+      state.usage = activity;
+      break;
+    case "tool_status":
+      retainTool(state.tools, activity);
+      break;
+    case "email_draft":
+      if (state.emails.size < 8 && !state.emails.has(activity.id)) {
+        state.emails.set(activity.id, activity);
+      }
+      break;
+    case "python":
+      appendPython(state.python, activity);
+      break;
+    case "billing":
+      state.billing = activity;
+      break;
+    case "warning":
+      state.warnings.add(activity.source);
+      break;
+    case "phase":
+      state.phase = activity;
+      break;
+    case "plan":
+      updatePlan(state.tasks, activity);
+      break;
+    case "question":
+      showQuestion(state, activity);
+      break;
+    case "question_resolved":
+      resolveQuestion(state, activity);
+      break;
+    case "web_research":
+      // Research sites use their own distinct-search replay window.
+      break;
+  }
+}
+
+/** Replay the accepted activity stream into the visible Pengolo state. */
 export function projectActivities(
-  events: readonly { sequence: number; kind: string; content: string }[],
+  events: readonly ActivityEvent[],
 ): ActivityProjection {
-  const tools = new Map<string, ToolActivity>();
-  let usage: UsageActivity | null = null;
-  const tasks = new Map<string, VisibleTask>();
-  const questions = new Map<string, VisibleQuestion>();
-  const resolved = new Map<string, boolean>();
-  const emails = new Map<string, EmailProposal>();
-  const warnings = new Set<WarningSource>();
-  const python = new Map<string, PythonExecution>();
-  let phase: ActivityProjection["phase"] = null;
-  let billing: ActivityProjection["billing"] = null;
-  const ordered = [...events]
+  const state: ProjectionState = {
+    usage: null,
+    tools: new Map(),
+    billing: null,
+    python: new Map(),
+    emails: new Map(),
+    warnings: new Set(),
+    phase: null,
+    tasks: new Map(),
+    questions: new Map(),
+    resolutions: new Map(),
+  };
+  const ordered = events
     .filter((event) => event.kind === "activity")
-    .sort((a, b) => a.sequence - b.sequence);
+    .sort((left, right) => left.sequence - right.sequence);
   const seen = new Set<number>();
+
   for (const event of ordered) {
     if (seen.has(event.sequence)) continue;
     seen.add(event.sequence);
+
     const activity = parseActivity(event.content);
-    if (!activity) continue;
-    if (activity.type === "usage") {
-      usage = activity;
-      continue;
-    }
-    if (activity.type === "tool_status") {
-      tools.set(activity.id, activity);
-      if (tools.size > 64) {
-        const finished = [...tools.values()].find(
-          (tool) => tool.status !== "started",
-        );
-        const oldest = finished?.id ?? tools.keys().next().value;
-        if (oldest) tools.delete(oldest);
-      }
-      continue;
-    }
-    if (activity.type === "web_research") continue;
-    if (activity.type === "email_draft") {
-      if (emails.size < 8 && !emails.has(activity.id))
-        emails.set(activity.id, activity);
-      continue;
-    }
-    if (activity.type === "python") {
-      let execution = python.get(activity.id);
-      if (!execution) {
-        if (python.size >= 32) continue;
-        execution = {
-          id: activity.id,
-          code: "",
-          output: "",
-          image: "",
-          status: "running",
-        };
-        python.set(activity.id, execution);
-      }
-      if (activity.channel === "status") {
-        execution.status = activity.data;
-      } else {
-        const maximum =
-          activity.channel === "code"
-            ? 16384
-            : activity.channel === "image"
-              ? 174764
-              : 131072;
-        if (
-          execution[activity.channel].length + activity.data.length <=
-          maximum
-        )
-          execution[activity.channel] += activity.data;
-        else execution.status = "failed";
-      }
-    } else if (activity.type === "billing") billing = activity;
-    else if (activity.type === "warning") warnings.add(activity.source);
-    else if (activity.type === "phase") phase = activity;
-    else if (activity.type === "plan") {
-      const key = `${activity.agent_id ?? "orchestrator"}:${activity.task.id}`;
-      if (activity.operation === "delete") tasks.delete(key);
-      else if (tasks.has(key) || tasks.size < 64)
-        tasks.set(key, { ...activity.task, key, agentId: activity.agent_id });
-    } else if (activity.type === "question") {
-      if (questions.has(activity.id) || questions.size < 32)
-        questions.set(activity.id, {
-          id: activity.id,
-          questions: activity.questions,
-          resolved: resolved.has(activity.id),
-          cancelled: resolved.get(activity.id) ?? false,
-        });
-    } else {
-      if (resolved.has(activity.id) || resolved.size < 32)
-        resolved.set(activity.id, activity.cancelled);
-      const pending = questions.get(activity.id);
-      if (pending)
-        questions.set(activity.id, {
-          ...pending,
-          resolved: true,
-          cancelled: activity.cancelled,
-        });
-    }
+    if (activity) applyActivity(state, activity);
   }
+
   return {
-    usage,
-    tools: [...tools.values()],
-    billing,
-    python: [...python.values()],
-    emails: [...emails.values()],
-    warnings: [...warnings],
-    phase,
-    tasks: [...tasks.values()],
-    questions: [...questions.values()],
+    usage: state.usage,
+    tools: [...state.tools.values()],
+    billing: state.billing,
+    python: [...state.python.values()],
+    emails: [...state.emails.values()],
+    warnings: [...state.warnings],
+    phase: state.phase,
+    tasks: [...state.tasks.values()],
+    questions: [...state.questions.values()],
   };
 }
 
