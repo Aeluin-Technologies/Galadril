@@ -30,14 +30,21 @@ class MockGraph(BaseModel):
 def test_reason_constructs_schema_compliant_graph() -> None:
     """Ensures generated extraction arrays match target validation fields."""
 
-    def mock_model(prompt, schema, max_new_tokens):
+    def mock_model(
+        prompt: str, schema: type[BaseModel], *, max_new_tokens: int
+    ) -> object:
         return {
             "relations": [
                 {
                     "source_id": "ent_0",
+                    "target_id": "ent_2",
+                    "relation_type": "located_at",
+                },
+                {
+                    "source_id": "ent_0",
                     "target_id": "ent_1",
                     "relation_type": "located_at",
-                }
+                },
             ]
         }
 
@@ -68,15 +75,19 @@ def test_reason_constructs_schema_compliant_graph() -> None:
             confidence=1.0,
             metadata={},
         ),
+        CanonicalEntity(canonical_name="Lyon", labels=["LOC"]),
     ]
     candidates = [RelationCandidate(source_id="ent_0", target_id="ent_1")]
 
     graph = cast(
         MockGraph, reasoner.reason("text", entities, candidates, schema)
     )
-    assert len(graph.entities) == 2
-    assert len(graph.relations) == 1
-    assert graph.relations[0].relation_type == "located_at"
+    assert len(graph.entities) == 3
+    assert graph.relations == [
+        MockRelation(
+            source_id="ent_0", target_id="ent_1", relation_type="located_at"
+        )
+    ]
 
 
 if __name__ == "__main__":
