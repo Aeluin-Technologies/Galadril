@@ -20,6 +20,11 @@ connector serializes first connection and close, and publishes the client
 only after its SDK context has opened. Callers drain object reads before
 closing the connection.
 
+The PostgreSQL adapter publishes its pool after connection setup and any
+requested schema provisioning. Failed or cancelled setup closes the
+provisional pool and disposes the migration engine. Tenant operations still
+bind their RLS context inside each transaction.
+
 ## ESKG causal analysis
 
 Scheduled causal workers materialize a tenant-scoped `ObservationWindow` from
