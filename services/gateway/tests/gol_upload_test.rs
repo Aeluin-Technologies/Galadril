@@ -4,6 +4,8 @@
 pub mod audit;
 #[path = "../src/application/ports/audit_store.rs"]
 pub mod audit_store;
+#[path = "../src/application/usecases/authorization/context.rs"]
+pub mod authorization_context;
 #[path = "../src/application/usecases/identity.rs"]
 pub mod identity;
 #[path = "../src/domain/storage/key.rs"]
@@ -29,11 +31,7 @@ pub mod application {
     pub mod usecases {
         pub use crate::{audit, identity, uploads};
         pub mod authorization {
-            #[derive(Debug, Default, Clone)]
-            pub struct QueryContext {
-                pub request_id: String,
-                pub trace_id: Option<String>,
-            }
+            pub use crate::authorization_context::QueryContext;
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
             pub enum Permission {
                 Ingest,

@@ -7,6 +7,8 @@
 //! - Permission strings come from the repository contract in
 //!   `schemas/spicedb`.
 
+mod context;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
@@ -17,6 +19,7 @@ use cedar_policy::{
     PolicySet, Request, RestrictedExpression,
 };
 use chrono::Timelike as _;
+pub use context::QueryContext;
 use galadril_telemetry::contract::{
     AuthorizationDecision, ErrorCode, emit_gateway_authorization_check,
 };
@@ -36,25 +39,6 @@ fn authorization_error(code: ErrorCode) {
         Some(code),
         Some(occurrence),
     );
-}
-
-/// Dynamic request context.
-#[derive(
-    Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize,
-)]
-pub struct QueryContext {
-    /// Set only after the authenticated transport rechecks revocable MFA.
-    pub mfa_verified: bool,
-    pub entity_id: Option<String>,
-    pub modality: Option<String>,
-    pub state_type: Option<String>,
-    pub gis_zone: Option<String>,
-    pub role: Option<String>,
-    pub region: Option<String>,
-    pub internal_device: bool,
-    pub hour_utc: i64,
-    pub request_id: String,
-    pub trace_id: Option<String>,
 }
 
 /// Custom authorization context evaluated by the Cedar policy engine.
