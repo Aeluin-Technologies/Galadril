@@ -151,6 +151,37 @@ def test_cancelled_inference_drains_native_failure(
     asyncio.run(run())
 
 
+def test_foreign_raw_object_is_rejected_before_connecting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def connect(**_options: object) -> None:
+        pytest.fail("Rejected object must not allocate a storage client")
+
+    monkeypatch.setattr(builtin, "S3Client", connect)
+    config = _config()
+    adapter = BuiltinStepAdapter(config)
+    step = PipelineStep.model_validate(
+        {"step": "infer", "type": "inference", "model": "fixture"}
+    )
+    command = PipelineCommand(
+        admission="test-admission",
+        correlation_id=uuid4(),
+        pipeline=config.name,
+        tenant_id="tenant_a",
+        step="infer",
+        step_type="inference",
+        resource_class="cpu",
+        payload={
+            "record": {
+                "storage_path": f"s3://{config.raw_store.bucket}/tenant_b/raw/fixture"
+            }
+        },
+    )
+
+    with pytest.raises(CommandProcessingError, match="tenant partition"):
+        asyncio.run(adapter.execute(command, step))
+
+
 def test_builtin_capabilities_do_not_require_a_plugin_binding() -> None:
     from galadril_plugins import PluginRegistry
 

@@ -237,8 +237,18 @@ class BuiltinStepAdapter:
             raise CommandProcessingError(
                 f"Record '{record_id}' has neither inline content nor storage_path"
             )
+
+        store = config.raw_store
+        bucket, key = _storage_location(
+            storage_path, store.bucket, store.prefix
+        )
+        if bucket != store.bucket:
+            raise CommandProcessingError(
+                "Raw object bucket is outside the configured tenant store"
+            )
+        _require_tenant_storage_key(key, tenant_id)
+
         if self._s3_client is None:
-            store = config.raw_store
             self._s3_client = S3Client(
                 bucket=store.bucket,
                 endpoint_url=store.endpoint_url,
@@ -246,23 +256,12 @@ class BuiltinStepAdapter:
                 aws_secret_key=store.secret_key,
                 aws_region=store.region_name,
             )
-            await self._s3_client.connect()
-        bucket, key = _storage_location(
-            storage_path,
-            config.raw_store.bucket,
-            config.raw_store.prefix,
-        )
-        if bucket != config.raw_store.bucket:
-            raise CommandProcessingError(
-                "Raw object bucket is outside the configured tenant store"
-            )
-        _require_tenant_storage_key(key, tenant_id)
+
         (
             content,
             stored_mime_type,
-        ) = await self._s3_client.get_object_with_metadata(
-            key, target_bucket=bucket
-        )
+        ) = await self._s3_client.get_object_with_metadata(key)
+
         effective_mime_type = stored_mime_type or mime_type
         decoded = _decode_raw_content(
             content, modality, effective_mime_type, record_id
