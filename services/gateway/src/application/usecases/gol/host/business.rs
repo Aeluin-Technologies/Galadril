@@ -190,6 +190,8 @@ impl GolValidator for Business<'_> {
 
 #[cfg(test)]
 mod tests {
+    use galadril_ontology::authorization::{Instance, Operation, Route};
+    use galadril_ontology::checked::{BinaryOp, UnaryOp};
     use galadril_ontology::{ModuleVersion, Version};
     use serde_json::json;
 
@@ -283,6 +285,107 @@ mod tests {
             business.field(None, &[wrong_owner], &expected),
             Err(Error::Unsupported),
         );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn business_invariant_uses_only_the_pinned_enum_and_proposal()
+    -> anyhow::Result<()> {
+        let module = ModuleVersion::new(
+            "tests.business".parse()?,
+            Version::new(1, 0, 0),
+        );
+        let owner = module.reference("Record".parse()?);
+        let state = module.reference("State".parse()?);
+        let field = FieldRef::new(owner.clone(), "status".parse()?);
+        let state_type = TypeRef::Named(state.clone());
+        let status = Checked {
+            ty: state_type.clone(),
+            value: CheckedValue::Field {
+                base: None,
+                path: vec![field.clone()],
+            },
+        };
+        let ready = Checked {
+            ty: state_type.clone(),
+            value: CheckedValue::Variant(state.clone(), "Ready".parse()?),
+        };
+        let comparison = Checked {
+            ty: Primitive::Bool.into(),
+            value: CheckedValue::Binary(
+                Box::new(status),
+                vec![(BinaryOp::NotEqual, ready)],
+            ),
+        };
+        let predicate = Checked {
+            ty: Primitive::Bool.into(),
+            value: CheckedValue::Unary(
+                vec![UnaryOp::Not],
+                Box::new(comparison),
+            ),
+        };
+        let wire = serde_json::to_vec(&json!({
+            "owner": owner,
+            "predicates": [{ "name": "tests.business.ReadyToApply", "body": predicate }],
+        }))?;
+        let contract = Contract::decode(&wire, Limits::default())?;
+        let target = Access {
+            route: Route::new(owner.clone(), Operation::Write),
+            instance: Instance {
+                tenant: "tenant".into(),
+                owner,
+                id: "record".into(),
+            },
+            destination: "tests.business.Store".parse()?,
+            purpose: "tests.business.Update".parse()?,
+        };
+
+        let proposal = json!({ "status": "Ready" });
+        let business = Business::new(contract.clone(), &proposal);
+        assert_eq!(
+            business.field(None, std::slice::from_ref(&field), &state_type),
+            Ok(Scalar::Enum {
+                owner: &state,
+                variant: "Ready",
+            }),
+        );
+        let later = ModuleVersion::new(
+            "tests.business".parse()?,
+            Version::new(2, 0, 0),
+        );
+        let later_state = TypeRef::Named(later.reference("State".parse()?));
+        assert_eq!(
+            business.field(None, &[field], &later_state),
+            Err(Error::Unsupported),
+        );
+        assert!(matches!(
+            business.validate(&target, &proposal).await,
+            GolValidation::Accepted,
+        ));
+
+        let other = json!({ "status": "Pending" });
+        assert!(matches!(
+            business.validate(&target, &other).await,
+            GolValidation::Rejected,
+        ));
+        let opposing = Business::new(contract, &other);
+        assert!(matches!(
+            opposing.validate(&target, &other).await,
+            GolValidation::Rejected,
+        ));
+
+        let later_target = Access {
+            route: Route::new(
+                later.reference("Record".parse()?),
+                Operation::Write,
+            ),
+            ..target
+        };
+        assert!(matches!(
+            business.validate(&later_target, &proposal).await,
+            GolValidation::Rejected,
+        ));
 
         Ok(())
     }
