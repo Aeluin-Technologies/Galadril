@@ -5,22 +5,22 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 from galadril_vision.compute.helpers import (
-    _build_raw_data_record,
     _build_state_value,
-    _decode_raw_content,
     _document_evidence,
     _extract_embedding_items,
-    _extract_text_payload,
     _get_param,
     _get_vector_dimensions,
     _get_vector_search_timeout_s,
-    _infer_modality,
     _is_numeric_embedding,
-    _is_tenant_raw_key,
     _normalize_data_modality,
     _normalize_model_key,
     _pad_embedding_if_needed,
-    _storage_location,
+    build_raw_data_record,
+    decode_raw_content,
+    extract_inline_text,
+    infer_raw_modality,
+    is_tenant_raw_key,
+    resolve_raw_storage_location,
 )
 
 
@@ -107,58 +107,59 @@ class TestHelpersModule:
     def test_infer_modality(self) -> None:
         """Tests deduction mappings based on file suffix types or payload details."""
         meta = {"modality": "video"}
-        assert _infer_modality("", {}, meta) == "video"
+        assert infer_raw_modality("", {}, meta) == "video"
 
         meta_mime = {"mime_type": "image/jpeg"}
-        assert _infer_modality("", {}, meta_mime) == "image"
+        assert infer_raw_modality("", {}, meta_mime) == "image"
 
-        assert _infer_modality("file.png", {}, {}) == "image"
-        assert _infer_modality("file.mp3", {}, {}) == "audio"
-        assert _infer_modality("file.mp4", {}, {}) == "video"
-        assert _infer_modality("file.txt", {}, {}) == "text"
-        assert _infer_modality("file.pdf", {}, {}) == "document"
+        assert infer_raw_modality("file.png", {}, {}) == "image"
+        assert infer_raw_modality("file.mp3", {}, {}) == "audio"
+        assert infer_raw_modality("file.mp4", {}, {}) == "video"
+        assert infer_raw_modality("file.txt", {}, {}) == "text"
+        assert infer_raw_modality("file.pdf", {}, {}) == "document"
         assert (
-            _infer_modality("unknown.xyz", {}, {}, default="fallback")
+            infer_raw_modality("unknown.xyz", {}, {}, default="fallback")
             == "fallback"
         )
 
     def test_extract_text_payload(self) -> None:
         """Verifies text field discoveries across unstructured payload blocks."""
-        assert _extract_text_payload(None) is None
+        assert extract_inline_text(None) is None
         assert (
-            _extract_text_payload({"body": "extracted text"})
-            == "extracted text"
+            extract_inline_text({"body": "extracted text"}) == "extracted text"
         )
-        assert _extract_text_payload({"irrelevant": "val"}) is None
+        assert extract_inline_text({"irrelevant": "val"}) is None
 
     def test_storage_location(self) -> None:
         """Validates explicit parsing rules for S3 resource paths."""
-        assert _storage_location("s3://my-bucket/my-key/path", "b", "p") == (
+        assert resolve_raw_storage_location(
+            "s3://my-bucket/my-key/path", "b", "p"
+        ) == (
             "my-bucket",
             "my-key/path",
         )
-        assert _storage_location("s3://bucket-only", "b", "p") == (
+        assert resolve_raw_storage_location("s3://bucket-only", "b", "p") == (
             "bucket-only",
             "",
         )
-        assert _storage_location("relative/path", "b", "p") == (
+        assert resolve_raw_storage_location("relative/path", "b", "p") == (
             "b",
             "p/relative/path",
         )
-        assert _storage_location("tenant/raw/file", "b", "") == (
+        assert resolve_raw_storage_location("tenant/raw/file", "b", "") == (
             "b",
             "tenant/raw/file",
         )
 
     def test_tenant_raw_key_requires_tenant_first_layout(self) -> None:
-        assert _is_tenant_raw_key("tenant_a/raw/camera/frame.jpg", "tenant_a")
-        assert not _is_tenant_raw_key(
+        assert is_tenant_raw_key("tenant_a/raw/camera/frame.jpg", "tenant_a")
+        assert not is_tenant_raw_key(
             "raw/tenant_a/camera/frame.jpg", "tenant_a"
         )
-        assert not _is_tenant_raw_key(
+        assert not is_tenant_raw_key(
             "tenant_b/raw/camera/frame.jpg", "tenant_a"
         )
-        assert not _is_tenant_raw_key("tenant_a/camera/frame.jpg", "tenant_a")
+        assert not is_tenant_raw_key("tenant_a/camera/frame.jpg", "tenant_a")
 
     def test_decode_raw_content(self) -> None:
         """Evaluates content reconstruction across media modalities."""
@@ -171,7 +172,7 @@ class TestHelpersModule:
             patch("galadril_vision.compute.helpers.np.frombuffer"),
         ):
             assert (
-                _decode_raw_content(content, "image", None, "id")
+                decode_raw_content(content, "image", None, "id")
                 == "decoded_cv2"
             )
 
@@ -182,15 +183,15 @@ class TestHelpersModule:
             ),
             patch("galadril_vision.compute.helpers.np.frombuffer"),
         ):
-            assert _decode_raw_content(content, "image", None, "id") is None
+            assert decode_raw_content(content, "image", None, "id") is None
 
         text_content = b"hello"
-        assert _decode_raw_content(text_content, "text", None, "id") == "hello"
-        assert _decode_raw_content(content, "binary", None, "id") == content
+        assert decode_raw_content(text_content, "text", None, "id") == "hello"
+        assert decode_raw_content(content, "binary", None, "id") == content
 
     def test_build_raw_data_record(self) -> None:
         """Validates schema structure constraints for generated record envelopes."""
-        rec = _build_raw_data_record(
+        rec = build_raw_data_record(
             record_id="1",
             storage_path="s",
             raw_payload=None,

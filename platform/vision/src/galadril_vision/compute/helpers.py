@@ -211,7 +211,7 @@ def _normalize_data_modality(value: object, default: str = "data") -> str:
     return modality or default
 
 
-def _infer_modality(
+def infer_raw_modality(
     storage_path: object,
     raw_payload: object,
     metadata: object,
@@ -251,7 +251,7 @@ def _infer_modality(
     return default
 
 
-def _extract_text_payload(raw_payload: object) -> str | None:
+def extract_inline_text(raw_payload: object) -> str | None:
     """Extracts inline plain text properties out of raw unstructured payloads."""
     if not isinstance(raw_payload, dict):
         return None
@@ -262,7 +262,7 @@ def _extract_text_payload(raw_payload: object) -> str | None:
     return None
 
 
-def _storage_location(
+def resolve_raw_storage_location(
     storage_path: str, bucket: str, prefix: str
 ) -> tuple[str, str]:
     """Splits absolute cloud URIs or resolves path strings against an explicit base location."""
@@ -272,13 +272,13 @@ def _storage_location(
     return bucket, f"{prefix}/{storage_path}".strip("/")
 
 
-def _is_tenant_raw_key(key: str, tenant_id: str) -> bool:
+def is_tenant_raw_key(key: str, tenant_id: str) -> bool:
     """Checks that an object uses the canonical tenant-first raw partition."""
     components = tuple(part for part in key.split("/") if part)
     return len(components) >= 3 and components[:2] == (tenant_id, "raw")
 
 
-def _decode_raw_content(
+def decode_raw_content(
     content: bytes,
     modality: str,
     mime_type: str | None,
@@ -296,7 +296,7 @@ def _decode_raw_content(
     return content
 
 
-def _build_raw_data_record(
+def build_raw_data_record(
     *,
     record_id: object,
     storage_path: object,

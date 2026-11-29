@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 import structlog
+from galadril_inference.common.types import PredictionRequest, PredictionResult
 from galadril_ontology import (
     GolDenied,
     GolLease,
@@ -180,6 +181,47 @@ def test_foreign_raw_object_is_rejected_before_connecting(
 
     with pytest.raises(CommandProcessingError, match="tenant partition"):
         asyncio.run(adapter.execute(command, step))
+
+
+def test_inference_projects_the_event_in_output_without_mutating_the_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Model:
+        def predict(self, request: PredictionRequest) -> PredictionResult:
+            assert request.features.get("text") == "fixture"
+            return PredictionResult(
+                model_name="fixture",
+                model_version="1",
+                prediction={"gol_event_value": {"kind": "Observation"}},
+            )
+
+    async def get_engine(**_options: object) -> Model:
+        return Model()
+
+    monkeypatch.setattr(builtin, "get_inference_engine", get_engine)
+    config = _config()
+    adapter = BuiltinStepAdapter(config)
+    step = PipelineStep.model_validate(
+        {"step": "infer", "type": "inference", "model": "fixture"}
+    )
+    command = PipelineCommand(
+        admission="test-admission",
+        correlation_id=uuid4(),
+        pipeline=config.name,
+        tenant_id="tenant_a",
+        step="infer",
+        step_type="inference",
+        resource_class="cpu",
+        payload={"record": {"raw_payload": {"text": "fixture"}}},
+    )
+
+    output = asyncio.run(adapter.execute(command, step))
+
+    assert output["record"] == {
+        "raw_payload": {"text": "fixture"},
+        "gol_value": {"kind": "Observation"},
+    }
+    assert command.payload == {"record": {"raw_payload": {"text": "fixture"}}}
 
 
 def test_builtin_capabilities_do_not_require_a_plugin_binding() -> None:

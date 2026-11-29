@@ -27,12 +27,12 @@ from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.application.execution import StepHandler
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.compute.helpers import (
-    _build_raw_data_record,
-    _decode_raw_content,
-    _extract_text_payload,
-    _infer_modality,
-    _is_tenant_raw_key,
-    _storage_location,
+    build_raw_data_record,
+    decode_raw_content,
+    extract_inline_text,
+    infer_raw_modality,
+    is_tenant_raw_key,
+    resolve_raw_storage_location,
 )
 from galadril_vision.compute.tasks import (
     PostgresRuntimeState,
@@ -144,7 +144,16 @@ class BuiltinStepAdapter:
                 raise CommandProcessingError(
                     "dbt steps require a dedicated event-driven dbt adapter"
                 )
-        raise CommandProcessingError(f"Unsupported step type: {step.type}")
+            case (
+                StepType.ALGORITHM
+                | StepType.ROUTE
+                | StepType.PIPELINE
+                | StepType.FORWARD
+                | StepType.FILTER
+            ):
+                raise CommandProcessingError(
+                    f"Unsupported step type: {step.type}"
+                )
 
     async def _process_inference(
         self,
@@ -173,7 +182,7 @@ class BuiltinStepAdapter:
         )
         modality = str(raw_data.get("modality") or "data")
         data = raw_data.get("data")
-        features = {
+        features: dict[str, object] = {
             "action": action,
             "data": data,
             "modality": modality,
@@ -189,25 +198,29 @@ class BuiltinStepAdapter:
             PredictionRequest(model_name=step.model, features=features),
         )
 
-        if (
-            isinstance(prediction.prediction, dict)
-            and "gol_event_value" in prediction.prediction
-        ):
-            record["gol_value"] = _required_object(
-                prediction.prediction, "gol_event_value"
+        output = _json_object(
+            {
+                "record": record,
+                "data": {
+                    "prediction": prediction.prediction,
+                    "confidence": prediction.confidence,
+                    "raw_modality": modality,
+                    "model_name": prediction.model_name,
+                    "model_version": prediction.model_version,
+                    "error": None,
+                },
+            }
+        )
+        if "gol_event_value" in prediction.prediction:
+            output_record = _required_object(output, "record")
+            result = _required_object(
+                _required_object(output, "data"), "prediction"
             )
-        output = {
-            "record": record,
-            "data": {
-                "prediction": prediction.prediction,
-                "confidence": prediction.confidence,
-                "raw_modality": modality,
-                "model_name": prediction.model_name,
-                "model_version": prediction.model_version,
-                "error": None,
-            },
-        }
-        return _json_object(output)
+            output_record["gol_value"] = _required_object(
+                result, "gol_event_value"
+            )
+
+        return output
 
     async def _load_raw_data(
         self,
@@ -220,11 +233,11 @@ class BuiltinStepAdapter:
         metadata = record.get("metadata")
         storage_path = record.get("storage_path")
         record_id = record.get("record_id")
-        modality = _infer_modality(storage_path, raw_payload, metadata)
-        inline_text = _extract_text_payload(raw_payload)
+        modality = infer_raw_modality(storage_path, raw_payload, metadata)
+        inline_text = extract_inline_text(raw_payload)
         mime_type = _mime_type(raw_payload, metadata)
         if inline_text is not None:
-            return _build_raw_data_record(
+            return build_raw_data_record(
                 record_id=record_id,
                 storage_path=storage_path,
                 raw_payload=raw_payload,
@@ -239,7 +252,7 @@ class BuiltinStepAdapter:
             )
 
         store = config.raw_store
-        bucket, key = _storage_location(
+        bucket, key = resolve_raw_storage_location(
             storage_path, store.bucket, store.prefix
         )
         if bucket != store.bucket:
@@ -263,10 +276,10 @@ class BuiltinStepAdapter:
         ) = await self._s3_client.get_object_with_metadata(key)
 
         effective_mime_type = stored_mime_type or mime_type
-        decoded = _decode_raw_content(
+        decoded = decode_raw_content(
             content, modality, effective_mime_type, record_id
         )
-        return _build_raw_data_record(
+        return build_raw_data_record(
             record_id=record_id,
             storage_path=storage_path,
             raw_payload=raw_payload,
@@ -418,7 +431,7 @@ def _required_object(
 
 def _require_tenant_storage_key(key: str, tenant_id: str) -> None:
     """Requires the canonical tenant-first raw object partition."""
-    if not _is_tenant_raw_key(key, tenant_id):
+    if not is_tenant_raw_key(key, tenant_id):
         raise CommandProcessingError(
             "Raw object key is outside the command tenant partition"
         )
@@ -438,4 +451,4 @@ def _mime_type(*values: JsonValue | None) -> str | None:
 def _json_object(value: object) -> dict[str, JsonValue]:
     """Converts NumPy/model objects once at the Kafka serialization boundary."""
     encoded = orjson.dumps(value, option=orjson.OPT_SERIALIZE_NUMPY)
-    return _JSON_OBJECT.validate_python(orjson.loads(encoded))
+    return _JSON_OBJECT.validate_json(encoded)

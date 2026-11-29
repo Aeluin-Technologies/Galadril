@@ -32,7 +32,7 @@ from pydantic import (
 from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.compute.helpers import (
-    _extract_text_payload,
+    extract_inline_text,
     source_metadata,
 )
 from galadril_vision.compute.tasks import PostgresRuntimeState, get_pg_stores
@@ -77,7 +77,7 @@ def evidence_units(
     tenant: str, record: str, raw: dict[str, JsonValue]
 ) -> list[dict[str, str]]:
     """Stable IDs include tenant and source, so retries cannot duplicate or merge evidence."""
-    content = _extract_text_payload(raw)
+    content = extract_inline_text(raw)
     if not content or len(content) > 262144 or len(content.encode()) > 1048576:
         raise ValueError("Evidence text is unavailable or exceeds limit")
     metadata = source_metadata(raw)
