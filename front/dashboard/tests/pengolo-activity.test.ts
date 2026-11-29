@@ -408,3 +408,67 @@ test("long investigations keep a bounded window of visible tool activity", () =>
   assert.equal(activity.tools.length, 64);
   assert.equal(activity.tools.at(-1)?.id, "call_99");
 });
+
+test("a late success cannot clear a Python stream that exceeded its limit", () => {
+  const fragments = Array.from({ length: 65 }, () => ({
+    channel: "code",
+    data: "x".repeat(256),
+  }));
+  const events = [...fragments, { channel: "status", data: "completed" }].map(
+    (event, index) => ({
+      sequence: index + 1,
+      kind: "activity",
+      content: JSON.stringify({ type: "python", id: "code-1", ...event }),
+    }),
+  );
+
+  const execution = required(projectActivities(events).python[0]);
+  assert.equal(execution.code.length, 16384);
+  assert.equal(execution.status, "failed");
+});
+
+test("Python activity accepts only bounded fragments and known terminal states", () => {
+  const activity = { type: "python", id: "calculation" };
+  for (const fragment of [
+    { channel: "code", data: "" },
+    { channel: "output", data: "λ".repeat(256) },
+    { channel: "image", data: "A".repeat(2048) },
+    { channel: "status", data: "failed" },
+  ]) {
+    const event = { ...activity, ...fragment };
+    assert.deepEqual(parseActivity(JSON.stringify(event)), event);
+  }
+
+  for (const fragment of [
+    { channel: "code", data: "λ".repeat(257) },
+    { channel: "stderr", data: "private" },
+    { channel: "image", data: "A".repeat(2049) },
+    { channel: "image", data: "data:image/png" },
+    { channel: "status", data: "unknown" },
+    { channel: "status", data: true },
+    { channel: "output", data: "text", id: "" },
+  ]) {
+    assert.equal(
+      parseActivity(JSON.stringify({ ...activity, ...fragment })),
+      null,
+    );
+  }
+});
+
+test("envelope size is bounded in UTF-8 bytes", () => {
+  const draft = {
+    type: "email_draft",
+    id: "draft-utf8",
+    to: ["recipient@example.org"],
+    cc: [],
+    bcc: [],
+    subject: "Hello",
+  };
+  const smaller = { ...draft, body: "😀".repeat(16000) };
+  const larger = { ...draft, body: "😀".repeat(16384) };
+
+  assert.deepEqual(parseActivity(JSON.stringify(smaller)), smaller);
+  assert.equal(parseActivity(JSON.stringify(larger)), null);
+  assert.equal(parseActivity("null"), null);
+  assert.equal(parseActivity("[]"), null);
+});

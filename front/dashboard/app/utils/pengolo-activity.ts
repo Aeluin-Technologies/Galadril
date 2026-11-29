@@ -65,6 +65,8 @@ function appendPython(
     executions.set(activity.id, execution);
   }
 
+  if (execution.status === "failed") return;
+
   if (activity.channel === "status") {
     execution.status = activity.data;
     return;
