@@ -460,6 +460,38 @@ fn narrow_integer_arithmetic_agrees_with_rust_at_all_left_values_and_boundary_rh
 }
 
 #[test]
+fn remainder_rejects_a_quotient_outside_each_signed_width() -> TestResult {
+    for (ty, minimum_magnitude) in [
+        (Primitive::I8, 1_u128 << 7),
+        (Primitive::I16, 1_u128 << 15),
+        (Primitive::I32, 1_u128 << 31),
+        (Primitive::I64, 1_u128 << 63),
+        (Primitive::I128, 1_u128 << 127),
+    ] {
+        let remainder = binary(
+            literal(ty, Literal::NegativeInteger(minimum_magnitude)),
+            BinaryOp::Remainder,
+            literal(ty, Literal::NegativeInteger(1)),
+            ty,
+        );
+        let predicate = binary(
+            remainder,
+            BinaryOp::Equal,
+            literal(ty, Literal::Integer(0)),
+            Primitive::Bool,
+        );
+
+        assert_eq!(
+            contract(&predicate)?.check(&Facts::default(), Limits::default()),
+            Err(Error::Arithmetic),
+            "{ty:?}"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
 fn unsigned_arithmetic_retains_its_original_width() -> TestResult {
     let number = |value: u8| {
         literal(Primitive::U8, Literal::Integer(u128::from(value)))

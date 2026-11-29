@@ -364,24 +364,31 @@ fn signed_arithmetic(
     op: BinaryOp,
     right: i128,
 ) -> Result<Scalar<'static>, Error> {
-    if op == BinaryOp::Remainder && right == -1 {
-        // Rust rejects MIN % -1 at the operand width even though the remainder
-        // fits.
-        let negated = left.checked_neg().ok_or(Error::Arithmetic)?;
-        signed(ty, negated)?;
-        return signed(ty, 0);
-    }
-
     let value = match op {
         BinaryOp::Add => left.checked_add(right),
         BinaryOp::Subtract => left.checked_sub(right),
         BinaryOp::Multiply => left.checked_mul(right),
         BinaryOp::Divide => left.checked_div(right),
-        BinaryOp::Remainder => left.checked_rem(right),
+        BinaryOp::Remainder => return signed_remainder(ty, left, right),
         _ => return Err(Error::Unsupported),
     }
     .ok_or(Error::Arithmetic)?;
     signed(ty, value)
+}
+
+fn signed_remainder(
+    ty: Primitive,
+    left: i128,
+    right: i128,
+) -> Result<Scalar<'static>, Error> {
+    if right == -1 {
+        // Rust rejects MIN % -1 at the operand width even though zero fits.
+        let quotient = left.checked_neg().ok_or(Error::Arithmetic)?;
+        signed(ty, quotient)?;
+        return signed(ty, 0);
+    }
+
+    signed(ty, left.checked_rem(right).ok_or(Error::Arithmetic)?)
 }
 
 fn unsigned_arithmetic(
