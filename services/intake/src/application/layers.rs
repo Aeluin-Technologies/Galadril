@@ -388,16 +388,35 @@ mod tests {
             0,
         )?;
 
-        assert_eq!(record["observation"]["observation_id"], observation_id);
-        assert_eq!(record["observation"]["input_type"], "IMAGE");
         assert_eq!(
-            record["observation"]["lineage"]["correlation_id"],
-            ids.source_object_id
+            record
+                .pointer("/observation/observation_id")
+                .and_then(Value::as_str),
+            Some(observation_id.as_str())
         );
-        assert_eq!(record["observation"]["quality"]["confidence"], 0.8);
         assert_eq!(
-            record["observation"]["quality"]["attributes"]["event_time_source"],
-            "ingestion_fallback"
+            record
+                .pointer("/observation/input_type")
+                .and_then(Value::as_str),
+            Some("IMAGE")
+        );
+        assert_eq!(
+            record
+                .pointer("/observation/lineage/correlation_id")
+                .and_then(Value::as_str),
+            Some(ids.source_object_id.as_str())
+        );
+        assert_eq!(
+            record
+                .pointer("/observation/quality/confidence")
+                .and_then(Value::as_f64),
+            Some(0.8)
+        );
+        assert_eq!(
+            record
+                .pointer("/observation/quality/attributes/event_time_source")
+                .and_then(Value::as_str),
+            Some("ingestion_fallback")
         );
         Ok(())
     }

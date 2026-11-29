@@ -77,7 +77,7 @@ fn parse_json(content: &[u8]) -> Result<Vec<Value>> {
 fn parse_ndjson(content: &[u8]) -> Result<Vec<Value>> {
     let mut records = Vec::new();
     for (index, line) in content.split(|byte| *byte == b'\n').enumerate() {
-        let trimmed = trim_ascii(line);
+        let trimmed = line.trim_ascii();
         if trimmed.is_empty() {
             continue;
         }
@@ -169,16 +169,6 @@ fn normalized_media_type(value: &str) -> &str {
     }
 }
 
-fn trim_ascii(mut value: &[u8]) -> &[u8] {
-    while value.first().is_some_and(u8::is_ascii_whitespace) {
-        value = &value[1..];
-    }
-    while value.last().is_some_and(u8::is_ascii_whitespace) {
-        value = &value[..value.len() - 1];
-    }
-    value
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,10 +187,13 @@ mod tests {
             media_type: "image/jpeg",
         };
         let records = parse_content("image", b"", &context)?;
-        assert_eq!(records[0]["mime_type"], "image/jpeg");
         assert_eq!(
-            records[0]["storage_path"],
-            "s3://raw-input/tenant/camera/frame.jpg"
+            records,
+            [json!({
+                "mime_type": "image/jpeg",
+                "original_filename": "tenant/camera/frame.jpg",
+                "storage_path": "s3://raw-input/tenant/camera/frame.jpg",
+            })]
         );
         Ok(())
     }
@@ -216,24 +209,29 @@ mod tests {
     fn parses_csv_and_tsv_records() -> Result<()> {
         let csv = parse_content("csv", b"name,active\nalice,true", &CONTEXT)?;
         let tsv = parse_content("tsv", b"name\tage\nbob\t30", &CONTEXT)?;
-        assert_eq!(csv[0]["active"], true);
-        assert_eq!(tsv[0]["age"], 30.0);
+        assert_eq!(csv, [json!({"name": "alice", "active": true})]);
+        assert_eq!(tsv, [json!({"name": "bob", "age": 30.0})]);
         Ok(())
     }
 
     #[test]
     fn parses_ndjson_without_copying_lines() -> Result<()> {
-        let records =
-            parse_content("ndjson", b"{\"id\":1}\n\n{\"id\":2}\n", &CONTEXT)?;
-        assert_eq!(records.len(), 2);
-        assert_eq!(records[1]["id"], 2);
+        let records = parse_content(
+            "ndjson",
+            b" \t{\"id\":1} \r\n\t \r\n{\"id\":2}\n",
+            &CONTEXT,
+        )?;
+        assert_eq!(records, [json!({"id": 1}), json!({"id": 2})]);
         Ok(())
     }
 
     #[test]
     fn text_parser_validates_utf8() -> Result<()> {
         let records = parse_content("text", b"hello", &CONTEXT)?;
-        assert_eq!(records[0]["content"], "hello");
+        assert_eq!(
+            records,
+            [json!({"content": "hello", "encoding": "utf-8"})]
+        );
         assert!(parse_content("text", &[0xff], &CONTEXT).is_err());
         Ok(())
     }
