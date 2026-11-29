@@ -1,5 +1,6 @@
 //! Pure async system file discovery and pipeline structure parsing.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -21,31 +22,33 @@ pub fn parse_tenant_pipeline(yaml_content: &str) -> Result<PipelineConfig> {
         .context("Failed to deserialize PipelineConfig from YAML buffer")
 }
 
-/// Discovers all Avro schema files and reads them completely asynchronously.
+/// Discover Avro files below the root, visiting each canonical path once.
+///
+/// # Errors
+///
+/// Returns an error if the root cannot be resolved or a discovered schema
+/// cannot be read.
 pub async fn discover_local_schemas(
     root_dir: impl AsRef<Path>,
 ) -> Result<Vec<(PathBuf, String)>> {
-    let root_path = root_dir.as_ref();
-    let root_canonical = root_path.canonicalize().with_context(|| {
-        format!("failed to resolve root dir path: {:?}", root_path)
-    })?;
+    let root = tokio::fs::canonicalize(root_dir.as_ref())
+        .await
+        .context("Failed to resolve schema root")?;
+    if !tokio::fs::metadata(&root).await?.is_dir() {
+        return Ok(Vec::new());
+    }
 
+    let mut pending = vec![root.clone()];
+    let mut visited = HashSet::from([root.clone()]);
     let mut discovered = Vec::new();
-    let mut stack = vec![root_canonical.clone()];
 
-    while let Some(current_dir) = stack.pop() {
-        if !current_dir.is_dir() {
-            continue;
-        }
-
-        let mut entries = match tokio::fs::read_dir(&current_dir).await {
-            Ok(e) => e,
-            Err(err) => {
+    while let Some(directory) = pending.pop() {
+        let mut entries = match tokio::fs::read_dir(&directory).await {
+            Ok(entries) => entries,
+            Err(error) => {
                 tracing::warn!(
                     event.name = "schema.directory.unreadable",
-                    ?current_dir,
-                    ?err,
-                    "skipping unreadable schema directory"
+                    error.kind = ?error.kind(),
                 );
                 continue;
             },
@@ -54,44 +57,39 @@ pub async fn discover_local_schemas(
         while let Some(entry) = entries
             .next_entry()
             .await
-            .context("failed to iterate directory entries")?
+            .context("Failed to iterate schema directory")?
         {
-            let path = entry.path();
-            let path_canonical = match path.canonicalize() {
-                Ok(c) => c,
-                Err(_) => continue,
+            let Some(path) =
+                canonical_path_under_root(&root, &entry.path()).await
+            else {
+                continue;
             };
-
-            if !path_canonical.starts_with(&root_canonical) {
-                tracing::warn!(
-                    event.name = "schema.directory.traversal_blocked",
-                    ?path_canonical,
-                    ?root_canonical,
-                    "blocking path escaping root schema directory"
-                );
+            if !visited.insert(path.clone()) {
                 continue;
             }
 
-            if path_canonical.is_dir() {
-                stack.push(path_canonical);
-            } else if path_canonical
-                .extension()
-                .is_some_and(|ext| ext == "avsc")
+            let metadata = match tokio::fs::metadata(&path).await {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    tracing::debug!(
+                        event.name = "schema.path.unavailable",
+                        error.kind = ?error.kind(),
+                    );
+                    continue;
+                },
+            };
+
+            if metadata.is_dir() {
+                pending.push(path);
+            } else if metadata.is_file() &&
+                path.extension()
+                    .is_some_and(|extension| extension == "avsc")
             {
-                let content = tokio::fs::read_to_string(&path_canonical)
+                let content = tokio::fs::read_to_string(&path)
                     .await
-                    .with_context(|| {
-                        format!(
-                            "failed to read schema file: {:?}",
-                            path_canonical
-                        )
-                    })?;
-                tracing::debug!(
-                    event.name = "schema.file.loaded",
-                    path = ?path_canonical,
-                    "schema file loaded"
-                );
-                discovered.push((path_canonical, content));
+                    .context("Failed to read discovered Avro schema")?;
+                tracing::debug!(event.name = "schema.file.loaded");
+                discovered.push((path, content));
             }
         }
     }
@@ -99,10 +97,32 @@ pub async fn discover_local_schemas(
     Ok(discovered)
 }
 
+async fn canonical_path_under_root(
+    root: &Path,
+    candidate: &Path,
+) -> Option<PathBuf> {
+    let canonical = match tokio::fs::canonicalize(candidate).await {
+        Ok(path) => path,
+        Err(error) => {
+            tracing::debug!(
+                event.name = "schema.path.unavailable",
+                error.kind = ?error.kind(),
+            );
+            return None;
+        },
+    };
+
+    if !canonical.starts_with(root) {
+        tracing::warn!(event.name = "schema.directory.traversal_blocked");
+        return None;
+    }
+
+    Some(canonical)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, File};
-    use std::io::Write;
+    use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -114,7 +134,7 @@ mod tests {
     }
 
     impl TestDirGuard {
-        fn new() -> Self {
+        fn new() -> Result<Self> {
             let count = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
             let mut raw_path = std::env::temp_dir();
             raw_path.push(format!(
@@ -122,46 +142,61 @@ mod tests {
                 std::process::id(),
                 count
             ));
-            fs::create_dir_all(&raw_path).unwrap();
-            let canonical_path = raw_path.canonicalize().unwrap();
-            Self {
-                path: canonical_path,
-            }
+            fs::create_dir_all(&raw_path)?;
+            let guard = Self { path: raw_path };
+            Ok(guard)
         }
     }
 
     impl Drop for TestDirGuard {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
+            if let Err(error) = fs::remove_dir_all(&self.path) {
+                tracing::warn!(
+                    event.name = "schema.test_directory.cleanup_failed",
+                    error.kind = ?error.kind(),
+                );
+            }
         }
     }
 
     #[tokio::test]
-    async fn discovers_local_schemas_async_and_recursively() {
-        let guard = TestDirGuard::new();
-        let root = &guard.path;
-        let sub_dir = root.join("nested").join("avro");
-        fs::create_dir_all(&sub_dir).unwrap();
-        let sub_dir_canonical = sub_dir.canonicalize().unwrap();
+    async fn discovers_local_schemas_async_and_recursively() -> Result<()> {
+        let guard = TestDirGuard::new()?;
+        let root = guard.path.canonicalize()?;
+        let subdirectory = root.join("nested").join("avro");
+        fs::create_dir_all(&subdirectory)?;
+        let root_schema = root.join("root.avsc");
+        let nested_schema = subdirectory.join("nested.avsc");
+        fs::write(&root_schema, "root-content")?;
+        fs::write(&nested_schema, "nested-content")?;
+        fs::write(subdirectory.join("ignored.txt"), "ignore-me")?;
 
-        let file1_path = root.join("root.avsc");
-        let mut f1 = File::create(&file1_path).unwrap();
-        f1.write_all(b"root-content").unwrap();
+        let mut discovered = discover_local_schemas(&root).await?;
+        discovered.sort_unstable();
 
-        let file2_path = sub_dir_canonical.join("nested.avsc");
-        let mut f2 = File::create(&file2_path).unwrap();
-        f2.write_all(b"nested-content").unwrap();
+        assert_eq!(
+            discovered,
+            vec![
+                (nested_schema, "nested-content".into()),
+                (root_schema, "root-content".into()),
+            ]
+        );
+        Ok(())
+    }
 
-        let file3_path = sub_dir_canonical.join("ignored.txt");
-        let mut f3 = File::create(&file3_path).unwrap();
-        f3.write_all(b"ignore-me").unwrap();
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn discovers_aliased_schema_paths_once() -> Result<()> {
+        let guard = TestDirGuard::new()?;
+        let directory = guard.path.canonicalize()?.join("canonical");
+        fs::create_dir_all(&directory)?;
+        let file = directory.join("record.avsc");
+        fs::write(&file, "schema")?;
+        std::os::unix::fs::symlink(&directory, guard.path.join("alias"))?;
 
-        let results = discover_local_schemas(root).await.unwrap();
+        let discovered = discover_local_schemas(&guard.path).await?;
 
-        assert_eq!(results.len(), 2);
-        let contents: Vec<String> =
-            results.iter().map(|(_, c)| c.clone()).collect();
-        assert!(contents.contains(&"root-content".to_string()));
-        assert!(contents.contains(&"nested-content".to_string()));
+        assert_eq!(discovered, vec![(file, "schema".to_owned())]);
+        Ok(())
     }
 }
