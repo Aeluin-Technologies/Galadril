@@ -66,7 +66,10 @@ py_binary(
     deps = [
         ":policy",
         "@pip//basedpyright",
+        "@pip//botocore_stubs",
         "@pip//galadril",
         "@pip//ruff",
+        "@pip//types_aiobotocore",
+        "@pip//types_aiobotocore_s3",
     ],
 )

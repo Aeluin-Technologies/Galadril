@@ -131,11 +131,15 @@ exclude = ["platform/telemetry", "platform/document-compiler"]
 [dependency-groups]
 engineering = [
     "basedpyright==1.40.2",
+    "botocore-stubs>=1.40.61,<1.41",
+    "flask-cors>=6,<7",
     "ruff==0.17.3",
     "tree-sitter==0.26.0",
     "tree-sitter-python==0.25.0",
     "tree-sitter-rust==0.24.2",
     "tree-sitter-typescript==0.23.2",
+    "types-aiobotocore==2.25.2",
+    "types-aiobotocore-s3==2.25.2",
 ]
 
 dev = [

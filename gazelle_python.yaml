@@ -41,6 +41,7 @@ manifest:
     avro: avro
     basedpyright: basedpyright
     beartype: beartype
+    blinker: blinker
     boto3: boto3
     botocore: botocore
     buf.validate.validate_pb2: authzed
@@ -109,6 +110,8 @@ manifest:
     faststream: faststream
     fido2: fido2
     filelock: filelock
+    flask: flask
+    flask_cors: flask_cors
     flatbuffers: flatbuffers
     fontTools: fonttools
     formulaic: formulaic
@@ -217,6 +220,7 @@ manifest:
     insightface_privateframe_bootstrap: insightface
     interface_meta: interface_meta
     isympy: sympy
+    itsdangerous: itsdangerous
     jinja2: jinja2
     jiter: jiter
     jmespath: jmespath
@@ -366,6 +370,7 @@ manifest:
     pypdfium2_raw: pypdfium2
     pyproject_hooks: pyproject_hooks
     pytest: pytest
+    pytest_asyncio: pytest_asyncio
     python_discovery: python_discovery
     python_multipart: python_multipart
     pytorch_lightning: pytorch_lightning
@@ -449,6 +454,7 @@ manifest:
     triton.tools: triton
     truststore: truststore
     typer: typer
+    types_aiobotocore_s3: types_aiobotocore_s3
     typing_extensions: typing_extensions
     typing_inspection: typing_inspection
     urllib3: urllib3
@@ -465,4 +471,4 @@ manifest:
     yarl: yarl
   pip_repository:
     name: pip
-integrity: 90b507d0e9b131ad55ef28e7e28973b58e4c5e7bee345f810a7c02fb5697ef92
+integrity: 087026bd60cad4296d6f52a22740d655e0156ff409ca8f68892b77a9fb3923d7
