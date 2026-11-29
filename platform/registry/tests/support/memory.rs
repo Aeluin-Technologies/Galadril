@@ -10,10 +10,10 @@ use galadril_registry::storage::{
     RevisionStore, Snapshot, TenantPage, TenantSnapshot,
 };
 
+type TenantHistories = BTreeMap<String, Vec<Snapshot>>;
+
 #[derive(Default, Clone)]
-pub struct MemoryStore(
-    Arc<Mutex<BTreeMap<String, Vec<(String, TenantState)>>>>,
-);
+pub struct MemoryStore(Arc<Mutex<TenantHistories>>);
 
 #[async_trait]
 impl RevisionStore for MemoryStore {
@@ -52,9 +52,10 @@ impl RevisionStore for MemoryStore {
             .map_err(|_| anyhow::anyhow!("poisoned test store"))?;
         let snapshots = tenants.entry(tenant.into()).or_default();
         Ok(TenantSnapshot {
-            revision_id: snapshots
-                .last()
-                .map_or_else(|| "0".repeat(20), |(id, _)| id.clone()),
+            revision_id: snapshots.last().map_or_else(
+                || "0".repeat(20),
+                |entry| entry.revision_id.clone(),
+            ),
         })
     }
 
@@ -80,7 +81,7 @@ impl RevisionStore for MemoryStore {
         let selected = if let Some(revision) = revision {
             snapshots
                 .iter()
-                .find(|(id, _)| id == revision)
+                .find(|entry| entry.revision_id == revision)
                 .context("revision unavailable")?
         } else if let Some(snapshot) = snapshots.last() {
             snapshot
@@ -91,8 +92,8 @@ impl RevisionStore for MemoryStore {
             });
         };
         Ok(Snapshot {
-            revision_id: selected.0.clone(),
-            state: selected.1.clone(),
+            revision_id: selected.revision_id.clone(),
+            state: selected.state.clone(),
         })
     }
 
@@ -111,14 +112,17 @@ impl RevisionStore for MemoryStore {
         let snapshots =
             tenants.get_mut(tenant).context("tenant unavailable")?;
         ensure!(
-            snapshots
-                .last()
-                .map_or_else(|| "0".repeat(20), |(id, _)| id.clone()) ==
-                expected,
+            snapshots.last().map_or_else(
+                || "0".repeat(20),
+                |entry| entry.revision_id.clone()
+            ) == expected,
             "registry revision changed"
         );
         let revision = format!("{:020}", snapshots.len() + 1);
-        snapshots.push((revision.clone(), state.clone()));
+        snapshots.push(Snapshot {
+            revision_id: revision.clone(),
+            state: state.clone(),
+        });
         Ok(revision)
     }
 }

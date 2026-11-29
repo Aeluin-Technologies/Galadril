@@ -886,5 +886,5 @@ fn internal_status(error: impl std::fmt::Display) -> Status {
 }
 
 #[cfg(test)]
-#[path = "../tests/grpc_status.rs"]
+#[path = "../tests/support/grpc_status.rs"]
 mod status_tests;

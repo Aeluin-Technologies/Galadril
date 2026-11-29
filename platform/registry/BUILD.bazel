@@ -58,7 +58,7 @@ rust_test(
 rust_test(
     name = "registry_test",
     crate = ":registry",
-    compile_data = ["tests/grpc_status.rs"],
+    compile_data = ["tests/support/grpc_status.rs"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = all_crate_deps(normal_dev = True),
 )
