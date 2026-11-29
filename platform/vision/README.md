@@ -3,6 +3,23 @@
 Galadril Vision is a real-time, multi-tenant pipeline for multimodal inference,
 entity resolution, graph persistence, and causal analysis.
 
+## Inference resource ownership
+
+The Ray worker shares one model initialization per model and storage profile.
+Cancelling a waiting command leaves the shared initialization available to
+other commands. A failed initialization is evicted so a later command can
+retry.
+
+Once a prediction enters native code, Vision holds the command's admission
+slot until that call exits. Cancellation discards the result and remains the
+command outcome even if native execution also fails. The drain preserves the
+active trace context and logs only the failure class.
+
+The raw object adapter reuses one S3 connection on its event loop. The
+connector serializes first connection and close, and publishes the client
+only after its SDK context has opened. Callers drain object reads before
+closing the connection.
+
 ## ESKG causal analysis
 
 Scheduled causal workers materialize a tenant-scoped `ObservationWindow` from

@@ -1,71 +1,148 @@
 """Unit tests targeting the asynchronous S3 client layer."""
 
+import asyncio
 from collections.abc import AsyncGenerator
-from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Self
 
 import pytest
+from galadril_vision.connectors.s3 import client as s3
 from galadril_vision.connectors.s3.client import S3Client
 
 
 @pytest.mark.anyio
-@patch("galadril_vision.connectors.s3.client.aioboto3.Session")
-async def test_s3_client_lifecycle_and_connection(
-    mock_session_cls: MagicMock,
+async def test_concurrent_connections_share_one_session(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Validates the asynchronous lifecycle connection routines and context managers."""
-    mock_session = MagicMock()
-    mock_session_cls.return_value = mock_session
+    context_started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[str] = []
 
-    mock_client_context = AsyncMock()
-    mock_client = MagicMock()
-    mock_session.client.return_value = mock_client_context
-    mock_client_context.__aenter__.return_value = mock_client
+    class Context:
+        async def __aenter__(self) -> object:
+            calls.append("entered")
+            context_started.set()
+            await release.wait()
+            return object()
 
-    client = S3Client(
-        bucket="test-bucket", endpoint_url="http://localhost:4566"
+        async def __aexit__(self, *_args: object) -> None:
+            calls.append("closed")
+
+    context = Context()
+
+    def make_context(*_args: object, **_kwargs: object) -> Context:
+        return context
+
+    monkeypatch.setattr(
+        s3.aioboto3, "Session", lambda: SimpleNamespace(client=make_context)
     )
-    await client.connect()
+    client = S3Client(bucket="fixture")
 
-    assert client._client is mock_client
-    mock_session.client.assert_called_once_with(
-        "s3",
-        endpoint_url="http://localhost:4566",
-        aws_access_key_id=None,
-        aws_secret_access_key=None,
-        config=ANY,
-    )
+    async with asyncio.timeout(5), asyncio.TaskGroup() as connections:
+        connections.create_task(client.connect())
+        await context_started.wait()
+        connections.create_task(client.connect())
+        await asyncio.sleep(0)
+        release.set()
 
     await client.close()
-    assert client._client is None
-    mock_client_context.__aexit__.assert_called_once()
-
-    mock_client_context.__aexit__.reset_mock()
-    async with S3Client(bucket="test-bucket") as ctx_client:
-        assert ctx_client._client is mock_client
-
-    mock_client_context.__aexit__.assert_called_once()
+    assert calls == ["entered", "closed"]
 
 
 @pytest.mark.anyio
-@patch("galadril_vision.connectors.s3.client.aioboto3.Session")
-async def test_s3_client_list_object_keys_filtering(
-    mock_session_cls: MagicMock,
+async def test_cancelled_connection_keeps_no_partial_context(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verifies that key listing aggregates and filters only .yaml and .yml files via the paginator."""
-    mock_session = MagicMock()
-    mock_session_cls.return_value = mock_session
+    context_started = asyncio.Event()
+    calls: list[str] = []
 
-    mock_client_context = AsyncMock()
-    mock_client = MagicMock()
-    mock_session.client.return_value = mock_client_context
-    mock_client_context.__aenter__.return_value = mock_client
+    class Context:
+        async def __aenter__(self) -> object:
+            calls.append("entered")
+            context_started.set()
+            if calls == ["entered"]:
+                await asyncio.Event().wait()
+            return object()
 
-    mock_paginator = MagicMock()
-    mock_client.get_paginator.return_value = mock_paginator
+        async def __aexit__(self, *_args: object) -> None:
+            calls.append("closed")
 
-    async def mock_paginate(
-        *, Bucket: str, Prefix: str
+    def make_context(*_args: object, **_kwargs: object) -> Context:
+        return Context()
+
+    monkeypatch.setattr(
+        s3.aioboto3, "Session", lambda: SimpleNamespace(client=make_context)
+    )
+    client = S3Client(bucket="fixture")
+
+    async with asyncio.timeout(5):
+        connection = asyncio.create_task(client.connect())
+        await context_started.wait()
+        connection.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await connection
+
+        await client.close()
+        await client.connect()
+        await client.close()
+
+    assert calls == ["entered", "entered", "closed"]
+
+
+class _Body:
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_args: object) -> None:
+        return None
+
+    async def read(self) -> bytes:
+        return b"raw_file_payload"
+
+
+@dataclass(slots=True)
+class _Client:
+    """Track SDK calls while providing typed pagination and streaming bodies."""
+
+    connections: list[tuple[str, str | None, str | None, str | None]] = field(
+        default_factory=list
+    )
+    pagination: list[tuple[str, str]] = field(default_factory=list)
+    reads: list[tuple[str, str]] = field(default_factory=list)
+    opens: int = 0
+    closes: int = 0
+
+    def client(
+        self,
+        service: str,
+        *,
+        endpoint_url: str | None,
+        aws_access_key_id: str | None,
+        aws_secret_access_key: str | None,
+        config: object,
+    ) -> Self:
+        assert config is not None
+        self.connections.append(
+            (service, endpoint_url, aws_access_key_id, aws_secret_access_key)
+        )
+        return self
+
+    async def __aenter__(self) -> Self:
+        self.opens += 1
+        return self
+
+    async def __aexit__(self, *_args: object) -> None:
+        self.closes += 1
+
+    def get_paginator(self, operation: str) -> Self:
+        assert operation == "list_objects_v2"
+        return self
+
+    async def paginate(
+        self, *, Bucket: str, Prefix: str
     ) -> AsyncGenerator[dict[str, object], None]:
+        self.pagination.append((Bucket, Prefix))
         yield {
             "Contents": [
                 {"Key": "configs/pipeline.yaml"},
@@ -79,56 +156,60 @@ async def test_s3_client_list_object_keys_filtering(
             ]
         }
 
-    mock_paginator.paginate = mock_paginate
+    async def get_object(self, *, Bucket: str, Key: str) -> dict[str, object]:
+        self.reads.append((Bucket, Key))
+        return {"Body": _Body(), "ContentType": "application/x-yaml"}
 
-    client = S3Client(bucket="test-bucket")
-    keys = await client.list_object_keys(prefix="configs/")
 
+@pytest.fixture
+def sdk(monkeypatch: pytest.MonkeyPatch) -> _Client:
+    client = _Client()
+    monkeypatch.setattr(s3.aioboto3, "Session", lambda: client)
+    return client
+
+
+@pytest.mark.anyio
+async def test_s3_client_lifecycle_and_connection(sdk: _Client) -> None:
+    client = S3Client(
+        bucket="test-bucket", endpoint_url="http://localhost:4566"
+    )
+    await client.connect()
+    assert sdk.opens == 1
+    assert sdk.connections == [("s3", "http://localhost:4566", None, None)]
+
+    await client.close()
+    await client.close()
+    assert sdk.closes == 1
+
+    async with S3Client(bucket="test-bucket"):
+        assert sdk.opens == 2
+
+    assert sdk.closes == 2
+
+
+@pytest.mark.anyio
+async def test_s3_client_list_object_keys_filtering(sdk: _Client) -> None:
+    async with S3Client(bucket="test-bucket") as client:
+        keys = await client.list_object_keys(prefix="configs/")
+
+    assert sdk.pagination == [("test-bucket", "configs/")]
     assert keys == ["configs/pipeline.yaml", "configs/sub_config.yml"]
 
 
 @pytest.mark.anyio
-@patch("galadril_vision.connectors.s3.client.aioboto3.Session")
-async def test_s3_client_get_object_bytes_and_metadata(
-    mock_session_cls: MagicMock,
-) -> None:
-    """Validates object retrieval pipelines, streaming blocks, and target bucket overrides."""
-    mock_session = MagicMock()
-    mock_session_cls.return_value = mock_session
+async def test_s3_client_get_object_bytes_and_metadata(sdk: _Client) -> None:
+    async with S3Client(bucket="default-bucket") as client:
+        bytes_data = await client.get_object_bytes(key="manifest.yaml")
+        content, mime = await client.get_object_with_metadata(
+            key="shared.yaml", target_bucket="custom-bucket"
+        )
 
-    mock_client_context = AsyncMock()
-    mock_client = MagicMock()
-    mock_client.get_object = AsyncMock()
-    mock_session.client.return_value = mock_client_context
-    mock_client_context.__aenter__.return_value = mock_client
-
-    mock_stream = AsyncMock()
-    mock_stream.read.return_value = b"raw_file_payload"
-
-    mock_body = AsyncMock()
-    mock_body.__aenter__.return_value = mock_stream
-
-    mock_client.get_object.return_value = {
-        "Body": mock_body,
-        "ContentType": "application/x-yaml",
-    }
-
-    client = S3Client(bucket="default-bucket")
-
-    bytes_data = await client.get_object_bytes(key="manifest.yaml")
-    assert bytes_data == b"raw_file_payload"
-    mock_client.get_object.assert_called_with(
-        Bucket="default-bucket", Key="manifest.yaml"
-    )
-
-    content, mime = await client.get_object_with_metadata(
-        key="shared.yaml", target_bucket="custom-bucket"
-    )
-    assert content == b"raw_file_payload"
+    assert bytes_data == content == b"raw_file_payload"
     assert mime == "application/x-yaml"
-    mock_client.get_object.assert_called_with(
-        Bucket="custom-bucket", Key="shared.yaml"
-    )
+    assert sdk.reads == [
+        ("default-bucket", "manifest.yaml"),
+        ("custom-bucket", "shared.yaml"),
+    ]
 
 
 @pytest.fixture
