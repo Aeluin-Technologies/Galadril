@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum, unique
 from pathlib import Path
-from typing import Any
+from typing import Protocol, TypeIs, runtime_checkable
 
 import numpy as np
-import structlog
 from numpy.typing import NDArray
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
     ModelLoadError,
@@ -22,11 +24,20 @@ from galadril_inference.common.types import (
 from galadril_inference.models.base import BaseModel
 from galadril_inference.models.runtime import create_session
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _MODEL_NAME = "siglip2"
 _MODEL_VERSION = "2.1.0"
 _ONNX_REPO = "onnx-community/siglip2-base-patch16-384-ONNX"
+type _Embedding = np.ndarray[tuple[int], np.dtype[np.float32]]
+
+
+def _is_embedding(embedding: NDArray[np.float32]) -> TypeIs[_Embedding]:
+    return embedding.ndim == 1
+
+
+def _is_image(value: object) -> TypeIs[NDArray[np.generic]]:
+    return isinstance(value, np.ndarray)
 
 
 @unique
@@ -37,13 +48,88 @@ class SigLIPAction(StrEnum):
     EMBED_TEXT = "embed_text"
 
 
+class _TensorName(Protocol):
+    @property
+    def name(self) -> str: ...
+
+
+class _SessionFactory(Protocol):
+    def __call__(self, model_path: Path, /, *, device: str) -> object: ...
+
+
+class _ProcessorFactory(Protocol):
+    def from_pretrained(
+        self, path: str, /, *, local_files_only: bool
+    ) -> object: ...
+
+
+@runtime_checkable
+class _Encoder(Protocol):
+    def get_inputs(self) -> Sequence[_TensorName]: ...
+
+    def get_outputs(self) -> Sequence[_TensorName]: ...
+
+    def get_providers(self) -> Sequence[str]: ...
+
+    def run(
+        self,
+        output_names: Sequence[str] | None,
+        input_feed: Mapping[str, NDArray[np.generic]],
+    ) -> Sequence[NDArray[np.generic]]: ...
+
+
+@runtime_checkable
+class _Processor(Protocol):
+    def __call__(
+        self,
+        *,
+        images: Sequence[NDArray[np.generic]] | None = None,
+        text: Sequence[str] | None = None,
+        padding: str | None = None,
+        return_tensors: str,
+    ) -> Mapping[str, NDArray[np.generic]]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _LoadedEncoders:
+    """Publish one compatible processor and encoder pair as a unit."""
+
+    image: _Encoder
+    text: _Encoder
+    processor: _Processor
+
+
+def _open_encoders(
+    root: Path,
+    suffix: str,
+    device: str,
+    processor_factory: _ProcessorFactory,
+    session_factory: _SessionFactory,
+) -> _LoadedEncoders:
+    """Require a complete local artifact before allocating native sessions."""
+    image_path = root / "onnx" / f"vision_model{suffix}.onnx"
+    text_path = root / "onnx" / f"text_model{suffix}.onnx"
+    if not image_path.is_file() or not text_path.is_file():
+        raise FileNotFoundError("SigLIP2 ONNX encoder artifacts are missing.")
+
+    processor = processor_factory.from_pretrained(
+        str(root), local_files_only=True
+    )
+    image = session_factory(image_path, device=device)
+    text = session_factory(text_path, device=device)
+    if not isinstance(processor, _Processor):
+        raise TypeError("SigLIP preprocessing requires a callable.")
+    if not isinstance(image, _Encoder) or not isinstance(text, _Encoder):
+        raise TypeError("SigLIP requires two ONNX encoder sessions.")
+
+    return _LoadedEncoders(image, text, processor)
+
+
 class SigLIPModel(BaseModel):
     """Google SigLIP 2 model for multimodal feature extraction."""
 
     def __init__(self) -> None:
-        self._image_session: Any | None = None
-        self._text_session: Any | None = None
-        self._processor: Any | None = None
+        self._loaded: _LoadedEncoders | None = None
 
     def meta(self) -> ModelMeta:
         return ModelMeta(
@@ -63,7 +149,7 @@ class SigLIPModel(BaseModel):
         compute_type: str = "int8",
         device: str = "auto",
     ) -> None:
-        """Load lightweight SigLIP2 ONNX image and text encoders."""
+        """Replace the ready encoder pair only after both sessions open."""
         try:
             from transformers import AutoProcessor
         except ImportError as exc:
@@ -73,32 +159,27 @@ class SigLIPModel(BaseModel):
             ) from exc
 
         try:
-            root = Path(artifact_path)
             suffix = self._compute_suffix(compute_type)
-            image_path = root / "onnx" / f"vision_model{suffix}.onnx"
-            text_path = root / "onnx" / f"text_model{suffix}.onnx"
-            if not image_path.is_file() or not text_path.is_file():
-                raise FileNotFoundError(
-                    "SigLIP2 ONNX artifacts are missing. Call download() with "
-                    f"compute_type='{compute_type}' before load()."
-                )
-
-            self._processor = AutoProcessor.from_pretrained(
-                str(root), local_files_only=True
+            candidate = _open_encoders(
+                Path(artifact_path),
+                suffix,
+                device,
+                AutoProcessor,
+                create_session,
             )
-            self._image_session = create_session(image_path, device=device)
-            self._text_session = create_session(text_path, device=device)
-
-            logger.info(
-                "model_loaded",
-                model_name=_MODEL_NAME,
-                compute_type=compute_type,
-                image_providers=self._image_session.get_providers(),
-                text_providers=self._text_session.get_providers(),
-            )
+            image_providers = candidate.image.get_providers()
+            text_providers = candidate.text.get_providers()
         except Exception as exc:
-            self.cleanup()
             raise ModelLoadError(_MODEL_NAME, str(exc)) from exc
+
+        self._loaded = candidate
+        logger.info(
+            "model_loaded",
+            model_name=_MODEL_NAME,
+            compute_type=compute_type,
+            image_providers=image_providers,
+            text_providers=text_providers,
+        )
 
     def download(self, target_path: str, compute_type: str = "int8") -> None:
         """Download only the selected SigLIP2 ONNX encoders and processors."""
@@ -127,32 +208,30 @@ class SigLIPModel(BaseModel):
             raise ModelLoadError(_MODEL_NAME, str(exc)) from exc
 
     def cleanup(self) -> None:
-        """Release the model from memory."""
-        self._image_session = None
-        self._text_session = None
-        self._processor = None
+        """Release the active pair once in-flight predictions drop their borrow."""
+        self._loaded = None
         logger.info("model_cleaned_up", model_name=_MODEL_NAME)
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
         """Dispatch to the appropriate action handler."""
-        self._ensure_loaded()
+        loaded = self._ready_encoders()
         action = self._extract_action(request)
 
         match action:
             case SigLIPAction.EMBED_IMAGE:
-                return self._predict_embed_image(request)
+                return self._predict_embed_image(request, loaded)
             case SigLIPAction.EMBED_TEXT:
-                return self._predict_embed_text(request)
+                return self._predict_embed_text(request, loaded)
 
     def _predict_embed_image(
-        self, request: PredictionRequest
+        self, request: PredictionRequest, loaded: _LoadedEncoders
     ) -> PredictionResult:
         image = self._extract_image(request, key="image")
 
         try:
-            inputs = self._processor(images=[image], return_tensors="np")
+            inputs = loaded.processor(images=[image], return_tensors="np")
             image_features = self._run_encoder(
-                self._image_session,
+                loaded.image,
                 inputs,
                 preferred_outputs=("image_embeds", "pooler_output"),
             )
@@ -172,7 +251,7 @@ class SigLIPModel(BaseModel):
             raise RuntimeError(f"SigLIP image inference failed: {exc}") from exc
 
     def _predict_embed_text(
-        self, request: PredictionRequest
+        self, request: PredictionRequest, loaded: _LoadedEncoders
     ) -> PredictionResult:
         text = request.features.get("text")
         if not text or not isinstance(text, str):
@@ -181,11 +260,11 @@ class SigLIPModel(BaseModel):
             )
 
         try:
-            inputs = self._processor(
+            inputs = loaded.processor(
                 text=[text], padding="max_length", return_tensors="np"
             )
             text_features = self._run_encoder(
-                self._text_session,
+                loaded.text,
                 inputs,
                 preferred_outputs=("text_embeds", "pooler_output"),
             )
@@ -204,7 +283,7 @@ class SigLIPModel(BaseModel):
         except Exception as exc:
             raise RuntimeError(f"SigLIP text inference failed: {exc}") from exc
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> dict[str, object]:
         return {
             "type": "object",
             "required": ["action"],
@@ -224,7 +303,7 @@ class SigLIPModel(BaseModel):
             },
         }
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> dict[str, object]:
         return {
             "type": "object",
             "properties": {
@@ -237,13 +316,11 @@ class SigLIPModel(BaseModel):
             },
         }
 
-    def _ensure_loaded(self) -> None:
-        if (
-            self._image_session is None
-            or self._text_session is None
-            or self._processor is None
-        ):
+    def _ready_encoders(self) -> _LoadedEncoders:
+        loaded = self._loaded
+        if loaded is None:
             raise ModelLoadError(_MODEL_NAME, "Model is not loaded.")
+        return loaded
 
     @staticmethod
     def _compute_suffix(compute_type: str) -> str:
@@ -269,11 +346,11 @@ class SigLIPModel(BaseModel):
 
     @staticmethod
     def _run_encoder(
-        session: Any,
-        values: dict[str, Any],
+        session: _Encoder,
+        values: Mapping[str, NDArray[np.generic]],
         *,
         preferred_outputs: tuple[str, ...],
-    ) -> NDArray[np.float32]:
+    ) -> _Embedding:
         """Run an encoder with contiguous inputs and select its pooled output."""
         input_names = {value.name for value in session.get_inputs()}
         feeds = {
@@ -293,15 +370,17 @@ class SigLIPModel(BaseModel):
         )
         embedding = np.asarray(selected, dtype=np.float32)
         if embedding.ndim == 2 and embedding.shape[0] == 1:
-            return embedding[0]
-        if embedding.ndim == 1:
+            embedding = embedding.squeeze(axis=0)
+        if _is_embedding(embedding):
             return embedding
         raise RuntimeError(
             f"Unexpected SigLIP embedding output shape: {embedding.shape}."
         )
 
     @staticmethod
-    def _normalize(embedding: NDArray[np.float32]) -> NDArray[np.float32]:
+    def _normalize[Shape: tuple[int, ...]](
+        embedding: np.ndarray[Shape, np.dtype[np.float32]],
+    ) -> np.ndarray[Shape, np.dtype[np.float32]]:
         """Normalize an embedding in place when its norm is non-zero."""
         norm = float(np.linalg.norm(embedding))
         if norm > 1e-12:
@@ -325,13 +404,13 @@ class SigLIPModel(BaseModel):
     @staticmethod
     def _extract_image(
         request: PredictionRequest, *, key: str
-    ) -> NDArray[np.uint8]:
+    ) -> NDArray[np.generic]:
         image = request.features.get(key)
         if image is None:
             raise SchemaValidationError(
                 _MODEL_NAME, [f"Missing required feature: '{key}'."]
             )
-        if not isinstance(image, np.ndarray):
+        if not _is_image(image):
             raise SchemaValidationError(
                 _MODEL_NAME, ["Image must be a numpy array."]
             )
