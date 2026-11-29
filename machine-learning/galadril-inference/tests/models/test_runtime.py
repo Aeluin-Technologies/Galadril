@@ -10,8 +10,11 @@ import pytest
 from galadril_inference.models.runtime import create_session, resolve_providers
 
 
-def test_resolve_providers_prefers_accelerator_with_cpu_fallback() -> None:
+def test_resolve_providers_prefers_accelerator_with_cpu_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Automatic selection should prefer the fastest available GPU provider."""
+    monkeypatch.delenv("GALADRIL_DEVICE", raising=False)
     available = [
         "CPUExecutionProvider",
         "ROCMExecutionProvider",
@@ -45,10 +48,39 @@ def test_resolve_providers_rejects_unknown_device() -> None:
         resolve_providers(["CPUExecutionProvider"], "quantum")
 
 
+def test_resolve_providers_rejects_empty_explicit_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GALADRIL_DEVICE", "cpu")
+
+    with pytest.raises(ValueError, match="Unsupported ONNX device"):
+        resolve_providers(["CPUExecutionProvider"], "")
+
+
+def test_resolve_providers_uses_environment_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GALADRIL_DEVICE", " ROCm ")
+
+    assert resolve_providers(
+        [
+            "CPUExecutionProvider",
+            "CUDAExecutionProvider",
+            "ROCMExecutionProvider",
+        ]
+    ) == ("ROCMExecutionProvider", "CPUExecutionProvider")
+
+
+def test_resolve_providers_rejects_incompatible_wheel() -> None:
+    with pytest.raises(RuntimeError, match="ROCMExecutionProvider"):
+        resolve_providers(["ROCMExecutionProvider"], "cuda")
+
+
 def test_create_session_applies_optimized_options(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Session construction should configure deterministic optimized execution."""
+    monkeypatch.delenv("GALADRIL_DEVICE", raising=False)
     captured: dict[str, object] = {}
     fake_ort = types.ModuleType("onnxruntime")
 
@@ -95,3 +127,7 @@ def test_create_session_applies_optimized_options(
     assert options.enable_mem_pattern is True
     assert options.intra_op_num_threads == 2
     assert options.inter_op_num_threads == 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

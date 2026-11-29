@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
 
@@ -16,16 +17,39 @@ _PROVIDER_PRIORITY: Final[tuple[str, ...]] = (
     "OpenVINOExecutionProvider",
     "CPUExecutionProvider",
 )
-_DEVICE_PROVIDERS: Final[Mapping[str, tuple[str, ...]]] = {
-    "cpu": ("CPUExecutionProvider",),
-    "gpu": _PROVIDER_PRIORITY[:-1],
-    "cuda": ("TensorrtExecutionProvider", "CUDAExecutionProvider"),
-    "tensorrt": ("TensorrtExecutionProvider", "CUDAExecutionProvider"),
-    "rocm": ("ROCMExecutionProvider",),
-    "directml": ("DmlExecutionProvider",),
-    "dml": ("DmlExecutionProvider",),
-    "coreml": ("CoreMLExecutionProvider",),
-    "openvino": ("OpenVINOExecutionProvider",),
+_CPU: Final = "CPUExecutionProvider"
+
+
+class _Device(StrEnum):
+    AUTO = "auto"
+    CPU = "cpu"
+    GPU = "gpu"
+    CUDA = "cuda"
+    TENSORRT = "tensorrt"
+    ROCM = "rocm"
+    DIRECTML = "directml"
+    DML = "dml"
+    COREML = "coreml"
+    OPENVINO = "openvino"
+
+
+# CPU is deliberately last for every accelerator request so the same
+# configuration can run on wheels without that accelerator.
+_DEVICE_PROVIDERS: Final[Mapping[_Device, tuple[str, ...]]] = {
+    _Device.AUTO: _PROVIDER_PRIORITY,
+    _Device.CPU: (_CPU,),
+    _Device.GPU: _PROVIDER_PRIORITY,
+    _Device.CUDA: ("TensorrtExecutionProvider", "CUDAExecutionProvider", _CPU),
+    _Device.TENSORRT: (
+        "TensorrtExecutionProvider",
+        "CUDAExecutionProvider",
+        _CPU,
+    ),
+    _Device.ROCM: ("ROCMExecutionProvider", _CPU),
+    _Device.DIRECTML: ("DmlExecutionProvider", _CPU),
+    _Device.DML: ("DmlExecutionProvider", _CPU),
+    _Device.COREML: ("CoreMLExecutionProvider", _CPU),
+    _Device.OPENVINO: ("OpenVINOExecutionProvider", _CPU),
 }
 
 
@@ -46,33 +70,36 @@ def resolve_providers(
         ValueError: If the requested device name is unsupported.
         RuntimeError: If ONNX Runtime exposes no usable execution provider.
     """
-    requested = (device or os.getenv("GALADRIL_DEVICE", "auto")).strip().lower()
-    if requested != "auto" and requested not in _DEVICE_PROVIDERS:
-        choices = ", ".join(("auto", *_DEVICE_PROVIDERS))
-        raise ValueError(
-            f"Unsupported ONNX device '{requested}'. Expected one of: {choices}."
-        )
+    raw_device = (
+        os.getenv("GALADRIL_DEVICE", _Device.AUTO) if device is None else device
+    )
+    requested = _parse_device(raw_device)
 
     available_set = frozenset(available)
-    preferred = (
-        _PROVIDER_PRIORITY
-        if requested == "auto"
-        else _DEVICE_PROVIDERS[requested]
+    selected = tuple(
+        provider
+        for provider in _DEVICE_PROVIDERS[requested]
+        if provider in available_set
     )
-    selected = [provider for provider in preferred if provider in available_set]
 
-    # Accelerator requests intentionally fall back to CPU for portable deploys.
-    if (
-        "CPUExecutionProvider" in available_set
-        and "CPUExecutionProvider" not in selected
-    ):
-        selected.append("CPUExecutionProvider")
     if not selected:
         raise RuntimeError(
             "The installed ONNX Runtime wheel exposes no provider compatible "
             f"with device '{requested}'. Available providers: {sorted(available_set)}."
         )
-    return tuple(selected)
+    return selected
+
+
+def _parse_device(raw: str) -> _Device:
+    """Parse an external device name before selecting execution providers."""
+    normalized = raw.strip().lower()
+    try:
+        return _Device(normalized)
+    except ValueError:
+        choices = ", ".join(_Device)
+        raise ValueError(
+            f"Unsupported ONNX device '{normalized}'. Expected one of: {choices}."
+        ) from None
 
 
 def create_session(
