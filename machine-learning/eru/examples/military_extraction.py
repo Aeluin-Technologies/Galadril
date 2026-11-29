@@ -257,15 +257,15 @@ def main() -> None:
 
     reasoner = OutlinesReasoner(model=llm, max_new_tokens=256)
 
-    validator = ConstraintValidator(
+    def military_graph(graph: BaseModel) -> MilitaryGraph:
+        if isinstance(graph, MilitaryGraph):
+            return graph
+        raise TypeError("Eru returned an unexpected graph schema.")
+
+    validator = ConstraintValidator[BaseModel, MilitaryRelation](
         constraints=relation_constraints,
-        get_entities=lambda g: g.entities,
-        get_relations=lambda g: g.relations,
-        entity_id="id",
-        entity_type="type",
-        relation_type="relation_type",
-        source="source_id",
-        target="target_id",
+        get_entities=lambda graph: military_graph(graph).entities,
+        get_relations=lambda graph: military_graph(graph).relations,
     )
 
     engine = EruEngine(

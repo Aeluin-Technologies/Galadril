@@ -244,11 +244,6 @@ class EruExtractorModel(GaladrilBaseModel):
                 constraints=constraints,
                 get_entities=entities,
                 get_relations=relations,
-                entity_id="id",
-                entity_type="type",
-                relation_type="relation_type",
-                source="source_id",
-                target="target_id",
             )
 
             engine = EruEngine[BaseModel](
