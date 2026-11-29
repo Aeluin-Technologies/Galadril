@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import os
 import pkgutil
 import shutil
 import tempfile
@@ -28,6 +27,7 @@ from galadril_inference.common.types import (
 )
 from galadril_inference.core.registry import ModelRegistry
 from galadril_inference.loading.loader import ArtifactLoader
+from galadril_inference.models.base import BaseModel
 
 logger = get_logger(__name__)
 
@@ -99,100 +99,42 @@ class InferenceEngine:
 
         try:
             if not await self._loader.exists(meta.name, meta.version):
-                logger.warning(
-                    "model_missing_on_remote_storage_starting_bootstrap",
-                    model_name=meta.name,
-                    version=meta.version,
-                )
-
-                tmpdir = await asyncio.to_thread(tempfile.mkdtemp)
-                try:
-                    logger.info(
-                        "instantiating_model_for_upstream_download",
-                        model_name=meta.name,
-                        version=meta.version,
-                    )
-                    await asyncio.to_thread(model.download, tmpdir)
-
-                    logger.info(
-                        "uploading_bootstrapped_artifacts_to_remote",
-                        model_name=meta.name,
-                        version=meta.version,
-                    )
-
-                    if hasattr(self._loader, "upload"):
-                        await self._loader.upload(
-                            meta.name, meta.version, tmpdir
-                        )
-                    elif hasattr(self._loader, "bucket") and hasattr(
-                        self._loader, "prefix"
-                    ):
-                        import aioboto3
-
-                        session = aioboto3.Session()
-                        endpoint_url = getattr(
-                            self._loader, "endpoint_url", None
-                        )
-                        bucket = self._loader.bucket
-                        remote_prefix = f"{self._loader.prefix}/{meta.name}/{meta.version}".strip(
-                            "/"
-                        )
-
-                        def _collect_local_files() -> list[tuple[str, str]]:
-                            collected = []
-                            for root, _, files in os.walk(tmpdir):
-                                for file in files:
-                                    local_file_path = os.path.join(root, file)
-                                    relative_path = os.path.relpath(
-                                        local_file_path, tmpdir
-                                    )
-                                    collected.append(
-                                        (local_file_path, relative_path)
-                                    )
-                            return collected
-
-                        local_files = await asyncio.to_thread(
-                            _collect_local_files
-                        )
-                        io_semaphore = asyncio.Semaphore(10)
-
-                        client_context: Any = session.client(
-                            "s3", endpoint_url=endpoint_url
-                        )
-                        async with client_context as s3_client:
-
-                            async def _upload_task(
-                                local_path: str, rel_path: str
-                            ) -> None:
-                                s3_key = f"{remote_prefix}/{rel_path}"
-                                async with io_semaphore:
-                                    await s3_client.upload_file(
-                                        local_path, bucket, s3_key
-                                    )
-
-                            await asyncio.gather(
-                                *(
-                                    _upload_task(lp, rp)
-                                    for lp, rp in local_files
-                                )
-                            )
-                    else:
-                        raise NotImplementedError(
-                            f"The artifact loader '{type(self._loader).__name__}' does not implement 'upload' "
-                            f"and no agnostical S3 fallback layout could be determined."
-                        )
-                finally:
-                    await asyncio.to_thread(shutil.rmtree, tmpdir)
+                await self._bootstrap_artifacts(model, meta)
 
             artifact_path = await self._loader.resolve(meta.name, meta.version)
             await asyncio.to_thread(model.load, artifact_path, **kwargs)
 
         except Exception as exc:
             self._registry.set_status(name, ModelStatus.ERROR)
-            raise ModelLoadError(name, str(exc)) from exc
+            logger.warning(
+                "model_load_failed",
+                model_name=meta.name,
+                version=meta.version,
+                error_type=type(exc).__name__,
+            )
+            raise ModelLoadError(
+                name, "Artifact preparation or model initialization failed."
+            ) from None
 
         self._registry.set_status(name, ModelStatus.READY)
         logger.info("model_ready", model_name=meta.name, version=meta.version)
+
+    async def _bootstrap_artifacts(
+        self, model: BaseModel, meta: ModelMeta
+    ) -> None:
+        """Stage upstream weights before handing publication to the loader."""
+        logger.info(
+            "model_artifact_bootstrap_started",
+            model_name=meta.name,
+            version=meta.version,
+        )
+
+        staged_path = await asyncio.to_thread(tempfile.mkdtemp)
+        try:
+            await asyncio.to_thread(model.download, staged_path)
+            await self._loader.upload(meta.name, meta.version, staged_path)
+        finally:
+            await asyncio.to_thread(shutil.rmtree, staged_path)
 
     async def load_all(self) -> None:
         """Discovers and loads all available models."""

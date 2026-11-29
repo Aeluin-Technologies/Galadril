@@ -2,6 +2,7 @@
 
 import importlib
 import pkgutil
+import traceback
 from collections.abc import Iterable, Iterator
 from importlib.machinery import FileFinder
 from pathlib import Path
@@ -208,6 +209,33 @@ async def test_engine_failed_load_can_be_retried(
     await engine.load_model(_MODEL)
 
     assert engine.ready_models() == [_MODEL]
+
+
+@pytest.mark.asyncio
+async def test_upload_failure_cleans_staging_and_redacts_provider_details(
+    artifacts: TestArtifacts,
+) -> None:
+    class UnavailableArtifacts(TestArtifacts):
+        async def upload(
+            self, model_name: str, version: str, local_path: str
+        ) -> None:
+            self.uploaded = local_path
+            raise RuntimeError("private provider diagnostic")
+
+    backend = UnavailableArtifacts(artifacts.path)
+    backend.present = False
+    engine = InferenceEngine(loader=backend)
+
+    with pytest.raises(ModelLoadError) as failure:
+        await engine.load_model(_MODEL)
+
+    uploaded = backend.uploaded
+    assert uploaded is not None
+    assert not Path(uploaded).exists()
+    assert engine.model_status(_MODEL) is ModelStatus.ERROR
+    assert "private provider diagnostic" not in "".join(
+        traceback.format_exception(failure.value)
+    )
 
 
 @pytest.mark.asyncio
