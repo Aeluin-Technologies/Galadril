@@ -134,15 +134,30 @@ pub(crate) struct RequestedEffect {
 }
 
 impl RequestedEffect {
-    /// Interpret a missing instance as an admitted-source transfer only.
+    /// Establish the subject and verify that any handoff names a broker
+    /// release.
     pub(super) fn subject(&self) -> Result<EffectSubject<'_>> {
-        match (&self.instance_id, self.operation) {
-            (Some(id), _) => Ok(EffectSubject::Concrete(id.0.as_str())),
-            (None, EffectOperation::Transfer) => {
-                Ok(EffectSubject::SourceTransfer)
-            },
+        let subject = match (&self.instance_id, self.operation) {
+            (Some(id), _) => EffectSubject::Concrete(id.0.as_str()),
+            (None, EffectOperation::Transfer) => EffectSubject::SourceTransfer,
             (None, _) => anyhow::bail!("GOL concrete instance is required"),
+        };
+
+        if let Some(handoff) = &self.handoff {
+            ensure!(
+                matches!(subject, EffectSubject::SourceTransfer) &&
+                    self.destination == "kafka" &&
+                    self.purpose == "pipeline_dispatch" &&
+                    self.proposal.is_none() &&
+                    self.receipt.is_none() &&
+                    !handoff.block_id.is_empty() &&
+                    handoff.block_id.len() <= 128 &&
+                    !handoff.command_id.is_nil(),
+                "GOL command handoff requires a broker release"
+            );
         }
+
+        Ok(subject)
     }
 
     /// Selects fields only after the caller treats the whole proposal as
@@ -354,6 +369,61 @@ mod tests {
             let missing: RequestedEffect =
                 serde_json::from_value(effect(operation, None))?;
             assert!(missing.subject().is_err());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn worker_handoff_requires_a_command_bound_broker_release() -> Result<()> {
+        let wire = json!({
+            "operation": "transfer",
+            "target": "example::Observation",
+            "destination": "kafka",
+            "purpose": "pipeline_dispatch",
+            "handoff": {
+                "blockId": "compute",
+                "commandId": "83570c00-07d5-437d-be1e-3e465ade25a1",
+            },
+        });
+        let accepted: RequestedEffect = serde_json::from_value(wire.clone())?;
+        assert!(matches!(accepted.subject()?, EffectSubject::SourceTransfer));
+
+        for invalid in [
+            json!({"operation": "read", "instanceId": "record"}),
+            json!({"instanceId": "record"}),
+            json!({"destination": "causal_state"}),
+            json!({"purpose": "causal_analysis"}),
+            json!({"proposal": {"value": 1}}),
+            json!({"receipt": "signed"}),
+            json!({"handoff": {
+                "blockId": "",
+                "commandId": "83570c00-07d5-437d-be1e-3e465ade25a1",
+            }}),
+            json!({"handoff": {
+                "blockId": "é".repeat(65),
+                "commandId": "83570c00-07d5-437d-be1e-3e465ade25a1",
+            }}),
+            json!({"handoff": {
+                "blockId": "compute",
+                "commandId": uuid::Uuid::nil(),
+            }}),
+        ] {
+            let mut rejected = wire.clone();
+            rejected
+                .as_object_mut()
+                .context("fixture is not an object")?
+                .extend(
+                    invalid
+                        .as_object()
+                        .context("invalid fixture patch")?
+                        .clone(),
+                );
+            let rejected: RequestedEffect = serde_json::from_value(rejected)?;
+            assert!(
+                rejected.subject().is_err(),
+                "invalid broker release accepted"
+            );
         }
 
         Ok(())

@@ -1538,19 +1538,6 @@ impl GolService {
             let source_transfer =
                 matches!(subject, EffectSubject::SourceTransfer);
 
-            if let Some(handoff) = &effect.handoff {
-                ensure!(
-                    source_transfer &&
-                        effect.destination == "kafka" &&
-                        effect.purpose == "pipeline_dispatch" &&
-                        effect.proposal.is_none() &&
-                        effect.receipt.is_none() &&
-                        !handoff.block_id.is_empty() &&
-                        handoff.block_id.len() <= 128 &&
-                        !handoff.command_id.is_nil(),
-                    "GOL command handoff requires a broker release"
-                );
-            }
             let instance_id = match subject {
                 EffectSubject::Concrete(id) => id.into(),
                 EffectSubject::SourceTransfer => {
