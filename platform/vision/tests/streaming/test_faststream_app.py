@@ -280,6 +280,69 @@ async def test_app_lifespan_owns_authz_worker_lifecycle() -> None:
     close.assert_awaited_once_with()
 
 
+@pytest.mark.anyio
+async def test_app_lifespan_releases_resources_when_outbox_shutdown_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shutdown: list[str] = []
+
+    async def start(_runtime: object, _broker: object) -> None:
+        return None
+
+    async def stop_outbox(_runtime: object) -> None:
+        shutdown.append("outbox")
+        raise RuntimeError("fixture outbox failed")
+
+    async def close_decoder(_decoder: object) -> None:
+        shutdown.append("decoder")
+
+    async def close_runtime(_runtime: object) -> None:
+        shutdown.append("runtime")
+
+    monkeypatch.setattr(_Runtime, "start", start)
+    monkeypatch.setattr(_Runtime, "start_background", start)
+    monkeypatch.setattr(_Runtime, "stop_background", stop_outbox)
+    monkeypatch.setattr(AvroMessageDecoder, "close", close_decoder)
+    monkeypatch.setattr(_Runtime, "close", close_runtime)
+
+    app = build_stream_app(_config(), role=ServiceRole.ALL)
+    with pytest.raises(RuntimeError, match="fixture outbox failed"):
+        async with app.lifespan_context():
+            assert shutdown == []
+
+    assert shutdown == ["outbox", "decoder", "runtime"]
+
+
+@pytest.mark.anyio
+async def test_runtime_releases_postgres_when_ray_shutdown_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = _Runtime(
+        config=_config(),
+        resources=(ResourceClass.CPU,),
+        registry=MagicMock(configs=()),
+        topics=MagicMock(),
+        metrics=MagicMock(),
+    )
+    postgres = MagicMock()
+    close = AsyncMock()
+    postgres.close = close
+    runtime.postgres = postgres
+    runtime.ray_started = True
+
+    def shutdown_ray() -> None:
+        raise RuntimeError("fixture Ray shutdown failed")
+
+    monkeypatch.setattr(
+        "galadril_vision.streaming.app._shutdown_ray", shutdown_ray
+    )
+    with pytest.raises(RuntimeError, match="fixture Ray shutdown failed"):
+        await runtime.close()
+
+    close.assert_awaited_once_with()
+    assert runtime.postgres is None
+
+
 @pytest.mark.parametrize("metrics_port", [None, "18089"])
 def test_ray_initializes_process_local_runtime_without_dashboard(
     monkeypatch: pytest.MonkeyPatch,

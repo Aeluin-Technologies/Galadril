@@ -7,8 +7,8 @@ import logging
 import os
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from enum import StrEnum
 from typing import Protocol, cast
 
@@ -226,13 +226,15 @@ class _Runtime:
             self.authz_task = None
 
     async def close(self) -> None:
-        """Flushes Ray and database resources owned by this process."""
-        if self.ray_started:
-            await asyncio.to_thread(_shutdown_ray)
-            self.ray_started = False
-        if self.postgres is not None:
-            await self.postgres.close()
-            self.postgres = None
+        """Stop owned Ray work and release the database even if Ray fails."""
+        try:
+            if self.ray_started:
+                await asyncio.to_thread(_shutdown_ray)
+                self.ray_started = False
+        finally:
+            if self.postgres is not None:
+                await self.postgres.close()
+                self.postgres = None
 
 
 class _MultiPipelineIngress:
@@ -380,16 +382,17 @@ def build_stream_app(
         _register_command_worker(broker, config, runtime, resource)
 
     @asynccontextmanager
-    async def lifespan() -> AsyncIterator[None]:
-        try:
+    async def lifespan() -> AsyncGenerator[None]:
+        async with AsyncExitStack() as cleanup:
+            # Drain the outbox first while its database connection is usable.
+            cleanup.push_async_callback(runtime.close)
+            if decoder is not None:
+                cleanup.push_async_callback(decoder.close)
+            cleanup.push_async_callback(runtime.stop_background)
+
             await runtime.start(broker)
             await runtime.start_background(broker)
             yield
-        finally:
-            await runtime.stop_background()
-            if decoder is not None:
-                await decoder.close()
-            await runtime.close()
 
     app = FastStream(
         broker,
