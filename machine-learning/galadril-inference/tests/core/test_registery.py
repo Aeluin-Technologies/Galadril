@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import ClassVar
 
 import pytest
 import structlog
@@ -40,16 +40,16 @@ class DummyTestModel(BaseModel):
             confidence=1.0,
         )
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> dict[str, object]:
         return {}
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> dict[str, object]:
         return {}
 
     def cleanup(self) -> None:
         return None
 
-    def download(self, output_dir: str) -> None:
+    def download(self, target_path: str) -> None:
         return None
 
 
@@ -64,6 +64,29 @@ def test_registry_discovery() -> None:
 
     assert count > 0
     assert len(registry.list_models()) == len(registry)
+
+
+def test_rediscovery_preserves_registered_model_and_status() -> None:
+    class ModelWithResources(DummyTestModel):
+        created: ClassVar[int] = 0
+
+        def __init__(self) -> None:
+            ModelWithResources.created += 1
+
+        def meta(self) -> ModelMeta:
+            return ModelMeta(name="reusable", version="1.0.0")
+
+    registry = ModelRegistry()
+    registry.discover()
+    registered = registry.get("reusable")
+    assert isinstance(registered, ModelWithResources)
+    registry.set_status("reusable", ModelStatus.READY)
+
+    registry.discover()
+
+    assert registry.get("reusable") is registered
+    assert registry.status("reusable") is ModelStatus.READY
+    assert ModelWithResources.created == 1
 
 
 def test_registry_discovery_supports_stdlib_logging() -> None:
@@ -129,71 +152,43 @@ def test_registry_cleanup_resets_statuses() -> None:
 def test_infer_category_uncategorized_for_top_level_module() -> None:
     """Models defined directly under galadril_inference.models.* are uncategorized."""
 
-    class TopLevel(BaseModel):
+    class TopLevel(DummyTestModel):
         __module__ = "galadril_inference.models.top_level"
 
         def meta(self) -> ModelMeta:
             return ModelMeta(name="top", version="0.0.1")
 
-        def load(self, artifact_path: str) -> None:
-            return None
+    registry = ModelRegistry()
+    registry.discover()
 
-        def predict(self, request: PredictionRequest) -> PredictionResult:
-            raise AssertionError("Not used in this test.")
-
-        def input_schema(self) -> dict[str, Any]:
-            return {}
-
-        def output_schema(self) -> dict[str, Any]:
-            return {}
-
-        def cleanup(self) -> None:
-            return None
-
-    assert ModelRegistry._infer_category(TopLevel) == "uncategorized"
+    assert isinstance(registry.get("top"), TopLevel)
+    assert registry.category("top") == "uncategorized"
 
 
 def test_infer_category_from_subpackage_module() -> None:
     """Models defined under galadril_inference.models.<category>.* infer that category."""
 
-    class Embedding(BaseModel):
+    class Embedding(DummyTestModel):
         __module__ = "galadril_inference.models.embedding.bgem3"
 
         def meta(self) -> ModelMeta:
             return ModelMeta(name="emb", version="0.0.1")
 
-        def load(self, artifact_path: str) -> None:
-            return None
+    class AlternateEmbedding(Embedding):
+        __module__ = Embedding.__module__
 
-        def predict(self, request: PredictionRequest) -> PredictionResult:
-            raise AssertionError("Not used in this test.")
+        def meta(self) -> ModelMeta:
+            return ModelMeta(name="second_embedding", version="0.0.1")
 
-        def input_schema(self) -> dict[str, Any]:
-            return {}
-
-        def output_schema(self) -> dict[str, Any]:
-            return {}
-
-        def cleanup(self) -> None:
-            return None
-
-    assert ModelRegistry._infer_category(Embedding) == "embedding"
-
-
-def test_categories_index_sorted_and_stable() -> None:
-    """categories_index() returns deterministic ordering and sorted model names."""
     registry = ModelRegistry()
+    registry.discover()
 
-    registry._categories = {
-        "b": "temporal",
-        "a": "temporal",
-        "x": "uncategorized",
-    }
-
-    assert registry.categories_index() == {
-        "temporal": ["a", "b"],
-        "uncategorized": ["x"],
-    }
+    assert isinstance(registry.get("emb"), Embedding)
+    assert isinstance(registry.get("second_embedding"), AlternateEmbedding)
+    assert registry.category("emb") == "embedding"
+    index = registry.categories_index()
+    assert index["embedding"] == ["emb", "second_embedding"]
+    assert list(index) == sorted(index)
 
 
 def test_modelmeta_deprecated_default_false() -> None:
