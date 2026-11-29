@@ -95,6 +95,29 @@ impl From<EffectOperation> for Operation {
     }
 }
 
+/// Concrete values never occupy the host's reserved schema identity.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct EffectInstanceId(String);
+
+impl TryFrom<String> for EffectInstanceId {
+    type Error = RuntimeError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.is_empty() || value == "__schema" || value.len() > 256 {
+            return Err(RuntimeError::Invalid);
+        }
+
+        Ok(Self(value))
+    }
+}
+
+/// An implicit instance is permitted only for transfer of the admitted source.
+pub(super) enum EffectSubject<'a> {
+    Concrete(&'a str),
+    SourceTransfer,
+}
+
 /// Every operation in a transaction is checked before any effect begins.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -103,7 +126,7 @@ pub(crate) struct RequestedEffect {
     pub target: String,
     pub destination: String,
     pub purpose: String,
-    pub instance_id: Option<String>,
+    instance_id: Option<EffectInstanceId>,
     pub proposal: Option<Value>,
     pub receipt: Option<String>,
     pub(super) handoff: Option<CommandHandoff>,
@@ -111,6 +134,17 @@ pub(crate) struct RequestedEffect {
 }
 
 impl RequestedEffect {
+    /// Interpret a missing instance as an admitted-source transfer only.
+    pub(super) fn subject(&self) -> Result<EffectSubject<'_>> {
+        match (&self.instance_id, self.operation) {
+            (Some(id), _) => Ok(EffectSubject::Concrete(id.0.as_str())),
+            (None, EffectOperation::Transfer) => {
+                Ok(EffectSubject::SourceTransfer)
+            },
+            (None, _) => anyhow::bail!("GOL concrete instance is required"),
+        }
+    }
+
     /// Selects fields only after the caller treats the whole proposal as
     /// signed input.
     pub(super) fn read_fields(&self) -> Result<Vec<&str>> {
@@ -274,6 +308,52 @@ mod tests {
                 serde_json::from_value::<RequestedEffect>(wire(unsupported))
                     .is_err()
             );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn worker_instance_ids_are_bounded_at_decode() -> Result<()> {
+        let effect = |operation: &str, id: Option<&str>| {
+            json!({
+                "operation": operation,
+                "target": "example::Observation",
+                "destination": "causal_state",
+                "purpose": "causal_analysis",
+                "instanceId": id,
+            })
+        };
+
+        let maximum = "é".repeat(128);
+        let accepted: RequestedEffect =
+            serde_json::from_value(effect("read", Some(&maximum)))?;
+        assert!(matches!(
+            accepted.subject()?,
+            EffectSubject::Concrete(id) if id == maximum,
+        ));
+        let broker_release: RequestedEffect =
+            serde_json::from_value(effect("transfer", None))?;
+        assert!(matches!(
+            broker_release.subject()?,
+            EffectSubject::SourceTransfer,
+        ));
+
+        let oversized = "é".repeat(129);
+        for invalid in ["", "__schema", oversized.as_str()] {
+            assert!(
+                serde_json::from_value::<RequestedEffect>(effect(
+                    "transfer",
+                    Some(invalid)
+                ))
+                .is_err(),
+                "invalid instance ID accepted",
+            );
+        }
+        for operation in ["read", "write"] {
+            let missing: RequestedEffect =
+                serde_json::from_value(effect(operation, None))?;
+            assert!(missing.subject().is_err());
         }
 
         Ok(())

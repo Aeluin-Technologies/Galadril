@@ -33,9 +33,9 @@ use super::receipts::{
     Dependency, LineageOrigin, MAX_DEPENDENCIES, ReceiptScope,
 };
 use super::runtime::{
-    BeginEffects, EffectRequest, EffectResponse, RequestedEffect,
-    ResumeRequest, ResumeResponse, RuntimeError, RuntimeLease, RuntimeRequest,
-    RuntimeSymbol, worker_metadata_targets,
+    BeginEffects, EffectRequest, EffectResponse, EffectSubject,
+    RequestedEffect, ResumeRequest, ResumeResponse, RuntimeError,
+    RuntimeLease, RuntimeRequest, RuntimeSymbol, worker_metadata_targets,
 };
 use super::spicedb::DecisionProvider;
 use super::{GolService, owner, resolve, snapshot, symbol};
@@ -1534,13 +1534,15 @@ impl GolService {
                 "GOL target not bound"
             );
             let operation = Operation::from(effect.operation);
+            let subject = effect.subject()?;
+            let source_transfer =
+                matches!(subject, EffectSubject::SourceTransfer);
 
             if let Some(handoff) = &effect.handoff {
                 ensure!(
-                    operation == Operation::Transfer &&
+                    source_transfer &&
                         effect.destination == "kafka" &&
                         effect.purpose == "pipeline_dispatch" &&
-                        effect.instance_id.is_none() &&
                         effect.proposal.is_none() &&
                         effect.receipt.is_none() &&
                         !handoff.block_id.is_empty() &&
@@ -1549,30 +1551,25 @@ impl GolService {
                     "GOL command handoff requires a broker release"
                 );
             }
-            let generated_id;
-            let id = match effect.instance_id.as_deref() {
-                Some(id) => id,
-                None if operation == Operation::Transfer => {
+            let instance_id = match subject {
+                EffectSubject::Concrete(id) => id.into(),
+                EffectSubject::SourceTransfer => {
                     let local = serde_json::to_vec(&(
                         &effect.target,
                         &effect.destination,
                         &effect.purpose,
                     ))?;
-                    generated_id = format!(
+                    format!(
                         "gol:{:x}:{:x}",
                         Sha256::digest(
                             worker.admission.input.source_object_id.as_bytes()
                         ),
                         Sha256::digest(&local)
-                    );
-                    generated_id.as_str()
+                    )
+                    .into_boxed_str()
                 },
-                None => anyhow::bail!("GOL concrete instance is required"),
             };
-            ensure!(
-                !id.is_empty() && id != "__schema" && id.len() <= 256,
-                "GOL instance unavailable"
-            );
+
             let target = resolve(pinned, &effect.target)?;
             let projected = if effect.read_fields.is_some() {
                 ensure!(
@@ -1588,7 +1585,7 @@ impl GolService {
                 instance: Instance {
                     tenant: actor.tenant.clone(),
                     owner: owner(&target)?.clone(),
-                    id: id.into(),
+                    id: instance_id,
                 },
                 destination: effect.destination.parse()?,
                 purpose: effect.purpose.parse()?,
@@ -1599,12 +1596,15 @@ impl GolService {
                         .signer
                         .as_ref()
                         .context("GOL provenance unavailable")?
-                        .verify(receipt, &actor.tenant, id, value)?,
+                        .verify(
+                            receipt,
+                            &actor.tenant,
+                            &access.instance.id,
+                            value,
+                        )?,
                 ),
                 (None, _)
-                    if operation == Operation::Write ||
-                        (operation == Operation::Transfer &&
-                            effect.instance_id.is_none()) =>
+                    if operation == Operation::Write || source_transfer =>
                 {
                     None
                 },
@@ -1657,8 +1657,7 @@ impl GolService {
                     .extend(receipt.dependencies.iter().cloned());
                 *phase = "provenance";
             }
-            if operation == Operation::Transfer && effect.instance_id.is_none()
-            {
+            if source_transfer {
                 backend
                     .provider
                     .ensure_source_instance(
