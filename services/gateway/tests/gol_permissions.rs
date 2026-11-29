@@ -1,9 +1,9 @@
 //! The production SpiceDB adapter must preserve freshness and caveat failures.
 
+#[path = "../src/application/usecases/gol/spicedb/decision.rs"]
+mod decision;
 #[path = "../src/application/usecases/relationship_retry.rs"]
 mod relationship_retry;
-#[path = "../src/application/usecases/gol/spicedb.rs"]
-mod spicedb;
 
 use galadril_ontology::authorization::{Consistency, PermissionOutcome};
 use loth::spicedb::pb::authzed::api::v1::check_permission_response::Permissionship;
@@ -32,7 +32,9 @@ async fn internal_spicedb_failure_is_retried_without_reusing_permissions() {
         })
     })
     .await
-    .map(|response| spicedb::outcome(response, &Consistency::FullyConsistent));
+    .map(|response| {
+        decision::outcome(response, &Consistency::FullyConsistent)
+    });
     assert!(matches!(response, Ok(PermissionOutcome::Deny)));
     assert_eq!(attempts.get(), 2);
 }
@@ -47,7 +49,7 @@ fn unresolved_and_unknown_permissions_never_become_allow() {
         999,
     ] {
         assert!(!matches!(
-            spicedb::outcome(
+            decision::outcome(
                 CheckPermissionResponse {
                     permissionship: state,
                     ..Default::default()
@@ -58,7 +60,7 @@ fn unresolved_and_unknown_permissions_never_become_allow() {
         ));
     }
     assert!(!matches!(
-        spicedb::outcome(
+        decision::outcome(
             CheckPermissionResponse {
                 permissionship: Permissionship::HasPermission as i32,
                 ..Default::default()
@@ -68,7 +70,7 @@ fn unresolved_and_unknown_permissions_never_become_allow() {
         PermissionOutcome::Allow(_)
     ));
     assert_eq!(
-        spicedb::outcome(
+        decision::outcome(
             CheckPermissionResponse {
                 permissionship: Permissionship::HasPermission as i32,
                 checked_at: Some(ZedToken {
@@ -79,6 +81,27 @@ fn unresolved_and_unknown_permissions_never_become_allow() {
             &consistency
         ),
         PermissionOutcome::Allow(consistency)
+    );
+}
+
+#[test]
+fn exact_snapshot_requires_the_requested_revision_before_granting() {
+    let required = Consistency::AtExactSnapshot("requested_revision".into());
+    let response = |revision: &str| CheckPermissionResponse {
+        permissionship: Permissionship::HasPermission as i32,
+        checked_at: Some(ZedToken {
+            token: revision.into(),
+        }),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        decision::outcome(response("different_revision"), &required),
+        PermissionOutcome::Unavailable
+    );
+    assert_eq!(
+        decision::outcome(response("requested_revision"), &required),
+        PermissionOutcome::Allow(required)
     );
 }
 
@@ -114,8 +137,8 @@ async fn read_scope_reuses_exact_checks_and_observes_next_scope_revocation()
         }
     }
 
-    let scope = spicedb::ReadSnapshot::default();
-    let required = spicedb::snapshot_consistency(response(
+    let scope = decision::ReadSnapshot::default();
+    let required = decision::snapshot_consistency(response(
         Permissionship::NoPermission,
         "revision",
     ));
@@ -163,7 +186,7 @@ async fn read_scope_reuses_exact_checks_and_observes_next_scope_revocation()
     );
     let newer = Consistency::AtExactSnapshot("after-revocation".into());
     assert_eq!(
-        spicedb::ReadSnapshot::default()
+        decision::ReadSnapshot::default()
             .check(request("one", "after-revocation"), &newer, |_| {
                 std::future::ready(Some(response(
                     Permissionship::NoPermission,
