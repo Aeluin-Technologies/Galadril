@@ -1,6 +1,17 @@
 load("@rules_python//python:defs.bzl", "py_test")
 
 py_test(
+    name = "eru_contract_test",
+    srcs = ["test_eru_contract.py"],
+    main = "test_eru_contract.py",
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/text",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
     name = "qwen_reranking_test",
     srcs = ["test_qwen_reranking.py"],
     main = "test_qwen_reranking.py",
