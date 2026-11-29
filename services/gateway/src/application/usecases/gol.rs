@@ -256,16 +256,17 @@ impl GolService {
         {
             let access =
                 backend.metadata_access(tenant, candidate.clone().into())?;
-            let prepared = snapshot::Snapshot::prepare(
-                &archive,
-                &access,
-                &actor,
-                Arc::clone(&state),
-                context,
-                &backend.authority,
-                &backend.profile.context_floor,
-            )
-            .await;
+            let prepared =
+                snapshot::Snapshot::prepare(snapshot::SnapshotRequest {
+                    archive: &archive,
+                    access: &access,
+                    actor: &actor,
+                    state: Arc::clone(&state),
+                    facts: context,
+                    authority: &backend.authority,
+                    context_flow: &backend.profile.context_floor,
+                })
+                .await;
             let Ok(prepared) = prepared else {
                 continue;
             };
@@ -309,16 +310,17 @@ impl GolService {
                 backend.profile.context_floor.clone(),
             )?,
         );
-        let prepared = snapshot::Snapshot::prepare(
-            &archive,
-            &access,
-            &actor,
-            state,
-            context,
-            &backend.authority,
-            &backend.profile.context_floor,
-        )
-        .await?;
+        let prepared =
+            snapshot::Snapshot::prepare(snapshot::SnapshotRequest {
+                archive: &archive,
+                access: &access,
+                actor: &actor,
+                state,
+                facts: context,
+                authority: &backend.authority,
+                context_flow: &backend.profile.context_floor,
+            })
+            .await?;
         let fields = query
             .fields
             .iter()

@@ -35,92 +35,81 @@ pub(super) struct Snapshot<'a> {
     instance_flow: Option<Flow>,
 }
 
+/// Verified inputs shared by metadata and data authorization snapshots.
+pub(super) struct SnapshotRequest<'a, 'actor> {
+    pub archive: &'a RemoteArchive,
+    pub access: &'a Access,
+    pub actor: &'actor Actor,
+    pub state: Arc<ExecutionContext>,
+    pub facts: &'a QueryContext,
+    pub authority: &'a GolAuthorityConfig,
+    pub context_flow: &'a Flow,
+}
+
+/// Bind a data snapshot to one concrete source revision and its retained flow.
+pub(super) struct DataSnapshotEvidence<'a> {
+    revision: &'a str,
+    flow: Option<&'a Flow>,
+}
+
+impl<'a> DataSnapshotEvidence<'a> {
+    pub fn new(revision: &'a str, flow: Option<&'a Flow>) -> Result<Self> {
+        ensure!(!revision.is_empty(), "GOL data binding unavailable");
+        Ok(Self { revision, flow })
+    }
+}
+
+enum Binding<'a> {
+    Metadata,
+    Data(DataSnapshotEvidence<'a>),
+}
+
 impl<'a> Snapshot<'a> {
-    /// Missing resource attributes or contextual provenance close the request;
-    /// proposed values never masquerade as trusted stored resource attributes.
-    pub async fn prepare(
-        archive: &RemoteArchive,
-        access: &Access,
-        actor: &'a Actor,
-        state: Arc<ExecutionContext>,
-        facts: &QueryContext,
-        authority: &GolAuthorityConfig,
-        context_flow: &Flow,
-    ) -> Result<Self> {
+    /// Prepare the schema-only facts for a metadata authorization decision.
+    pub async fn prepare(request: SnapshotRequest<'_, 'a>) -> Result<Self> {
         ensure!(
             matches!(
-                access.route.operation,
+                request.access.route.operation,
                 Operation::Describe | Operation::DescribeTransfer
             ),
             "GOL metadata route required"
         );
         ensure!(
-            access.instance.id.as_ref() == "__schema" &&
-                access.instance.tenant == actor.tenant,
+            request.access.instance.id.as_ref() == "__schema" &&
+                request.access.instance.tenant == request.actor.tenant,
             "GOL metadata binding unavailable"
         );
-        Self::build(
-            archive,
-            access,
-            actor,
-            state,
-            facts,
-            authority,
-            context_flow,
-            &archive.generation().to_string(),
-            None,
-            true,
-        )
-        .await
+
+        Self::build(request, Binding::Metadata).await
     }
 
-    /// Data facts require a concrete revision and explicit same-instance
-    /// paths. Cross-owner traversals need an authoritative resolver, never
-    /// guessed IDs.
+    /// Bind data facts to an explicit revision and the admitted tenant.
     pub async fn prepare_data(
-        archive: &RemoteArchive,
-        access: &Access,
-        actor: &'a Actor,
-        state: Arc<ExecutionContext>,
-        facts: &QueryContext,
-        authority: &GolAuthorityConfig,
-        context_flow: &Flow,
-        revision: &str,
-        flow: Option<&Flow>,
+        request: SnapshotRequest<'_, 'a>,
+        evidence: DataSnapshotEvidence<'_>,
     ) -> Result<Self> {
         ensure!(
-            access.instance.id.as_ref() != "__schema" &&
-                !revision.is_empty() &&
-                access.instance.tenant == actor.tenant,
+            request.access.instance.id.as_ref() != "__schema" &&
+                request.access.instance.tenant == request.actor.tenant,
             "GOL data binding unavailable"
         );
-        Self::build(
-            archive,
-            access,
-            actor,
-            state,
-            facts,
-            authority,
-            context_flow,
-            revision,
-            flow,
-            false,
-        )
-        .await
+
+        Self::build(request, Binding::Data(evidence)).await
     }
 
     async fn build(
-        archive: &RemoteArchive,
-        access: &Access,
-        actor: &'a Actor,
-        state: Arc<ExecutionContext>,
-        facts: &QueryContext,
-        authority: &GolAuthorityConfig,
-        context_flow: &Flow,
-        revision: &str,
-        flow: Option<&Flow>,
-        metadata: bool,
+        request: SnapshotRequest<'_, 'a>,
+        binding: Binding<'_>,
     ) -> Result<Self> {
+        let SnapshotRequest {
+            archive,
+            access,
+            actor,
+            state,
+            facts,
+            authority,
+            context_flow,
+        } = request;
         let requirements = archive.requirements(&access.route).await?;
         let mut resources = BTreeMap::<SymbolRef, EntityUid>::new();
         for (route, descriptor) in &requirements {
@@ -130,7 +119,8 @@ impl<'a> Snapshot<'a> {
             );
             let owner = super::owner(&route.target)?;
             ensure!(
-                metadata || owner == &access.instance.owner,
+                matches!(binding, Binding::Metadata) ||
+                    owner == &access.instance.owner,
                 "GOL traversal provenance unavailable"
             );
             let instance = Instance {
@@ -172,12 +162,19 @@ impl<'a> Snapshot<'a> {
             };
             context.insert(name.to_string(), value);
         }
+        let (revision, instance_flow) = match binding {
+            Binding::Metadata => (archive.generation().to_string(), None),
+            Binding::Data(evidence) => {
+                (evidence.revision.to_owned(), evidence.flow.cloned())
+            },
+        };
+
         Ok(Self {
             actor,
             state,
             versions: archive.versions().clone(),
             requirements,
-            revision: revision.to_owned(),
+            revision,
             consistency: Consistency::FullyConsistent,
             context: Context::from_json_value(
                 serde_json::Value::Object(context),
@@ -188,7 +185,7 @@ impl<'a> Snapshot<'a> {
             destination: access.destination.clone(),
             purpose: access.purpose.clone(),
             instance_id: access.instance.id.clone(),
-            instance_flow: flow.cloned(),
+            instance_flow,
         })
     }
 
@@ -358,5 +355,19 @@ impl TrustedRuntime for Snapshot<'_> {
             destination: self.destination.clone(),
             purpose: self.purpose.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod evidence_tests {
+    use super::*;
+
+    #[test]
+    fn data_snapshot_requires_a_concrete_revision() -> Result<()> {
+        assert!(DataSnapshotEvidence::new("", None).is_err());
+        let evidence = DataSnapshotEvidence::new("source-revision", None)?;
+        assert_eq!(evidence.revision, "source-revision");
+        assert!(evidence.flow.is_none());
+        Ok(())
     }
 }

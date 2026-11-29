@@ -628,16 +628,17 @@ impl GolService {
         let backend = self.backend()?;
         let target = resolve(archive, key)?;
         let access = backend.metadata_access(&actor.tenant, target.clone())?;
-        let prepared = snapshot::Snapshot::prepare(
-            archive,
-            &access,
-            actor,
-            Arc::clone(&worker.admission.context),
-            &worker.facts,
-            &backend.authority,
-            &backend.profile.context_floor,
-        )
-        .await?;
+        let prepared =
+            snapshot::Snapshot::prepare(snapshot::SnapshotRequest {
+                archive,
+                access: &access,
+                actor,
+                state: Arc::clone(&worker.admission.context),
+                facts: &worker.facts,
+                authority: &backend.authority,
+                context_flow: &backend.profile.context_floor,
+            })
+            .await?;
         let projection = prepared.projection(access, BTreeSet::new())?;
         let description = match archive
             .describe_checked(&projection, &prepared, &backend.provider)
@@ -1195,27 +1196,31 @@ impl GolService {
             purpose: backend.profile.metadata_purpose.clone(),
         };
         let prepared = if dependency.instance_id == "__schema" {
-            snapshot::Snapshot::prepare(
+            snapshot::Snapshot::prepare(snapshot::SnapshotRequest {
                 archive,
-                &access,
+                access: &access,
                 actor,
-                Arc::clone(state),
+                state: Arc::clone(state),
                 facts,
-                &backend.authority,
-                &backend.profile.context_floor,
-            )
+                authority: &backend.authority,
+                context_flow: &backend.profile.context_floor,
+            })
             .await?
         } else {
             snapshot::Snapshot::prepare_data(
-                archive,
-                &access,
-                actor,
-                Arc::clone(state),
-                facts,
-                &backend.authority,
-                &backend.profile.context_floor,
-                &dependency.revision,
-                None,
+                snapshot::SnapshotRequest {
+                    archive,
+                    access: &access,
+                    actor,
+                    state: Arc::clone(state),
+                    facts,
+                    authority: &backend.authority,
+                    context_flow: &backend.profile.context_floor,
+                },
+                snapshot::DataSnapshotEvidence::new(
+                    &dependency.revision,
+                    None,
+                )?,
             )
             .await?
         };
@@ -1689,15 +1694,19 @@ impl GolService {
                 anyhow::bail!("GOL causal-state provenance unavailable");
             }
             let mut prepared = snapshot::Snapshot::prepare_data(
-                pinned,
-                &access,
-                actor,
-                Arc::clone(&worker.admission.context),
-                &worker.facts,
-                &backend.authority,
-                &backend.profile.context_floor,
-                &worker.admission.input.revision,
-                receipt.as_ref().map(|receipt| &receipt.flow),
+                snapshot::SnapshotRequest {
+                    archive: pinned,
+                    access: &access,
+                    actor,
+                    state: Arc::clone(&worker.admission.context),
+                    facts: &worker.facts,
+                    authority: &backend.authority,
+                    context_flow: &backend.profile.context_floor,
+                },
+                snapshot::DataSnapshotEvidence::new(
+                    &worker.admission.input.revision,
+                    receipt.as_ref().map(|receipt| &receipt.flow),
+                )?,
             )
             .await?;
             let requirements = pinned.requirements(&access.route).await?;
@@ -1802,16 +1811,17 @@ impl GolService {
                 *phase = "write_proposal_projection";
                 let metadata_access =
                     backend.metadata_access(&actor.tenant, target.clone())?;
-                let metadata = snapshot::Snapshot::prepare(
-                    pinned,
-                    &metadata_access,
-                    actor,
-                    Arc::clone(&worker.admission.context),
-                    &worker.facts,
-                    &backend.authority,
-                    &backend.profile.context_floor,
-                )
-                .await?;
+                let metadata =
+                    snapshot::Snapshot::prepare(snapshot::SnapshotRequest {
+                        archive: pinned,
+                        access: &metadata_access,
+                        actor,
+                        state: Arc::clone(&worker.admission.context),
+                        facts: &worker.facts,
+                        authority: &backend.authority,
+                        context_flow: &backend.profile.context_floor,
+                    })
+                    .await?;
                 let projection =
                     metadata.projection(metadata_access, fields.clone())?;
                 let pair = snapshot::Pair {
@@ -1920,15 +1930,19 @@ impl GolService {
         for access in &checked {
             *phase = "pinned_snapshot";
             let prepared = snapshot::Snapshot::prepare_data(
-                pinned,
-                access,
-                actor,
-                Arc::clone(&worker.admission.context),
-                &worker.facts,
-                &backend.authority,
-                &backend.profile.context_floor,
-                &worker.admission.input.revision,
-                None,
+                snapshot::SnapshotRequest {
+                    archive: pinned,
+                    access,
+                    actor,
+                    state: Arc::clone(&worker.admission.context),
+                    facts: &worker.facts,
+                    authority: &backend.authority,
+                    context_flow: &backend.profile.context_floor,
+                },
+                snapshot::DataSnapshotEvidence::new(
+                    &worker.admission.input.revision,
+                    None,
+                )?,
             )
             .await?;
             let prepared = prepared.at_consistency(&relationships.consistency);
@@ -1959,15 +1973,19 @@ impl GolService {
             current_access.route.target = current_target.clone();
             current_access.instance.owner = owner(&current_target)?.clone();
             let current_snapshot = snapshot::Snapshot::prepare_data(
-                current,
-                &current_access,
-                actor,
-                Arc::clone(&worker.admission.context),
-                &worker.facts,
-                &backend.authority,
-                &backend.profile.context_floor,
-                &worker.admission.input.revision,
-                None,
+                snapshot::SnapshotRequest {
+                    archive: current,
+                    access: &current_access,
+                    actor,
+                    state: Arc::clone(&worker.admission.context),
+                    facts: &worker.facts,
+                    authority: &backend.authority,
+                    context_flow: &backend.profile.context_floor,
+                },
+                snapshot::DataSnapshotEvidence::new(
+                    &worker.admission.input.revision,
+                    None,
+                )?,
             )
             .await?;
             let current_snapshot =
