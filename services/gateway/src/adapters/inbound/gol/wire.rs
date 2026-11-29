@@ -2,20 +2,53 @@
 
 use axum::body::{Body, to_bytes};
 use axum::extract::DefaultBodyLimit;
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
 const WORKER_HEADER: &str = "x-galadril-gol-worker-key";
 
+/// A metadata-safe rejection from the private request decoder.
+pub(crate) enum DecodeFailure {
+    Forbidden,
+    InvalidBody,
+}
+
+impl IntoResponse for DecodeFailure {
+    fn into_response(self) -> Response {
+        let status = match self {
+            Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::InvalidBody => StatusCode::BAD_REQUEST,
+        };
+        failure(status)
+    }
+}
+
 /// A job handle alone never establishes the trusted dispatcher identity.
 pub(crate) async fn decode<T: DeserializeOwned>(
     request: Request<Body>,
     limit: usize,
     verify: impl FnOnce(&str) -> bool,
-) -> Result<T, Response> {
-    let mut keys = request.headers().get_all(WORKER_HEADER).iter();
+) -> Result<T, DecodeFailure> {
+    if !authenticates_worker(request.headers(), verify) {
+        return Err(DecodeFailure::Forbidden);
+    }
+    if !declares_json(request.headers()) {
+        return Err(DecodeFailure::InvalidBody);
+    }
+
+    let bytes = to_bytes(request.into_body(), limit)
+        .await
+        .map_err(|_| DecodeFailure::InvalidBody)?;
+    serde_json::from_slice(&bytes).map_err(|_| DecodeFailure::InvalidBody)
+}
+
+fn authenticates_worker(
+    headers: &HeaderMap,
+    verify: impl FnOnce(&str) -> bool,
+) -> bool {
+    let mut keys = headers.get_all(WORKER_HEADER).iter();
     let key =
         keys.next()
             .and_then(|value| value.to_str().ok())
@@ -23,26 +56,19 @@ pub(crate) async fn decode<T: DeserializeOwned>(
                 value.len() == 64 &&
                     value.bytes().all(|byte| byte.is_ascii_hexdigit())
             });
-    if keys.next().is_some() || !key.is_some_and(verify) {
-        return Err(failure(StatusCode::FORBIDDEN));
-    }
-    let mut content_types =
-        request.headers().get_all(header::CONTENT_TYPE).iter();
-    let valid_content_type = content_types
+    keys.next().is_none() && key.is_some_and(verify)
+}
+
+fn declares_json(headers: &HeaderMap) -> bool {
+    let mut content_types = headers.get_all(header::CONTENT_TYPE).iter();
+    let media_type = content_types
         .next()
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|value| {
+        .and_then(|value| value.split(';').next());
+    content_types.next().is_none() &&
+        media_type.is_some_and(|value| {
             value.trim().eq_ignore_ascii_case("application/json")
-        });
-    if !valid_content_type || content_types.next().is_some() {
-        return Err(failure(StatusCode::BAD_REQUEST));
-    }
-    let bytes = to_bytes(request.into_body(), limit)
-        .await
-        .map_err(|_| failure(StatusCode::BAD_REQUEST))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|_| failure(StatusCode::BAD_REQUEST))
+        })
 }
 
 /// Denial responses never reveal policy, target or parser implementation

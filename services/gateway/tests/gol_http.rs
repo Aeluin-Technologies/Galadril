@@ -10,6 +10,7 @@ use std::task::Poll;
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use axum::response::IntoResponse;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -56,9 +57,10 @@ async fn missing_invalid_duplicate_or_unknown_key_never_reaches_json()
             |_| false,
         )
         .await;
-        let Err(response) = result else {
+        let Err(wire::DecodeFailure::Forbidden) = result else {
             return Err("Invalid credentials admitted a request".into());
         };
+        let response = wire::DecodeFailure::Forbidden.into_response();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(
             response
@@ -86,10 +88,12 @@ async fn admitted_json_is_bounded_and_errors_do_not_expose_names()
             .header("x-galadril-gol-worker-key", "a".repeat(64))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body))?;
-        let Err(response) = wire::decode::<Input>(request, 64, |_| true).await
+        let Err(wire::DecodeFailure::InvalidBody) =
+            wire::decode::<Input>(request, 64, |_| true).await
         else {
             return Err("Invalid JSON was accepted".into());
         };
+        let response = wire::DecodeFailure::InvalidBody.into_response();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             response
@@ -126,7 +130,7 @@ async fn only_private_posts_authenticate_before_their_declared_body_limit()
     }
     async fn handler(request: Request<Body>) -> Response {
         match wire::decode::<Input>(request, 64, |_| false).await {
-            Err(response) => response,
+            Err(failure) => failure.into_response(),
             Ok(_) => wire::failure(StatusCode::INTERNAL_SERVER_ERROR),
         }
     }
@@ -184,4 +188,27 @@ async fn only_private_posts_authenticate_before_their_declared_body_limit()
         Ok(result) => result?,
     }
     result
+}
+
+#[tokio::test]
+async fn content_type_is_checked_before_the_worker_body_is_polled()
+-> Result<(), Box<dyn std::error::Error>> {
+    let polls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&polls);
+    let body = Body::from_stream(futures::stream::poll_fn(move |_| {
+        observed.fetch_add(1, Ordering::Relaxed);
+        Poll::Ready(None::<Result<Bytes, std::io::Error>>)
+    }));
+    let request = Request::builder()
+        .method("POST")
+        .header("x-galadril-gol-worker-key", "a".repeat(64))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CONTENT_TYPE, "text/plain")
+        .body(body)?;
+
+    let result = wire::decode::<Input>(request, 64, |_| true).await;
+
+    assert!(matches!(result, Err(wire::DecodeFailure::InvalidBody)));
+    assert_eq!(polls.load(Ordering::Relaxed), 0);
+    Ok(())
 }
