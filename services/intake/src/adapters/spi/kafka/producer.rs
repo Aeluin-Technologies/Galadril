@@ -671,8 +671,11 @@ mod tests {
             ),
         ];
         let plan = schema_registration_plan(schemas)?;
-        assert_eq!(plan[0].fullname, "com.galadril.test.Parent");
-        assert_eq!(plan[1].fullname, "com.galadril.test.Child");
+        let [parent, child] = plan.as_slice() else {
+            anyhow::bail!("Expected parent and child registration entries");
+        };
+        assert_eq!(parent.fullname, "com.galadril.test.Parent");
+        assert_eq!(child.fullname, "com.galadril.test.Child");
         Ok(())
     }
 
@@ -743,73 +746,65 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_mock_event_producer_publish() {
+    async fn test_mock_event_producer_publish() -> Result<()> {
         let mock = EventProducerMock {
             calls: Mutex::new(vec![]),
         };
         let test_payload = serde_json::json!({"id": "123"});
         let identity =
-            PipelineIdentity::new("tenant_a", "daily", "revision_a");
-        assert!(identity.is_ok());
-        let Ok(identity) = identity else {
-            return;
+            PipelineIdentity::new("tenant_a", "daily", "revision_a")?;
+
+        mock.publish(
+            "test-topic",
+            Some("com.galadril.user.Profile"),
+            "key-1",
+            &test_payload,
+            &identity,
+        )
+        .await?;
+
+        let calls = mock
+            .calls
+            .lock()
+            .map_err(|_| anyhow!("event producer mock lock poisoned"))?;
+        let [(topic, schema, key, payload)] = calls.as_slice() else {
+            anyhow::bail!("Expected one recorded publish call");
         };
-
-        let result = mock
-            .publish(
-                "test-topic",
-                Some("com.galadril.user.Profile"),
-                "key-1",
-                &test_payload,
-                &identity,
-            )
-            .await;
-        assert!(result.is_ok());
-
-        let calls = mock.calls.lock();
-        assert!(calls.is_ok());
-        if let Ok(calls) = calls {
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0].0, "test-topic");
-            assert_eq!(
-                calls[0].1.as_deref(),
-                Some("com.galadril.user.Profile")
-            );
-            assert_eq!(calls[0].2, "key-1");
-            assert_eq!(calls[0].3, test_payload);
-        }
+        assert_eq!(topic, "test-topic");
+        assert_eq!(schema.as_deref(), Some("com.galadril.user.Profile"));
+        assert_eq!(key, "key-1");
+        assert_eq!(*payload, test_payload);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_mock_event_producer_publish_with_file_path_ref() {
+    async fn test_mock_event_producer_publish_with_file_path_ref() -> Result<()>
+    {
         let mock = EventProducerMock {
             calls: Mutex::new(vec![]),
         };
         let test_payload = serde_json::json!({"status": "active"});
         let identity =
-            PipelineIdentity::new("tenant_a", "daily", "revision_a");
-        assert!(identity.is_ok());
-        let Ok(identity) = identity else {
-            return;
+            PipelineIdentity::new("tenant_a", "daily", "revision_a")?;
+
+        mock.publish(
+            "analytics-topic",
+            Some("user.avsc"),
+            "key-2",
+            &test_payload,
+            &identity,
+        )
+        .await?;
+
+        let calls = mock
+            .calls
+            .lock()
+            .map_err(|_| anyhow!("event producer mock lock poisoned"))?;
+        let [(_, schema, _, _)] = calls.as_slice() else {
+            anyhow::bail!("Expected one recorded publish call");
         };
-
-        let result = mock
-            .publish(
-                "analytics-topic",
-                Some("user.avsc"),
-                "key-2",
-                &test_payload,
-                &identity,
-            )
-            .await;
-        assert!(result.is_ok());
-
-        let calls = mock.calls.lock();
-        assert!(calls.is_ok());
-        if let Ok(calls) = calls {
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0].1.as_deref(), Some("user.avsc"));
-        }
+        assert_eq!(schema.as_deref(), Some("user.avsc"));
+        Ok(())
     }
 
     #[tokio::test]

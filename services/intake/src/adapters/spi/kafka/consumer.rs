@@ -415,20 +415,21 @@ mod tests {
             ]
         }"#.as_bytes();
 
-        let result = adapter.handle_message(payload).await;
-        assert!(result.is_ok());
+        adapter.handle_message(payload).await?;
 
         let processed = service
             .processed
             .lock()
             .map_err(|_| anyhow!("test ingestion lock poisoned"))?;
-        assert_eq!(processed.len(), 1);
-        assert_eq!(processed[0].bucket, "production-bucket");
-        assert_eq!(processed[0].key, "uploads/data.csv");
-        assert_eq!(processed[0].e_tag, "abc");
-        assert_eq!(processed[0].content_type, "text/csv");
+        let [event] = processed.as_slice() else {
+            anyhow::bail!("Expected one ingested notification");
+        };
+        assert_eq!(event.bucket, "production-bucket");
+        assert_eq!(event.key, "uploads/data.csv");
+        assert_eq!(event.e_tag, "abc");
+        assert_eq!(event.content_type, "text/csv");
         assert_eq!(
-            processed[0].received_at.to_rfc3339(),
+            event.received_at.to_rfc3339(),
             "2026-08-18T12:34:56+00:00"
         );
         Ok(())
