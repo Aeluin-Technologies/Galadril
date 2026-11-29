@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 import pkgutil
+import shutil
 import traceback
 from collections.abc import Iterable, Iterator
 from importlib.machinery import FileFinder
@@ -251,6 +252,48 @@ async def test_upload_failure_cleans_staging_and_redacts_provider_details(
     assert "private provider diagnostic" not in "".join(
         traceback.format_exception(failure.value)
     )
+
+
+@pytest.mark.asyncio
+async def test_load_reports_upload_failure_when_staging_cleanup_also_fails(
+    artifacts: TestArtifacts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class UnavailableArtifacts(TestArtifacts):
+        async def upload(
+            self, model_name: str, version: str, local_path: str
+        ) -> None:
+            self.uploaded = local_path
+            raise ConnectionError("fixture unavailable")
+
+    warnings: dict[str, object] = {}
+
+    def warning(event: str, *, error_type: object, **_fields: object) -> None:
+        warnings[event] = error_type
+
+    def fail_cleanup(_path: str) -> None:
+        raise PermissionError("fixture cleanup denied")
+
+    backend = UnavailableArtifacts(artifacts.path)
+    backend.present = False
+    engine = InferenceEngine(loader=backend)
+
+    with monkeypatch.context() as overrides:
+        overrides.setattr(shutil, "rmtree", fail_cleanup)
+        overrides.setattr(
+            "galadril_inference.core.engine.logger.warning", warning
+        )
+        with pytest.raises(ModelLoadError):
+            await engine.load_model(_MODEL)
+
+    uploaded = backend.uploaded
+    assert uploaded is not None
+    shutil.rmtree(uploaded)
+
+    assert warnings == {
+        "model_artifact_cleanup_failed": "PermissionError",
+        "model_load_failed": "ConnectionError",
+    }
+    assert engine.model_status(_MODEL) is ModelStatus.ERROR
 
 
 @pytest.mark.asyncio

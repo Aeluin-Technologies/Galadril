@@ -34,7 +34,7 @@ logger = get_logger(__name__)
 
 
 class InferenceEngine:
-    """Manages model lifecycles and handles prediction orchestration."""
+    """Own model initialization and dispatch predictions to ready models."""
 
     def __init__(self, loader: ArtifactLoader) -> None:
         """Initializes the inference engine.
@@ -79,6 +79,9 @@ class InferenceEngine:
 
     async def load_model(self, name: str, **kwargs: Any) -> None:
         """Load a model once per engine and let callers wait independently.
+
+        The engine retains an in-progress load if a caller cancels its wait.
+        Concurrent callers share the options of the initiating call.
 
         Args:
             name: Name of the model to load.
@@ -149,7 +152,7 @@ class InferenceEngine:
     async def _bootstrap_artifacts(
         self, model: BaseModel, meta: ModelMeta
     ) -> None:
-        """Stage upstream weights before handing publication to the loader."""
+        """Stage upstream weights without obscuring a failed publication."""
         logger.info(
             "model_artifact_bootstrap_started",
             model_name=meta.name,
@@ -157,11 +160,23 @@ class InferenceEngine:
         )
 
         staged_path = await asyncio.to_thread(tempfile.mkdtemp)
+        published = False
         try:
             await asyncio.to_thread(model.download, staged_path)
             await self._loader.upload(meta.name, meta.version, staged_path)
+            published = True
         finally:
-            await asyncio.to_thread(shutil.rmtree, staged_path)
+            try:
+                await asyncio.to_thread(shutil.rmtree, staged_path)
+            except OSError as error:
+                if published:
+                    raise
+                logger.warning(
+                    "model_artifact_cleanup_failed",
+                    model_name=meta.name,
+                    version=meta.version,
+                    error_type=type(error).__name__,
+                )
 
     async def load_all(self) -> None:
         """Discovers and loads all available models."""
@@ -192,7 +207,7 @@ class InferenceEngine:
         logger.info("model_unloaded", model_name=name)
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
-        """Executes execution on the given request payload and measures execution latency.
+        """Run a ready model and attach caller correlation and elapsed time.
 
         Args:
             request: Prediction request containing model intent and input payload.
