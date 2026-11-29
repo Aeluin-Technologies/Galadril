@@ -4,22 +4,29 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import dataclass, field
+from functools import partial
 
-import structlog
 from galadril_inference.core.engine import InferenceEngine
 from galadril_inference.storage.s3 import S3Loader
+from structlog.stdlib import get_logger
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
-type EngineKey = tuple[
-    str,
-    str,
-    str,
-    str | None,
-    str | None,
-    str | None,
-    str,
-]
+
+@dataclass(frozen=True, slots=True)
+class EngineKey:
+    """Identify one model and storage context within an actor process."""
+
+    model_name: str
+    bucket: str
+    prefix: str
+    endpoint_url: str | None
+    access_key: str | None = field(repr=False)
+    secret_key: str | None = field(repr=False)
+    region: str
+
+
 type EngineEntry = InferenceEngine | asyncio.Task[InferenceEngine]
 _INFERENCE_ENGINES: dict[EngineKey, EngineEntry] = {}
 
@@ -34,15 +41,15 @@ async def get_inference_engine(
     secret_key: str | None,
     region_name: str,
 ) -> InferenceEngine:
-    """Loads each model/storage tuple once in the long-lived Ray process."""
-    key = (
-        model_name,
-        models_bucket,
-        models_prefix,
-        endpoint_url,
-        access_key,
-        secret_key,
-        region_name,
+    """Return the actor's shared engine without linking callers' cancellation."""
+    key = EngineKey(
+        model_name=model_name,
+        bucket=models_bucket,
+        prefix=models_prefix,
+        endpoint_url=endpoint_url,
+        access_key=access_key,
+        secret_key=secret_key,
+        region=region_name,
     )
     cached = _INFERENCE_ENGINES.get(key)
     if cached is None:
@@ -59,18 +66,34 @@ async def get_inference_engine(
             name=f"load-model:{model_name}",
         )
         _INFERENCE_ENGINES[key] = task
+        task.add_done_callback(partial(_complete_model_load, key))
         cached = task
 
     if isinstance(cached, asyncio.Task):
-        try:
-            engine = await cached
-        except Exception:
-            if _INFERENCE_ENGINES.get(key) is cached:
-                _INFERENCE_ENGINES.pop(key, None)
-            raise
-        _INFERENCE_ENGINES[key] = engine
-        return engine
+        return await asyncio.shield(cached)
     return cached
+
+
+def _complete_model_load(
+    key: EngineKey, task: asyncio.Future[InferenceEngine]
+) -> None:
+    """Settle the cache entry even if every waiting command was cancelled."""
+    if task.cancelled():
+        logger.debug("ray_actor_model_load_cancelled", model=key.model_name)
+    else:
+        error = task.exception()
+        if error is None:
+            if _INFERENCE_ENGINES.get(key) is task:
+                _INFERENCE_ENGINES[key] = task.result()
+            return
+        logger.warning(
+            "ray_actor_model_load_failed",
+            model=key.model_name,
+            error_type=type(error).__name__,
+        )
+
+    if _INFERENCE_ENGINES.get(key) is task:
+        del _INFERENCE_ENGINES[key]
 
 
 async def _load_inference_engine(
