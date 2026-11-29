@@ -9,6 +9,8 @@ import shutil
 import tempfile
 import time
 from collections.abc import Callable, Sequence
+from contextvars import copy_context
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -31,6 +33,62 @@ from galadril_inference.loading.loader import ArtifactLoader
 from galadril_inference.models.base import BaseModel
 
 logger = get_logger(__name__)
+
+
+@dataclass(slots=True)
+class _StagingDirectory:
+    """Keep the temporary path available to the owner if download fails."""
+
+    path: str | None = None
+
+    def download(self, model: BaseModel) -> str:
+        path = tempfile.mkdtemp()
+        self.path = path
+        model.download(path)
+        return path
+
+
+async def _run_owned_native[T](
+    operation: Callable[[], T], model_name: str
+) -> T:
+    """Drain native work before the caller releases its staging or model."""
+    loop = asyncio.get_running_loop()
+    work = loop.run_in_executor(None, copy_context().run, operation)
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        while not work.cancelled():
+            try:
+                await asyncio.shield(work)
+                break
+            except asyncio.CancelledError:
+                continue
+            except Exception as error:
+                logger.warning(
+                    "model_native_work_failed_after_cancellation",
+                    model_name=model_name,
+                    error_type=type(error).__name__,
+                )
+                break
+        raise
+
+
+async def _initialize_native_weights(
+    model: BaseModel, initialize: Callable[[], None], name: str
+) -> None:
+    """Release native weights if initialization can no longer be published."""
+    try:
+        await _run_owned_native(initialize, name)
+    except asyncio.CancelledError:
+        try:
+            await _run_owned_native(model.cleanup, name)
+        except Exception as error:
+            logger.warning(
+                "cancelled_model_cleanup_failed",
+                model_name=name,
+                error_type=type(error).__name__,
+            )
+        raise
 
 
 class InferenceEngine:
@@ -128,7 +186,9 @@ class InferenceEngine:
                 await self._bootstrap_artifacts(model, meta)
 
             artifact_path = await self._loader.resolve(meta.name, meta.version)
-            await asyncio.to_thread(initialize, artifact_path)
+            await _initialize_native_weights(
+                model, partial(initialize, artifact_path), meta.name
+            )
 
         except asyncio.CancelledError:
             self._registry.set_status(meta.name, ModelStatus.ERROR)
@@ -159,24 +219,30 @@ class InferenceEngine:
             version=meta.version,
         )
 
-        staged_path = await asyncio.to_thread(tempfile.mkdtemp)
+        staging = _StagingDirectory()
         published = False
         try:
-            await asyncio.to_thread(model.download, staged_path)
+            staged_path = await _run_owned_native(
+                partial(staging.download, model), meta.name
+            )
             await self._loader.upload(meta.name, meta.version, staged_path)
             published = True
         finally:
-            try:
-                await asyncio.to_thread(shutil.rmtree, staged_path)
-            except OSError as error:
-                if published:
-                    raise
-                logger.warning(
-                    "model_artifact_cleanup_failed",
-                    model_name=meta.name,
-                    version=meta.version,
-                    error_type=type(error).__name__,
-                )
+            path = staging.path
+            if path is not None:
+                try:
+                    await _run_owned_native(
+                        partial(shutil.rmtree, path), meta.name
+                    )
+                except OSError as error:
+                    if published:
+                        raise
+                    logger.warning(
+                        "model_artifact_cleanup_failed",
+                        model_name=meta.name,
+                        version=meta.version,
+                        error_type=type(error).__name__,
+                    )
 
     async def load_all(self) -> None:
         """Discovers and loads all available models."""

@@ -5,10 +5,12 @@ import importlib
 import pkgutil
 import shutil
 import traceback
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from importlib.machinery import FileFinder
 from pathlib import Path
+from threading import Event
 from types import ModuleType
+from typing import ClassVar
 
 import pytest
 from galadril_inference.common.exceptions import (
@@ -68,6 +70,21 @@ class PausedArtifacts(TestArtifacts):
         self.started.set()
         await self.resume.wait()
         return await super().resolve(model_name, version)
+
+
+class CancellableArtifacts(TestArtifacts):
+    """Capture the engine-owned task for shutdown tests through the loader port."""
+
+    cancel_load: Callable[[], bool] | None = None
+
+    async def exists(self, model_name: str, version: str) -> bool:
+        owner = asyncio.current_task()
+        assert owner is not None
+        self.cancel_load = owner.cancel
+        return self.present
+
+    async def resolve(self, model_name: str, version: str) -> str:
+        return str(self.path)
 
 
 class OfflineModel(BaseModel):
@@ -294,6 +311,107 @@ async def test_load_reports_upload_failure_when_staging_cleanup_also_fails(
         "model_load_failed": "ConnectionError",
     }
     assert engine.model_status(_MODEL) is ModelStatus.ERROR
+
+
+@pytest.mark.asyncio
+async def test_cancelled_load_drains_native_download_before_cleaning_staging(
+    artifacts: TestArtifacts,
+) -> None:
+    loop = asyncio.get_running_loop()
+    started: asyncio.Future[Path] = loop.create_future()
+    finish = Event()
+
+    class SlowDownload(OfflineModel):
+        name: ClassVar[str] = "native_staging_test"
+
+        def meta(self) -> ModelMeta:
+            return ModelMeta(name=self.name, version=_VERSION)
+
+        def download(self, target_path: str) -> None:
+            directory = Path(target_path)
+            loop.call_soon_threadsafe(started.set_result, directory)
+            assert finish.wait(5)
+            (directory / "weights").write_text("staged")
+
+    backend = CancellableArtifacts(artifacts.path)
+    backend.present = False
+    engine = InferenceEngine(loader=backend)
+    model_name = SlowDownload.name
+
+    async with asyncio.timeout(7), asyncio.TaskGroup() as loads:
+        caller = loads.create_task(engine.load_model(model_name))
+        try:
+            directory = await started
+            assert backend.cancel_load is not None
+            assert backend.cancel_load()
+            await asyncio.sleep(0)
+            assert backend.cancel_load()
+
+            completed, _ = await asyncio.wait({caller}, timeout=0.25)
+            assert not completed
+            assert directory.is_dir()
+        finally:
+            finish.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+
+    assert not directory.exists()
+    assert backend.uploaded is None
+    assert engine.model_status(model_name) is ModelStatus.ERROR
+
+
+@pytest.mark.asyncio
+async def test_cancelled_initialization_keeps_model_busy_until_native_exit(
+    artifacts: TestArtifacts,
+) -> None:
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    finish = Event()
+    released = Event()
+
+    class SlowInitialization(OfflineModel):
+        name: ClassVar[str] = "native_initialization_test"
+
+        def meta(self) -> ModelMeta:
+            return ModelMeta(name=self.name, version=_VERSION)
+
+        def load(self, artifact_path: str) -> None:
+            loop.call_soon_threadsafe(started.set)
+            assert finish.wait(5)
+            super().load(artifact_path)
+
+        def cleanup(self) -> None:
+            super().cleanup()
+            released.set()
+
+    backend = CancellableArtifacts(artifacts.path)
+    engine = InferenceEngine(loader=backend)
+    model_name = SlowInitialization.name
+
+    async with asyncio.timeout(7), asyncio.TaskGroup() as loads:
+        caller = loads.create_task(engine.load_model(model_name))
+        try:
+            await started.wait()
+            assert backend.cancel_load is not None
+            assert backend.cancel_load()
+
+            completed, _ = await asyncio.wait({caller}, timeout=0.25)
+            assert not completed
+            assert not released.is_set()
+            assert engine.model_status(model_name) is ModelStatus.LOADING
+            with pytest.raises(ModelNotReadyError, match="initialization"):
+                engine.unload_model(model_name)
+        finally:
+            finish.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+
+    assert engine.model_status(model_name) is ModelStatus.ERROR
+    assert released.is_set()
+    await engine.load_model(model_name)
+    assert engine.model_status(model_name) is ModelStatus.READY
 
 
 @pytest.mark.asyncio
