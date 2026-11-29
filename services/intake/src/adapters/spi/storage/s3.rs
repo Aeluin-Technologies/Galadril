@@ -156,14 +156,13 @@ impl S3Adapter {
             bail!("Malicious path segments or null bytes detected in S3 key");
         }
 
-        let segments: Vec<&str> = key.split('/').collect();
-        if segments.is_empty() {
-            bail!("S3 key has no valid structural segments");
-        }
+        let mut segments = key.split('/');
+        let tenant = segments
+            .next()
+            .context("S3 key has no valid structural segments")?;
+        sanitize_component(tenant, 64, true)?;
 
-        sanitize_component(segments[0], 64, true)?;
-
-        for segment in segments.iter().skip(1) {
+        for segment in segments {
             if segment.is_empty() {
                 continue;
             }
@@ -355,7 +354,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn s3_tagging_query_empty_when_no_fields() {
+    fn s3_tagging_query_empty_when_no_fields() -> Result<()> {
         let h = AuthzHints {
             tenant: None,
             viewers: vec![],
@@ -367,11 +366,12 @@ mod tests {
             delegation_id: None,
             gol_admission: None,
         };
-        assert_eq!(S3Adapter::s3_tagging_query(&h).unwrap(), "");
+        assert_eq!(S3Adapter::s3_tagging_query(&h)?, "");
+        Ok(())
     }
 
     #[test]
-    fn s3_tagging_query_encodes_and_joins() {
+    fn s3_tagging_query_encodes_and_joins() -> Result<()> {
         let h = AuthzHints {
             tenant: Some("tenant:acme".to_string()),
             viewers: vec!["user:alice".to_string(), "user:bob".to_string()],
@@ -383,10 +383,11 @@ mod tests {
             delegation_id: None,
             gol_admission: None,
         };
-        let q = S3Adapter::s3_tagging_query(&h).unwrap();
+        let q = S3Adapter::s3_tagging_query(&h)?;
         assert!(q.contains("tenant=tenant%3Aacme"));
         assert!(q.contains("owner=user%3Aalice"));
         assert!(q.contains("viewer=user%3Aalice%2Cuser%3Abob"));
+        Ok(())
     }
 
     #[test]
@@ -409,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_tenant_and_key_matching() {
+    fn test_resolve_tenant_and_key_matching() -> Result<()> {
         let hints = AuthzHints {
             tenant: Some("acme".to_string()),
             viewers: vec![],
@@ -422,10 +423,10 @@ mod tests {
             gol_admission: None,
         };
         let (tenant, key) =
-            S3Adapter::resolve_tenant_and_key("acme/files/doc.pdf", &hints)
-                .unwrap();
+            S3Adapter::resolve_tenant_and_key("acme/files/doc.pdf", &hints)?;
         assert_eq!(tenant, "acme");
         assert_eq!(key, "acme/files/doc.pdf");
+        Ok(())
     }
 
     #[test]

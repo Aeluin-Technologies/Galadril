@@ -111,9 +111,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_builds_key() {
-        let s = sanitize_upload_request("t1", Some("g1"), "file.bin").unwrap();
+    fn sanitize_builds_key() -> Result<()> {
+        let s = sanitize_upload_request("t1", Some("g1"), "file.bin")?;
         assert_eq!(s.s3_key, "t1/raw/g1/file.bin");
+        Ok(())
     }
 
     #[test]
@@ -144,8 +145,10 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_defaults_group() {
-        let s = sanitize_upload_request("t1", None, "file.bin").unwrap();
+    fn sanitize_defaults_group() -> Result<()> {
+        let s = sanitize_upload_request("t1", None, "file.bin")?;
         assert_eq!(s.group_id, "default");
+        assert_eq!(s.s3_key, "t1/raw/default/file.bin");
+        Ok(())
     }
 }
