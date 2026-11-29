@@ -369,7 +369,14 @@ define_nuxt_oci_image(
 
 js_test(
     name = "pengolo_activity_test",
-    data = ["app/utils/pengolo-activity.ts", "tests/support.ts", "shared/text.ts", "package.json"],
+    data = [
+        "app/utils/pengolo-activity-codec.ts",
+        "app/types/pengolo-activity.ts",
+        "app/utils/pengolo-activity.ts",
+        "package.json",
+        "shared/text.ts",
+        "tests/support.ts",
+    ],
     entry_point = "tests/pengolo-activity.test.ts",
 )
 

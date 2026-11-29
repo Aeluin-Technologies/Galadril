@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   projectActivities,
-  parseActivity,
   webResearchSites,
 } from "../app/utils/pengolo-activity.ts";
+import { parseActivity } from "../app/utils/pengolo-activity-codec.ts";
 
 test("billing transitions survive replay without exposing account credentials", () => {
   const billing = { type: "billing", provider: "api", reason: "quota" };
@@ -189,6 +189,83 @@ test("email proposals survive replay without sender authority", () => {
     ).emails,
     [draft],
   );
+});
+
+test("email proposals reject malformed addresses in every recipient field", () => {
+  const draft = {
+    type: "email_draft",
+    id: "draft_1",
+    to: ["user+draft@example.org"],
+    cc: [],
+    bcc: [],
+    subject: "Hello",
+    body: "A draft",
+  };
+
+  assert.deepEqual(parseActivity(JSON.stringify(draft)), draft);
+  for (const field of ["to", "cc", "bcc"]) {
+    for (const address of ["@", "two@@example.org", "user@", "@example.org"]) {
+      assert.equal(
+        parseActivity(JSON.stringify({ ...draft, [field]: [address] })),
+        null,
+        `${field} accepted ${address}`,
+      );
+    }
+  }
+});
+
+test("bounded decoder rejects usage coercion and normalizes an absent phase agent", () => {
+  const usage = {
+    type: "usage",
+    requests: 0,
+    tool_calls: 0,
+    input_tokens: 1,
+    output_tokens: 2,
+    elapsed_seconds: 0.5,
+    cost_usd: null,
+    stop_reason: "budget",
+  };
+
+  assert.deepEqual(parseActivity(JSON.stringify(usage)), usage);
+  for (const invalid of [
+    { requests: -1 },
+    { requests: Number.MAX_SAFE_INTEGER + 1 },
+    { elapsed_seconds: "0.5" },
+    { cost_usd: -0.5 },
+    { stop_reason: "finished" },
+  ]) {
+    assert.equal(parseActivity(JSON.stringify({ ...usage, ...invalid })), null);
+  }
+  assert.deepEqual(
+    parseActivity(JSON.stringify({ type: "phase", phase: "waiting" })),
+    { type: "phase", phase: "waiting", agent_id: null },
+  );
+});
+
+test("research events enforce distinct origins and the aggregate result budget", () => {
+  const event = {
+    type: "web_research",
+    id: "research",
+    sites: [
+      { origin: "https://example.com", result_count: 4 },
+      { origin: "https://example.org", result_count: 4 },
+    ],
+  };
+  assert.deepEqual(parseActivity(JSON.stringify(event)), event);
+
+  const overBudget = {
+    ...event,
+    sites: [...event.sites, { origin: "https://example.net", result_count: 1 }],
+  };
+  const duplicate = {
+    ...event,
+    sites: [
+      { origin: "https://example.com", result_count: 4 },
+      { origin: "https://example.com", result_count: 3 },
+    ],
+  };
+  assert.equal(parseActivity(JSON.stringify(overBudget)), null);
+  assert.equal(parseActivity(JSON.stringify(duplicate)), null);
 });
 
 test("reply proposals preserve an opaque source binding without trusting reply headers", () => {

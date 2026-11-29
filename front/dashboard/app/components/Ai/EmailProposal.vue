@@ -5,7 +5,7 @@ import {
   EnvelopeIcon,
   ChevronDownIcon,
 } from "@heroicons/vue/24/outline";
-import type { EmailProposal } from "~/utils/pengolo-activity";
+import type { EmailProposal } from "~/types/pengolo-activity";
 import {
   parseAccounts,
   attachments as parseAttachments,

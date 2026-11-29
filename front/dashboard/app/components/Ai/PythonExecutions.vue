@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { PythonExecution } from "~/utils/pengolo-activity";
+import type { PythonExecution } from "~/types/pengolo-activity";
 const props = defineProps<{ executions: PythonExecution[] }>();
 function image(execution: PythonExecution): string | null {
   if (
