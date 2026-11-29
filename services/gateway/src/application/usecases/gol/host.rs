@@ -41,6 +41,7 @@ use super::spicedb::DecisionProvider;
 use super::{GolService, owner, resolve, snapshot, symbol};
 use crate::application::usecases::authorization::{Permission, QueryContext};
 
+/// Shares an immutable generation pin and its reader with in-flight requests.
 struct Lease {
     pipeline: String,
     revision: String,
@@ -48,7 +49,7 @@ struct Lease {
     binding_pipeline: String,
     ontology: String,
     source_revision: String,
-    archive: Arc<RemoteArchive>,
+    archive: RemoteArchive,
     targets: BTreeSet<String>,
 }
 
@@ -69,7 +70,9 @@ struct EffectBatch<'a> {
 
 struct Worker {
     admission: Arc<Admission>,
+    // An effect permit owns the gate after the request returns.
     gate: Arc<AsyncMutex<()>>,
+    // Permits can invalidate their worker even after registry eviction.
     invalid: Arc<AtomicBool>,
     facts: QueryContext,
     leases: Mutex<BTreeMap<String, Arc<Lease>>>,
@@ -515,7 +518,7 @@ impl GolService {
                 ontology: binding.ontology_id,
                 source_revision: binding.source_revision,
                 targets: binding.symbols.into_iter().collect(),
-                archive: Arc::new(archive),
+                archive,
             });
             ensure!(
                 !lease.targets.is_empty() && lease.targets.len() <= 1024,
@@ -776,7 +779,7 @@ impl GolService {
             binding_pipeline: lease.binding_pipeline.clone(),
             ontology: lease.ontology.clone(),
             source_revision: lease.source_revision.clone(),
-            archive: Arc::new(archive),
+            archive,
             targets: lease.targets.clone(),
         });
         worker
@@ -1519,7 +1522,7 @@ impl GolService {
             current
         } else {
             ensure!(lease.archive.is_live(), RemoteError::Expired);
-            lease.archive.as_ref()
+            &lease.archive
         };
         let mut checked = Vec::with_capacity(effects.len());
         let mut roots = Vec::with_capacity(effects.len());
