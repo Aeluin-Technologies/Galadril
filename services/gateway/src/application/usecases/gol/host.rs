@@ -154,101 +154,6 @@ where
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use galadril_ontology::Classification;
-
-    use super::*;
-
-    #[test]
-    fn worker_json_representation_accepts_native_floats_and_exact_integers() {
-        let options = worker_json_options();
-        assert!(options.allow_float_rounding);
-        assert_eq!(options.integers, IntegerEncoding::DecimalStrings);
-        assert!(!ExportOptions::default().allow_float_rounding);
-    }
-
-    #[test]
-    fn ingress_floor_requires_the_exact_tenant_and_group() {
-        let public = Flow::new(Classification::Public);
-        let restricted = Flow::new(Classification::Restricted);
-        let floors = BTreeMap::from([
-            ("tenant_a/default".into(), public.clone()),
-            ("tenant_b/default".into(), restricted.clone()),
-            ("default".into(), public.clone()),
-        ]);
-
-        assert_eq!(
-            ingress_floor(&floors, "tenant_a", "default"),
-            Some(&public)
-        );
-        assert_eq!(
-            ingress_floor(&floors, "tenant_b", "default"),
-            Some(&restricted)
-        );
-        assert!(ingress_floor(&floors, "tenant_c", "default").is_none());
-        assert!(ingress_floor(&floors, "tenant_a", "other").is_none());
-    }
-
-    #[tokio::test]
-    async fn worker_metadata_retries_an_expired_reader_once() -> Result<()> {
-        let mut attempts = 0;
-        let value = retry_worker_metadata(|| {
-            attempts += 1;
-            std::future::ready(match attempts {
-                1 => Err(RemoteError::Expired.into()),
-                2 => Ok("approved metadata"),
-                _ => Err(anyhow::anyhow!("Unexpected reader retry")),
-            })
-        })
-        .await?;
-        assert_eq!(attempts, 2);
-        assert_eq!(value, "approved metadata");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn worker_metadata_rechecks_authorization_after_an_outage()
-    -> Result<()> {
-        let mut attempts = 0;
-        let value = retry_worker_metadata(|| {
-            attempts += 1;
-            std::future::ready(match attempts {
-                1 => Err(ExportError::AuthorizationUnavailable.into()),
-                2 => Ok("approved metadata"),
-                _ => Err(anyhow::anyhow!("Unexpected authority retry")),
-            })
-        })
-        .await?;
-        assert_eq!(attempts, 2);
-        assert_eq!(value, "approved metadata");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn worker_metadata_keeps_denials_and_persistent_expiry_closed() {
-        let mut denied_attempts = 0;
-        let denied = retry_worker_metadata(|| {
-            denied_attempts += 1;
-            std::future::ready(Err::<(), _>(RuntimeError::Denied.into()))
-        })
-        .await;
-        assert_eq!(denied_attempts, 1);
-        assert!(denied.is_err_and(|error| error.is::<RuntimeError>()));
-
-        let mut expired_attempts = 0;
-        let expired = retry_worker_metadata(|| {
-            expired_attempts += 1;
-            std::future::ready(Err::<(), _>(RemoteError::Expired.into()))
-        })
-        .await;
-        assert_eq!(expired_attempts, 2);
-        assert!(expired.is_err_and(|error| {
-            error.downcast_ref::<RemoteError>() == Some(&RemoteError::Expired)
-        }));
-    }
-}
-
 pub(super) struct Workers {
     entries: Mutex<BTreeMap<String, Arc<Worker>>>,
     permits: Permits,
@@ -346,25 +251,9 @@ impl GolService {
         else {
             return false;
         };
-        if encoded.len() != 64 {
+        let Some(candidate) = parse_worker_key(encoded) else {
             return false;
-        }
-        let mut candidate = [0_u8; 32];
-        for (slot, pair) in
-            candidate.iter_mut().zip(encoded.as_bytes().chunks_exact(2))
-        {
-            let Some(high) =
-                pair.first().and_then(|v| char::from(*v).to_digit(16))
-            else {
-                return false;
-            };
-            let Some(low) =
-                pair.get(1).and_then(|v| char::from(*v).to_digit(16))
-            else {
-                return false;
-            };
-            *slot = ((high << 4) | low) as u8;
-        }
+        };
         // Ring performs the comparison in constant time without exposing keys.
         let proposed = ring::hmac::sign(
             &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &candidate),
@@ -2252,5 +2141,122 @@ pub(super) fn reference_key(reference: &Reference) -> String {
             field.name
         ),
         _ => String::new(),
+    }
+}
+
+fn parse_worker_key(encoded: &str) -> Option<[u8; 32]> {
+    let bytes: &[u8; 64] = encoded.as_bytes().try_into().ok()?;
+    let (pairs, _) = bytes.as_chunks::<2>();
+    let mut candidate = [0; 32];
+
+    for (slot, [high, low]) in candidate.iter_mut().zip(pairs) {
+        let high = char::from(*high).to_digit(16)?;
+        let low = char::from(*low).to_digit(16)?;
+        *slot = u8::try_from((high << 4) | low).ok()?;
+    }
+
+    Some(candidate)
+}
+
+#[cfg(test)]
+mod tests {
+    use galadril_ontology::Classification;
+
+    use super::*;
+
+    #[test]
+    fn worker_key_decoder_requires_exact_hexadecimal_width() {
+        assert_eq!(parse_worker_key(&"aF".repeat(32)), Some([0xaf; 32]));
+        assert_eq!(parse_worker_key(&"af".repeat(31)), None);
+        assert_eq!(parse_worker_key(&"ag".repeat(32)), None);
+        assert_eq!(parse_worker_key(&"é".repeat(32)), None);
+    }
+
+    #[test]
+    fn worker_json_representation_accepts_native_floats_and_exact_integers() {
+        let options = worker_json_options();
+        assert!(options.allow_float_rounding);
+        assert_eq!(options.integers, IntegerEncoding::DecimalStrings);
+        assert!(!ExportOptions::default().allow_float_rounding);
+    }
+
+    #[test]
+    fn ingress_floor_requires_the_exact_tenant_and_group() {
+        let public = Flow::new(Classification::Public);
+        let restricted = Flow::new(Classification::Restricted);
+        let floors = BTreeMap::from([
+            ("tenant_a/default".into(), public.clone()),
+            ("tenant_b/default".into(), restricted.clone()),
+            ("default".into(), public.clone()),
+        ]);
+
+        assert_eq!(
+            ingress_floor(&floors, "tenant_a", "default"),
+            Some(&public)
+        );
+        assert_eq!(
+            ingress_floor(&floors, "tenant_b", "default"),
+            Some(&restricted)
+        );
+        assert!(ingress_floor(&floors, "tenant_c", "default").is_none());
+        assert!(ingress_floor(&floors, "tenant_a", "other").is_none());
+    }
+
+    #[tokio::test]
+    async fn worker_metadata_retries_an_expired_reader_once() -> Result<()> {
+        let mut attempts = 0;
+        let value = retry_worker_metadata(|| {
+            attempts += 1;
+            std::future::ready(match attempts {
+                1 => Err(RemoteError::Expired.into()),
+                2 => Ok("approved metadata"),
+                _ => Err(anyhow::anyhow!("Unexpected reader retry")),
+            })
+        })
+        .await?;
+        assert_eq!(attempts, 2);
+        assert_eq!(value, "approved metadata");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn worker_metadata_rechecks_authorization_after_an_outage()
+    -> Result<()> {
+        let mut attempts = 0;
+        let value = retry_worker_metadata(|| {
+            attempts += 1;
+            std::future::ready(match attempts {
+                1 => Err(ExportError::AuthorizationUnavailable.into()),
+                2 => Ok("approved metadata"),
+                _ => Err(anyhow::anyhow!("Unexpected authority retry")),
+            })
+        })
+        .await?;
+        assert_eq!(attempts, 2);
+        assert_eq!(value, "approved metadata");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn worker_metadata_keeps_denials_and_persistent_expiry_closed() {
+        let mut denied_attempts = 0;
+        let denied = retry_worker_metadata(|| {
+            denied_attempts += 1;
+            std::future::ready(Err::<(), _>(RuntimeError::Denied.into()))
+        })
+        .await;
+        assert_eq!(denied_attempts, 1);
+        assert!(denied.is_err_and(|error| error.is::<RuntimeError>()));
+
+        let mut expired_attempts = 0;
+        let expired = retry_worker_metadata(|| {
+            expired_attempts += 1;
+            std::future::ready(Err::<(), _>(RemoteError::Expired.into()))
+        })
+        .await;
+        assert_eq!(expired_attempts, 2);
+        assert!(expired.is_err_and(|error| {
+            error.downcast_ref::<RemoteError>() == Some(&RemoteError::Expired)
+        }));
     }
 }
