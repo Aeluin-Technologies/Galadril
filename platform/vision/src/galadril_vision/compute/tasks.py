@@ -7,12 +7,13 @@ import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import NamedTuple
 
 import orjson
-import structlog
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 from pydantic import JsonValue, TypeAdapter, ValidationError
+from structlog.stdlib import get_logger
 
 from galadril_vision.common.config import PostgresConnectorConfig
 from galadril_vision.common.eskg import (
@@ -55,24 +56,23 @@ from galadril_vision.identity.contracts import (
     SpatialEvidence,
 )
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _GOL_VALUE = TypeAdapter(dict[str, JsonValue])
+
+
+class PostgresStores(NamedTuple):
+    """The connected client and stores sharing its actor-local ownership."""
+
+    client: PostgresClient
+    vector: VectorStore
+    graph: GraphStore
 
 
 @dataclass(slots=True)
 class PostgresRuntimeState:
-    """Runtime cache containing connection handles and store interfaces.
+    """Publish the complete store group after successful pool initialization."""
 
-    Attributes:
-        client: Cached Postgres client infrastructure mapping.
-        vector_store: Vector operations layer client instance.
-        graph_store: Property graph data storage layout interface.
-        init_lock: Exclusion lock guarding worker initialization blocks.
-    """
-
-    client: PostgresClient | None = None
-    vector_store: VectorStore | None = None
-    graph_store: GraphStore | None = None
+    stores: PostgresStores | None = None
     init_lock: asyncio.Lock | None = None
 
 
@@ -95,66 +95,40 @@ def _clone_postgres_config(
 
 async def get_pg_stores(
     postgres_config: PostgresConnectorConfig, state: PostgresRuntimeState
-) -> tuple[PostgresClient, VectorStore, GraphStore]:
-    """Retrieves or initializes cached structural database layer entities.
-
-    Args:
-        postgres_config: Source connection parameters layout config context.
-        state: Runtime state reference managing cache properties.
-
-    Returns:
-        A tuple containing an operational client, vector store, and graph store.
-    """
-    if (
-        state.client is not None
-        and state.vector_store is not None
-        and state.graph_store is not None
-    ):
-        return state.client, state.vector_store, state.graph_store
+) -> PostgresStores:
+    """Open one pool after composing both stores or return the ready group."""
+    if state.stores is not None:
+        return state.stores
 
     if state.init_lock is None:
         state.init_lock = asyncio.Lock()
 
     async with state.init_lock:
-        if (
-            state.client is not None
-            and state.vector_store is not None
-            and state.graph_store is not None
-        ):
-            return state.client, state.vector_store, state.graph_store
+        if state.stores is not None:
+            return state.stores
 
-        runtime_config = _clone_postgres_config(postgres_config)
+        config = _clone_postgres_config(postgres_config)
         logger.debug(
             "before_get_pg",
-            min_connections=getattr(runtime_config, "min_connections", None),
-            max_connections=getattr(runtime_config, "max_connections", None),
+            min_connections=config.min_connections,
+            max_connections=config.max_connections,
         )
-        client = PostgresClient(runtime_config)
+        client = PostgresClient(config)
+        stores = PostgresStores(
+            client=client,
+            vector=VectorStore(client, config),
+            graph=GraphStore(client, config),
+        )
 
-        try:
-            await client.connect(initialize_database_infrastructure=False)
-            state.client = client
-            state.vector_store = VectorStore(client, runtime_config)
-            state.graph_store = GraphStore(client, runtime_config)
-            logger.info(
-                "postgres_pool_initialized_on_worker",
-                min_connections=getattr(
-                    runtime_config, "min_connections", None
-                ),
-                max_connections=getattr(
-                    runtime_config, "max_connections", None
-                ),
-            )
-        except Exception:
-            state.client = None
-            state.vector_store = None
-            state.graph_store = None
-            raise
+        await client.connect(initialize_database_infrastructure=False)
 
-    assert state.client is not None
-    assert state.vector_store is not None
-    assert state.graph_store is not None
-    return state.client, state.vector_store, state.graph_store
+        state.stores = stores
+        logger.info(
+            "postgres_pool_initialized_on_worker",
+            min_connections=config.min_connections,
+            max_connections=config.max_connections,
+        )
+        return stores
 
 
 def _vector_concurrency_limit(

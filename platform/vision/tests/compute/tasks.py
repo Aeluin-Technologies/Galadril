@@ -11,6 +11,7 @@ from galadril_vision.common.config import PostgresConnectorConfig
 from galadril_vision.common.eskg import GolReference
 from galadril_vision.compute.tasks import (
     PostgresRuntimeState,
+    PostgresStores,
     _clone_postgres_config,
     _upsert_identity_link,
     _vector_concurrency_limit,
@@ -53,9 +54,7 @@ class TestPostgresRuntimeState:
     def test_slots_and_defaults(self) -> None:
         """Validates property slot arrays isolate runtime handles cleanly."""
         state = PostgresRuntimeState()
-        assert state.client is None
-        assert state.vector_store is None
-        assert state.graph_store is None
+        assert state.stores is None
         assert state.init_lock is None
 
 
@@ -77,7 +76,9 @@ class TestTasksDatabasePipelines:
         client = MagicMock(spec=PostgresClient)
         vector_store = MagicMock(spec=VectorStore)
         graph_store = MagicMock(spec=GraphStore)
-        state = PostgresRuntimeState(client, vector_store, graph_store)
+        state = PostgresRuntimeState(
+            stores=PostgresStores(client, vector_store, graph_store)
+        )
         c, v, g = await get_pg_stores(_postgres_config(), state)
         assert c is client
         assert v is vector_store
@@ -128,7 +129,83 @@ class TestTasksDatabasePipelines:
             with pytest.raises(RuntimeError, match="Pool connection refused"):
                 await get_pg_stores(_postgres_config(), state)
 
-            assert state.client is None
+            assert state.stores is None
+
+    @pytest.mark.anyio
+    async def test_rejected_store_composition_never_opens_a_pool(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        opened = 0
+
+        class Client:
+            async def connect(
+                self, *, initialize_database_infrastructure: bool
+            ) -> None:
+                nonlocal opened
+                assert not initialize_database_infrastructure
+                opened += 1
+
+        def reject_graph(_client: object, _config: object) -> GraphStore:
+            raise ValueError("fixture invalid graph")
+
+        state = PostgresRuntimeState()
+        config = _postgres_config()
+        monkeypatch.setattr(
+            "galadril_vision.compute.tasks.PostgresClient",
+            lambda _config: Client(),
+        )
+        with monkeypatch.context() as failing:
+            failing.setattr(
+                "galadril_vision.compute.tasks.GraphStore", reject_graph
+            )
+            with pytest.raises(ValueError, match="fixture invalid graph"):
+                await get_pg_stores(config, state)
+
+        assert opened == 0
+        ready = await get_pg_stores(config, state)
+        assert await get_pg_stores(config, state) is ready
+        assert opened == 1
+
+    @pytest.mark.anyio
+    async def test_cancelling_store_waiter_does_not_replace_the_owner(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        opening = asyncio.Event()
+        release = asyncio.Event()
+        opened = 0
+
+        class Client:
+            async def connect(
+                self, *, initialize_database_infrastructure: bool
+            ) -> None:
+                nonlocal opened
+                assert not initialize_database_infrastructure
+                opened += 1
+                opening.set()
+                await release.wait()
+
+        monkeypatch.setattr(
+            "galadril_vision.compute.tasks.PostgresClient",
+            lambda _config: Client(),
+        )
+        state = PostgresRuntimeState()
+        config = _postgres_config()
+
+        async with asyncio.timeout(5), asyncio.TaskGroup() as requests:
+            owner = requests.create_task(get_pg_stores(config, state))
+            await opening.wait()
+
+            waiter = requests.create_task(get_pg_stores(config, state))
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+
+            release.set()
+            stores = await owner
+
+        assert await get_pg_stores(config, state) is stores
+        assert opened == 1
 
     def test_vector_concurrency_limit(self) -> None:
         """Validates execution slots calculations against max pool constraints."""
