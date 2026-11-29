@@ -449,7 +449,7 @@ fn hash_node(
             // and remains deterministic if serde_json enables
             // insertion ordering.
             let mut entries: Vec<_> = values.iter().collect();
-            entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+            entries.sort_unstable_by_key(|(name, _)| *name);
             for (name, value) in entries {
                 hash_bytes(digest, name.as_bytes())?;
                 hash_node(value, digest, depth + 1, nodes)?;
