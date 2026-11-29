@@ -374,14 +374,18 @@ fn authenticated_expression_decode_and_execution_are_bounded() -> TestResult {
     let bytes = serde_json::to_vec(
         &serde_json::json!({"owner":owner("Record")?,"predicates":[{"name":"test.rules.Valid","body":body}]}),
     )?;
-    let mut limits = Limits::default();
-    limits.max_bytes = bytes.len().saturating_sub(1);
+    let limits = Limits {
+        max_bytes: bytes.len().saturating_sub(1),
+        ..Limits::default()
+    };
     assert!(matches!(
         Contract::decode(&bytes, limits),
         Err(Error::Budget)
     ));
-    let mut limits = Limits::default();
-    limits.max_steps = 0;
+    let limits = Limits {
+        max_steps: 0,
+        ..Limits::default()
+    };
     assert_eq!(
         Contract::decode(&bytes, Limits::default())?
             .check(&Facts::default(), limits),
@@ -425,7 +429,10 @@ fn narrow_integer_arithmetic_agrees_with_rust_at_all_left_values_and_boundary_rh
         for right in [i8::MIN, -1, 0, 1, i8::MAX] {
             for (operator, expected) in [
                 (BinaryOp::Add, left.checked_add(right)),
+                (BinaryOp::Subtract, left.checked_sub(right)),
+                (BinaryOp::Multiply, left.checked_mul(right)),
                 (BinaryOp::Divide, left.checked_div(right)),
+                (BinaryOp::Remainder, left.checked_rem(right)),
             ] {
                 let result = binary(
                     number(left),
@@ -449,5 +456,116 @@ fn narrow_integer_arithmetic_agrees_with_rust_at_all_left_values_and_boundary_rh
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn unsigned_arithmetic_retains_its_original_width() -> TestResult {
+    let number = |value: u8| {
+        literal(Primitive::U8, Literal::Integer(u128::from(value)))
+    };
+    for left in [0_u8, 1, 2, 128, u8::MAX] {
+        for right in [0_u8, 1, 2, u8::MAX] {
+            for (operator, expected) in [
+                (BinaryOp::Add, left.checked_add(right)),
+                (BinaryOp::Subtract, left.checked_sub(right)),
+                (BinaryOp::Multiply, left.checked_mul(right)),
+                (BinaryOp::Divide, left.checked_div(right)),
+                (BinaryOp::Remainder, left.checked_rem(right)),
+            ] {
+                let result = binary(
+                    number(left),
+                    operator,
+                    number(right),
+                    Primitive::U8,
+                );
+                let body = binary(
+                    result,
+                    BinaryOp::Equal,
+                    number(expected.unwrap_or_default()),
+                    Primitive::Bool,
+                );
+
+                assert_eq!(
+                    contract(&body)?
+                        .check(&Facts::default(), Limits::default()),
+                    expected.map_or(Err(Error::Arithmetic), |_| Ok(())),
+                    "{left:?} {operator:?} {right:?}"
+                );
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn floating_arithmetic_requires_a_finite_result_at_each_width() -> TestResult {
+    let cases = [
+        (
+            Primitive::F32,
+            u64::from(6_f32.to_bits()),
+            u64::from(2_f32.to_bits()),
+            [
+                u64::from(8_f32.to_bits()),
+                u64::from(4_f32.to_bits()),
+                u64::from(12_f32.to_bits()),
+                u64::from(3_f32.to_bits()),
+            ],
+            u64::from(f32::MAX.to_bits()),
+            u64::from((-0.0_f32).to_bits()),
+        ),
+        (
+            Primitive::F64,
+            6_f64.to_bits(),
+            2_f64.to_bits(),
+            [
+                8_f64.to_bits(),
+                4_f64.to_bits(),
+                12_f64.to_bits(),
+                3_f64.to_bits(),
+            ],
+            f64::MAX.to_bits(),
+            (-0.0_f64).to_bits(),
+        ),
+    ];
+
+    for (ty, six, two, expected_values, max, negative_zero) in cases {
+        let number = |bits| literal(ty, Literal::Float(bits));
+        let operators = [
+            BinaryOp::Add,
+            BinaryOp::Subtract,
+            BinaryOp::Multiply,
+            BinaryOp::Divide,
+        ];
+        for (op, expected) in operators.into_iter().zip(expected_values) {
+            let result = binary(number(six), op, number(two), ty);
+            let body = binary(
+                result,
+                BinaryOp::Equal,
+                number(expected),
+                Primitive::Bool,
+            );
+
+            contract(&body)?.check(&Facts::default(), Limits::default())?;
+        }
+
+        for (lhs, op, rhs) in [
+            (six, BinaryOp::Divide, negative_zero),
+            (max, BinaryOp::Multiply, two),
+            (six, BinaryOp::Remainder, two),
+        ] {
+            let result = binary(number(lhs), op, number(rhs), ty);
+            let body =
+                binary(result, BinaryOp::Equal, number(six), Primitive::Bool);
+
+            assert_eq!(
+                contract(&body)?.check(&Facts::default(), Limits::default()),
+                Err(Error::Arithmetic),
+                "{ty:?} {op:?}"
+            );
+        }
+    }
+
     Ok(())
 }
