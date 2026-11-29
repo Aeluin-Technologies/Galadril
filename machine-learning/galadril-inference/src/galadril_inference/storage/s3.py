@@ -6,7 +6,9 @@ import asyncio
 import errno
 import hashlib
 import inspect
+import json
 import os
+import secrets
 import shutil
 import tempfile
 from collections.abc import AsyncGenerator
@@ -69,6 +71,23 @@ class S3Loader(ArtifactLoader):
         self._aws_access_key = aws_access_key
         self._aws_secret_key = aws_secret_key
         self._aws_region = aws_region
+
+        # Ambient providers can change principals without changing S3 coordinates.
+        principal = (
+            ("configured", aws_access_key)
+            if aws_access_key and aws_secret_key
+            else ("loader", secrets.token_hex(16))
+        )
+        origin = (
+            self._bucket,
+            self._prefix,
+            endpoint_url,
+            aws_region,
+            principal,
+        )
+        self._cache_namespace = hashlib.sha256(
+            json.dumps(origin).encode("utf-8")
+        ).hexdigest()
         self._session = aioboto3.Session()
         self._cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -406,11 +425,8 @@ class S3Loader(ArtifactLoader):
             raise ValueError(
                 f"Unsafe path traversal components in model_name or version: {model_name=}, {version=}"
             )
-        source_id = hashlib.sha256(
-            f"{self._bucket}:{self._prefix}".encode()
-        ).hexdigest()[:12]
         target_path = (
-            self._cache_dir / source_id / model_name / version
+            self._cache_dir / self._cache_namespace / model_name / version
         ).resolve()
         if not target_path.is_relative_to(self._cache_dir):
             raise ValueError(

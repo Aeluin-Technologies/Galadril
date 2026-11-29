@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import aioboto3
 import pytest
@@ -135,6 +135,46 @@ async def test_concurrent_resolves_publish_one_complete_artifact(
     assert (destination / "weights.bin").read_bytes() == b"01010101"
     assert (destination / "config.json").read_text() == '{"type": "mock"}'
     assert list(destination.parent.iterdir()) == [destination]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed_coordinate", ("endpoint", "region", "identity")
+)
+async def test_s3_cache_partitions_connection_coordinates(
+    mock_s3_env: S3Fixture,
+    tmp_path: Path,
+    changed_coordinate: Literal["endpoint", "region", "identity"],
+) -> None:
+    primary = mock_s3_env.loader(tmp_path)
+    primary_path = Path(await primary.resolve("test_model", "v1"))
+    await mock_s3_env.client.put_object(
+        Bucket=_BUCKET, Key="test_model/v1/weights.bin", Body=b"changed"
+    )
+
+    secondary = S3Loader(
+        bucket=_BUCKET,
+        cache_dir=tmp_path,
+        endpoint_url=(
+            mock_s3_env.endpoint.replace("127.0.0.1", "localhost")
+            if changed_coordinate == "endpoint"
+            else mock_s3_env.endpoint
+        ),
+        aws_access_key=(
+            "another-test-principal"
+            if changed_coordinate == "identity"
+            else "testing"
+        ),
+        aws_secret_key="testing",
+        aws_region="eu-west-1"
+        if changed_coordinate == "region"
+        else "us-east-1",
+    )
+    secondary_path = Path(await secondary.resolve("test_model", "v1"))
+
+    assert primary_path != secondary_path
+    assert (primary_path / "weights.bin").read_bytes() == b"01010101"
+    assert (secondary_path / "weights.bin").read_bytes() == b"changed"
 
 
 @pytest.mark.asyncio
