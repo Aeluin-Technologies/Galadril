@@ -982,5 +982,5 @@ const fn bounded(limit: usize) -> usize {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/gol_control_plane.rs"]
+#[path = "../../../tests/support/gol_control_plane.rs"]
 mod tests;

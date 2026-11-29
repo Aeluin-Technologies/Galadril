@@ -236,9 +236,9 @@ rust_test(
     name = "gateway_test",
     size = "large",
     compile_data = [
-        "tests/gol_control_plane.rs",
+        "tests/support/gol_control_plane.rs",
         "tests/support/gol_upload.rs",
-        "tests/gol_clearance.rs",
+        "tests/support/gol_clearance.rs",
         "//front/dashboard:navigation_catalog",
         "//platform/pipeline/src/galadril_pipeline:builtin_capabilities.json",
         "//front/dashboard:administration_graphql_contract",
