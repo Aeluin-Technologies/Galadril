@@ -1,5 +1,6 @@
 """Build the function-level baseline using Crapper and exact coverage points."""
 
+import ast
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from enum import StrEnum
@@ -43,11 +44,86 @@ class FunctionMetric:
     evidence: str
 
 
+def _protocol_declarations(source: str) -> list[tuple[int, int, str]]:
+    """Identify ellipsis-only methods of explicit Python typing protocols."""
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        # Keep Crapper's normal findings when Python cannot resolve declarations.
+        return []
+
+    typing_modules = {"typing", "typing_extensions"}
+    modules = {
+        alias.asname or alias.name
+        for statement in module.body
+        if isinstance(statement, ast.Import)
+        for alias in statement.names
+        if alias.name in typing_modules
+    }
+    names = {
+        alias.asname or alias.name
+        for statement in module.body
+        if isinstance(statement, ast.ImportFrom)
+        and statement.level == 0
+        and statement.module in typing_modules
+        for alias in statement.names
+        if alias.name == "Protocol"
+    }
+
+    result: list[tuple[int, int, str]] = []
+    for statement in module.body:
+        if not isinstance(statement, ast.ClassDef):
+            continue
+        if not any(
+            _is_protocol_base(base, names, modules) for base in statement.bases
+        ):
+            continue
+
+        for member in statement.body:
+            if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            body = (
+                member.body[1:]
+                if ast.get_docstring(member) is not None
+                else member.body
+            )
+            if (
+                len(body) == 1
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and body[0].value.value is Ellipsis
+            ):
+                result.append(
+                    (
+                        member.lineno,
+                        member.end_lineno or member.lineno,
+                        member.name,
+                    )
+                )
+
+    return result
+
+
+def _is_protocol_base(
+    base: ast.expr, names: set[str], modules: set[str]
+) -> bool:
+    if isinstance(base, ast.Subscript):
+        base = base.value
+    if isinstance(base, ast.Name):
+        return base.id in names
+    return (
+        isinstance(base, ast.Attribute)
+        and base.attr == "Protocol"
+        and isinstance(base.value, ast.Name)
+        and base.value.id in modules
+    )
+
+
 def _declarations(
     source: str, language: str, stub: bool
 ) -> list[tuple[int, int, str]]:
     if language == "python" and not stub:
-        return []
+        return _protocol_declarations(source)
     kinds = {
         "python": {"function_definition"},
         "rust": {"function_signature_item"},
@@ -123,7 +199,9 @@ def measure(
         points = report.get(path)
 
         for script in script_sources(path, source):
-            for start, end, name in _declarations(script, language, stub):
+            declarations = _declarations(script, language, stub)
+            declared = {(start, name) for start, _, name in declarations}
+            for start, end, name in declarations:
                 metrics.append(
                     FunctionMetric(
                         path,
@@ -147,6 +225,8 @@ def measure(
                 language, script, path, str(root)
             ):
                 start, end = function.start_line, function.end_line
+                if (start, function.name) in declared:
+                    continue
                 percent = (
                     points.percent(start, end, function.name)
                     if points is not None

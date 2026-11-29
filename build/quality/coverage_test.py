@@ -89,6 +89,39 @@ class CoverageContractTest(unittest.TestCase):
             rows = measure(root, list(files), "", ())
         self.assertEqual({row.path: row.component for row in rows}, files)
 
+    def test_protocol_declarations_keep_runtime_defaults_measurable(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "ports.py").write_text(
+                "from typing import Protocol as Port\n"
+                "class Storage(Port):\n"
+                "    @property\n"
+                "    def capacity(self) -> int: ...\n"
+                "    def flush(self) -> bool:\n"
+                "        return True\n"
+                "class Implementation:\n"
+                "    def flush(self) -> None:\n"
+                "        pass\n",
+                encoding="utf-8",
+            )
+            results = measure(
+                root,
+                ["ports.py"],
+                "SF:ports.py\nDA:4,1\nDA:6,0\nDA:9,1\nend_of_record\n",
+                (),
+            )
+
+        self.assertEqual(
+            [(row.line, row.name, row.status, row.score) for row in results],
+            [
+                (4, "capacity", CoverageStatus.NOT_APPLICABLE, None),
+                (5, "flush", CoverageStatus.ZERO, 2.0),
+                (8, "flush", CoverageStatus.FULL, 1.0),
+            ],
+        )
+
     def test_vue_top_level_hits_cannot_cover_an_unexecuted_function(
         self,
     ) -> None:
