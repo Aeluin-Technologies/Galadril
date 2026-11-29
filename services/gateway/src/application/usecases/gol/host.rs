@@ -1533,12 +1533,8 @@ impl GolService {
                 lease.targets.contains(&effect.target),
                 "GOL target not bound"
             );
-            let operation = match effect.operation.as_str() {
-                "read" => Operation::Read,
-                "write" => Operation::Write,
-                "transfer" => Operation::Transfer,
-                _ => anyhow::bail!("GOL effect not implemented by host"),
-            };
+            let operation = Operation::from(effect.operation);
+
             if let Some(handoff) = &effect.handoff {
                 ensure!(
                     operation == Operation::Transfer &&

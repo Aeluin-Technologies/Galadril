@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use anyhow::{Context, Result, ensure};
+use galadril_ontology::authorization::Operation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -74,11 +75,31 @@ pub(crate) struct ResumeResponse {
     pub admission: String,
 }
 
+/// The worker transport represents only intents implemented by the effect
+/// host.
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum EffectOperation {
+    Read,
+    Write,
+    Transfer,
+}
+
+impl From<EffectOperation> for Operation {
+    fn from(operation: EffectOperation) -> Self {
+        match operation {
+            EffectOperation::Read => Self::Read,
+            EffectOperation::Write => Self::Write,
+            EffectOperation::Transfer => Self::Transfer,
+        }
+    }
+}
+
 /// Every operation in a transaction is checked before any effect begins.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RequestedEffect {
-    pub operation: String,
+    pub(super) operation: EffectOperation,
     pub target: String,
     pub destination: String,
     pub purpose: String,
@@ -102,7 +123,7 @@ impl RequestedEffect {
             return Ok(value.keys().map(String::as_str).collect());
         };
         ensure!(
-            self.operation == "read" &&
+            self.operation == EffectOperation::Read &&
                 self.receipt.is_some() &&
                 !fields.is_empty() &&
                 fields.len() <= 128 &&
@@ -137,7 +158,7 @@ impl BeginEffects {
         ensure!(
             !self.select_readable ||
                 self.effects.iter().all(|effect| {
-                    effect.operation == "read" &&
+                    effect.operation == EffectOperation::Read &&
                         effect.instance_id.is_some() &&
                         effect.proposal.is_some() &&
                         effect.receipt.is_some() &&
@@ -235,6 +256,30 @@ mod tests {
     }
 
     #[test]
+    fn worker_effect_decoding_accepts_only_supported_operations() -> Result<()>
+    {
+        let wire = |operation: &str| {
+            json!({
+                "operation": operation,
+                "target": "example::Observation",
+                "destination": "causal_state",
+                "purpose": "causal_analysis",
+            })
+        };
+        for supported in ["read", "write", "transfer"] {
+            serde_json::from_value::<RequestedEffect>(wire(supported))?;
+        }
+        for unsupported in ["", "Read", "execute", "describe"] {
+            assert!(
+                serde_json::from_value::<RequestedEffect>(wire(unsupported))
+                    .is_err()
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
     fn read_selection_requires_only_concrete_signed_reads() -> Result<()> {
         let wire = json!({
             "tenantId": "tenant", "pipelineId": "pipeline",
@@ -253,10 +298,10 @@ mod tests {
         assert!(batch.select_readable);
         batch.validate_read_selection()?;
         let effect = batch.effects.first_mut().context("missing effect")?;
-        effect.operation = "write".into();
+        effect.operation = EffectOperation::Write;
         assert!(batch.validate_read_selection().is_err());
         let effect = batch.effects.first_mut().context("missing effect")?;
-        effect.operation = "read".into();
+        effect.operation = EffectOperation::Read;
         effect.receipt = None;
         assert!(batch.validate_read_selection().is_err());
         Ok(())
@@ -283,9 +328,9 @@ mod tests {
         effect.read_fields = Some(vec![]);
         assert!(effect.read_fields().is_err());
         effect.read_fields = Some(vec!["time".into()]);
-        effect.operation = "write".into();
+        effect.operation = EffectOperation::Write;
         assert!(effect.read_fields().is_err());
-        effect.operation = "read".into();
+        effect.operation = EffectOperation::Read;
         effect.receipt = None;
         assert!(effect.read_fields().is_err());
         Ok(())
