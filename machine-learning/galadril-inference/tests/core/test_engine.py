@@ -1,5 +1,6 @@
 """Exercise the public inference lifecycle with typed, offline adapters."""
 
+import asyncio
 import importlib
 import pkgutil
 import traceback
@@ -52,6 +53,20 @@ class TestArtifacts(ArtifactLoader):
         self.uploaded = local_path
         self.path.write_text((Path(local_path) / "weights").read_text())
         self.present = True
+
+
+class PausedArtifacts(TestArtifacts):
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.started = asyncio.Event()
+        self.resume = asyncio.Event()
+        self.attempts = 0
+
+    async def resolve(self, model_name: str, version: str) -> str:
+        self.attempts += 1
+        self.started.set()
+        await self.resume.wait()
+        return await super().resolve(model_name, version)
 
 
 class OfflineModel(BaseModel):
@@ -253,6 +268,50 @@ async def test_ready_model_keeps_its_weights_on_repeated_load(
     assert prediction.prediction == {"weights": "existing"}
     assert prediction.request_id == request.request_id
     assert prediction.latency_ms is not None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_callers_share_artifact_preparation(
+    artifacts: TestArtifacts,
+) -> None:
+    backend = PausedArtifacts(artifacts.path)
+    engine = InferenceEngine(loader=backend)
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as loads:
+        first = loads.create_task(engine.load_model(_MODEL))
+        await backend.started.wait()
+        second = loads.create_task(engine.load_model(_MODEL))
+        await asyncio.sleep(0)
+
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+        backend.resume.set()
+        await second
+
+    assert backend.attempts == 1
+    assert engine.model_status(_MODEL) is ModelStatus.READY
+
+
+@pytest.mark.asyncio
+async def test_unload_cannot_interrupt_model_initialization(
+    artifacts: TestArtifacts,
+) -> None:
+    backend = PausedArtifacts(artifacts.path)
+    engine = InferenceEngine(loader=backend)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as loads:
+        load = loads.create_task(engine.load_model(_MODEL))
+        await backend.started.wait()
+        assert engine.model_status(_MODEL) is ModelStatus.LOADING
+
+        with pytest.raises(ModelNotReadyError, match="initialization"):
+            engine.unload_model(_MODEL)
+
+        backend.resume.set()
+        await load
+
+    assert engine.model_status(_MODEL) is ModelStatus.READY
 
 
 if __name__ == "__main__":

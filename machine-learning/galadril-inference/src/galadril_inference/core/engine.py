@@ -8,7 +8,8 @@ import pkgutil
 import shutil
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any
 
 from structlog.stdlib import get_logger
@@ -43,6 +44,7 @@ class InferenceEngine:
         """
         self._loader = loader
         self._registry = ModelRegistry()
+        self._loads: dict[str, asyncio.Task[None]] = {}
         logger.info("engine_initialized")
 
     def _discover_models(self, target: str | None = None) -> None:
@@ -76,11 +78,11 @@ class InferenceEngine:
                 return
 
     async def load_model(self, name: str, **kwargs: Any) -> None:
-        """Loads a model's artifacts into memory, bootstrapping from the backend if required.
+        """Load a model once per engine and let callers wait independently.
 
         Args:
             name: Name of the model to load.
-            **kwargs: Additional parameters passed to the model's load hook.
+            **kwargs: Model options from the caller that starts initialization.
 
         Raises:
             ModelLoadError: If loading, downloading, or bootstrapping fails.
@@ -89,23 +91,47 @@ class InferenceEngine:
             await asyncio.to_thread(self._discover_models, name)
 
         model = self._registry.get(name)
-        meta = model.meta()
 
         if self._registry.status(name) == ModelStatus.READY:
             logger.debug("model_already_loaded", model_name=name)
             return
 
-        self._registry.set_status(name, ModelStatus.LOADING)
+        task = self._loads.get(name)
+        if task is None or task.done():
+            self._registry.set_status(name, ModelStatus.LOADING)
+            initialize = partial(model.load, **kwargs)
+            task = asyncio.create_task(
+                self._initialize_model(model, initialize)
+            )
+            self._loads[name] = task
+            task.add_done_callback(partial(self._release_load, name))
 
+        await asyncio.shield(task)
+
+    def _release_load(self, name: str, task: asyncio.Future[None]) -> None:
+        """Release the completed load even when every caller has gone away."""
+        if self._loads.get(name) is task:
+            del self._loads[name]
+        if not task.cancelled():
+            task.exception()
+
+    async def _initialize_model(
+        self, model: BaseModel, initialize: Callable[[str], None]
+    ) -> None:
+        """Prepare and initialize weights while the engine owns the load."""
+        meta = model.meta()
         try:
             if not await self._loader.exists(meta.name, meta.version):
                 await self._bootstrap_artifacts(model, meta)
 
             artifact_path = await self._loader.resolve(meta.name, meta.version)
-            await asyncio.to_thread(model.load, artifact_path, **kwargs)
+            await asyncio.to_thread(initialize, artifact_path)
 
+        except asyncio.CancelledError:
+            self._registry.set_status(meta.name, ModelStatus.ERROR)
+            raise
         except Exception as exc:
-            self._registry.set_status(name, ModelStatus.ERROR)
+            self._registry.set_status(meta.name, ModelStatus.ERROR)
             logger.warning(
                 "model_load_failed",
                 model_name=meta.name,
@@ -113,10 +139,11 @@ class InferenceEngine:
                 error_type=type(exc).__name__,
             )
             raise ModelLoadError(
-                name, "Artifact preparation or model initialization failed."
+                meta.name,
+                "Artifact preparation or model initialization failed.",
             ) from None
 
-        self._registry.set_status(name, ModelStatus.READY)
+        self._registry.set_status(meta.name, ModelStatus.READY)
         logger.info("model_ready", model_name=meta.name, version=meta.version)
 
     async def _bootstrap_artifacts(
@@ -146,12 +173,20 @@ class InferenceEngine:
                 logger.exception("model_load_skipped", model_name=meta.name)
 
     def unload_model(self, name: str) -> None:
-        """Unloads the specified model and triggers its cleanup method.
+        """Clean up the specified model when initialization has settled.
 
         Args:
             name: Name of the model to unload.
+
+        Raises:
+            ModelNotReadyError: If model initialization is in progress.
         """
         model = self._registry.get(name)
+        if self._registry.status(name) == ModelStatus.LOADING:
+            raise ModelNotReadyError(
+                f"Model '{name}' cannot be unloaded during initialization."
+            )
+
         model.cleanup()
         self._registry.set_status(name, ModelStatus.UNLOADED)
         logger.info("model_unloaded", model_name=name)
