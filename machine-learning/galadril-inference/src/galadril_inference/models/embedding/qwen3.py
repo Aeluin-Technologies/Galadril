@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Protocol
 
 import numpy as np
-import structlog
 from pydantic import BaseModel as Payload
 from pydantic import (
     ConfigDict,
@@ -17,6 +18,7 @@ from pydantic import (
     StrictStr,
     ValidationError,
 )
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
     ModelLoadError,
@@ -29,7 +31,7 @@ from galadril_inference.common.types import (
 )
 from galadril_inference.models.base import BaseModel
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _MODEL_NAME = "qwen_embedding"
 _MODEL_VERSION = "3.1.0"
 _DIMENSIONS = {"0.6b": 1024, "4b": 2560, "8b": 4096}
@@ -44,11 +46,13 @@ _REVISIONS = {
 
 
 class EmbeddingContext(Protocol):
+    """Native operations that require exclusive access to the context."""
+
     def tokenize(
         self, text: bytes, *, add_bos: bool = True, special: bool = False
     ) -> list[int]: ...
     def embed(
-        self, text: str, *, normalize: bool = False, truncate: bool = True
+        self, text: str, /, *, normalize: bool = False, truncate: bool = True
     ) -> object: ...
     def close(self) -> None: ...
 
@@ -63,31 +67,43 @@ class Features(Payload):
     )
 
 
+class _EmbeddingMode(StrEnum):
+    POOLED = "pooled"
+    TOKENS = "tokens"
+
+
+@dataclass(frozen=True, slots=True)
+class _LoadConfiguration:
+    artifact_path: Path
+    model_tier: str
+    compute_type: str
+    gpu_layers: int
+    context_tokens: int
+    mode: _EmbeddingMode
+
+
+@dataclass(frozen=True, slots=True)
+class _LoadedEmbedding:
+    """Keep the native context and its retrieval profile in one generation."""
+
+    context: EmbeddingContext
+    configuration: _LoadConfiguration
+    weights_sha256: str
+
+
 class Qwen3EmbeddingModel(BaseModel):
     """The default profile retains Qwen's trained last-token retrieval contract."""
 
-    __slots__ = (
-        "_ctx",
-        "_model_tier",
-        "_compute_type",
-        "_embedding_mode",
-        "_context_tokens",
-        "_load_signature",
-        "_weights_sha256",
-        "_lock",
-    )
+    __slots__ = ("_loaded", "_lock")
 
     def __init__(self) -> None:
-        self._ctx: EmbeddingContext | None = None
-        self._model_tier = "0.6b"
-        self._compute_type = "q6_k"
-        self._embedding_mode = "pooled"
-        self._context_tokens = 32768
-        self._load_signature: tuple[str, str, str, int, int, str] | None = None
-        self._weights_sha256 = "unloaded"
-        self._lock = threading.RLock()
+        self._loaded: _LoadedEmbedding | None = None
+        self._lock = threading.Lock()
 
     def meta(self) -> ModelMeta:
+        loaded = self._loaded
+        mode = loaded.configuration.mode if loaded else _EmbeddingMode.POOLED
+
         return ModelMeta(
             name=_MODEL_NAME,
             version=_MODEL_VERSION,
@@ -96,7 +112,7 @@ class Qwen3EmbeddingModel(BaseModel):
                 "domain": "nlp",
                 "backend": "llama.cpp",
                 "framework": "gguf",
-                "pooling": self._embedding_mode,
+                "pooling": mode.value,
             },
         )
 
@@ -127,74 +143,98 @@ class Qwen3EmbeddingModel(BaseModel):
         n_ctx: int = 32768,
         embedding_mode: str = "pooled",
     ) -> None:
-        if (
-            embedding_mode not in {"pooled", "tokens"}
-            or not 1 <= n_ctx <= 32768
-        ):
+        """Publish a complete replacement before retiring the previous context.
+
+        Concurrent predictions retain exclusive native access until they finish.
+        A failed download or model construction leaves the old generation ready.
+        A native retirement failure is logged while the replacement stays ready.
+        """
+        try:
+            mode = _EmbeddingMode(embedding_mode)
+        except ValueError:
             raise ModelLoadError(
-                _MODEL_NAME, "Invalid embedding context or pooling mode"
-            )
-        repo, filename = self.artifact(model_tier, compute_type)
-        signature = (
-            str(Path(artifact_path).resolve()),
+                _MODEL_NAME, "Invalid embedding pooling mode"
+            ) from None
+        if not 1 <= n_ctx <= 32768:
+            raise ModelLoadError(_MODEL_NAME, "Invalid embedding context size")
+
+        configuration = _LoadConfiguration(
+            Path(artifact_path).resolve(),
             model_tier.lower(),
             compute_type.lower(),
             n_gpu_layers,
             n_ctx,
-            embedding_mode,
+            mode,
         )
-        with self._lock:
-            if self._ctx is not None and self._load_signature == signature:
-                return
-            try:
-                from huggingface_hub import hf_hub_download
-                from llama_cpp import Llama
 
-                Path(artifact_path).mkdir(parents=True, exist_ok=True)
-                model_path = hf_hub_download(
-                    repo_id=repo,
-                    filename=filename,
-                    local_dir=artifact_path,
-                    revision=_REVISIONS[repo],
-                )
-                with Path(model_path).open("rb") as source:
-                    checksum = hashlib.file_digest(source, "sha256").hexdigest()
-                context = cast(
-                    EmbeddingContext,
-                    Llama(
-                        model_path=model_path,
-                        embedding=True,
-                        n_ctx=n_ctx,
-                        n_batch=n_ctx,
-                        n_ubatch=n_ctx
-                        if embedding_mode == "pooled"
-                        else min(512, n_ctx),
-                        n_gpu_layers=n_gpu_layers,
-                        pooling_type=3 if embedding_mode == "pooled" else 0,
-                        verbose=False,
-                    ),
-                )
-            except (ImportError, OSError, RuntimeError, ValueError) as error:
-                logger.error(
-                    "embedding.load.failed", error_type=type(error).__name__
-                )
-                raise ModelLoadError(
-                    _MODEL_NAME, "Embedding runtime unavailable"
-                ) from None
-            self.cleanup()
-            self._ctx = context
-            self._model_tier = model_tier.lower()
-            self._compute_type = compute_type.lower()
-            self._embedding_mode = embedding_mode
-            self._context_tokens = n_ctx
-            self._weights_sha256 = checksum
-            self._load_signature = signature
-            logger.info(
-                "embedding.loaded",
-                tier=self._model_tier,
-                pooling=embedding_mode,
-                context_tokens=n_ctx,
+        with self._lock:
+            previous = self._loaded
+            if previous is not None and previous.configuration == configuration:
+                return
+            self._loaded = self._open(configuration)
+
+            if previous is not None:
+                try:
+                    previous.context.close()
+                except (OSError, RuntimeError) as error:
+                    logger.error(
+                        "embedding.retirement.failed",
+                        error_type=type(error).__name__,
+                    )
+
+        logger.info(
+            "embedding.loaded",
+            tier=configuration.model_tier,
+            pooling=mode.value,
+            context_tokens=n_ctx,
+        )
+
+    def _open(self, configuration: _LoadConfiguration) -> _LoadedEmbedding:
+        repo, filename = self.artifact(
+            configuration.model_tier, configuration.compute_type
+        )
+        try:
+            from llama_cpp import Llama
+
+            model_path = self._download_artifact(
+                configuration.artifact_path, repo, filename
             )
+            with Path(model_path).open("rb") as source:
+                checksum = hashlib.file_digest(source, "sha256").hexdigest()
+
+            n_ctx = configuration.context_tokens
+            pooled = configuration.mode is _EmbeddingMode.POOLED
+            context = Llama(
+                model_path=model_path,
+                embedding=True,
+                n_ctx=n_ctx,
+                n_batch=n_ctx,
+                n_ubatch=n_ctx if pooled else min(512, n_ctx),
+                n_gpu_layers=configuration.gpu_layers,
+                pooling_type=3 if pooled else 0,
+                verbose=False,
+            )
+        except (ImportError, OSError, RuntimeError, ValueError) as error:
+            logger.error(
+                "embedding.load.failed", error_type=type(error).__name__
+            )
+            raise ModelLoadError(
+                _MODEL_NAME, "Embedding runtime unavailable"
+            ) from None
+
+        return _LoadedEmbedding(context, configuration, checksum)
+
+    @staticmethod
+    def _download_artifact(directory: Path, repo: str, filename: str) -> str:
+        from huggingface_hub import hf_hub_download
+
+        directory.mkdir(parents=True, exist_ok=True)
+        return hf_hub_download(
+            repo_id=repo,
+            filename=filename,
+            local_dir=str(directory),
+            revision=_REVISIONS[repo],
+        )
 
     def download(
         self,
@@ -204,15 +244,7 @@ class Qwen3EmbeddingModel(BaseModel):
     ) -> None:
         repo, filename = self.artifact(model_tier, compute_type)
         try:
-            from huggingface_hub import hf_hub_download
-
-            Path(target_path).mkdir(parents=True, exist_ok=True)
-            hf_hub_download(
-                repo_id=repo,
-                filename=filename,
-                local_dir=target_path,
-                revision=_REVISIONS[repo],
-            )
+            self._download_artifact(Path(target_path), repo, filename)
         except (ImportError, OSError, RuntimeError, ValueError) as error:
             logger.error(
                 "embedding.download.failed", error_type=type(error).__name__
@@ -222,11 +254,12 @@ class Qwen3EmbeddingModel(BaseModel):
             ) from None
 
     def cleanup(self) -> None:
+        """Revoke native access even if the native close operation fails."""
         with self._lock:
-            if self._ctx is not None:
-                self._ctx.close()
-                self._ctx = None
-            self._load_signature = None
+            loaded = self._loaded
+            self._loaded = None
+            if loaded is not None:
+                loaded.context.close()
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
         try:
@@ -235,39 +268,45 @@ class Qwen3EmbeddingModel(BaseModel):
             raise SchemaValidationError(
                 _MODEL_NAME, ["Invalid text retrieval features"]
             ) from None
-        dimensions = features.dimensions or _DIMENSIONS[self._model_tier]
-        if (
-            dimensions > _DIMENSIONS[self._model_tier]
-            or not features.text.strip()
-            or len(features.text.encode()) > 131072
-        ):
-            raise SchemaValidationError(
-                _MODEL_NAME, ["Invalid text or output dimensions"]
-            )
-        if features.token_spans and (
-            self._embedding_mode != "tokens" or features.task is not None
-        ):
-            raise SchemaValidationError(
-                _MODEL_NAME,
-                [
-                    "Token spans require an unprefixed contextual-token document profile"
-                ],
-            )
+
+        raw_text = features.text.encode()
+        if not features.text.strip() or len(raw_text) > 131072:
+            raise SchemaValidationError(_MODEL_NAME, ["Invalid text"])
+
         text = (
             f"Instruct: {features.task}\nQuery: {features.text}"
             if features.task
             else features.text
         )
         with self._lock:
-            context = self._ctx
-            if context is None:
+            loaded = self._loaded
+            if loaded is None:
                 raise ModelLoadError(
                     _MODEL_NAME, "Embedding context is uninitialized"
                 )
-            tokens = context.tokenize(text.encode())
-            if len(tokens) > self._context_tokens or (
-                self._embedding_mode == "tokens"
-                and len(tokens) * _DIMENSIONS[self._model_tier] > 2097152
+            configuration = loaded.configuration
+            native_dimensions = _DIMENSIONS[configuration.model_tier]
+            dimensions = features.dimensions or native_dimensions
+            if dimensions > native_dimensions:
+                raise SchemaValidationError(
+                    _MODEL_NAME, ["Invalid output dimensions"]
+                )
+            contextual = configuration.mode is _EmbeddingMode.TOKENS
+            if features.token_spans and (
+                not contextual or features.task is not None
+            ):
+                raise SchemaValidationError(
+                    _MODEL_NAME,
+                    [
+                        "Token spans require an unprefixed contextual-token document profile"
+                    ],
+                )
+
+            tokens = loaded.context.tokenize(
+                text.encode() if features.task else raw_text
+            )
+            if len(tokens) > configuration.context_tokens or (
+                contextual and len(tokens) * native_dimensions > 2097152
             ):
                 raise SchemaValidationError(
                     _MODEL_NAME,
@@ -281,7 +320,9 @@ class Qwen3EmbeddingModel(BaseModel):
                     _MODEL_NAME, ["Invalid contextual token span"]
                 )
             try:
-                native = context.embed(text, normalize=False, truncate=False)
+                native = loaded.context.embed(
+                    text, normalize=False, truncate=False
+                )
                 vectors = np.asarray(native, dtype=np.float32)
             except (ValueError, RuntimeError, TypeError) as error:
                 logger.warning(
@@ -291,13 +332,11 @@ class Qwen3EmbeddingModel(BaseModel):
                 raise SchemaValidationError(
                     _MODEL_NAME, ["Invalid native embedding output"]
                 ) from None
-            pooling = (
-                "last" if self._embedding_mode == "pooled" else "late-mean"
-            )
+            pooling = "late-mean" if contextual else "last"
             profile = hashlib.sha256(
-                f"qwen3:{self._model_tier}:{self._compute_type}:{self._weights_sha256}:{pooling}:{dimensions}:query-instruct-v1:l2".encode()
+                f"qwen3:{configuration.model_tier}:{configuration.compute_type}:{loaded.weights_sha256}:{pooling}:{dimensions}:query-instruct-v1:l2".encode()
             ).hexdigest()
-            if self._embedding_mode == "pooled":
+            if not contextual:
                 if vectors.ndim != 1 or vectors.shape[0] < dimensions:
                     raise SchemaValidationError(
                         _MODEL_NAME, ["Invalid pooled embedding shape"]
