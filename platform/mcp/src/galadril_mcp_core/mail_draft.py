@@ -14,6 +14,11 @@ class MailDraftContract(BaseModel):
 
 
 def validate_address(value: str) -> str:
+    """Accept a mailbox address suitable for an envelope recipient.
+
+    Raises:
+        ValueError: If the address fails the supported mailbox syntax.
+    """
     if not re.fullmatch(
         r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?",
         value,
