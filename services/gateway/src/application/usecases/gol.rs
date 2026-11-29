@@ -656,15 +656,14 @@ fn resolve(archive: &RemoteArchive, key: &str) -> Result<Reference> {
         }
         if let Some(field) = key
             .strip_prefix(&prefix)
-            .and_then(|tail| tail.strip_prefix('.'))
+            .and_then(|tail| tail.strip_prefix('.')) &&
+            !field.contains('.')
         {
-            if !field.contains('.') {
-                return Ok(galadril_ontology::FieldRef::new(
-                    candidate.clone(),
-                    field.parse()?,
-                )
-                .into());
-            }
+            return Ok(galadril_ontology::FieldRef::new(
+                candidate.clone(),
+                field.parse()?,
+            )
+            .into());
         }
     }
     anyhow::bail!("GOL target unavailable")

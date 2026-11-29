@@ -548,10 +548,6 @@ impl ControlPlaneService {
 
     /// Publishes a pinned revision; authorization never follows a cached
     /// grant.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Actor, source pin and expected generation define one publication boundary"
-    )]
     pub async fn publish_gol_ontology(
         &self,
         tenant: &str,
