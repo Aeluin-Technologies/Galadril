@@ -12,7 +12,6 @@ from collections.abc import Callable, Sequence
 from contextvars import copy_context
 from dataclasses import dataclass
 from functools import partial
-from typing import Any
 
 from structlog.stdlib import get_logger
 
@@ -135,15 +134,21 @@ class InferenceEngine:
             if target is not None and target in self._registry:
                 return
 
-    async def load_model(self, name: str, **kwargs: Any) -> None:
+    async def load_model(
+        self,
+        name: str,
+        *,
+        initialize: Callable[[BaseModel, str], None] | None = None,
+    ) -> None:
         """Load a model once per engine and let callers wait independently.
 
         The engine retains an in-progress load if a caller cancels its wait.
-        Concurrent callers share the options of the initiating call.
+        Concurrent callers share the initializer of the initiating call.
 
         Args:
             name: Name of the model to load.
-            **kwargs: Model options from the caller that starts initialization.
+            initialize: Optional model adapter for non-default initialization.
+                It receives the selected model and resolved artifact path.
 
         Raises:
             ModelLoadError: If loading, downloading, or bootstrapping fails.
@@ -160,10 +165,10 @@ class InferenceEngine:
         task = self._loads.get(name)
         if task is None or task.done():
             self._registry.set_status(name, ModelStatus.LOADING)
-            initialize = partial(model.load, **kwargs)
-            task = asyncio.create_task(
-                self._initialize_model(model, initialize)
+            load = (
+                model.load if initialize is None else partial(initialize, model)
             )
+            task = asyncio.create_task(self._initialize_model(model, load))
             self._loads[name] = task
             task.add_done_callback(partial(self._release_load, name))
 

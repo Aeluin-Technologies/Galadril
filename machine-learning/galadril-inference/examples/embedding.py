@@ -52,9 +52,7 @@ async def main():
     loader = LocalArtifactLoader()
     engine = InferenceEngine(loader=loader)
 
-    await engine.load_model(
-        "qwen_embedding", model_tier="0.6b", compute_type="q6_k"
-    )
+    await engine.load_model("qwen_embedding")
 
     image_payload = f"Picture: {IMAGE_PATH}"
     img_vec = get_embedding(engine, text_content=image_payload)

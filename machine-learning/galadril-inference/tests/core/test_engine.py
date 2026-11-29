@@ -432,6 +432,25 @@ async def test_ready_model_keeps_its_weights_on_repeated_load(
 
 
 @pytest.mark.asyncio
+async def test_engine_executes_the_typed_model_initializer_once(
+    artifacts: TestArtifacts,
+) -> None:
+    engine = InferenceEngine(loader=artifacts)
+    initialized: list[Path] = []
+
+    def initialize(model: BaseModel, artifact_path: str) -> None:
+        assert model.meta().name == _MODEL
+        initialized.append(Path(artifact_path))
+        model.load(artifact_path)
+
+    await engine.load_model(_MODEL, initialize=initialize)
+    await engine.load_model(_MODEL, initialize=initialize)
+
+    assert initialized == [artifacts.path]
+    assert engine.ready_models() == [_MODEL]
+
+
+@pytest.mark.asyncio
 async def test_concurrent_callers_share_artifact_preparation(
     artifacts: TestArtifacts,
 ) -> None:
