@@ -12,7 +12,7 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
-import structlog
+from structlog.stdlib import get_logger
 
 import galadril_inference.models as _models_pkg
 from galadril_inference.common.exceptions import (
@@ -29,7 +29,7 @@ from galadril_inference.common.types import (
 from galadril_inference.core.registry import ModelRegistry
 from galadril_inference.loading.loader import ArtifactLoader
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class InferenceEngine:
@@ -45,220 +45,35 @@ class InferenceEngine:
         self._registry = ModelRegistry()
         logger.info("engine_initialized")
 
-    def _import_model_lazily(self, target_name: str) -> None:
-        """Dynamically scans and imports modules until the target model is found.
-
-        Args:
-            target_name: The name of the model to search for.
-        """
-        if hasattr(self._registry, "discover"):
-            self._registry.discover()
-        if any(
-            meta.name == target_name for meta in self._registry.list_models()
-        ):
+    def _discover_models(self, target: str | None = None) -> None:
+        """Load built-in model modules and register explicitly imported extensions."""
+        self._registry.discover()
+        if target is not None and target in self._registry:
             return
 
-        for module_info in pkgutil.walk_packages(
-            _models_pkg.__path__,
-            prefix=_models_pkg.__name__ + ".",
+        for module in pkgutil.walk_packages(
+            _models_pkg.__path__, prefix=_models_pkg.__name__ + "."
         ):
             if any(
-                skip in module_info.name
-                for skip in [".tests", ".utils", ".benchmarks", "test_"]
+                part in {"tests", "utils", "benchmarks"}
+                or part.startswith("test_")
+                for part in module.name.split(".")
             ):
                 continue
 
             try:
-                importlib.import_module(module_info.name)
-                if hasattr(self._registry, "discover"):
-                    self._registry.discover()
-                if any(
-                    meta.name == target_name
-                    for meta in self._registry.list_models()
-                ):
-                    return
-            except Exception:
-                logger.exception(
+                importlib.import_module(module.name)
+            except Exception as exc:
+                logger.warning(
                     "model_module_import_failed",
-                    module_name=module_info.name,
+                    module_name=module.name,
+                    error_type=type(exc).__name__,
                 )
-
-        for module_info in pkgutil.iter_modules():
-            if module_info.name.startswith(
-                ("_", "test", "distutils", "pydoc", "unittest", "encodings")
-            ):
-                continue
-            if module_info.name in (
-                "boto3",
-                "botocore",
-                "daft",
-                "numpy",
-                "cv2",
-                "asyncio",
-                "structlog",
-                "threading",
-                "tempfile",
-                "shutil",
-                "hashlib",
-                "importlib",
-                "pkgutil",
-                "inspect",
-                "sys",
-                "os",
-                "pathlib",
-                "typing",
-                "collections",
-                "traceback",
-                "uuid",
-                "datetime",
-                "orjson",
-                "ray",
-            ):
                 continue
 
-            try:
-                if module_info.ispkg:
-                    if any(
-                        kw in module_info.name
-                        for kw in ("model", "inference", "plugin", "galadril")
-                    ):
-                        mod = importlib.import_module(module_info.name)
-                        if hasattr(mod, "__path__"):
-                            for sub_info in pkgutil.walk_packages(
-                                mod.__path__, prefix=mod.__name__ + "."
-                            ):
-                                try:
-                                    importlib.import_module(sub_info.name)
-                                    if hasattr(self._registry, "discover"):
-                                        self._registry.discover()
-                                    if any(
-                                        meta.name == target_name
-                                        for meta in self._registry.list_models()
-                                    ):
-                                        return
-                                except Exception:
-                                    pass
-                    else:
-                        try:
-                            models_submodule = f"{module_info.name}.models"
-                            importlib.import_module(models_submodule)
-                            models_mod = importlib.import_module(
-                                models_submodule
-                            )
-                            if hasattr(models_mod, "__path__"):
-                                for sub_info in pkgutil.walk_packages(
-                                    models_mod.__path__,
-                                    prefix=models_mod.__name__ + ".",
-                                ):
-                                    try:
-                                        importlib.import_module(sub_info.name)
-                                        if hasattr(self._registry, "discover"):
-                                            self._registry.discover()
-                                        if any(
-                                            meta.name == target_name
-                                            for meta in self._registry.list_models()
-                                        ):
-                                            return
-                                    except Exception:
-                                        pass
-                        except ImportError:
-                            pass
-                else:
-                    if (
-                        "model" in module_info.name
-                        or "inference" in module_info.name
-                    ):
-                        importlib.import_module(module_info.name)
-                        if hasattr(self._registry, "discover"):
-                            self._registry.discover()
-                        if any(
-                            meta.name == target_name
-                            for meta in self._registry.list_models()
-                        ):
-                            return
-            except Exception:
-                pass
-
-        if hasattr(self._registry, "discover"):
             self._registry.discover()
-
-    def _import_all_model_modules_full(self) -> None:
-        """Performs a comprehensive scan and imports all model modules."""
-        for module_info in pkgutil.walk_packages(
-            _models_pkg.__path__,
-            prefix=_models_pkg.__name__ + ".",
-        ):
-            if any(
-                skip in module_info.name
-                for skip in [".tests", ".utils", ".benchmarks", "test_"]
-            ):
-                continue
-            try:
-                importlib.import_module(module_info.name)
-            except Exception:
-                logger.exception(
-                    "model_module_import_failed",
-                    module_name=module_info.name,
-                )
-
-        for module_info in pkgutil.iter_modules():
-            if module_info.name.startswith(
-                ("_", "test", "distutils", "pydoc", "unittest", "encodings")
-            ):
-                continue
-            if module_info.name in (
-                "boto3",
-                "botocore",
-                "daft",
-                "numpy",
-                "cv2",
-                "asyncio",
-                "structlog",
-                "threading",
-                "tempfile",
-                "shutil",
-                "hashlib",
-                "importlib",
-                "pkgutil",
-                "inspect",
-                "sys",
-                "os",
-                "pathlib",
-                "typing",
-                "collections",
-                "traceback",
-                "uuid",
-                "datetime",
-                "orjson",
-                "ray",
-            ):
-                continue
-            try:
-                if module_info.ispkg:
-                    if any(
-                        kw in module_info.name
-                        for kw in ("model", "inference", "plugin", "galadril")
-                    ):
-                        mod = importlib.import_module(module_info.name)
-                        if hasattr(mod, "__path__"):
-                            for sub_info in pkgutil.walk_packages(
-                                mod.__path__, prefix=mod.__name__ + "."
-                            ):
-                                try:
-                                    importlib.import_module(sub_info.name)
-                                except Exception:
-                                    pass
-                else:
-                    if (
-                        "model" in module_info.name
-                        or "inference" in module_info.name
-                    ):
-                        importlib.import_module(module_info.name)
-            except Exception:
-                pass
-
-        if hasattr(self._registry, "discover"):
-            self._registry.discover()
+            if target is not None and target in self._registry:
+                return
 
     async def load_model(self, name: str, **kwargs: Any) -> None:
         """Loads a model's artifacts into memory, bootstrapping from the backend if required.
@@ -270,8 +85,8 @@ class InferenceEngine:
         Raises:
             ModelLoadError: If loading, downloading, or bootstrapping fails.
         """
-        if not any(meta.name == name for meta in self._registry.list_models()):
-            await asyncio.to_thread(self._import_model_lazily, name)
+        if name not in self._registry:
+            await asyncio.to_thread(self._discover_models, name)
 
         model = self._registry.get(name)
         meta = model.meta()
@@ -381,7 +196,7 @@ class InferenceEngine:
 
     async def load_all(self) -> None:
         """Discovers and loads all available models."""
-        await asyncio.to_thread(self._import_all_model_modules_full)
+        await asyncio.to_thread(self._discover_models)
         for meta in self._registry.list_models():
             try:
                 await self.load_model(meta.name)
@@ -413,8 +228,8 @@ class InferenceEngine:
         """
         name = request.model_name
 
-        if not any(meta.name == name for meta in self._registry.list_models()):
-            self._import_model_lazily(name)
+        if name not in self._registry:
+            self._discover_models(name)
 
         status = self._registry.status(name)
 

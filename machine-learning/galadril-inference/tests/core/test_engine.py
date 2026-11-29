@@ -1,127 +1,231 @@
+"""Exercise the public inference lifecycle with typed, offline adapters."""
+
+import importlib
+import pkgutil
+from collections.abc import Iterable, Iterator
+from importlib.machinery import FileFinder
+from pathlib import Path
+from types import ModuleType
+
 import pytest
 from galadril_inference.common.exceptions import (
     ModelLoadError,
+    ModelNotFoundError,
     ModelNotReadyError,
 )
-from galadril_inference.common.types import ModelStatus, PredictionRequest
+from galadril_inference.common.types import (
+    ModelMeta,
+    ModelStatus,
+    PredictionRequest,
+    PredictionResult,
+)
 from galadril_inference.core.engine import InferenceEngine
 from galadril_inference.loading.loader import ArtifactLoader
+from galadril_inference.models.base import BaseModel
+
+_MODEL = "engine_test"
+_VERSION = "1.0.0"
 
 
-class DummyLoader(ArtifactLoader):
-    """A mock loader that returns static paths or simulates download errors."""
+class TestArtifacts(ArtifactLoader):
+    __test__ = False
 
-    def resolve(self, model_name: str, version: str) -> str:
-        """Simulates the resolution of a model artifact path.
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.present = True
+        self.uploaded: str | None = None
 
-        Args:
-            model_name: The unique identifier of the model.
-            version: The version string of the model.
+    async def exists(self, model_name: str, version: str) -> bool:
+        assert (model_name, version) == (_MODEL, _VERSION)
+        return self.present
 
-        Returns:
-            A mock filesystem path string.
+    async def resolve(self, model_name: str, version: str) -> str:
+        assert (model_name, version) == (_MODEL, _VERSION)
+        assert self.present
+        return str(self.path)
 
-        Raises:
-            ValueError: If model_name is "error_model", simulating a download failure.
-        """
-        if model_name == "error_model":
-            raise ValueError("Simulated download error")
-        return f"/tmp/mock/{model_name}/{version}"
+    async def upload(
+        self, model_name: str, version: str, local_path: str
+    ) -> None:
+        assert (model_name, version) == (_MODEL, _VERSION)
+        self.uploaded = local_path
+        self.path.write_text((Path(local_path) / "weights").read_text())
+        self.present = True
 
-    def exists(self, model_name: str, version: str) -> bool:
-        """Checks if the model artifact exists.
 
-        Args:
-            model_name: The name of the model to check.
-            version: The version of the model.
+class OfflineModel(BaseModel):
+    def __init__(self) -> None:
+        self._weights: str | None = None
 
-        Returns:
-            True, as this mock assumes all requested models exist.
-        """
-        return True
+    def meta(self) -> ModelMeta:
+        return ModelMeta(name=_MODEL, version=_VERSION)
 
-    def upload(self, model_name: str, version: str, local_path: str) -> None:
-        """No-op upload implementation for test doubles."""
-        return None
+    def load(self, artifact_path: str) -> None:
+        self._weights = Path(artifact_path).read_text()
+
+    def download(self, target_path: str) -> None:
+        (Path(target_path) / "weights").write_text("bootstrapped")
+
+    def predict(self, request: PredictionRequest) -> PredictionResult:
+        assert self._weights is not None
+        return PredictionResult(
+            model_name=_MODEL,
+            model_version=_VERSION,
+            prediction={"weights": self._weights},
+            confidence=1.0,
+        )
+
+    def input_schema(self) -> dict[str, object]:
+        return {}
+
+    def output_schema(self) -> dict[str, object]:
+        return {}
+
+    def cleanup(self) -> None:
+        self._weights = None
 
 
 @pytest.fixture
-def engine():
-    """Initializes an InferenceEngine with a DummyLoader for testing.
-
-    Returns:
-        InferenceEngine: An instance of the engine configured with mock loading logic.
-    """
-    return InferenceEngine(loader=DummyLoader())
+def artifacts(tmp_path: Path) -> TestArtifacts:
+    path = tmp_path / "weights"
+    path.write_text("existing")
+    return TestArtifacts(path)
 
 
-def test_engine_initialization(engine):
-    """Verifies that the engine correctly discovers registered models on startup.
+@pytest.mark.asyncio
+async def test_discovery_never_scans_unrelated_installed_packages(
+    artifacts: TestArtifacts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def iter_modules(
+        path: Iterable[str] | None = None, prefix: str = ""
+    ) -> Iterator[pkgutil.ModuleInfo]:
+        assert path is not None, (
+            "Discovery must be scoped to the model package."
+        )
+        return iter(())
 
-    Args:
-        engine: The InferenceEngine fixture.
-    """
-    models = engine.list_models()
-    assert len(models) > 0
-    assert any(m.name == "dummy_test" for m in models)
+    monkeypatch.setattr(pkgutil, "iter_modules", iter_modules)
+    engine = InferenceEngine(loader=artifacts)
 
-
-def test_engine_load_and_unload(engine):
-    """Tests the state transitions of a model during loading and unloading.
-
-    Ensures that the model status moves correctly between UNLOADED and READY.
-
-    Args:
-        engine: The InferenceEngine fixture.
-    """
-    assert engine.model_status("dummy_test") == ModelStatus.UNLOADED
-
-    engine.load_model("dummy_test")
-    assert engine.model_status("dummy_test") == ModelStatus.READY
-    assert "dummy_test" in engine.ready_models()
-
-    engine.unload_model("dummy_test")
-    assert engine.model_status("dummy_test") == ModelStatus.UNLOADED
-    assert "dummy_test" not in engine.ready_models()
+    with pytest.raises(ModelNotFoundError):
+        await engine.load_model("unregistered")
 
 
-def test_engine_predict_lifecycle(engine):
-    """Tests the full prediction lifecycle, including error handling for unloaded models.
+def test_builtin_discovery_recovers_from_unavailable_optional_model(
+    artifacts: TestArtifacts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_name = "optional_backend_success"
+    package = "galadril_inference.models"
+    imported: list[str] = []
 
-    Args:
-        engine: The InferenceEngine fixture.
-    """
-    req = PredictionRequest(model_name="dummy_test", features={})
+    def walk_packages(
+        path: Iterable[str] | None = None, prefix: str = ""
+    ) -> Iterator[pkgutil.ModuleInfo]:
+        assert path is not None
+        assert prefix == package + "."
+        finder = FileFinder(str(artifacts.path.parent))
+        return iter(
+            (
+                pkgutil.ModuleInfo(finder, package + ".tests", False),
+                pkgutil.ModuleInfo(finder, package + ".unavailable", False),
+                pkgutil.ModuleInfo(finder, package + ".available", False),
+            )
+        )
 
-    with pytest.raises(ModelNotReadyError):
-        engine.predict(req)
+    def import_module(name: str, package: str | None = None) -> ModuleType:
+        imported.append(name)
+        if name.endswith(".unavailable"):
+            raise ImportError("Optional native backend unavailable.")
 
-    engine.load_model("dummy_test")
+        class AvailableModel(OfflineModel):
+            def meta(self) -> ModelMeta:
+                return ModelMeta(name=model_name, version=_VERSION)
 
-    result = engine.predict(req)
-    assert result.model_name == "dummy_test"
-    assert result.prediction == {"result": "ok"}
-    assert result.latency_ms is not None
+        module = ModuleType(name)
+        vars(module)["AvailableModel"] = AvailableModel
+        return module
+
+    monkeypatch.setattr(pkgutil, "walk_packages", walk_packages)
+    monkeypatch.setattr(importlib, "import_module", import_module)
+    engine = InferenceEngine(loader=artifacts)
+
+    with pytest.raises(ModelNotReadyError, match=model_name):
+        engine.predict(PredictionRequest(model_name=model_name, features={}))
+
+    assert engine.model_status(model_name) is ModelStatus.UNLOADED
+    assert imported == [package + ".unavailable", package + ".available"]
 
 
-def test_engine_load_error(engine):
-    """Tests engine behavior when a model fails to load into memory.
+@pytest.mark.asyncio
+async def test_engine_loads_a_model_then_releases_it(
+    artifacts: TestArtifacts,
+) -> None:
+    engine = InferenceEngine(loader=artifacts)
+    request = PredictionRequest(model_name=_MODEL, features={})
+    with pytest.raises(ModelNotReadyError, match="not ready"):
+        engine.predict(request)
 
-    This test mocks a runtime failure during the model's internal load process
-    to ensure the engine transitions to an ERROR state.
+    await engine.load_model(_MODEL)
 
-    Args:
-        engine: The InferenceEngine fixture.
-    """
-    model = engine._registry.get("dummy_test")
+    assert engine.ready_models() == [_MODEL]
+    assert engine.predict(request).prediction == {"weights": "existing"}
 
-    def failing_load(path):
-        """Mock function to simulate a crash during model artifact loading."""
-        raise RuntimeError("Load crash")
+    engine.unload_model(_MODEL)
 
-    model.load = failing_load
+    assert engine.model_status(_MODEL) is ModelStatus.UNLOADED
+    assert engine.ready_models() == []
+
+
+@pytest.mark.asyncio
+async def test_engine_publishes_missing_artifacts_before_loading(
+    artifacts: TestArtifacts,
+) -> None:
+    artifacts.present = False
+    engine = InferenceEngine(loader=artifacts)
+
+    await engine.load_model(_MODEL)
+
+    uploaded = artifacts.uploaded
+    assert uploaded is not None
+    assert not Path(uploaded).exists()
+    assert artifacts.path.read_text() == "bootstrapped"
+    assert engine.model_status(_MODEL) is ModelStatus.READY
+
+
+@pytest.mark.asyncio
+async def test_engine_failed_load_can_be_retried(
+    artifacts: TestArtifacts,
+) -> None:
+    artifacts.path.unlink()
+    engine = InferenceEngine(loader=artifacts)
 
     with pytest.raises(ModelLoadError):
-        engine.load_model("dummy_test")
+        await engine.load_model(_MODEL)
 
-    assert engine.model_status("dummy_test") == ModelStatus.ERROR
+    assert engine.model_status(_MODEL) is ModelStatus.ERROR
+    artifacts.path.write_text("restored")
+
+    await engine.load_model(_MODEL)
+
+    assert engine.ready_models() == [_MODEL]
+
+
+@pytest.mark.asyncio
+async def test_ready_model_keeps_its_weights_on_repeated_load(
+    artifacts: TestArtifacts,
+) -> None:
+    engine = InferenceEngine(loader=artifacts)
+    await engine.load_model(_MODEL)
+    artifacts.path.write_text("replacement")
+
+    await engine.load_model(_MODEL)
+
+    request = PredictionRequest(model_name=_MODEL, features={})
+    prediction = engine.predict(request)
+    assert prediction.prediction == {"weights": "existing"}
+    assert prediction.request_id == request.request_id
+    assert prediction.latency_ms is not None
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
