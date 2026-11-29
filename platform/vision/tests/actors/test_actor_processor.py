@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+from threading import Event
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -20,6 +21,7 @@ from galadril_vision.actors.processor import (
     CommandProcessingError,
     VisionCommandProcessor,
 )
+from galadril_vision.adapters import builtin
 from galadril_vision.adapters.builtin import (
     BuiltinStepAdapter,
     _require_tenant_storage_key,
@@ -93,6 +95,60 @@ def _config() -> VisionConfig:
             ],
         }
     )
+
+
+def test_cancelled_inference_drains_native_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = Event()
+
+        class FailedPrediction:
+            def predict(self, request: object) -> object:
+                loop.call_soon_threadsafe(started.set)
+                assert release.wait(5)
+                raise RuntimeError("Native inference failed")
+
+        async def get_engine(**_options: object) -> FailedPrediction:
+            return FailedPrediction()
+
+        async def raw_data(*_args: object) -> dict[str, object]:
+            return {"modality": "text", "data": "fixture"}
+
+        monkeypatch.setattr(builtin, "get_inference_engine", get_engine)
+        monkeypatch.setattr(BuiltinStepAdapter, "_load_raw_data", raw_data)
+
+        config = _config()
+        adapter = BuiltinStepAdapter(config)
+        step = PipelineStep.model_validate(
+            {"step": "infer", "type": "inference", "model": "fixture"}
+        )
+        command = PipelineCommand(
+            admission="test-admission",
+            correlation_id=uuid4(),
+            pipeline=config.name,
+            tenant_id="tenant_a",
+            step="infer",
+            step_type="inference",
+            resource_class="cpu",
+            payload={"record": {}},
+        )
+
+        execution = asyncio.create_task(adapter.execute(command, step))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            execution.cancel()
+            await asyncio.sleep(0)
+            assert not execution.done()
+        finally:
+            release.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(execution, timeout=5)
+
+    asyncio.run(run())
 
 
 def test_builtin_capabilities_do_not_require_a_plugin_binding() -> None:

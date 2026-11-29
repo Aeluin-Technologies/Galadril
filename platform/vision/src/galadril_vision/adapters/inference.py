@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from functools import partial
 
+from galadril_inference.common.types import PredictionRequest, PredictionResult
 from galadril_inference.core.engine import InferenceEngine
 from galadril_inference.storage.s3 import S3Loader
 from structlog.stdlib import get_logger
@@ -29,6 +31,34 @@ class EngineKey:
 
 type EngineEntry = InferenceEngine | asyncio.Task[InferenceEngine]
 _INFERENCE_ENGINES: dict[EngineKey, EngineEntry] = {}
+
+
+async def predict_with_admission(
+    engine: InferenceEngine, request: PredictionRequest
+) -> PredictionResult:
+    """Retain actor admission until native execution ends, even on cancellation."""
+    loop = asyncio.get_running_loop()
+    invoke = partial(copy_context().run, engine.predict)
+    native = loop.run_in_executor(None, invoke, request)
+
+    try:
+        return await asyncio.shield(native)
+    except asyncio.CancelledError:
+        while not native.cancelled():
+            try:
+                await asyncio.shield(native)
+                break
+            except asyncio.CancelledError:
+                continue
+            except Exception as error:
+                logger.warning(
+                    "ray_actor_cancelled_prediction_failed",
+                    model=request.model_name,
+                    error_type=type(error).__name__,
+                )
+                break
+
+        raise
 
 
 async def get_inference_engine(

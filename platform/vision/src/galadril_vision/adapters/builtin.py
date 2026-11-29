@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -14,7 +13,10 @@ from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand
 from pydantic import JsonValue, TypeAdapter
 
-from galadril_vision.adapters.inference import get_inference_engine
+from galadril_vision.adapters.inference import (
+    get_inference_engine,
+    predict_with_admission,
+)
 from galadril_vision.adapters.memory import MemorySink
 from galadril_vision.adapters.routing import (
     ConditionRouter,
@@ -182,23 +184,11 @@ class BuiltinStepAdapter:
         }
         if modality in {"image", "text", "audio", "video"}:
             features[modality] = data
-        worker = asyncio.create_task(
-            asyncio.to_thread(
-                engine.predict,
-                PredictionRequest(model_name=step.model, features=features),
-            )
+        prediction = await predict_with_admission(
+            engine,
+            PredictionRequest(model_name=step.model, features=features),
         )
-        try:
-            prediction = await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            # Retain actor admission until native inference releases its memory.
-            while not worker.done():
-                try:
-                    await asyncio.shield(worker)
-                except asyncio.CancelledError:
-                    continue
-            worker.result()
-            raise
+
         if (
             isinstance(prediction.prediction, dict)
             and "gol_event_value" in prediction.prediction
