@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from typing import ClassVar
 
 import pytest
@@ -87,6 +90,53 @@ def test_rediscovery_preserves_registered_model_and_status() -> None:
     assert registry.get("reusable") is registered
     assert registry.status("reusable") is ModelStatus.READY
     assert ModelWithResources.created == 1
+
+
+def test_overlapping_discovery_builds_each_model_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    constructing = Event()
+    duplicate = Event()
+    release = Event()
+
+    class BlockingModel(DummyTestModel):
+        name: ClassVar[str] = "concurrent_discovery_fixture"
+        observe: ClassVar[Callable[[BlockingModel], None] | None] = None
+
+        def __init__(self) -> None:
+            observe = BlockingModel.observe
+            if observe is not None:
+                observe(self)
+
+        def meta(self) -> ModelMeta:
+            return ModelMeta(name=self.name, version="1.0.0")
+
+    created = 0
+
+    def observe_construction(_model: BlockingModel) -> None:
+        nonlocal created
+        created += 1
+        entered = constructing if created == 1 else duplicate
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(BlockingModel, "observe", observe_construction)
+    registry = ModelRegistry()
+    with ThreadPoolExecutor(max_workers=2) as discovery:
+        first = discovery.submit(registry.discover)
+        try:
+            assert constructing.wait(5)
+            second = discovery.submit(registry.discover)
+            assert not duplicate.wait(0.25)
+        finally:
+            release.set()
+
+        assert first.result(timeout=5) > 0
+        assert second.result(timeout=5) == 0
+
+    assert isinstance(registry.get(BlockingModel.name), BlockingModel)
+    assert registry.status(BlockingModel.name) is ModelStatus.UNLOADED
+    assert created == 1
 
 
 def test_registry_discovery_supports_stdlib_logging() -> None:

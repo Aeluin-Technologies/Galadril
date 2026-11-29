@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from inspect import isabstract
+from threading import Lock
 
 from structlog.stdlib import get_logger
 
@@ -24,16 +25,29 @@ class _RegisteredModel:
 
 
 class ModelRegistry:
-    """Own registered models and their lifecycle metadata."""
+    """Publish complete model entries for callers on the engine's event loop."""
 
     def __init__(self) -> None:
         self._models: dict[str, _RegisteredModel] = {}
         self._discovered_types: set[type[BaseModel]] = set()
+        self._discovery_lock = Lock()
 
     def discover(self) -> int:
         """Register newly imported concrete models without recreating instances."""
-        discovered = 0
+        with self._discovery_lock:
+            current = self._models
+            staged = current.copy()
+            try:
+                self._discover_into(staged)
+            finally:
+                # Readers retain a stable mapping while discovery runs off-loop.
+                if len(staged) > len(current):
+                    self._models = staged
 
+            return len(staged) - len(current)
+
+    def _discover_into(self, staged: dict[str, _RegisteredModel]) -> None:
+        """Register concrete models in the discovery owner's unpublished map."""
         for model_cls in self._all_concrete_subclasses(BaseModel):
             if model_cls in self._discovered_types:
                 continue
@@ -42,7 +56,7 @@ class ModelRegistry:
             meta = instance.meta()
             self._discovered_types.add(model_cls)
 
-            if meta.name in self._models:
+            if meta.name in staged:
                 logger.debug(
                     "model_already_registered",
                     model_name=meta.name,
@@ -51,8 +65,7 @@ class ModelRegistry:
                 continue
 
             category = self._infer_category(model_cls)
-            self._models[meta.name] = _RegisteredModel(instance, category)
-            discovered += 1
+            staged[meta.name] = _RegisteredModel(instance, category)
             logger.info(
                 "model_discovered",
                 model_name=meta.name,
@@ -60,8 +73,6 @@ class ModelRegistry:
                 class_name=model_cls.__name__,
                 category=category,
             )
-
-        return discovered
 
     def get(self, name: str) -> BaseModel:
         """Return a model instance by name.
@@ -118,7 +129,7 @@ class ModelRegistry:
         )
 
     def cleanup_all(self) -> None:
-        """Release registered resources and preserve the state of failed cleanups."""
+        """Release resources registered when cleanup starts."""
         for name, model in self._models.items():
             try:
                 model.instance.cleanup()
