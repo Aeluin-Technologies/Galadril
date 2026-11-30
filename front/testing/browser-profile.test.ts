@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { CoverageMapData } from "@vitest/istanbul-lib-coverage";
 import {
   measureScript,
   resolveSource,
@@ -310,5 +311,55 @@ await test("the report distinguishes executed, never loaded and unmeasured chunk
     );
   } finally {
     rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+await test("LCOV branch identity follows original coordinates across independent reports", () => {
+  const path = "/workspace/front/ui/src/shared.ts";
+  const directory = mkdtempSync(join(tmpdir(), "galadril-branch-report-"));
+  const range = (line: number, start: number, end: number) => ({
+    start: { line, column: start },
+    end: { line, column: end },
+  });
+  const branch = (line: number) => ({
+    line,
+    type: "cond-expr",
+    loc: range(line, 0, 18),
+    locations: [range(line, 5, 7), range(line, 12, 18)],
+  });
+  const file = { path, s: {}, f: {}, statementMap: {}, fnMap: {} };
+  const first: CoverageMapData = {
+    [path]: {
+      ...file,
+      branchMap: { 0: branch(2), 1: branch(7) },
+      b: { 0: [0, 0], 1: [1, 0] },
+    },
+  };
+  const second: CoverageMapData = {
+    [path]: { ...file, branchMap: { 0: branch(7) }, b: { 0: [0, 1] } },
+  };
+  const points = (name: string) =>
+    readFileSync(join(directory, name), "utf8")
+      .split("\n")
+      .filter((line) => line.startsWith("BRDA:7,"))
+      .map((line) => line.split(",").slice(0, 3).join(","))
+      .sort();
+
+  try {
+    writeLcov(directory, "first.dat", "/workspace", [first]);
+    writeLcov(directory, "second.dat", "/workspace", [second]);
+
+    assert.equal(points("first.dat").length, 2);
+    assert.deepEqual(points("first.dat"), points("second.dat"));
+    assert.match(
+      readFileSync(join(directory, "first.dat"), "utf8"),
+      /^BRDA:7,\d+,0,1$/m,
+    );
+    assert.match(
+      readFileSync(join(directory, "second.dat"), "utf8"),
+      /^BRDA:7,\d+,1,1$/m,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
