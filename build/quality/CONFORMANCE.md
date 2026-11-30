@@ -24,12 +24,13 @@ presubmit before the conformance pull request.
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |
-| MCP core | In review | All seven tracked paths in `platform/mcp`. Include the callers in MCP service, Scribe and plugins when validating public contracts. |
+| MCP core | Verified | All nine tracked paths in `platform/mcp` at `eb96b7434`, including the new legal-contract test and Bazel declaration. The MCP service, Scribe and plugin caller contracts passed. |
 | Other platform crates and Python packages | Pending | `platform/`, including Vision, Pipeline, Registry, Ontology, Amarth and document compiler clients. |
 | Deployable services | Pending | `services/`, including Gateway, Intake, Registry, MCP and Document Compiler. |
 | Inference and application models | Pending | `machine-learning/`, including inference, Scribe and Eru. |
 | Plugins | Pending | `plugins/`, with an entry per plugin when its review begins. |
-| Frontend | Pending | `front/`, including Dashboard, shared UI and browser tooling. |
+| Frontend verification tools | In review | All seven TypeScript files in `front/testing` and their Bazel and TypeScript configuration. Include both frontend consumers and the Chromium collector contract. |
+| Dashboard and shared UI | Pending | Runtime, server, Vue components, browser workflows and package boundaries under `front/`. |
 | Verification, delivery and remaining tool code | Pending | Proprietary code under `build/`, `infrastructure/`, `tests/`, `database/`, `schemas/`, `typings/` and any remaining tracked paths discovered from Git. |
 
 ## Starting evidence
@@ -98,10 +99,40 @@ and TypeScript contract outputs are checked at their consuming packages.
 
 ## MCP core review
 
-The seven tracked paths include the Bazel and Python package declarations,
-the Python package initializer, and `auth.py`, `client.py`, `legal.py`, and
-`mail_draft.py`. The service owns token verification and public transport.
-Scribe and plugins call the core delegation adapter. Keep the Gateway grant
-bound to its registered MCP resource and preserve caller contracts at those
-boundaries. Confirm the Python type baseline with the lockfile's MCP SDK
-before treating SDK API diagnostics from older environments as findings.
+The service owns token verification and public transport. Scribe and plugins
+use the core delegation adapter. Gateway authority remains bound to the
+registered resource. Reviewed exact OAuth identifiers, the shared JWKS cache,
+cancellation, provider result parsing, legal input constraints and mail draft
+envelope rules.
+
+- The [Gateway and provider regressions](https://app.buildbuddy.io/invocation/6b573e88-72df-41b1-ae69-077dc63f409f)
+  reproduced coerced grant fields and the unhandled provider JSON error. The
+  adapter now validates the bearer and expiry before opening the provider
+  transport. It converts confirmed results to bounded JSON records and retains
+  typed W3C metadata.
+- The [JWKS regression](https://app.buildbuddy.io/invocation/85c5685b-6868-457e-9dd0-543ed2c97ae4)
+  proved that a cancelled fetch consumed the shared refresh budget. The lock
+  now protects reservation rollback so a waiting request can finish. The
+  [OAuth URL regressions](https://app.buildbuddy.io/invocation/5f17aec1-4187-4c4a-95ee-b6765df466d6)
+  cover parser-normalized whitespace, empty delimiters, user information and
+  invalid ports.
+- The [legal contract](https://app.buildbuddy.io/invocation/cf4b52e2-b15d-4c77-b963-8a994864f0cc)
+  reproduced whitespace-only query leakage. Validation now canonicalizes the
+  bounded query and checks each independent corpus filter, date order and
+  identifier alternatives.
+- [Six Bazel targets](https://app.buildbuddy.io/invocation/38641cac-d2e1-4959-9641-d99fdd886aab)
+  passed with `--lockfile_mode=error`. [Gazelle](https://app.buildbuddy.io/invocation/5cf84c23-db13-4bb4-8c86-c3dc1f0f9639)
+  regenerated the identical manifest. BasedPyright under the locked MCP 2.3.0
+  environment fell from eight diagnostics to zero. Ruff passed and Dryer
+  found no candidates at 0.8 similarity in the reviewed Python package.
+- The [targeted Bazel LCOV](https://app.buildbuddy.io/invocation/7991f8fd-4ea3-4d87-9b47-de7757704129)
+  was verified against its receipt and source fingerprint. The pinned Crapper
+  adapter measured all 26 functions below 10, with no missing evidence.
+  `DecisionSearch.validate_search` fell from CC 16 and CRAP 91.85 to CC 8 and
+  CRAP 8.09. The final test target label was aligned with Gazelle after the
+  coverage run. Its Python source and test body are the same.
+
+| Collection | Functions | Sum of CC | Mean function coverage | CRAP < 10 | CRAP 10–30 | CRAP > 30 | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Workspace reference | 20 | 91 | 61.69% | 13 | 6 | 1 | 0 |
+| Targeted MCP | 26 | 94 | 85.20% | 26 | 0 | 0 | 0 |
