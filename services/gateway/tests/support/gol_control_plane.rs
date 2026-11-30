@@ -20,6 +20,8 @@ struct MemoryStore {
     published: bool,
     imports: bool,
     installed_draft: Mutex<Option<InstalledDraft>>,
+    bindings: Vec<PipelineOntologyBinding>,
+    executions: Vec<PipelineExecution>,
 }
 
 struct InstalledDraft {
@@ -138,14 +140,165 @@ impl ControlPlaneStore for MemoryStore {
         })
     }
 
+    async fn list_ontology_bindings(
+        &self,
+        _tenant: &str,
+        _pipeline: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<PipelineOntologyBinding>> {
+        Ok(self.bindings.clone())
+    }
+
     async fn list_pipeline_executions(
         &self,
         _tenant: &str,
         _pipeline: Option<&str>,
         _limit: usize,
     ) -> Result<Vec<PipelineExecution>> {
-        Ok(Vec::new())
+        Ok(self.executions.clone())
     }
+}
+
+fn binding_for(pipeline: &str) -> PipelineOntologyBinding {
+    PipelineOntologyBinding {
+        pipeline_id: pipeline.into(),
+        block_id: "ingest".into(),
+        ontology_id: "communication.mail".into(),
+        generation: "c".repeat(32),
+        source_revision: "b".repeat(40),
+        symbols: vec!["Message".into()],
+        updated_at_ms: 42,
+    }
+}
+
+fn execution_for(pipeline: &str) -> PipelineExecution {
+    PipelineExecution {
+        idempotency_key: format!("{pipeline}/ingest"),
+        command_id: "command".into(),
+        correlation_id: "correlation".into(),
+        pipeline_id: pipeline.into(),
+        step: "ingest".into(),
+        status: "succeeded".into(),
+        attempt: 1,
+        lease_expires_at_ms: 43,
+        result: None,
+        error: None,
+        created_at_ms: 40,
+        updated_at_ms: 42,
+    }
+}
+
+#[tokio::test]
+async fn pipeline_scope_excludes_unrelated_ontology_bindings() -> Result<()> {
+    let selected = binding_for("mail_import");
+    let (audit, _) = audit();
+    let service = ControlPlaneService::new(
+        Arc::new(MemoryStore {
+            bindings: vec![selected.clone(), binding_for("document_import")],
+            ..Default::default()
+        }),
+        identity(true),
+        TestAuthorization::new(AuthorizationDecision::Allow),
+        audit,
+        Arc::new(Disclosure(true)),
+    );
+
+    let bindings = service
+        .ontology_bindings(
+            "tenant_a",
+            "user_a",
+            &QueryContext::default(),
+            Some("mail_import"),
+            10,
+        )
+        .await?;
+
+    assert_eq!(bindings, [selected]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_scope_excludes_unrelated_execution_records() -> Result<()> {
+    let selected = execution_for("mail_import");
+    let (audit, _) = audit();
+    let service = ControlPlaneService::new(
+        Arc::new(MemoryStore {
+            executions: vec![
+                selected.clone(),
+                execution_for("document_import"),
+            ],
+            ..Default::default()
+        }),
+        identity(true),
+        TestAuthorization::new(AuthorizationDecision::Allow),
+        audit,
+        Arc::new(Disclosure(true)),
+    );
+
+    let executions = service
+        .pipeline_executions(
+            "tenant_a",
+            "user_a",
+            &QueryContext::default(),
+            Some("mail_import"),
+            10,
+        )
+        .await?;
+
+    assert_eq!(executions, [selected]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_scope_checks_each_catalog_pipeline_once() -> Result<()> {
+    let selected = execution_for("mail_import");
+    let hidden = execution_for("document_import");
+    let auth = TestAuthorization::new(AuthorizationDecision::Allow);
+    *auth
+        .denied_pipeline
+        .lock()
+        .map_err(|_| anyhow::anyhow!("test authorization lock poisoned"))? =
+        Some(hidden.pipeline_id.clone());
+    let (audit, _) = audit();
+    let service = ControlPlaneService::new(
+        Arc::new(MemoryStore {
+            executions: vec![
+                selected.clone(),
+                hidden.clone(),
+                selected.clone(),
+                hidden,
+            ],
+            ..Default::default()
+        }),
+        identity(true),
+        auth.clone(),
+        audit,
+        Arc::new(Disclosure(true)),
+    );
+
+    let executions = service
+        .pipeline_executions(
+            "tenant_a",
+            "user_a",
+            &QueryContext::default(),
+            None,
+            10,
+        )
+        .await?;
+
+    assert_eq!(executions, [selected.clone(), selected]);
+    let checks = auth
+        .pipeline_checks
+        .lock()
+        .map_err(|_| anyhow::anyhow!("test authorization lock poisoned"))?;
+    assert_eq!(
+        checks.as_slice(),
+        [
+            (Permission::View, "mail_import".into()),
+            (Permission::View, "document_import".into()),
+        ],
+    );
+    Ok(())
 }
 
 struct Disclosure(bool);

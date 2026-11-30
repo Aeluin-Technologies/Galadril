@@ -32,6 +32,85 @@ pub struct ControlPlaneService {
     plugin_catalog: Option<Arc<dyn PluginOntologyCatalog>>,
 }
 
+enum PipelineVisibility<'a> {
+    Selected(&'a str),
+    Catalog(HashMap<String, bool>),
+}
+
+/// Restricts storage results to the authorized pipeline scope of one request.
+struct PipelineListing<'a> {
+    service: &'a ControlPlaneService,
+    tenant: &'a str,
+    user: &'a str,
+    context: &'a QueryContext,
+    visibility: PipelineVisibility<'a>,
+}
+
+impl<'a> PipelineListing<'a> {
+    async fn authorize(
+        service: &'a ControlPlaneService,
+        tenant: &'a str,
+        user: &'a str,
+        context: &'a QueryContext,
+        selected: Option<&'a str>,
+    ) -> Result<Self> {
+        service.verify_user(tenant, user).await?;
+
+        let visibility = match selected {
+            Some(id) => {
+                ensure!(
+                    service
+                        .can_view(tenant, user, context, "pipeline", id)
+                        .await?,
+                    "Authorization denied"
+                );
+                PipelineVisibility::Selected(id)
+            },
+            None => PipelineVisibility::Catalog(HashMap::new()),
+        };
+
+        Ok(Self {
+            service,
+            tenant,
+            user,
+            context,
+            visibility,
+        })
+    }
+
+    /// Uses the same decision for repeated rows within this request.
+    async fn includes(&mut self, pipeline: &str) -> Result<bool> {
+        let decisions = match &mut self.visibility {
+            PipelineVisibility::Selected(id) => {
+                if pipeline != *id {
+                    tracing::warn!(
+                        event.name = "pipeline.listing.scope_mismatch"
+                    );
+                }
+                return Ok(pipeline == *id);
+            },
+            PipelineVisibility::Catalog(decisions) => decisions,
+        };
+
+        if let Some(decision) = decisions.get(pipeline) {
+            return Ok(*decision);
+        }
+
+        let decision = self
+            .service
+            .can_view(
+                self.tenant,
+                self.user,
+                self.context,
+                "pipeline",
+                pipeline,
+            )
+            .await?;
+        decisions.insert(pipeline.to_owned(), decision);
+        Ok(decision)
+    }
+}
+
 impl ControlPlaneService {
     /// Keeps UI hints as restrictive as the live source-authoring boundary.
     pub async fn gol_can_manage(
@@ -862,69 +941,54 @@ impl ControlPlaneService {
         pipeline_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<PipelineOntologyBinding>> {
-        self.verify_user(tenant_id, user_id).await?;
-        if let Some(pipeline_id) = pipeline_id &&
-            !self
-                .can_view(tenant_id, user_id, context, "pipeline", pipeline_id)
-                .await?
-        {
-            bail!("Authorization denied");
-        }
+        let mut listing = PipelineListing::authorize(
+            self,
+            tenant_id,
+            user_id,
+            context,
+            pipeline_id,
+        )
+        .await?;
+
         let candidates = self
             .store
             .list_ontology_bindings(tenant_id, pipeline_id, bounded(limit))
             .await?;
         let mut allowed = Vec::with_capacity(candidates.len());
-        let mut pipeline_decisions = HashMap::new();
+
         for binding in candidates {
-            let pipeline_allowed = if pipeline_id.is_some() {
-                true
-            } else if let Some(decision) =
-                pipeline_decisions.get(&binding.pipeline_id)
-            {
-                *decision
-            } else {
-                let decision = self
+            if !listing.includes(&binding.pipeline_id).await? ||
+                !self
                     .can_view(
                         tenant_id,
                         user_id,
                         context,
-                        "pipeline",
-                        &binding.pipeline_id,
+                        "ontology",
+                        &binding.ontology_id,
                     )
-                    .await?;
-                pipeline_decisions
-                    .insert(binding.pipeline_id.clone(), decision);
-                decision
-            };
-            if pipeline_allowed &&
-                self.can_view(
+                    .await?
+            {
+                continue;
+            }
+
+            match self
+                .disclosure
+                .admit_source(
                     tenant_id,
                     user_id,
                     context,
-                    "ontology",
                     &binding.ontology_id,
+                    Some(&binding.source_revision),
                 )
-                .await?
+                .await
             {
-                match self
-                    .disclosure
-                    .admit_source(
-                        tenant_id,
-                        user_id,
-                        context,
-                        &binding.ontology_id,
-                        Some(&binding.source_revision),
-                    )
-                    .await
-                {
-                    Ok(()) => allowed.push(binding),
-                    Err(_) => tracing::debug!(
-                        event.name = "gol.binding.disclosure_denied"
-                    ),
-                }
+                Ok(()) => allowed.push(binding),
+                Err(_) => tracing::debug!(
+                    event.name = "gol.binding.disclosure_denied"
+                ),
             }
         }
+
         Ok(allowed)
     }
 
@@ -937,46 +1001,41 @@ impl ControlPlaneService {
         pipeline_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<PipelineExecution>> {
-        self.verify_user(tenant_id, user_id).await?;
-        if let Some(pipeline_id) = pipeline_id &&
-            !self
-                .can_view(tenant_id, user_id, context, "pipeline", pipeline_id)
-                .await?
-        {
-            bail!("Authorization denied");
-        }
-        let candidates = self
+        let mut listing = PipelineListing::authorize(
+            self,
+            tenant_id,
+            user_id,
+            context,
+            pipeline_id,
+        )
+        .await?;
+
+        let mut candidates = self
             .store
             .list_pipeline_executions(tenant_id, pipeline_id, bounded(limit))
             .await?;
-        if pipeline_id.is_some() {
+
+        if let PipelineVisibility::Selected(selected) = listing.visibility {
+            let before = candidates.len();
+            candidates.retain(|execution| execution.pipeline_id == selected);
+            let discarded = before - candidates.len();
+            if discarded > 0 {
+                tracing::warn!(
+                    event.name = "pipeline.listing.scope_mismatch",
+                    discarded
+                );
+            }
             return Ok(candidates);
         }
 
-        let mut decisions = HashMap::new();
         let mut allowed = Vec::with_capacity(candidates.len());
+
         for execution in candidates {
-            let decision = if let Some(decision) =
-                decisions.get(&execution.pipeline_id)
-            {
-                *decision
-            } else {
-                let decision = self
-                    .can_view(
-                        tenant_id,
-                        user_id,
-                        context,
-                        "pipeline",
-                        &execution.pipeline_id,
-                    )
-                    .await?;
-                decisions.insert(execution.pipeline_id.clone(), decision);
-                decision
-            };
-            if decision {
+            if listing.includes(&execution.pipeline_id).await? {
                 allowed.push(execution);
             }
         }
+
         Ok(allowed)
     }
 }
