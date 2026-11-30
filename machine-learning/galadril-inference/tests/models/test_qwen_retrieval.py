@@ -24,11 +24,12 @@ class Context:
         self.inputs: list[str] = []
         self.fail_close = False
         self.close_calls = 0
+        self.token_count = 4
 
     def tokenize(
         self, text: bytes, *, add_bos: bool = True, special: bool = False
     ) -> list[int]:
-        return [1, 2, 3, 4]
+        return list(range(self.token_count))
 
     def embed(
         self, text: str, *, normalize: bool = False, truncate: bool = True
@@ -234,6 +235,8 @@ def test_cleanup_can_retire_native_context_while_owned_output_is_normalized(
         {"text": "x", "dimensions": 0},
         {"text": "x", "dimensions": True},
         {"text": "x", "dimensions": 1025},
+        {"text": "   "},
+        {"text": "é" * 65537},
         {"text": "x", "token_spans": [[0, 2]]},
         {"text": "x", "image": "unsupported"},
         {"text": 123},
@@ -252,7 +255,7 @@ def test_invalid_features_fail_before_native_inference(
 
 
 @pytest.mark.parametrize(
-    "output", [[float("nan"), 1.0], [0.0, 0.0], [[1.0, 0.0]]]
+    "output", [[float("nan"), 1.0], [0.0, 0.0], [[1.0, 0.0]], [1.0], {"x": 1}]
 )
 def test_invalid_native_vectors_do_not_enter_an_index(
     model: LoadModel,
@@ -266,6 +269,51 @@ def test_invalid_native_vectors_do_not_enter_an_index(
                 features={"text": "x", "dimensions": 2},
             )
         )
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        [1.0, 0.0],
+        [[1.0, 0.0]] * 3,
+        [[1.0]] * 4,
+        [[float("inf"), 1.0]] * 4,
+    ],
+)
+def test_invalid_token_matrices_do_not_enter_an_index(
+    model: LoadModel,
+    output: object,
+) -> None:
+    instance, _ = model(output, "tokens")
+
+    with pytest.raises(SchemaValidationError, match="contextual token matrix"):
+        instance.predict(
+            PredictionRequest(
+                model_name="qwen_embedding",
+                features={"text": "document", "dimensions": 2},
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("mode", "token_count"), [("pooled", 32769), ("tokens", 2049)]
+)
+def test_context_and_token_output_budgets_precede_native_inference(
+    model: LoadModel,
+    mode: str,
+    token_count: int,
+) -> None:
+    instance, context = model([1.0, 0.0], mode)
+    context.token_count = token_count
+
+    with pytest.raises(SchemaValidationError, match="memory budget"):
+        instance.predict(
+            PredictionRequest(
+                model_name="qwen_embedding",
+                features={"text": "document", "dimensions": 2},
+            )
+        )
+    assert context.inputs == []
 
 
 def test_late_chunking_rejects_missing_tokens_and_invalid_spans(
