@@ -25,11 +25,14 @@ interface Source {
 
 interface SourceMap {
   version: 3;
+  sourceRoot: string | undefined;
   sources: string[];
   sourcesContent: (string | null)[];
   names: string[];
   mappings: string;
 }
+
+type PreparedMap = Omit<SourceMap, "sourceRoot">;
 
 type BrowserProfile = Awaited<ReturnType<Page["coverage"]["stopJSCoverage"]>>;
 
@@ -55,30 +58,33 @@ export function resolveSource(
 }
 
 function sourceMap(raw: unknown): SourceMap {
-  if (
-    raw === null ||
-    typeof raw !== "object" ||
-    !("version" in raw) ||
-    raw.version !== 3 ||
-    !("mappings" in raw) ||
-    typeof raw.mappings !== "string" ||
-    !("sources" in raw) ||
-    !isList(raw.sources, isString) ||
-    !("sourcesContent" in raw) ||
-    !isList(raw.sourcesContent, isContent) ||
-    raw.sourcesContent.length !== raw.sources.length ||
-    !("names" in raw) ||
-    !isList(raw.names, isString)
-  ) {
-    throw new Error("Browser coverage needs a complete source map");
+  if (!isRecord(raw)) {
+    throw new Error("Browser coverage needs a source map object");
   }
-  return {
-    version: 3,
-    mappings: raw.mappings,
-    names: raw.names,
-    sources: raw.sources,
-    sourcesContent: raw.sourcesContent,
-  };
+
+  const { version, mappings, sources, sourcesContent, names, sourceRoot } = raw;
+  if (version !== 3 || typeof mappings !== "string") {
+    throw new Error("Browser coverage needs source map version 3 mappings");
+  }
+  if (sourceRoot !== undefined && typeof sourceRoot !== "string") {
+    throw new Error("Browser source map has an invalid source root");
+  }
+  if (
+    !isList(sources, isString) ||
+    !isList(sourcesContent, isContent) ||
+    sourcesContent.length !== sources.length ||
+    !isList(names, isString)
+  ) {
+    throw new Error(
+      "Browser source map has inconsistent source or name tables",
+    );
+  }
+
+  return { version, mappings, names, sources, sourcesContent, sourceRoot };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isList<T>(
@@ -178,7 +184,7 @@ function splitLines(text: string): string[] {
 }
 
 function checkMappings(
-  map: SourceMap,
+  map: PreparedMap,
   code: string,
   verified: ReadonlySet<string>,
 ): number {
@@ -260,6 +266,51 @@ function checkMappings(
   return unmapped;
 }
 
+interface MappedSources {
+  map: PreparedMap;
+  verified: ReadonlySet<string>;
+  unresolved: readonly string[];
+}
+
+function identifyOriginalSources(
+  original: SourceMap,
+  sourceInputs: readonly Source[],
+  workspace: string,
+): MappedSources {
+  const { sourceRoot, ...map } = original;
+  const references = sourceRoot
+    ? new TraceMap(original).resolvedSources
+    : map.sources;
+  const verified = new Set<string>();
+  const unresolved = new Set<string>();
+
+  const sources = map.sources.map((name, index) => {
+    const reference = references[index] ?? name;
+    const content = map.sourcesContent[index];
+    const canonical =
+      content == null
+        ? undefined
+        : resolveSource(reference, content, sourceInputs);
+    if (canonical) {
+      const path = join(workspace, canonical);
+      verified.add(path);
+      return path;
+    }
+
+    if (
+      !reference.includes("/node_modules/") &&
+      /\.(?:[cm]?ts|tsx|vue)(?:\?|$)/.test(reference)
+    ) {
+      unresolved.add(reference);
+    }
+    return reference;
+  });
+
+  // Verified paths are already canonical. Applying sourceRoot again would
+  // resolve them against the producer's directory a second time.
+  return { map: { ...map, sources }, verified, unresolved: [...unresolved] };
+}
+
 /** Measure transformed code only after establishing its original Bazel source identity. */
 export async function measureScript(
   script: Script,
@@ -268,29 +319,13 @@ export async function measureScript(
   workspace: string,
 ): Promise<Measurement> {
   try {
-    const map = sourceMap(rawMap);
-    const verified = new Set<string>();
-    const unresolved = new Set<string>();
-    map.sources = map.sources.map((name, offset) => {
-      const content = map.sourcesContent[offset];
-      const canonical =
-        content == null
-          ? undefined
-          : resolveSource(name, content, sourceInputs);
-      if (canonical) {
-        const path = join(workspace, canonical);
-        verified.add(path);
-        return path;
-      }
-      if (
-        !name.includes("/node_modules/") &&
-        /\.(?:[cm]?ts|tsx|vue)(?:\?|$)/.test(name)
-      )
-        unresolved.add(name);
-      return name;
-    });
+    const { map, verified, unresolved } = identifyOriginalSources(
+      sourceMap(rawMap),
+      sourceInputs,
+      workspace,
+    );
     if (verified.size === 0)
-      return unresolved.size
+      return unresolved.length
         ? {
             status: "missing",
             reason: "Source bytes or paths differ from Bazel inputs",
@@ -329,7 +364,7 @@ export async function measureScript(
       status: "measured",
       data: trusted,
       unmappedTemplateSegments,
-      unresolvedSourceInputs: [...unresolved],
+      unresolvedSourceInputs: unresolved,
     };
   } catch (error: unknown) {
     return {

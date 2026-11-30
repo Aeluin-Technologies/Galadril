@@ -124,6 +124,39 @@ await test("reports unresolved inputs even when another source is measured", asy
   assert.deepEqual(result.unresolvedSourceInputs, [unresolved]);
 });
 
+await test("uses the source root to distinguish identical files in separate packages", async () => {
+  const ui = "front/ui/src/example.ts";
+  const dashboard = "front/dashboard/app/example.ts";
+  const result = await measureScript(
+    { code, url, functions },
+    {
+      ...map("example.ts", code, "AAAA,iBAAiB;AACjB,iBAAiB"),
+      sourceRoot: "front/ui/src",
+    },
+    [
+      { path: ui, content: code },
+      { path: dashboard, content: code },
+    ],
+    "/workspace",
+  );
+
+  assert.equal(result.status, "measured", JSON.stringify(result));
+  assert.deepEqual(Object.keys(result.data), [`/workspace/${ui}`]);
+  assert.deepEqual(result.unresolvedSourceInputs, []);
+});
+
+await test("rejects invalid source-root metadata even when its points look valid", async () => {
+  const path = "front/ui/src/example.ts";
+  const result = await measureScript(
+    { code, url, functions },
+    { ...map(path, code, "AAAA,iBAAiB;AACjB,iBAAiB"), sourceRoot: 12 },
+    [{ path, content: code }],
+    "/workspace",
+  );
+
+  assert.equal(result.status, "missing");
+});
+
 await test("emits the original Vue path and function lines", async () => {
   const path = "front/ui/src/Panel.vue";
   const lcov = await fixtureLcov(
