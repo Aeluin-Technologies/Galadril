@@ -68,6 +68,7 @@ py_binary(
         "@pip//basedpyright",
         "@pip//botocore_stubs",
         "@pip//galadril",
+        "@pip//pytest_asyncio",
         "@pip//ruff",
         "@pip//types_aiobotocore",
         "@pip//types_aiobotocore_s3",

@@ -196,4 +196,6 @@ extraPaths = [
     "platform/vision/src",
     "plugins/src",
     "services/mcp/src",
+    "tests/e2e/fixtures",
+    "third_party/hipporag",
 ]
