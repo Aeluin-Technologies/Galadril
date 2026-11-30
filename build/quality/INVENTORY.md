@@ -1,5 +1,7 @@
 # Engineering migration inventory
 
+See [Component conformance](CONFORMANCE.md) for the active source review.
+
 The baseline is Galadril `fa8e6ae58` plus the verification infrastructure.
 The measurements below are from macOS on 2026-11-27. Existing diagnostics
 remain blocking. Counts are diagnostic counts and may include multiple
