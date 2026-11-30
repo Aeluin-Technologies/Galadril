@@ -143,7 +143,10 @@ py_test(
         "error-codes-v1.json",
         "generated/catalog.json",
     ],
-    deps = ["@pip//pyyaml"],
+    deps = [
+        "@pip//pydantic",
+        "@pip//pyyaml",
+    ],
 )
 
 py_test(

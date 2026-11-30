@@ -1,7 +1,6 @@
 """Validates the OTLP emitted by the production Vision contract adapters."""
 
 import asyncio
-import json
 import shutil
 import subprocess
 import sys
@@ -33,18 +32,120 @@ from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue
 
 _PRIVATE_VALUE = "private test receipt under no export"
 
 
 class RejectingProcessor:
-    async def process(self, _command: PipelineCommand) -> dict[str, JsonValue]:
+    """Exercises actor telemetry using a failure with private context."""
+
+    async def process(self, command: PipelineCommand) -> dict[str, JsonValue]:
         raise CommandProcessingError(
             _PRIVATE_VALUE,
             code=ErrorCode.ACCESS_DENIED,
             phase=VisionPhase.HANDLER,
         )
+
+
+class SignalName(BaseModel):
+    """Identifies the semantic convention matched by Weaver."""
+
+    signal: str
+
+
+class MatchResult(BaseModel):
+    """Carries the semantic convention selected for an observed signal."""
+
+    match_info: SignalName
+
+
+class SpanStatus(BaseModel):
+    """Carries Weaver's normalized outcome for the exported span."""
+
+    code: str
+
+
+class SpanSample(BaseModel):
+    """Projects the span identity, outcome and matching result."""
+
+    name: str
+    trace_id: str
+    span_id: str
+    status: SpanStatus
+    live_check_result: MatchResult
+
+
+class LogSample(BaseModel):
+    """Projects the event name and the context from the originating span."""
+
+    event_name: str
+    trace_id: str
+    span_id: str
+
+
+class MetricSample(BaseModel):
+    """Identifies an exported metric by its canonical name."""
+
+    name: str
+
+
+class ResourceAttribute(BaseModel):
+    """Carries one attribute in Weaver's resource report."""
+
+    name: str
+    value: JsonValue
+
+
+class ResourceSample(BaseModel):
+    """Carries resource identity shared by spans, logs and metrics."""
+
+    attributes: list[ResourceAttribute]
+
+
+class Sample(BaseModel):
+    """Reads the signals and resources relevant to the live check."""
+
+    span: SpanSample | None = None
+    log: LogSample | None = None
+    metric: MetricSample | None = None
+    resource: ResourceSample | None = None
+
+
+def assert_contract(report: str, occurrence: str) -> None:
+    """Checks resource identity, signal correlation and private data omission."""
+    samples = [
+        Sample.model_validate_json(line, strict=True)
+        for line in report.splitlines()
+        if line.startswith("{")
+    ]
+    (span,) = (sample.span for sample in samples if sample.span is not None)
+    (log,) = (sample.log for sample in samples if sample.log is not None)
+    resources = [
+        sample.resource for sample in samples if sample.resource is not None
+    ]
+
+    assert resources
+    assert all(
+        any(
+            attr.name == "service.name" and attr.value == "galadril-vision"
+            for attr in resource.attributes
+        )
+        for resource in resources
+    )
+    assert span.name == "galadril.vision.step.execute"
+    assert span.live_check_result.match_info.signal == span.name
+    assert span.status.code == "error"
+    assert span.trace_id == log.trace_id
+    assert span.span_id == log.span_id
+    assert log.event_name == "galadril.vision.step.failed"
+    assert occurrence in report
+    assert any(
+        sample.metric is not None
+        and sample.metric.name == "galadril.vision.task.active"
+        for sample in samples
+    )
+    assert _PRIVATE_VALUE not in report
 
 
 def emit(endpoint: str) -> str:
@@ -94,7 +195,7 @@ def emit(endpoint: str) -> str:
         assert result.failure.code is ErrorCode.ACCESS_DENIED
         instruments = PipelineMetrics()
         instruments.ray_task_started(ResourceClass.GPU)
-        meter.force_flush()
+        assert meter.force_flush(), "exporting the Vision metrics timed out"
         return str(result.failure.occurrence_id)
     finally:
         meter.shutdown()
@@ -132,6 +233,7 @@ def wait_for_receiver(
 
 
 def main(weaver: Path, manifest: Path, upstream: Path, config: Path) -> None:
+    """Runs Weaver against OTLP data emitted by the actual Vision actor."""
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
         shutil.copytree(upstream.parent, root / "semconv")
@@ -175,47 +277,7 @@ def main(weaver: Path, manifest: Path, upstream: Path, config: Path) -> None:
                 exit_code = process.wait(timeout=15)
                 report = startup.read_text()
                 assert exit_code == 0, report
-                samples = [
-                    json.loads(line)
-                    for line in report.splitlines()
-                    if line.startswith("{")
-                ]
-                (span,) = (
-                    sample["span"] for sample in samples if "span" in sample
-                )
-                (log,) = (
-                    sample["log"] for sample in samples if "log" in sample
-                )
-                resources = [
-                    sample["resource"]
-                    for sample in samples
-                    if "resource" in sample
-                ]
-                assert resources
-                assert all(
-                    any(
-                        attr["name"] == "service.name"
-                        and attr["value"] == "galadril-vision"
-                        for attr in resource["attributes"]
-                    )
-                    for resource in resources
-                )
-                assert span["name"] == "galadril.vision.step.execute"
-                assert (
-                    span["live_check_result"]["match_info"]["signal"]
-                    == span["name"]
-                )
-                assert span["status"]["code"] == "error"
-                assert span["trace_id"] == log["trace_id"]
-                assert span["span_id"] == log["span_id"]
-                assert log["event_name"] == "galadril.vision.step.failed"
-                assert occurrence in report
-                assert any(
-                    sample.get("metric", {}).get("name")
-                    == "galadril.vision.task.active"
-                    for sample in samples
-                )
-                assert _PRIVATE_VALUE not in report
+                assert_contract(report, occurrence)
             finally:
                 if process.poll() is None:
                     process.kill()
