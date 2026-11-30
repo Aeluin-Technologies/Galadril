@@ -136,3 +136,53 @@ envelope rules.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Workspace reference | 20 | 91 | 61.69% | 13 | 6 | 1 | 0 |
 | Targeted MCP | 26 | 94 | 85.20% | 26 | 0 | 0 | 0 |
+
+## Frontend verification review
+
+The review covers the seven original files under `front/testing`, the frontend
+test targets, the tools TypeScript project and the new staging test. The
+shared tooling stages an isolated Nuxt workspace, checks Node and Vue types,
+and maps Chromium profiles to verified original source inputs.
+
+- The [first Bazel regressions](https://app.buildbuddy.io/invocation/0e8f24ce-eeca-4d7d-a051-47e47c07f0cf)
+  showed two staging lifecycle failures and a missing diagnostic for an
+  unresolved source in a partially mapped chunk. `68ab2e6db` cleans up failed
+  stages and rejects missing applications. `6f207697a` records the unresolved
+  source while retaining verified executable coverage for the other inputs.
+  [Six focused Bazel checks](https://app.buildbuddy.io/invocation/dd33d49c-eac2-443d-a2c1-dc1b1375294e)
+  passed, including typed ESLint, Prettier, TypeScript and Vue TSC consumers.
+- The [source root regressions](https://app.buildbuddy.io/invocation/64324c14-ec0b-4aa7-81e3-c77188ce6bd4)
+  confirmed that the collector discarded source-map root metadata before
+  matching paths. `ed69f19f7` preserves that metadata until source identity
+  has been established. [Type and tool checks](https://app.buildbuddy.io/invocation/8fca8897-70bc-4858-9600-571f79c2405a)
+  and the [four targeted coverage tests](https://app.buildbuddy.io/invocation/5d55f907-d946-4a5b-b683-29cf273ec8b6)
+  passed, including both Chromium suites. The verified LCOV covers all 23
+  applicable functions in this tool scope. Seventeen are below CRAP 10, three
+  score 10–30, and three block. The remaining blockers are source discovery
+  (90.00), segment checking (66.59) and profile orchestration (536.89).
+- `9c81c9617` separates source-map coordinate validation, observed and
+  never-loaded asset collection, diagnostics and report writing. A regression
+  exercises the actual report files for executed, never-loaded and
+  unmeasured assets. [The six typed and runtime checks](https://app.buildbuddy.io/invocation/65af5e47-7dc3-4135-8d69-899890411a92)
+  passed. The [exact Bazel LCOV](https://app.buildbuddy.io/invocation/24b1d289-cf9d-4a50-bc26-cd4aed9895b7)
+  passed four tests, including both Chromium suites. Crapper measured all 31
+  applicable functions. Twenty-two are below 10, nine score 10–30, and zero
+  score above 30. Mean function coverage is 72.44% and maximum CRAP is 19.13.
+  Dryer found no candidates at 0.8 similarity in `front/testing`.
+- The workspace reference has CRAP blockers in source-map parsing, source
+  discovery, segment checking and profile orchestration. Node c8 and the
+  Chromium AST converter assign different branch identities even for some
+  identical TypeScript inputs. The combined branch metrics for overlapping
+  sources need common executable-point identities before frontend verification
+  can be closed. The separate [Node collection](https://app.buildbuddy.io/invocation/d30e570d-e594-48fa-9933-86aba2711460)
+  and [Chromium collection](https://app.buildbuddy.io/invocation/ea651fa5-94d8-46aa-86cc-090366c10635)
+  overlap on 52 TypeScript source lines with branch points. All 52 disagree on
+  branch identifiers. For example, `pengolo-activity-codec.ts` line 21 has one
+  Node point and three Chromium points.
+  A local fixture with the Bazel Node 26.5.1 toolchain and the pinned AST
+  converter preserved the TypeScript column for each arm of a conditional and
+  reported one hit and one miss. A separate transformed fixture moved the
+  generated lines and exercised the opposite arm. Both executions resolved to
+  identical original branch coordinates with complementary counts. This
+  establishes a candidate for direct TypeScript and a mapped transform.
+  The real Bazel Node and Chromium pipelines still need that common identity.
