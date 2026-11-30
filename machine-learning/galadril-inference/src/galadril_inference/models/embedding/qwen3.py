@@ -262,6 +262,11 @@ class Qwen3EmbeddingModel(BaseModel):
                 loaded.context.close()
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
+        """Read native output under exclusive access and publish owned vectors.
+
+        The native context may be replaced as soon as its outputs have been
+        copied. Pooling and normalization run independently of native access.
+        """
         try:
             features = Features.model_validate(request.features)
         except ValidationError:
@@ -302,11 +307,13 @@ class Qwen3EmbeddingModel(BaseModel):
                     ],
                 )
 
-            tokens = loaded.context.tokenize(
-                text.encode() if features.task else raw_text
+            token_count = len(
+                loaded.context.tokenize(
+                    text.encode() if features.task else raw_text
+                )
             )
-            if len(tokens) > configuration.context_tokens or (
-                contextual and len(tokens) * native_dimensions > 2097152
+            if token_count > configuration.context_tokens or (
+                contextual and token_count * native_dimensions > 2097152
             ):
                 raise SchemaValidationError(
                     _MODEL_NAME,
@@ -314,8 +321,8 @@ class Qwen3EmbeddingModel(BaseModel):
                         "Embedding exceeds the context or token-output memory budget"
                     ],
                 )
-            spans = features.token_spans or ((0, len(tokens)),)
-            if any(not 0 <= start < end <= len(tokens) for start, end in spans):
+            spans = features.token_spans or ((0, token_count),)
+            if any(not 0 <= start < end <= token_count for start, end in spans):
                 raise SchemaValidationError(
                     _MODEL_NAME, ["Invalid contextual token span"]
                 )
@@ -323,7 +330,8 @@ class Qwen3EmbeddingModel(BaseModel):
                 native = loaded.context.embed(
                     text, normalize=False, truncate=False
                 )
-                vectors = np.asarray(native, dtype=np.float32)
+                # A native runtime can reuse its output buffer after unlocking.
+                vectors = np.asarray(native, dtype=np.float32, copy=True)
             except (ValueError, RuntimeError, TypeError) as error:
                 logger.warning(
                     "embedding.inference.failed",
@@ -332,58 +340,66 @@ class Qwen3EmbeddingModel(BaseModel):
                 raise SchemaValidationError(
                     _MODEL_NAME, ["Invalid native embedding output"]
                 ) from None
-            pooling = "late-mean" if contextual else "last"
-            profile = hashlib.sha256(
-                f"qwen3:{configuration.model_tier}:{configuration.compute_type}:{loaded.weights_sha256}:{pooling}:{dimensions}:query-instruct-v1:l2".encode()
-            ).hexdigest()
-            if not contextual:
-                if vectors.ndim != 1 or vectors.shape[0] < dimensions:
-                    raise SchemaValidationError(
-                        _MODEL_NAME, ["Invalid pooled embedding shape"]
-                    )
-                embedding = self._normalize(vectors[:dimensions])
-                prediction: dict[str, object] = {
-                    "embedding": embedding.tolist(),
-                    "dimension": dimensions,
-                    "pooling": pooling,
-                    "profile_id": profile,
-                }
-            else:
-                if (
-                    vectors.ndim != 2
-                    or vectors.shape[0] != len(tokens)
-                    or vectors.shape[1] < dimensions
-                    or not np.isfinite(vectors).all()
-                ):
-                    raise SchemaValidationError(
-                        _MODEL_NAME, ["Invalid contextual token matrix"]
-                    )
-                embeddings = [
-                    self._normalize(
-                        vectors[start:end, :dimensions].mean(axis=0)
-                    ).tolist()
-                    for start, end in spans
-                ]
-                prediction = {
-                    "dimension": dimensions,
-                    "pooling": pooling,
-                    "profile_id": profile,
-                }
-                if features.token_spans:
-                    prediction.update(
-                        {
-                            "embeddings": embeddings,
-                            "token_spans": [list(span) for span in spans],
-                        }
-                    )
-                else:
-                    prediction["embedding"] = embeddings[0]
-            return PredictionResult(
-                model_name=_MODEL_NAME,
-                model_version=_MODEL_VERSION,
-                prediction=prediction,
-                confidence=1.0,
+
+        pooling = "late-mean" if contextual else "last"
+        profile = hashlib.sha256(
+            f"qwen3:{configuration.model_tier}:{configuration.compute_type}:{loaded.weights_sha256}:{pooling}:{dimensions}:query-instruct-v1:l2".encode()
+        ).hexdigest()
+        prediction: dict[str, object] = {
+            "dimension": dimensions,
+            "pooling": pooling,
+            "profile_id": profile,
+        }
+
+        if contextual:
+            embeddings = self._pool_contextual(
+                vectors, token_count, dimensions, spans
             )
+            if features.token_spans:
+                prediction["embeddings"] = embeddings
+                prediction["token_spans"] = [list(span) for span in spans]
+            else:
+                (prediction["embedding"],) = embeddings
+        else:
+            if vectors.ndim != 1 or vectors.shape[0] < dimensions:
+                raise SchemaValidationError(
+                    _MODEL_NAME, ["Invalid pooled embedding shape"]
+                )
+            prediction["embedding"] = self._normalize(
+                vectors[:dimensions]
+            ).tolist()
+
+        return PredictionResult(
+            model_name=_MODEL_NAME,
+            model_version=_MODEL_VERSION,
+            prediction=prediction,
+            confidence=1.0,
+        )
+
+    @staticmethod
+    def _pool_contextual(
+        vectors: np.ndarray[tuple[int, ...], np.dtype[np.float32]],
+        token_count: int,
+        dimensions: int,
+        spans: tuple[tuple[int, int], ...],
+    ) -> list[list[float]]:
+        """Pool requested token ranges against the admitted tokenizer result."""
+        if (
+            vectors.ndim != 2
+            or vectors.shape[0] != token_count
+            or vectors.shape[1] < dimensions
+            or not np.isfinite(vectors).all()
+        ):
+            raise SchemaValidationError(
+                _MODEL_NAME, ["Invalid contextual token matrix"]
+            )
+
+        return [
+            Qwen3EmbeddingModel._normalize(
+                vectors[start:end, :dimensions].mean(axis=0)
+            ).tolist()
+            for start, end in spans
+        ]
 
     @staticmethod
     def _normalize(

@@ -3,7 +3,9 @@
 import sys
 import types
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from typing import Protocol
 
 import pytest
@@ -13,6 +15,7 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import PredictionRequest
 from galadril_inference.models.embedding.qwen3 import Qwen3EmbeddingModel
+from numpy import array, float32, linalg
 
 
 class Context:
@@ -171,6 +174,58 @@ def test_late_chunking_pools_contextual_token_spans_and_preserves_locations(
         )
     )
     assert query.prediction["pooling"] == "late-mean"
+
+
+def test_pooled_prediction_leaves_native_vector_storage_unchanged(
+    model: LoadModel,
+) -> None:
+    storage = array([3.0, 4.0, 5.0], dtype=float32)
+    instance, _ = model(storage, "pooled")
+
+    result = instance.predict(
+        PredictionRequest(
+            model_name="qwen_embedding",
+            features={"text": "appeal", "dimensions": 2},
+        )
+    )
+
+    assert result.prediction["embedding"] == pytest.approx([0.6, 0.8])
+    assert storage.tolist() == [3.0, 4.0, 5.0]
+
+
+def test_cleanup_can_retire_native_context_while_owned_output_is_normalized(
+    model: LoadModel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = array([3.0, 4.0], dtype=float32)
+    instance, context = model(storage, "pooled")
+    normalizing = Event()
+    resume = Event()
+
+    def norm(_vector: object) -> float:
+        normalizing.set()
+        assert resume.wait(timeout=10), "normalization did not resume"
+        return 5.0
+
+    monkeypatch.setattr(linalg, "norm", norm)
+    request = PredictionRequest(
+        model_name="qwen_embedding",
+        features={"text": "appeal", "dimensions": 2},
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        prediction = executor.submit(instance.predict, request)
+        try:
+            assert normalizing.wait(timeout=5), "prediction did not normalize"
+            executor.submit(instance.cleanup).result(timeout=5)
+            assert context.close_calls == 1
+            storage.fill(0.0)
+        finally:
+            resume.set()
+
+        assert prediction.result(timeout=5).prediction[
+            "embedding"
+        ] == pytest.approx([0.6, 0.8])
 
 
 @pytest.mark.parametrize(
