@@ -341,6 +341,52 @@ async def test_repeated_cancellation_waits_for_native_shutdown_inside_permit() -
     assert permit_finished.is_set()
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("batch", "reason"),
+    [
+        (_Batch([1], [], error="backend failure"), "result unavailable"),
+        (_Batch([2], [_Resolution()]), "ticket mismatch"),
+        (_Batch([1], []), "cardinality mismatch"),
+    ],
+)
+async def test_invalid_native_result_still_releases_its_generation(
+    batch: _Batch,
+    reason: str,
+) -> None:
+    generations: list[_AsyncResolver] = []
+
+    class Resolver(_AsyncResolver):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)
+            generations.append(self)
+
+        async def next_result(self) -> _Batch:
+            return batch
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
+    runtime = LicorneActorRuntime(
+        IdentityResolutionConfig(result_timeout_seconds=1.0),
+        licorne_module=module,
+    )
+    request = ResolutionRequest(
+        tenant_id="tenant-a",
+        observation_key="malformed-result",
+        source="source",
+        modality="text",
+        event_time_micros=1,
+        pipeline_probability=0.9,
+        candidates=(),
+    )
+
+    with pytest.raises(IdentityResolutionError, match=reason):
+        await runtime.resolve(request)
+
+    (generation,) = generations
+    assert (generation.close_calls, generation.wait_calls) == (1, 1)
+
+
 def test_provider_preserves_identity_kind_and_emits_finite_evidence() -> None:
     """Maps linked candidates to latent IDs and cold PostgreSQL rows to hosts."""
     provider = _CalibratedPostgresProvider(
