@@ -1,6 +1,7 @@
 """Unit tests for asynchronous database pipelines, states, and graph drivers."""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -9,6 +10,7 @@ import pytest
 from galadril_ontology import GolDenied, GolSymbolKind
 from galadril_vision.common.config import PostgresConnectorConfig
 from galadril_vision.common.eskg import GolReference
+from galadril_vision.common.exceptions import TenantIsolationError
 from galadril_vision.compute.tasks import (
     PostgresRuntimeState,
     PostgresStores,
@@ -485,13 +487,31 @@ class TestTasksDatabasePipelines:
             )
 
     @pytest.mark.anyio
-    async def test_sink_to_db_batch(self) -> None:
-        """Validates standard insert mutations on property graph drivers."""
+    @pytest.mark.parametrize(
+        ("relation", "resource", "accepted"),
+        [
+            ("parent", "raw:acme/source/object", True),
+            (["parent"], "raw:acme/source/object", False),
+            ("parent", "raw:acme/", False),
+            ("parent", "raw:other/source/object", False),
+        ],
+    )
+    async def test_sink_to_db_batch(
+        self, relation: object, resource: str, accepted: bool
+    ) -> None:
+        """Require structurally valid relationships before any storage effect."""
         state = PostgresRuntimeState()
         cfg = _postgres_config()
 
+        writes: list[tuple[str, str, str]] = []
+
+        async def write_outbox(
+            _statement: str, values: tuple[str, str, str]
+        ) -> None:
+            writes.append(values)
+
         mock_conn = MagicMock()
-        mock_conn.execute = AsyncMock()
+        mock_conn.execute = AsyncMock(side_effect=write_outbox)
         mock_tx = MagicMock()
         mock_conn.transaction.return_value = mock_tx
 
@@ -552,8 +572,8 @@ class TestTasksDatabasePipelines:
                 "authz": {
                     "tuples": [
                         {
-                            "resource": "raw:acme/source/object",
-                            "relation": "parent",
+                            "resource": resource,
+                            "relation": relation,
                             "subject": "tenant:acme",
                         }
                     ],
@@ -600,7 +620,7 @@ class TestTasksDatabasePipelines:
                 return_value=(mock_client, mock_v_store, mock_g_store),
             ),
         ):
-            res = await sink_to_db_batch(
+            write = sink_to_db_batch(
                 state=state,
                 postgres_config=cfg,
                 resolved_items=resolved_items,
@@ -621,7 +641,16 @@ class TestTasksDatabasePipelines:
                 event_values=[{"source_id": "record"}],
                 event_times=["2026-09-30T12:00:00+00:00"],
             )
-            assert res == [True]
+
+            if not accepted:
+                with pytest.raises(TenantIsolationError):
+                    await write
+                guard.assert_not_called()
+                mock_g_store.insert_event_on_connection.assert_not_awaited()
+                mock_conn.execute.assert_not_awaited()
+                return
+
+            assert await write == [True]
             mock_g_store.insert_event_on_connection.assert_called_once()
             event = mock_g_store.insert_event_on_connection.await_args.args[1]
             assert (
@@ -653,6 +682,26 @@ class TestTasksDatabasePipelines:
             assert held == [False]
             mock_g_store.create_edge_on_connection.assert_called_once()
             mock_conn.execute.assert_called_once()
+            expected = [
+                (resource, "parent", "tenant:acme"),
+                ("event:acme/scoped-event", "parent", "tenant:acme"),
+                ("event:acme/scoped-event", "source", resource),
+                ("entity_state:acme/ent_1", "parent", "tenant:acme"),
+                ("entity_state:acme/ent_1", "source", resource),
+            ]
+            expected_payload = json.dumps(
+                [
+                    {
+                        "tenant_id": "acme",
+                        "resource": target,
+                        "relation": relation,
+                        "subject": subject,
+                    }
+                    for target, relation, subject in expected
+                ],
+                separators=(",", ":"),
+            )
+            assert writes == [("acme", "rec_1", expected_payload)]
             embedding = mock_v_store.store_embeddings_batch_on_connection.await_args.args[
                 1
             ][0][0]

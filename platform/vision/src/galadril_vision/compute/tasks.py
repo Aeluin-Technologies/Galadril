@@ -7,12 +7,19 @@ import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import NamedTuple
+from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 import orjson
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    ValidationError,
+)
 from structlog.stdlib import get_logger
 
 from galadril_vision.common.config import PostgresConnectorConfig
@@ -612,35 +619,93 @@ async def _upsert_identity_link(
         )
 
 
-def _normalize_authz_tuple(
-    tuple_data: object, tenant_id_val: str
-) -> dict[str, object]:
-    """Validates an Intake relationship without dropping malformed grants."""
-    if not isinstance(tuple_data, dict):
-        raise TenantIsolationError("authorization tuple is not an object")
+class _IntakeRelationship(BaseModel):
+    """Parse the transport shape before resolving tenant-scoped references."""
 
-    resource = tuple_data.get("resource") or tuple_data.get("object")
-    relation = tuple_data.get("relation") or tuple_data.get("permission")
-    subject = (
-        tuple_data.get("subject")
-        or tuple_data.get("principal")
-        or tuple_data.get("user")
+    resource: str = Field(
+        validation_alias=AliasChoices("resource", "object"), min_length=1
+    )
+    relation: Literal["parent", "owner", "reader", "processor"] = Field(
+        validation_alias=AliasChoices("relation", "permission")
+    )
+    subject: str = Field(
+        validation_alias=AliasChoices("subject", "principal", "user"),
+        min_length=1,
+    )
+    source_principal: str | None = None
+
+
+class _IntakeAuthorization(BaseModel):
+    tuples: list[_IntakeRelationship] = Field(default_factory=list)
+    requested_resource: str | None = None
+
+
+class _OutboxRelationship(TypedDict):
+    tenant_id: str
+    resource: str
+    relation: str
+    subject: str
+    source_principal: NotRequired[str]
+
+
+@dataclass(slots=True)
+class _ObservationRelationships:
+    """A source binding and the pending writes owned by its observation."""
+
+    source: str
+    tuples: list[_OutboxRelationship]
+
+
+def _prepare_observation_relationships(
+    payload: dict[str, object] | None, tenant: str
+) -> _ObservationRelationships | None:
+    """Resolve Intake relationships before holding a GOL permit or a pool."""
+    raw_authz = payload.get("authz") if payload is not None else None
+    if raw_authz is None:
+        return None
+
+    try:
+        authz = _IntakeAuthorization.model_validate(raw_authz, strict=True)
+    except ValidationError:
+        raise TenantIsolationError(
+            "invalid Intake authorization payload"
+        ) from None
+    if not authz.tuples:
+        return None
+
+    prefix = f"raw:{tenant}/"
+    source = authz.requested_resource
+    if source is None or not source.startswith(prefix) or source == prefix:
+        raise TenantIsolationError(
+            "derived relationship source is not tenant scoped"
+        )
+
+    return _ObservationRelationships(
+        source,
+        [
+            _bind_intake_relationship(item, tenant, prefix)
+            for item in authz.tuples
+        ],
     )
 
-    if not isinstance(resource, str) or not resource:
-        raise TenantIsolationError("authorization resource is missing")
-    if not resource.startswith(f"raw:{tenant_id_val}/"):
+
+def _bind_intake_relationship(
+    relationship: _IntakeRelationship, tenant: str, prefix: str
+) -> _OutboxRelationship:
+    """Keep every raw grant within Vision's delegated resource boundary."""
+    resource = relationship.resource
+    if not resource.startswith(prefix) or resource == prefix:
         raise TenantIsolationError(
             "authorization resource crosses tenant boundary"
         )
-    if relation not in {"parent", "owner", "reader", "processor"}:
-        raise TenantIsolationError("authorization relation is not Vision-owned")
-    if not isinstance(subject, str) or ":" not in subject:
-        raise TenantIsolationError("authorization subject is not typed")
-    subject_type, subject_id = subject.split(":", 1)
+
+    subject = relationship.subject
+    subject_type, _, subject_id = subject.partition(":")
     if not subject_type or not subject_id:
         raise TenantIsolationError("authorization subject is incomplete")
-    if relation == "parent" and subject != f"tenant:{tenant_id_val}":
+
+    relation = relationship.relation
+    if relation == "parent" and subject != f"tenant:{tenant}":
         raise TenantIsolationError(
             "authorization parent crosses tenant boundary"
         )
@@ -651,18 +716,15 @@ def _normalize_authz_tuple(
     }:
         raise TenantIsolationError("authorization grant subject is invalid")
 
-    normalized: dict[str, object] = {
-        "tenant_id": tenant_id_val,
+    result: _OutboxRelationship = {
+        "tenant_id": tenant,
         "resource": resource,
         "relation": relation,
         "subject": subject,
     }
-
-    source_principal = tuple_data.get("source_principal")
-    if isinstance(source_principal, str) and source_principal:
-        normalized["source_principal"] = source_principal
-
-    return normalized
+    if relationship.source_principal:
+        result["source_principal"] = relationship.source_principal
+    return result
 
 
 @dataclass(slots=True)
@@ -681,89 +743,56 @@ class _SinkObservation:
     event: EventRecord
     effect_index: int
     record_id: str
-    raw_payload: dict[str, object] | None
+    relationships: _ObservationRelationships | None
     entities: list[_SinkEntity]
 
 
 async def _write_observation_outbox(
     conn: AsyncConnection[TupleRow], observation: _SinkObservation
 ) -> None:
-    raw_payload = observation.raw_payload
-    tenant_id_val = observation.event.tenant_id
-    if isinstance(raw_payload, dict):
-        authz_block = raw_payload.get("authz")
-        if isinstance(authz_block, dict):
-            authz_tuples = authz_block.get("tuples")
-            if isinstance(authz_tuples, list) and authz_tuples:
-                canonical_tuples = [
-                    _normalize_authz_tuple(item, tenant_id_val)
-                    for item in authz_tuples
-                ]
-                source_resource = authz_block.get("requested_resource")
-                if not isinstance(
-                    source_resource, str
-                ) or not source_resource.startswith(f"raw:{tenant_id_val}/"):
-                    raise TenantIsolationError(
-                        "derived relationship source is not tenant scoped"
-                    )
-                tenant_subject = f"tenant:{tenant_id_val}"
-                event_resource = (
-                    f"event:{tenant_id_val}/{observation.event.event_id}"
-                )
-                canonical_tuples.extend(
-                    [
-                        {
-                            "tenant_id": tenant_id_val,
-                            "resource": event_resource,
-                            "relation": "parent",
-                            "subject": tenant_subject,
-                        },
-                        {
-                            "tenant_id": tenant_id_val,
-                            "resource": event_resource,
-                            "relation": "source",
-                            "subject": source_resource,
-                        },
-                    ]
-                )
-                entity_ids = {
-                    entry.vertex.vertex_id for entry in observation.entities
-                }
-                for entity_id in entity_ids:
-                    entity_resource = (
-                        f"entity_state:{tenant_id_val}/{entity_id}"
-                    )
-                    canonical_tuples.extend(
-                        [
-                            {
-                                "tenant_id": tenant_id_val,
-                                "resource": entity_resource,
-                                "relation": "parent",
-                                "subject": tenant_subject,
-                            },
-                            {
-                                "tenant_id": tenant_id_val,
-                                "resource": entity_resource,
-                                "relation": "source",
-                                "subject": source_resource,
-                            },
-                        ]
-                    )
-                await conn.execute(
-                    """
-                    INSERT INTO authz_outbox (
-                        tenant_id, object_id, tuples_json, attempts,
-                        next_retry_at, created_at, updated_at
-                    ) VALUES (%s, %s, %s, 0, NOW(), NOW(), NOW())
-                    ON CONFLICT (tenant_id, object_id) DO UPDATE
-                    SET tuples_json = EXCLUDED.tuples_json, updated_at = NOW()
-                    """,
-                    (
-                        tenant_id_val,
-                        observation.record_id,
-                        orjson.dumps(canonical_tuples).decode("utf-8"),
-                    ),
-                )
+    relationships = observation.relationships
+    if relationships is None:
+        return
+
+    tenant = observation.event.tenant_id
+    tenant_subject = f"tenant:{tenant}"
+    entity_ids = dict.fromkeys(
+        entry.vertex.vertex_id for entry in observation.entities
+    )
+    resources = (
+        f"event:{tenant}/{observation.event.event_id}",
+        *(f"entity_state:{tenant}/{entity_id}" for entity_id in entity_ids),
+    )
+    tuples = relationships.tuples
+    for resource in resources:
+        tuples.extend(
+            (
+                {
+                    "tenant_id": tenant,
+                    "resource": resource,
+                    "relation": "parent",
+                    "subject": tenant_subject,
+                },
+                {
+                    "tenant_id": tenant,
+                    "resource": resource,
+                    "relation": "source",
+                    "subject": relationships.source,
+                },
+            )
+        )
+
+    await conn.execute(
+        """
+        INSERT INTO authz_outbox (
+            tenant_id, object_id, tuples_json, attempts,
+            next_retry_at, created_at, updated_at
+        ) VALUES (%s, %s, %s, 0, NOW(), NOW(), NOW())
+        ON CONFLICT (tenant_id, object_id) DO UPDATE
+        SET tuples_json = EXCLUDED.tuples_json, updated_at = NOW()
+        """,
+        (tenant, observation.record_id, orjson.dumps(tuples).decode("utf-8")),
+    )
 
 
 async def sink_to_db_batch(
@@ -887,6 +916,7 @@ async def sink_to_db_batch(
         if not batch:
             continue
         tenant = batch_tenant_id
+        relationships = _prepare_observation_relationships(raw_payload, tenant)
         parsed_spatial = _spatial_evidence(spatial)
         event_id = scoped_instance_id(f"evt_{record_id}")
         event = EventRecord(
@@ -925,7 +955,7 @@ async def sink_to_db_batch(
         if event.ontology_ref is not None:
             event.properties["ontology_id"] = event.ontology_ref.ontology_id
         observation = _SinkObservation(
-            event, len(effects), record_id, raw_payload, []
+            event, len(effects), record_id, relationships, []
         )
         observations.append(observation)
         effects.append(
