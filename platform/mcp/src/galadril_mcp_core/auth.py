@@ -17,11 +17,12 @@ from pydantic import (
     ConfigDict,
     Field,
     field_validator,
-    model_validator,
 )
 
 
 class MCPAuth(BaseModel):
+    """Defines the issuer, resource and audience rules for one MCP server."""
+
     model_config = ConfigDict(
         extra="forbid", frozen=True, hide_input_in_errors=True
     )
@@ -31,34 +32,42 @@ class MCPAuth(BaseModel):
     scopes: tuple[str, ...] = Field(min_length=1, max_length=32)
     clients: tuple[str, ...] = Field(default=(), max_length=128)
 
-    @model_validator(mode="after")
-    def secure_urls(self) -> MCPAuth:
-        """Pin resource identities to HTTPS origins without credential or query aliases."""
-        for value in (self.issuer, self.resource, self.jwks_url):
+    @field_validator("issuer", "resource", "jwks_url")
+    @classmethod
+    def secure_url(cls, value: str) -> str:
+        """Preserve exact HTTPS identifiers and reject ambiguous URL syntax."""
+        try:
             parsed = urlsplit(value)
-            if parsed.scheme != "https" or not parsed.hostname:
-                raise ValueError(
-                    "MCP OAuth endpoints require canonical HTTPS URLs"
-                )
-            if any(
-                (
-                    parsed.username,
-                    parsed.password,
-                    parsed.query,
-                    parsed.fragment,
-                )
-            ):
-                raise ValueError(
-                    "MCP OAuth endpoints require canonical HTTPS URLs"
-                )
+            port = parsed.port
+        except ValueError:
+            raise ValueError(
+                "MCP OAuth endpoints require canonical HTTPS URLs"
+            ) from None
+
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or port == 0
+            or re.search(r"[\s\x00-\x1f\x7f?#]", value)
+        ):
+            raise ValueError("MCP OAuth endpoints require canonical HTTPS URLs")
+
+        return value
+
+    @field_validator("scopes")
+    @classmethod
+    def valid_scopes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        """Keep configured scopes distinct from the separator in token claims."""
         if any(
             not scope
             or len(scope) > 128
             or any(char.isspace() for char in scope)
-            for scope in self.scopes
+            for scope in value
         ):
             raise ValueError("Invalid MCP scope")
-        return self
+
+        return value
 
 
 class OAuthVerifier:
@@ -83,27 +92,44 @@ class OAuthVerifier:
         ) as response:
             if response.status_code != 200:
                 return {}
+
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 if len(body) + len(chunk) > 262144:
                     return {}
                 body.extend(chunk)
+
         decoded = jwt.PyJWKSet.from_json(body.decode())
         if not 1 <= len(decoded.keys) <= 64:
             return {}
-        return {key.key_id: key for key in decoded.keys if _signing_key(key)}
+
+        return {
+            identifier: key
+            for key in decoded.keys
+            if (identifier := key.key_id) and _signing_key(key)
+        }
 
     async def _key(self, identifier: str) -> jwt.PyJWK | None:
         """Share a short-lived JWKS cache and rate-limit unknown-key refreshes."""
         now = time.monotonic()
         if now < self.expires and identifier in self.keys:
             return self.keys[identifier]
+
         async with self.lock:
             now = time.monotonic()
             if now < self.refresh_after:
                 return self.keys.get(identifier) if now < self.expires else None
+
+            previous_refresh = self.refresh_after
             self.refresh_after = now + 30
-            self.keys = await self._fetch_keys()
+            try:
+                self.keys = await self._fetch_keys()
+            except asyncio.CancelledError:
+                # Only a completed attempt spends the refresh budget. The lock
+                # prevents a waiter from observing the abandoned reservation.
+                self.refresh_after = previous_refresh
+                raise
+
             self.expires = now + 300
             return self.keys.get(identifier)
 
@@ -112,23 +138,27 @@ class OAuthVerifier:
         kid = _key_id(token)
         if kid is None:
             return None
+
         key = await self._key(kid)
         if key is None:
             return None
+
         claims = _Claims.model_validate(
             jwt.decode(
                 token,
-                key.key,
+                key,
                 algorithms=[key.algorithm_name],
                 issuer=self.settings.issuer,
                 audience=self.settings.resource,
                 options={"require": ["iss", "aud", "exp", "sub"]},
             )
         )
+
         if not set(self.settings.scopes) <= set(claims.scopes):
             return None
         if self.settings.clients and claims.client not in self.settings.clients:
             return None
+
         return AccessToken(
             token=token,
             client_id=claims.client,
@@ -168,14 +198,15 @@ def _key_id(token: str) -> str | None:
 
 def _signing_key(key: jwt.PyJWK) -> bool:
     """Reject encryption keys and algorithms outside the server's allowlist."""
-    return (
-        bool(key.key_id)
-        and key.algorithm_name in {"RS256", "ES256"}
-        and key.public_key_use in {None, "sig"}
-    )
+    return key.algorithm_name in {"RS256", "ES256"} and key.public_key_use in {
+        None,
+        "sig",
+    }
 
 
 class _Claims(BaseModel):
+    """Projects signed JWT claims after signature, issuer and resource checks."""
+
     model_config = ConfigDict(
         extra="ignore", strict=True, hide_input_in_errors=True
     )
@@ -265,7 +296,11 @@ class GatewayVerifier:
 
 
 class _DelegationIdentity(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    """Represents the live Gateway decision for one native grant."""
+
+    model_config = ConfigDict(
+        extra="forbid", strict=True, hide_input_in_errors=True
+    )
     active: bool
     subject: str = Field(min_length=1, max_length=256)
     tenant: str = Field(min_length=1, max_length=128)
