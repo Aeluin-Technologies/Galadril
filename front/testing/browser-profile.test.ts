@@ -101,6 +101,29 @@ await test("an invalid source map leaves the script non-measured", async () => {
   assert.equal(result.status, "missing");
 });
 
+await test("reports unresolved inputs even when another source is measured", async () => {
+  const verified = "front/ui/src/verified.ts";
+  const unresolved = "front/ui/src/unresolved.ts";
+  const hit = code.slice(0, code.indexOf("\n"));
+  const miss = code.slice(code.indexOf("\n") + 1);
+  const result = await measureScript(
+    { code, url, functions },
+    {
+      version: 3,
+      sources: [verified, unresolved],
+      sourcesContent: [hit, miss],
+      names: [],
+      mappings: "AAAA,iBAAiB;ACAjB,iBAAiB",
+    },
+    [{ path: verified, content: hit }],
+    "/workspace",
+  );
+
+  assert.equal(result.status, "measured", JSON.stringify(result));
+  assert.deepEqual(Object.keys(result.data), [`/workspace/${verified}`]);
+  assert.deepEqual(result.unresolvedSourceInputs, [unresolved]);
+});
+
 await test("emits the original Vue path and function lines", async () => {
   const path = "front/ui/src/Panel.vue";
   const lcov = await fixtureLcov(

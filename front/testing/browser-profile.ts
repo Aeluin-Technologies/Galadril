@@ -168,6 +168,7 @@ type Measurement =
       status: "measured";
       data: CoverageMapData;
       unmappedTemplateSegments: number;
+      unresolvedSourceInputs: readonly string[];
     }
   | { status: "missing"; reason: string }
   | { status: "external" };
@@ -269,7 +270,7 @@ export async function measureScript(
   try {
     const map = sourceMap(rawMap);
     const verified = new Set<string>();
-    const unresolved: string[] = [];
+    const unresolved = new Set<string>();
     map.sources = map.sources.map((name, offset) => {
       const content = map.sourcesContent[offset];
       const canonical =
@@ -285,11 +286,11 @@ export async function measureScript(
         !name.includes("/node_modules/") &&
         /\.(?:[cm]?ts|tsx|vue)(?:\?|$)/.test(name)
       )
-        unresolved.push(name);
+        unresolved.add(name);
       return name;
     });
     if (verified.size === 0)
-      return unresolved.length
+      return unresolved.size
         ? {
             status: "missing",
             reason: "Source bytes or paths differ from Bazel inputs",
@@ -324,7 +325,12 @@ export async function measureScript(
     )
       return { status: "missing", reason: "No executable points remapped" };
 
-    return { status: "measured", data: trusted, unmappedTemplateSegments };
+    return {
+      status: "measured",
+      data: trusted,
+      unmappedTemplateSegments,
+      unresolvedSourceInputs: [...unresolved],
+    };
   } catch (error: unknown) {
     return {
       status: "missing",
@@ -362,7 +368,7 @@ export async function writeBrowserProfile(
 ): Promise<void> {
   const sourceInputs = repositorySources(stagedFront);
   const reports: CoverageMapData[] = [];
-  const failures: { script: string; reason: string }[] = [];
+  const failures: { script: string; source?: string; reason: string }[] = [];
   const observed = new Set<string>();
   const collect = async (script: Script, readMap: () => unknown) => {
     try {
@@ -374,6 +380,14 @@ export async function writeBrowserProfile(
       );
       if (measurement.status === "measured") {
         reports.push(measurement.data);
+
+        for (const source of measurement.unresolvedSourceInputs) {
+          failures.push({
+            script: script.url,
+            source,
+            reason: "Source bytes or paths differ from Bazel inputs",
+          });
+        }
         if (measurement.unmappedTemplateSegments)
           failures.push({
             script: script.url,
