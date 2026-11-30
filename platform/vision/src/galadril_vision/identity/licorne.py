@@ -6,16 +6,17 @@ import asyncio
 import hashlib
 import importlib
 import math
+import sys
 from collections.abc import Awaitable, Sequence
-from typing import Protocol, cast
+from typing import Protocol, cast, runtime_checkable
 
 import orjson
-import structlog
 from galadril_ontology import (
     make_gol_state_effect,
     protected_gol_effects,
     scoped_instance_id,
 )
+from structlog.stdlib import get_logger
 
 from galadril_vision.common.config import IdentityResolutionConfig
 from galadril_vision.identity.contracts import (
@@ -25,7 +26,7 @@ from galadril_vision.identity.contracts import (
     SpatialEvidence,
 )
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class _Candidate(Protocol):
@@ -105,20 +106,9 @@ class _ResolutionBatch(Protocol):
 
 
 class _AsyncResolver(Protocol):
-    closed: bool
-
     def submit(self, observation: _Observation, *, tenant_id: str) -> int: ...
 
     def flush(self, *, tenant_id: str) -> None: ...
-
-    def register_tenant(
-        self,
-        tenant_id: str,
-        *,
-        providers: Sequence[object],
-        host_snapshot: int,
-        candidate_snapshot: int,
-    ) -> None: ...
 
     def next_result(self) -> Awaitable[_ResolutionBatch]: ...
 
@@ -145,6 +135,7 @@ class _FactorTable(Protocol):
     log_potentials: Sequence[float]
 
 
+@runtime_checkable
 class _LicorneModule(Protocol):
     Candidate: _CandidateFactory
     Observation: _ObservationFactory
@@ -391,17 +382,9 @@ class _CalibratedPostgresProvider:
 
 
 class LicorneActorRuntime:
-    """Long-lived per-Ray-process scheduler for isolated tenant resolvers."""
+    """Serialize native calculations without retaining cross-request evidence."""
 
-    __slots__ = (
-        "_config",
-        "_licorne",
-        "_lock",
-        "_pending",
-        "_providers",
-        "_pump",
-        "_resolver",
-    )
+    __slots__ = ("_closed", "_config", "_licorne", "_lock")
 
     def __init__(
         self,
@@ -410,22 +393,25 @@ class LicorneActorRuntime:
         licorne_module: object | None = None,
     ) -> None:
         self._config = config
-        module = licorne_module or _load_licorne()
-        self._licorne = cast(_LicorneModule, module)
+        module = _load_licorne() if licorne_module is None else licorne_module
+        if not isinstance(module, _LicorneModule):
+            raise IdentityResolutionError("LI-ESKG native bindings unavailable")
+
+        self._licorne = module
         self._lock = asyncio.Lock()
-        self._resolver: _AsyncResolver | None = None
-        self._providers: dict[str, _CalibratedPostgresProvider] = {}
-        self._pending: dict[
-            int, asyncio.Future[tuple[_NativeResolution, int | None]]
-        ] = {}
-        self._pump: asyncio.Task[None] | None = None
+        self._closed = False
 
     async def resolve(self, request: ResolutionRequest) -> ResolutionDecision:
-        """Keeps native submission, result consumption, and cleanup in one permit."""
+        """Own one native generation for the life of the GOL permit.
+
+        A request always waits for native cleanup before it leaves its permit,
+        even when its result was rejected or the caller cancelled the request.
+        """
         if self._config.ledger_root is not None:
             raise IdentityResolutionError(
                 "Shared native ledgers require provenance"
             )
+
         effects = (
             make_gol_state_effect(
                 operation="transfer",
@@ -434,14 +420,16 @@ class LicorneActorRuntime:
                 purpose="identity_resolution",
             ),
         )
-        async with protected_gol_effects(effects, tenant_id=request.tenant_id):
-            async with self._lock:
-                provider = self._ensure_tenant(request.tenant_id)
-                resolver = self._resolver
-                if resolver is None:
-                    raise IdentityResolutionError(
-                        "LI-ESKG resolver was not initialized"
-                    )
+        async with (
+            protected_gol_effects(effects, tenant_id=request.tenant_id),
+            self._lock,
+        ):
+            if self._closed:
+                raise IdentityResolutionError("LI-ESKG runtime closed")
+
+            provider = _CalibratedPostgresProvider(self._licorne, self._config)
+            resolver = self._open_resolver(request.tenant_id, provider)
+            try:
                 observation_id = _stable_u64(
                     request.tenant_id, request.observation_key
                 )
@@ -452,138 +440,101 @@ class LicorneActorRuntime:
                     request.event_time_micros,
                     self._payload(request),
                 )
-                future: asyncio.Future[tuple[_NativeResolution, int | None]] = (
-                    asyncio.get_running_loop().create_future()
+
+                ticket = resolver.submit(
+                    observation, tenant_id=request.tenant_id
                 )
-                ticket = int(
-                    resolver.submit(observation, tenant_id=request.tenant_id)
+                resolver.flush(tenant_id=request.tenant_id)
+                async with asyncio.timeout(self._config.result_timeout_seconds):
+                    resolution, version = await self._receive_resolution(
+                        resolver, ticket
+                    )
+
+                return self._decision(
+                    request, provider, resolution, version, observation_id
                 )
-                self._pending[ticket] = future
+            finally:
+                failure = sys.exception()
                 try:
-                    resolver.flush(tenant_id=request.tenant_id)
-                    self._pump = asyncio.create_task(
-                        self._pump_results(), name="licorne-result-pump"
-                    )
-                    resolution, final_version = await asyncio.wait_for(
-                        future, timeout=self._config.result_timeout_seconds
-                    )
-                    return self._decision(
-                        request,
-                        provider,
-                        resolution,
-                        final_version,
-                        observation_id,
-                    )
-                except (Exception, asyncio.CancelledError):
-                    resolver.close()
-                    await resolver.wait_closed()
-                    self._resolver = None
-                    self._providers.clear()
-                    raise
-                finally:
-                    self._pending.pop(ticket, None)
-                    # A poller must not retain a task-local permit across calculations.
-                    pump = self._pump
-                    self._pump = None
-                    if pump is not None:
-                        pump.cancel()
-                        try:
-                            await pump
-                        except asyncio.CancelledError:
-                            pass
-                    # Only the caller's freshly authorized candidate snapshot may
-                    # affect this computation. Native caches never span requests.
-                    resolver.close()
-                    await resolver.wait_closed()
-                    self._resolver = None
-                    self._providers.clear()
+                    await self._release_resolver(resolver)
+                except IdentityResolutionError:
+                    # The release path logs the secondary failure and closes admission.
+                    if failure is None:
+                        raise
 
     async def close(self) -> None:
-        """Stops native workers and fails unresolved actor-local requests."""
+        """Drain the current request before preventing new native calculations."""
         async with self._lock:
-            resolver = self._resolver
-            self._resolver = None
-            if resolver is not None:
-                resolver.close()
-            for future in self._pending.values():
-                if not future.done():
-                    future.set_exception(
-                        IdentityResolutionError("LI-ESKG resolver closed")
-                    )
-            self._pending.clear()
-        if resolver is not None:
-            await resolver.wait_closed()
-        if self._pump is not None:
-            await asyncio.gather(self._pump, return_exceptions=True)
+            self._closed = True
 
-    def _ensure_tenant(self, tenant_id: str) -> _CalibratedPostgresProvider:
-        provider = self._providers.get(tenant_id)
-        if provider is not None:
-            return provider
-        provider = _CalibratedPostgresProvider(self._licorne, self._config)
-        if self._resolver is None:
-            kwargs: dict[str, object] = {
-                "providers": [provider],
-                "tenant_id": tenant_id,
-                "queue_capacity": self._config.queue_capacity,
-                "result_capacity": self._config.result_capacity,
-                "max_batch_size": self._config.max_batch_size,
-                "max_batch_latency_ms": self._config.max_batch_latency_ms,
-                "worker_threads": self._config.worker_threads,
-                "pool_max_idle": self._config.pool_max_idle,
-                "host_snapshot": self._config.host_snapshot,
-                "candidate_snapshot": self._config.candidate_snapshot,
-                "candidate_log_prior": self._config.candidate_log_prior,
-                "new_log_prior": self._config.new_log_prior,
-                "noise_log_prior": self._config.noise_log_prior,
-            }
-            self._resolver = self._licorne.AsyncResolver(**kwargs)
-        else:
-            self._resolver.register_tenant(
-                tenant_id,
-                providers=[provider],
-                host_snapshot=self._config.host_snapshot,
-                candidate_snapshot=self._config.candidate_snapshot,
-            )
-        self._providers[tenant_id] = provider
-        return provider
+    def _open_resolver(
+        self, tenant: str, provider: _CalibratedPostgresProvider
+    ) -> _AsyncResolver:
+        return self._licorne.AsyncResolver(
+            providers=[provider],
+            tenant_id=tenant,
+            queue_capacity=self._config.queue_capacity,
+            result_capacity=self._config.result_capacity,
+            max_batch_size=self._config.max_batch_size,
+            max_batch_latency_ms=self._config.max_batch_latency_ms,
+            worker_threads=self._config.worker_threads,
+            pool_max_idle=self._config.pool_max_idle,
+            host_snapshot=self._config.host_snapshot,
+            candidate_snapshot=self._config.candidate_snapshot,
+            candidate_log_prior=self._config.candidate_log_prior,
+            new_log_prior=self._config.new_log_prior,
+            noise_log_prior=self._config.noise_log_prior,
+        )
 
-    async def _pump_results(self) -> None:
-        resolver = self._resolver
-        if resolver is None:
-            return
-        active_resolver = resolver
+    @staticmethod
+    async def _receive_resolution(
+        resolver: _AsyncResolver, ticket: int
+    ) -> tuple[_NativeResolution, int | None]:
+        """Require the single result admitted to this resolver generation."""
         try:
-            while self._resolver is resolver and not active_resolver.closed:
-                batch = await active_resolver.next_result()
-                error = batch.error
-                if error is not None:
-                    failure = IdentityResolutionError(
-                        "LI-ESKG result unavailable"
-                    )
-                    for ticket in batch.tickets:
-                        future = self._pending.pop(int(ticket), None)
-                        if future is not None and not future.done():
-                            future.set_exception(failure)
-                    continue
-                resolutions = batch.resolutions
-                for ticket, resolution in zip(
-                    batch.tickets, resolutions, strict=True
-                ):
-                    future = self._pending.pop(int(ticket), None)
-                    if future is not None and not future.done():
-                        future.set_result((resolution, batch.final_version))
+            batch = await resolver.next_result()
         except Exception as error:
-            if active_resolver.closed or self._resolver is not resolver:
-                return
-            failure = IdentityResolutionError("LI-ESKG result pump unavailable")
-            for future in self._pending.values():
-                if not future.done():
-                    future.set_exception(failure)
-            self._pending.clear()
             logger.warning(
-                "licorne_result_pump_failed", error_type=type(error).__name__
+                "licorne.result.receive_failed", error_type=type(error).__name__
             )
+            raise IdentityResolutionError(
+                "LI-ESKG result unavailable"
+            ) from None
+
+        if batch.error is not None:
+            raise IdentityResolutionError("LI-ESKG result unavailable")
+        if len(batch.tickets) != 1 or batch.tickets[0] != ticket:
+            raise IdentityResolutionError("LI-ESKG result ticket mismatch")
+        if len(batch.resolutions) != 1:
+            raise IdentityResolutionError("LI-ESKG result cardinality mismatch")
+
+        return batch.resolutions[0], batch.final_version
+
+    async def _release_resolver(self, resolver: _AsyncResolver) -> None:
+        """Hold the effect boundary until the native scheduler stops."""
+        interrupted = False
+        try:
+            resolver.close()
+            shutdown = asyncio.ensure_future(resolver.wait_closed())
+            while not shutdown.done():
+                try:
+                    await asyncio.shield(shutdown)
+                except asyncio.CancelledError:
+                    interrupted = True
+            if shutdown.cancelled():
+                raise IdentityResolutionError(
+                    "LI-ESKG native shutdown cancelled"
+                )
+            shutdown.result()
+        except Exception as error:
+            self._closed = True
+            logger.error(
+                "licorne.shutdown.failed", error_type=type(error).__name__
+            )
+            raise IdentityResolutionError("LI-ESKG shutdown failed") from None
+
+        if interrupted:
+            raise asyncio.CancelledError
 
     def _payload(self, request: ResolutionRequest) -> bytes:
         candidates = []

@@ -16,6 +16,7 @@ from galadril_ontology import GolDenied, GolEffect
 from galadril_vision.common.config import IdentityResolutionConfig
 from galadril_vision.identity.contracts import (
     CandidateEvidence,
+    IdentityResolutionError,
     ResolutionRequest,
     SpatialEvidence,
 )
@@ -33,6 +34,14 @@ def test_native_binding_is_packaged_with_identity_runtime() -> None:
     """Ensures Ray actors can import the native resolver from image runfiles."""
     module = _load_licorne()
     assert hasattr(module, "AsyncResolver")
+
+
+def test_incomplete_native_binding_is_rejected_before_use() -> None:
+    with pytest.raises(IdentityResolutionError, match="native bindings"):
+        LicorneActorRuntime(
+            IdentityResolutionConfig(),
+            licorne_module=SimpleNamespace(AsyncResolver=object()),
+        )
 
 
 class _Candidate:
@@ -149,6 +158,8 @@ class _AsyncResolver:
     def __init__(self, **kwargs: object) -> None:
         self.providers = kwargs["providers"]
         self.closed = False
+        self.close_calls = 0
+        self.wait_calls = 0
         self._queue: asyncio.Queue[_Batch] = asyncio.Queue()
         self._ticket = 0
 
@@ -168,11 +179,12 @@ class _AsyncResolver:
         return await self._queue.get()
 
     def close(self) -> None:
+        self.close_calls += 1
         self.closed = True
         self._queue.put_nowait(_Batch([], []))
 
     async def wait_closed(self) -> None:
-        return None
+        self.wait_calls += 1
 
 
 def _licorne() -> SimpleNamespace:
@@ -185,6 +197,148 @@ def _licorne() -> SimpleNamespace:
         Observation=_Observation,
         ScoreContribution=_ScoreContribution,
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("phase", ["submit", "flush"])
+async def test_releases_native_generation_once_on_initialization_failure(
+    phase: str,
+) -> None:
+    generations: list[_AsyncResolver] = []
+    held = False
+
+    @asynccontextmanager
+    async def scope(
+        *_effects: object, **_scope: object
+    ) -> AsyncIterator[tuple[str, ...]]:
+        nonlocal held
+        held = True
+        try:
+            yield ("receipt",)
+        finally:
+            held = False
+
+    class Resolver(_AsyncResolver):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)
+            generations.append(self)
+
+        def submit(self, observation: _Observation, *, tenant_id: str) -> int:
+            if phase == "submit" and len(generations) == 1:
+                raise RuntimeError("native submit failed")
+            return super().submit(observation, tenant_id=tenant_id)
+
+        def flush(self, *, tenant_id: str) -> None:
+            if phase == "flush" and len(generations) == 1:
+                raise RuntimeError("native flush failed")
+            super().flush(tenant_id=tenant_id)
+
+        async def wait_closed(self) -> None:
+            assert held, "native cleanup escaped the calculation permit"
+            await super().wait_closed()
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
+    runtime = LicorneActorRuntime(
+        IdentityResolutionConfig(result_timeout_seconds=1.0),
+        licorne_module=module,
+    )
+    request = ResolutionRequest(
+        tenant_id="tenant-a",
+        observation_key="submission",
+        source="source",
+        modality="text",
+        event_time_micros=1,
+        pipeline_probability=0.9,
+        candidates=(),
+    )
+
+    with patch(
+        "galadril_vision.identity.licorne.protected_gol_effects", new=scope
+    ):
+        with pytest.raises(RuntimeError, match=f"native {phase} failed"):
+            await runtime.resolve(request)
+        (first,) = generations
+        assert (first.close_calls, first.wait_calls) == (1, 1)
+
+        await runtime.resolve(request)
+        assert len(generations) == 2
+        assert (generations[1].close_calls, generations[1].wait_calls) == (1, 1)
+
+        await runtime.close()
+        with pytest.raises(IdentityResolutionError, match="closed"):
+            await runtime.resolve(request)
+    assert not held
+
+
+@pytest.mark.anyio
+async def test_repeated_cancellation_waits_for_native_shutdown_inside_permit() -> (
+    None
+):
+    polling = asyncio.Event()
+    shutdown_started = asyncio.Event()
+    complete_shutdown = asyncio.Event()
+    shutdown_finished = asyncio.Event()
+    permit_finished = asyncio.Event()
+
+    @asynccontextmanager
+    async def scope(
+        *_effects: object, **_scope: object
+    ) -> AsyncIterator[tuple[str, ...]]:
+        try:
+            yield ("receipt",)
+        finally:
+            permit_finished.set()
+
+    class Resolver(_AsyncResolver):
+        async def next_result(self) -> _Batch:
+            polling.set()
+            await asyncio.Future[None]()
+            raise AssertionError("Native polling resumed without cancellation")
+
+        async def wait_closed(self) -> None:
+            shutdown_started.set()
+            await complete_shutdown.wait()
+            assert not permit_finished.is_set()
+            shutdown_finished.set()
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
+    runtime = LicorneActorRuntime(
+        IdentityResolutionConfig(result_timeout_seconds=10.0),
+        licorne_module=module,
+    )
+    request = ResolutionRequest(
+        tenant_id="tenant-a",
+        observation_key="cancellation",
+        source="source",
+        modality="text",
+        event_time_micros=1,
+        pipeline_probability=0.9,
+        candidates=(),
+    )
+
+    with patch(
+        "galadril_vision.identity.licorne.protected_gol_effects", new=scope
+    ):
+        task = asyncio.create_task(runtime.resolve(request))
+        try:
+            await asyncio.wait_for(polling.wait(), timeout=5)
+            task.cancel()
+            await asyncio.wait_for(shutdown_started.wait(), timeout=5)
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert not permit_finished.is_set()
+        finally:
+            complete_shutdown.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=5)
+
+    assert shutdown_finished.is_set()
+    assert permit_finished.is_set()
 
 
 def test_provider_preserves_identity_kind_and_emits_finite_evidence() -> None:
@@ -231,9 +385,18 @@ def test_provider_preserves_identity_kind_and_emits_finite_evidence() -> None:
 @pytest.mark.anyio
 async def test_native_state_is_not_reused_between_calculations() -> None:
     """Native caches must not retain evidence omitted by a later projection."""
+    generations: list[_AsyncResolver] = []
+
+    class Resolver(_AsyncResolver):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)
+            generations.append(self)
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
     runtime = LicorneActorRuntime(
         IdentityResolutionConfig(result_timeout_seconds=1.0),
-        licorne_module=_licorne(),
+        licorne_module=module,
     )
     request = ResolutionRequest(
         tenant_id="tenant-a",
@@ -245,14 +408,15 @@ async def test_native_state_is_not_reused_between_calculations() -> None:
         candidates=(),
     )
     first = await runtime.resolve(request)
-    assert runtime._resolver is None
-    assert not runtime._providers
+    assert generations[-1].closed
+    assert generations[-1].wait_calls == 1
     second = await runtime.resolve(
         replace(request, tenant_id="tenant-b", observation_key="second")
     )
     assert first.entity_id != second.entity_id
-    assert runtime._resolver is None
-    assert not runtime._providers
+    assert len(generations) == 2
+    assert generations[-1].closed
+    assert generations[-1].wait_calls == 1
     await runtime.close()
 
 
@@ -346,9 +510,15 @@ def anyio_backend() -> str:
 async def test_missing_state_admission_does_not_initialize_native_ledger() -> (
     None
 ):
+    class Resolver(_AsyncResolver):
+        def __init__(self, **_kwargs: object) -> None:
+            raise AssertionError("Native resolver opened before admission")
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
     runtime = LicorneActorRuntime(
         IdentityResolutionConfig(result_timeout_seconds=1.0),
-        licorne_module=_licorne(),
+        licorne_module=module,
     )
     request = ResolutionRequest(
         tenant_id="tenant-1",
@@ -362,8 +532,6 @@ async def test_missing_state_admission_does_not_initialize_native_ledger() -> (
     try:
         with pytest.raises(GolDenied):
             await runtime.resolve(request)
-        assert runtime._resolver is None
-        assert not runtime._providers
     finally:
         await runtime.close()
 
@@ -432,9 +600,13 @@ async def test_native_ledger_io_and_results_remain_inside_the_live_effect_scope(
             held = False
 
     class Resolver(_AsyncResolver):
-        def register_tenant(self, tenant_id: str, **kwargs: object) -> None:
+        def __init__(self, **kwargs: object) -> None:
             assert held, "Native ledger escaped its live permit"
-            super().register_tenant(tenant_id, **kwargs)
+            super().__init__(**kwargs)
+
+        async def wait_closed(self) -> None:
+            assert held, "Native shutdown escaped its live permit"
+            await super().wait_closed()
 
         async def next_result(self) -> _Batch:
             assert held, "Native result escaped its live permit"
@@ -469,7 +641,6 @@ async def test_native_ledger_io_and_results_remain_inside_the_live_effect_scope(
     ):
         try:
             await runtime.resolve(request)
-            assert runtime._pump is None or runtime._pump.done()
         finally:
             await runtime.close()
     assert not held
