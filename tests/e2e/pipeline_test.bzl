@@ -17,6 +17,7 @@ def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False
     streaming_data = [
         "//schemas:avro_schema",
         "//tests/e2e/fixtures:e2e_inference_model.py",
+        "//tests/e2e/fixtures:vision_sitecustomize.py",
     ] if streaming else []
 
     # Compose still pulls infrastructure and browser dependencies at execution.

@@ -280,6 +280,11 @@ def configuration_archive(*, streaming: bool = True) -> bytes:
                 runfile("tests/e2e/fixtures/e2e_inference_model.py"),
                 "application/site-packages/e2e_inference_model.py",
             )
+            _add_archive_file(
+                archive,
+                runfile("tests/e2e/fixtures/vision_sitecustomize.py"),
+                "application/site-packages/sitecustomize.py",
+            )
             for schema_name in _AVRO_SCHEMA_NAMES:
                 _add_archive_file(
                     archive,

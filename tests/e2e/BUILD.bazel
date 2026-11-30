@@ -464,6 +464,7 @@ py_test(
         "//infrastructure/observability:collector_configuration",
         "//schemas:avro_schema",
         "//tests/e2e/fixtures:e2e_inference_model.py",
+        "//tests/e2e/fixtures:vision_sitecustomize.py",
     ],
     main = "test_support.py",
     deps = [
