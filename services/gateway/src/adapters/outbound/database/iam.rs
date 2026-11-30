@@ -13,7 +13,6 @@ use crate::application::ports::iam_store::{
 };
 
 #[cfg(test)]
-#[path = "../../../../tests/support/gol_clearance.rs"]
 mod gol_clearance_tests;
 
 const HARD_LIMIT: usize = 100;
