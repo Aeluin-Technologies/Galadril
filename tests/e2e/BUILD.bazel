@@ -447,6 +447,7 @@ py_test(
         "//tests/e2e/fixtures:chat_model",
         "//machine-learning/scribe/python/galadril_scribe",
         "@pip//httpx",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )
