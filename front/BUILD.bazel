@@ -7,6 +7,7 @@ js_library(
         "testing/browser-profile.ts",
         "testing/browser-profile.test.ts",
         "testing/browser-test.ts",
+        "testing/stage.test.ts",
         "testing/stage.ts",
         "testing/type-policy.ts",
         "tsconfig.tools.json",
@@ -106,4 +107,10 @@ js_test(
     name = "browser_profile_test",
     data = [":testing_support"],
     entry_point = "testing/browser-profile.test.ts",
+)
+
+js_test(
+    name = "stage_test",
+    data = [":testing_support"],
+    entry_point = "testing/stage.test.ts",
 )
