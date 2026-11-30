@@ -382,6 +382,84 @@ def test_provider_preserves_identity_kind_and_emits_finite_evidence() -> None:
     assert factors[0].log_potentials[0] > factors[0].log_potentials[1]
 
 
+def test_provider_rejects_malformed_candidates_instead_of_using_an_empty_domain() -> (
+    None
+):
+    provider = _CalibratedPostgresProvider(
+        _licorne(), IdentityResolutionConfig()
+    )
+    observation = _Observation(
+        1,
+        2,
+        3,
+        4,
+        orjson.dumps(
+            {
+                "pipeline_probability": 0.9,
+                "vector_similarity_midpoint": 0.85,
+                "candidates": ["missing candidate evidence"],
+            }
+        ),
+    )
+
+    with pytest.raises(IdentityResolutionError, match="observation evidence"):
+        provider.generate_candidates([observation], object())
+
+
+def test_provider_releases_h3_keys_after_partial_registration_failure() -> None:
+    registered: set[int] = set()
+
+    class Index(_H3Index):
+        def __init__(self, resolution: int, ring_size: int) -> None:
+            super().__init__(resolution, ring_size)
+            self.identities = registered
+
+        def register(
+            self,
+            identity_id: int,
+            point: tuple[float, float],
+            accuracy: float,
+        ) -> int:
+            super().register(identity_id, point, accuracy)
+            if len(registered) == 2:
+                raise RuntimeError("H3 registration failed")
+            return identity_id
+
+    module = _licorne()
+    module.H3CandidateIndex = Index
+    provider = _CalibratedPostgresProvider(module, IdentityResolutionConfig())
+    spatial = {"latitude": 51.5, "longitude": -0.1, "accuracy_meters": 5.0}
+    observation = _Observation(
+        1,
+        2,
+        3,
+        4,
+        orjson.dumps(
+            {
+                "pipeline_probability": 0.9,
+                "vector_similarity_midpoint": 0.85,
+                "spatial": spatial,
+                "candidates": [
+                    {
+                        "entity_id": "first",
+                        "similarity": 0.95,
+                        "spatial": spatial,
+                    },
+                    {
+                        "entity_id": "second",
+                        "similarity": 0.9,
+                        "spatial": spatial,
+                    },
+                ],
+            }
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="H3 registration failed"):
+        provider.generate_candidates([observation], object())
+    assert registered == set()
+
+
 @pytest.mark.anyio
 async def test_native_state_is_not_reused_between_calculations() -> None:
     """Native caches must not retain evidence omitted by a later projection."""

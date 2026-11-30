@@ -8,7 +8,8 @@ import importlib
 import math
 import sys
 from collections.abc import Awaitable, Sequence
-from typing import Protocol, cast, runtime_checkable
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 import orjson
 from galadril_ontology import (
@@ -16,10 +17,12 @@ from galadril_ontology import (
     protected_gol_effects,
     scoped_instance_id,
 )
+from pydantic import TypeAdapter, ValidationError
 from structlog.stdlib import get_logger
 
 from galadril_vision.common.config import IdentityResolutionConfig
 from galadril_vision.identity.contracts import (
+    CandidateEvidence,
     IdentityResolutionError,
     ResolutionDecision,
     ResolutionRequest,
@@ -146,6 +149,19 @@ class _LicorneModule(Protocol):
     FactorTable: _FactorTableFactory
 
 
+@dataclass(frozen=True, slots=True)
+class _ObservationEvidence:
+    """The inline evidence admitted to one native request."""
+
+    pipeline_probability: float
+    vector_similarity_midpoint: float
+    candidates: tuple[CandidateEvidence, ...]
+    spatial: SpatialEvidence | None = None
+
+
+_OBSERVATION_EVIDENCE = TypeAdapter(_ObservationEvidence)
+
+
 class _CalibratedPostgresProvider:
     """LI-ESKG provider over pre-fetched PostgreSQL candidate evidence."""
 
@@ -186,8 +202,8 @@ class _CalibratedPostgresProvider:
             payload = self._payload(observation)
             group: list[_Candidate] = []
             for candidate in self._spatially_gated(payload):
-                entity_id = candidate.get("entity_id")
-                if not isinstance(entity_id, str) or not entity_id:
+                entity_id = candidate.entity_id
+                if not entity_id:
                     continue
                 group.append(
                     self._licorne.Candidate.known(
@@ -215,15 +231,15 @@ class _CalibratedPostgresProvider:
                 continue
             payload = self._payload(observation)
             evidence = {
-                self._candidate_key(item): item
+                self._candidate_key(item.entity_id): item
                 for item in self._spatially_gated(payload)
             }
             pipeline_probability = _bounded_probability(
-                payload.get("pipeline_probability"),
+                payload.pipeline_probability,
                 self._config.probability_epsilon,
             )
             midpoint = _finite_float(
-                payload.get("vector_similarity_midpoint"),
+                payload.vector_similarity_midpoint,
                 self._config.vector_similarity_midpoint,
             )
             pipeline_llr = _log_odds(
@@ -234,7 +250,7 @@ class _CalibratedPostgresProvider:
             for candidate in domain:
                 item = evidence.get(self._domain_key(candidate))
                 similarity = _finite_float(
-                    None if item is None else item.get("similarity"), -1.0
+                    None if item is None else item.similarity, -1.0
                 )
                 similarity_probability = _sigmoid(
                     self._config.vector_similarity_scale
@@ -295,72 +311,64 @@ class _CalibratedPostgresProvider:
         return int(self._h3.cell(point))
 
     def _spatially_gated(
-        self, payload: dict[str, object]
-    ) -> list[dict[str, object]]:
-        """Uses H3 as a conservative gate only where both points are known."""
-        raw_candidates = payload.get("candidates")
-        if not isinstance(raw_candidates, list):
-            return []
-        candidates = [
-            cast(dict[str, object], item)
-            for item in raw_candidates
-            if isinstance(item, dict)
-        ]
-        raw_spatial = payload.get("spatial")
-        if not isinstance(raw_spatial, dict):
-            return candidates
-        point = self._point(raw_spatial)
+        self, payload: _ObservationEvidence
+    ) -> Sequence[CandidateEvidence]:
+        """Query request-local H3 keys while retaining candidates without location."""
+        spatial = payload.spatial
+        if spatial is None:
+            return payload.candidates
+
+        point = self._point(spatial)
         if point is None:
-            return candidates
+            return payload.candidates
 
-        keyed: dict[int, dict[str, object]] = {}
-        registered_keys: list[int] = []
-        candidates_without_location: list[dict[str, object]] = []
-        for candidate in candidates:
-            candidate_spatial = candidate.get("spatial")
-            if not isinstance(candidate_spatial, dict):
-                candidates_without_location.append(candidate)
-                continue
-            candidate_point = self._point(candidate_spatial)
-            if candidate_point is None:
-                candidates_without_location.append(candidate)
-                continue
-            entity_id = candidate.get("entity_id")
-            if not isinstance(entity_id, str) or not entity_id:
-                continue
-            spatial_key = _stable_u64("h3", entity_id)
-            accuracy = max(
-                0.0,
-                _finite_float(candidate_spatial.get("accuracy_meters"), 0.0),
-            )
-            self._h3.register(spatial_key, candidate_point, accuracy)
-            keyed[spatial_key] = candidate
-            registered_keys.append(spatial_key)
-
-        observation_accuracy = max(
-            0.0, _finite_float(raw_spatial.get("accuracy_meters"), 0.0)
-        )
+        keyed: dict[int, CandidateEvidence] = {}
+        candidates_without_location: list[CandidateEvidence] = []
         try:
+            for candidate in payload.candidates:
+                candidate_spatial = candidate.spatial
+                candidate_point = (
+                    self._point(candidate_spatial)
+                    if candidate_spatial is not None
+                    else None
+                )
+                if candidate_spatial is None or candidate_point is None:
+                    candidates_without_location.append(candidate)
+                    continue
+                if not candidate.entity_id:
+                    continue
+
+                spatial_key = _stable_u64("h3", candidate.entity_id)
+                accuracy = max(
+                    0.0, _finite_float(candidate_spatial.accuracy_meters, 0.0)
+                )
+                # Track the key before calling native code in case it writes then fails.
+                keyed[spatial_key] = candidate
+                self._h3.register(spatial_key, candidate_point, accuracy)
+
+            observation_accuracy = max(
+                0.0, _finite_float(spatial.accuracy_meters, 0.0)
+            )
             allowed = set(self._h3.query(point, observation_accuracy))
         finally:
-            for spatial_key in registered_keys:
+            for spatial_key in keyed:
                 self._h3.remove(spatial_key)
+
         return candidates_without_location + [
             candidate for key, candidate in keyed.items() if key in allowed
         ]
 
-    def _point(self, value: dict[str, object]) -> _GeoPoint | None:
-        latitude = _finite_float(value.get("latitude"), math.nan)
-        longitude = _finite_float(value.get("longitude"), math.nan)
-        if not math.isfinite(latitude) or not math.isfinite(longitude):
+    def _point(self, value: SpatialEvidence) -> _GeoPoint | None:
+        if not math.isfinite(value.latitude) or not math.isfinite(
+            value.longitude
+        ):
             return None
         try:
-            return self._licorne.GeoPoint(latitude, longitude)
+            return self._licorne.GeoPoint(value.latitude, value.longitude)
         except ValueError:
             return None
 
-    def _candidate_key(self, candidate: dict[str, object]) -> str:
-        entity_id = candidate.get("entity_id")
+    def _candidate_key(self, entity_id: str) -> str:
         return f"known:{self._config.postgres_backend_id}:{entity_id}"
 
     @staticmethod
@@ -371,14 +379,19 @@ class _CalibratedPostgresProvider:
         return f"known:{candidate.backend}:{candidate.key}"
 
     @staticmethod
-    def _payload(observation: _Observation) -> dict[str, object]:
+    def _payload(observation: _Observation) -> _ObservationEvidence:
         payload = observation.payload
         if payload is None:
-            raise ValueError("LI-ESKG observations require inline evidence")
-        decoded = orjson.loads(payload)
-        if not isinstance(decoded, dict):
-            raise ValueError("LI-ESKG observation evidence must be an object")
-        return cast(dict[str, object], decoded)
+            raise IdentityResolutionError(
+                "LI-ESKG observations require inline evidence"
+            )
+
+        try:
+            return _OBSERVATION_EVIDENCE.validate_json(payload, strict=True)
+        except ValidationError:
+            raise IdentityResolutionError(
+                "Invalid LI-ESKG observation evidence"
+            ) from None
 
 
 class LicorneActorRuntime:
@@ -537,31 +550,18 @@ class LicorneActorRuntime:
             raise asyncio.CancelledError
 
     def _payload(self, request: ResolutionRequest) -> bytes:
-        candidates = []
-        for candidate in request.candidates:
-            encoded: dict[str, object] = {
-                "entity_id": candidate.entity_id,
-                "similarity": candidate.similarity,
-                "licorne_identity_id": candidate.licorne_identity_id,
-            }
-            if candidate.spatial is not None:
-                encoded["spatial"] = _spatial_dict(candidate.spatial)
-            candidates.append(encoded)
+        midpoint = request.vector_similarity_midpoint
         return orjson.dumps(
-            {
-                "pipeline_probability": request.pipeline_probability,
-                "vector_similarity_midpoint": (
-                    request.vector_similarity_midpoint
-                    if request.vector_similarity_midpoint is not None
+            _ObservationEvidence(
+                pipeline_probability=request.pipeline_probability,
+                vector_similarity_midpoint=(
+                    midpoint
+                    if midpoint is not None
                     else self._config.vector_similarity_midpoint
                 ),
-                "candidates": candidates,
-                "spatial": (
-                    _spatial_dict(request.spatial)
-                    if request.spatial is not None
-                    else None
-                ),
-            }
+                candidates=request.candidates,
+                spatial=request.spatial,
+            )
         )
 
     def _decision(
@@ -716,12 +716,3 @@ def _sigmoid(value: float) -> float:
         return 1.0 / (1.0 + exponential)
     exponential = math.exp(value)
     return exponential / (1.0 + exponential)
-
-
-def _spatial_dict(spatial: SpatialEvidence) -> dict[str, float]:
-    """Serializes fixed-size spatial evidence for the native provider boundary."""
-    return {
-        "latitude": spatial.latitude,
-        "longitude": spatial.longitude,
-        "accuracy_meters": spatial.accuracy_meters,
-    }
