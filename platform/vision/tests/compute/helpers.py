@@ -7,7 +7,6 @@ import pytest
 from galadril_vision.compute.helpers import (
     _build_state_value,
     _document_evidence,
-    _extract_embedding_items,
     _get_param,
     _get_vector_dimensions,
     _get_vector_search_timeout_s,
@@ -17,6 +16,7 @@ from galadril_vision.compute.helpers import (
     _pad_embedding_if_needed,
     build_raw_data_record,
     decode_raw_content,
+    extract_embedding_items,
     extract_inline_text,
     infer_raw_modality,
     is_tenant_raw_key,
@@ -213,10 +213,10 @@ class TestHelpersModule:
 
     def test_extract_embedding_items(self) -> None:
         """Validates extraction traversals through nested dictionnary objects."""
-        assert _extract_embedding_items("not_a_dict", "m") == []
+        assert extract_embedding_items("not_a_dict", "m") == []
 
         faces_pred = {"faces": [{"embedding": [0.1], "confidence": 0.9}]}
-        res = _extract_embedding_items(faces_pred, "model/name.onnx")
+        res = extract_embedding_items(faces_pred, "model/name.onnx")
         assert len(res) == 1
         assert res[0]["model_name"] == "name"
 
@@ -225,7 +225,7 @@ class TestHelpersModule:
             "embeddings": [[0.3]],
             "child": {"vector": [0.4], "embeddings": "not_list"},
         }
-        res_nested = _extract_embedding_items(nested_pred, "m")
+        res_nested = extract_embedding_items(nested_pred, "m")
         assert len(res_nested) >= 3
 
     def test_build_state_value(self) -> None:
@@ -246,7 +246,7 @@ class TestHelpersModule:
             "embedding": [0.25, 0.5],
             "scalar_evidence": {"treatment": 1.0, "outcome": 6.5},
         }
-        items = _extract_embedding_items(prediction, "e2e_deterministic")
+        items = extract_embedding_items(prediction, "e2e_deterministic")
         assert len(items) == 1
         state = _build_state_value(
             items[0], modality="e2e", model_name="e2e", event_id="evt_trial"
@@ -277,9 +277,43 @@ def test_extraction_preserves_explicit_gol_business_values() -> None:
         "gol_symbol_key": "e2e.lifecycle::E2EEntity",
         "gol_value": {"label": "sample", "confidence": 0.9},
     }
-    items = _extract_embedding_items(prediction, "fixture")
+    items = extract_embedding_items(prediction, "fixture")
     assert items[0]["gol_symbol_key"] == prediction["gol_symbol_key"]
     assert items[0]["gol_value"] == prediction["gol_value"]
+
+
+def test_face_extraction_keeps_the_prediction_replayable() -> None:
+    vector = [0.1, 0.2]
+    face: dict[str, object] = {"embedding": vector, "confidence": 0.9}
+    prediction = {"faces": [face]}
+
+    items = extract_embedding_items(prediction, "model/name.onnx")
+    items[0]["resolution_action"] = "linked"
+
+    assert items[0]["model_name"] == "name"
+    assert items[0]["embedding"] is vector
+    assert face == {"embedding": vector, "confidence": 0.9}
+
+
+def test_embedding_keys_keep_the_order_used_for_observation_identity() -> None:
+    prediction = {
+        "vector": [0.4],
+        "features": [0.5],
+        "embeddings": [[0.2], [0.3]],
+        "embedding": [0.1],
+        "child": {"embedding": [0.6]},
+    }
+
+    items = extract_embedding_items(prediction, "model/name.onnx")
+
+    assert [entry["embedding"] for entry in items] == [
+        [0.1],
+        [0.2],
+        [0.3],
+        [0.4],
+        [0.5],
+        [0.6],
+    ]
 
 
 if __name__ == "__main__":

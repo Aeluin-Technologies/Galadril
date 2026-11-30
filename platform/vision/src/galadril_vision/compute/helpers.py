@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import PurePosixPath
-from typing import cast
+from typing import TypeIs, cast
 
 import cv2
 import numpy as np
@@ -82,7 +82,7 @@ def _document_evidence(payload: object) -> list[dict[str, str]] | None:
     return list(bindings.values())
 
 
-_EMBEDDING_KEYS = frozenset(("embedding", "embeddings", "vector", "features"))
+_EMBEDDING_KEYS = ("embedding", "embeddings", "vector", "features")
 _METADATA_KEYS = frozenset(
     (
         "gol_symbol_key",
@@ -330,67 +330,94 @@ def _is_numeric_embedding(value: object) -> bool:
     )
 
 
-def _extract_embedding_items(
-    prediction: object, model_name: str
-) -> list[dict[str, object]]:
-    """Traverses unstructured prediction dictionary collections to find matching embedding keys."""
-    model_key = _normalize_model_key(model_name)
+def _is_object_dict(value: object) -> TypeIs[dict[object, object]]:
+    return isinstance(value, dict)
 
-    if not isinstance(prediction, dict):
+
+def _is_object_list(value: object) -> TypeIs[list[object]]:
+    return isinstance(value, list)
+
+
+def _extract_face_items(
+    faces: object, model_key: str
+) -> list[dict[str, object]]:
+    """Own each face envelope so downstream resolution can add its evidence."""
+    if not _is_object_list(faces):
         return []
 
-    faces = prediction.get("faces")
-    if isinstance(faces, list):
-        items = [
-            item
-            for item in faces
-            if isinstance(item, dict) and item.get("embedding") is not None
-        ]
-        if items:
-            for item in items:
-                item.setdefault("model_name", model_key)
-            return items
+    items: list[dict[str, object]] = []
+    for face in faces:
+        if _is_object_dict(face) and face.get("embedding") is not None:
+            item = {
+                key: value
+                for key, value in face.items()
+                if isinstance(key, str)
+            }
+            item.setdefault("model_name", model_key)
+            items.append(item)
+
+    return items
+
+
+def _append_node_embeddings(
+    node: dict[object, object],
+    metadata: dict[str, object],
+    items: list[dict[str, object]],
+) -> None:
+    # Vector order contributes to the observation identity on replay.
+    for key in _EMBEDDING_KEYS:
+        value = node.get(key)
+        if _is_numeric_embedding(value):
+            items.append({**metadata, "embedding": value})
+        elif key == "embeddings" and _is_object_list(value):
+            items.extend(
+                {**metadata, "embedding": embedding}
+                for embedding in value
+                if _is_numeric_embedding(embedding)
+            )
+
+
+def extract_embedding_items(
+    prediction: object, model_name: str
+) -> list[dict[str, object]]:
+    """Own ordered resolution envelopes while borrowing their model vectors.
+
+    Keep face-specific metadata when the model provides face records.
+    Otherwise inherit evidence from containing nodes in depth-first order.
+    """
+    if not _is_object_dict(prediction):
+        return []
+
+    model_key = _normalize_model_key(model_name)
+    faces = _extract_face_items(prediction.get("faces"), model_key)
+    if faces:
+        return faces
 
     extracted: list[dict[str, object]] = []
 
-    def _walk(node: object, inherited: dict[str, object]) -> None:
-        if isinstance(node, dict):
-            local_metadata = {
-                key: node[key]
-                for key in _METADATA_KEYS
-                if key in node and key != "model_name"
+    def walk(node: object, inherited: dict[str, object]) -> None:
+        if _is_object_dict(node):
+            metadata = {
+                **inherited,
+                **{
+                    key: node[key]
+                    for key in _METADATA_KEYS
+                    if key in node and key != "model_name"
+                },
             }
-            metadata = {**inherited, **local_metadata}
             metadata["model_name"] = _normalize_model_key(
-                node.get("model_name")
-                or inherited.get("model_name")
-                or model_key
+                node.get("model_name") or inherited["model_name"]
             )
+            _append_node_embeddings(node, metadata, extracted)
 
-            for key in _EMBEDDING_KEYS:
-                value = node.get(key)
-                if _is_numeric_embedding(value):
-                    item = dict(metadata)
-                    item["embedding"] = value
-                    extracted.append(item)
-                elif key == "embeddings" and isinstance(value, list):
-                    for embedding in value:
-                        if _is_numeric_embedding(embedding):
-                            item = dict(metadata)
-                            item["embedding"] = embedding
-                            extracted.append(item)
-
-            next_metadata = {**inherited, **metadata}
             for key, value in node.items():
                 if key not in _EMBEDDING_KEYS:
-                    _walk(value, next_metadata)
-        elif isinstance(node, list):
-            if _is_numeric_embedding(node):
-                return
+                    walk(value, metadata)
+        elif _is_object_list(node) and not _is_numeric_embedding(node):
             for value in node:
-                _walk(value, inherited)
+                walk(value, inherited)
 
-    _walk(prediction, {"model_name": model_key})
+    walk(prediction, {"model_name": model_key})
     return extracted
 
 

@@ -41,10 +41,10 @@ from galadril_vision.common.types import (
 from galadril_vision.compute.helpers import (
     _build_state_value,
     _document_evidence,
-    _extract_embedding_items,
     _get_vector_dimensions,
     _get_vector_search_timeout_s,
     _pad_embedding_if_needed,
+    extract_embedding_items,
     source_metadata,
 )
 from galadril_vision.connectors.postgres.client import PostgresClient
@@ -428,7 +428,7 @@ async def resolve_entities_batch(
         model_name = (
             raw_model_name if isinstance(raw_model_name, str) else modality
         )
-        items = _extract_embedding_items(prediction, model_name)
+        items = extract_embedding_items(prediction, model_name)
         raw_modality = inference_data.get("raw_modality")
         model_version = inference_data.get("model_version")
         confidence = inference_data.get("confidence")
