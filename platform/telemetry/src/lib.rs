@@ -297,7 +297,7 @@ fn resource(
         .with_service_name(service_name)
         .with_attributes([
             KeyValue::new("service.version", service_version),
-            KeyValue::new("deployment.environment", environment),
+            KeyValue::new("deployment.environment.name", environment),
             KeyValue::new("service.instance.id", instance_id),
             KeyValue::new("telemetry.sdk.language", Value::from("rust")),
         ])
@@ -373,7 +373,11 @@ mod tests {
             resource.get(&Key::new("service.version")),
             Some(Value::from("1.2.3"))
         );
-        assert!(resource.get(&Key::new("deployment.environment")).is_some());
+        assert!(
+            resource
+                .get(&Key::new("deployment.environment.name"))
+                .is_some()
+        );
     }
 
     #[test]

@@ -19,7 +19,7 @@ Every signal carries these lowercase resource attributes:
 | --- | --- |
 | `service.name` | `galadril-intake` |
 | `service.version` | `0.1.1` |
-| `deployment.environment` | `production` |
+| `deployment.environment.name` | `production` |
 | `service.instance.id` | container hostname |
 | `telemetry.sdk.language` | `rust` or `python` |
 

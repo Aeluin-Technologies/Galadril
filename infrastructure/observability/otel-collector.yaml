@@ -140,7 +140,7 @@ processors:
     send_batch_size: 2048
   resource:
     attributes:
-      - key: deployment.environment
+      - key: deployment.environment.name
         action: insert
         value: development
 

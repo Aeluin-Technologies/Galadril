@@ -39,6 +39,7 @@ from opentelemetry.sdk.metrics._internal.point import (
     NumberDataPoint,
 )
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
@@ -238,6 +239,23 @@ def test_console_export_is_rejected() -> None:
     manager = TelemetryManager()
     with pytest.raises(ValueError, match="console telemetry export"):
         manager.configure("test-service", otlp_endpoint="console")
+
+
+def test_telemetry_resource_uses_the_registered_environment_key() -> None:
+    """Keeps the producer aligned with the collector's environment dimension."""
+    manager = TelemetryManager()
+    resources: list[Resource] = []
+
+    def capture(
+        resource: Resource, _endpoint: str | None, _insecure: bool
+    ) -> None:
+        resources.append(resource)
+
+    with patch.object(manager, "_setup_otlp_pipeline", side_effect=capture):
+        manager.configure("test-service", environment=" Test ")
+
+    (resource,) = resources
+    assert resource.attributes.get("deployment.environment.name") == "test"
 
 
 def test_sync_instrument_decorator_success(

@@ -212,7 +212,7 @@ class TelemetryManager:
     ) -> Resource:
         attributes: dict[str, AttributeValue] = {
             "service.name": service_name.strip().lower(),
-            "deployment.environment": environment.strip().lower(),
+            "deployment.environment.name": environment.strip().lower(),
             "service.version": version,
         }
         try:
