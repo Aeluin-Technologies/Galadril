@@ -6,6 +6,7 @@ from datetime import date
 from typing import Annotated, Literal, Self
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -38,9 +39,13 @@ Filter = Annotated[
 
 
 class DecisionSearch(BaseModel):
+    """Selects a bounded decision query or an explicit corpus filter."""
+
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    query: str = Field(default="", max_length=512)
+    query: Annotated[
+        str, StringConstraints(max_length=512), AfterValidator(str.strip)
+    ] = ""
     solution: tuple[Solution, ...] = Field(default=(), max_length=17)
     seat: tuple[Filter, ...] = Field(default=(), max_length=20)
     formation: tuple[Filter, ...] = Field(default=(), max_length=20)
@@ -63,26 +68,33 @@ class DecisionSearch(BaseModel):
         """Reject incompatible settings before the query leaves Galadril."""
         if self.date_from and self.date_to and self.date_from > self.date_to:
             raise ValueError("date_from must precede or equal date_to")
+
         if self.mode == "semantic" and self.sort != "relevance":
             raise ValueError("A date sort requires a non-semantic search mode")
-        if not self.query.strip() and not (
-            self.solution
-            or self.seat
-            or self.formation
-            or self.publication
-            or self.legal_domain
-            or self.legal_instrument
-            or self.legal_article
-            or self.date_from
-            or self.date_to
+
+        if not self.query and not any(
+            (
+                self.solution,
+                self.seat,
+                self.formation,
+                self.publication,
+                self.legal_domain,
+                self.legal_instrument,
+                self.legal_article,
+                self.date_from,
+                self.date_to,
+            )
         ):
             raise ValueError(
                 "Provide a public query or narrow the corpus with a filter"
             )
+
         return self
 
 
 class NormSearch(BaseModel):
+    """Defines a bounded public norms search with optional temporal filters."""
+
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     query: str = Field(default="", max_length=512)
@@ -94,6 +106,8 @@ class NormSearch(BaseModel):
 
 
 class NormRead(BaseModel):
+    """Addresses one public norm or article at an optional reference date."""
+
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     url: str | None = Field(default=None, min_length=1, max_length=2048)
@@ -113,6 +127,8 @@ class NormRead(BaseModel):
             != 1
         ):
             raise ValueError("Provide exactly one of url, text_id or code")
+
         if self.article is not None and self.url is not None:
             raise ValueError("Include the article in the URL when using url")
+
         return self
