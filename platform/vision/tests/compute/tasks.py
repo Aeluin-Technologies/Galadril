@@ -488,16 +488,22 @@ class TestTasksDatabasePipelines:
 
     @pytest.mark.anyio
     @pytest.mark.parametrize(
-        ("relation", "resource", "accepted"),
+        ("relation", "subject", "resource", "accepted"),
         [
-            ("parent", "raw:acme/source/object", True),
-            (["parent"], "raw:acme/source/object", False),
-            ("parent", "raw:acme/", False),
-            ("parent", "raw:other/source/object", False),
+            ("parent", "tenant:acme", "raw:acme/source/object", True),
+            ("owner", "user:alice", "raw:acme/source/object", True),
+            ("reader", "group:acme/legal", "raw:acme/source/object", True),
+            (["parent"], "tenant:acme", "raw:acme/source/object", False),
+            ("parent", "tenant:acme", "raw:acme/", False),
+            ("parent", "tenant:acme", "raw:other/source/object", False),
+            ("parent", "tenant:other", "raw:acme/source/object", False),
+            ("owner", "tenant:acme", "raw:acme/source/object", False),
+            ("reader", "user:", "raw:acme/source/object", False),
+            ("reader", ":alice", "raw:acme/source/object", False),
         ],
     )
     async def test_sink_to_db_batch(
-        self, relation: object, resource: str, accepted: bool
+        self, relation: object, subject: str, resource: str, accepted: bool
     ) -> None:
         """Require structurally valid relationships before any storage effect."""
         state = PostgresRuntimeState()
@@ -574,7 +580,7 @@ class TestTasksDatabasePipelines:
                         {
                             "resource": resource,
                             "relation": relation,
-                            "subject": "tenant:acme",
+                            "subject": subject,
                         }
                     ],
                     "requested_resource": "raw:acme/source/object",
@@ -683,7 +689,7 @@ class TestTasksDatabasePipelines:
             mock_g_store.create_edge_on_connection.assert_called_once()
             mock_conn.execute.assert_called_once()
             expected = [
-                (resource, "parent", "tenant:acme"),
+                (resource, relation, subject),
                 ("event:acme/scoped-event", "parent", "tenant:acme"),
                 ("event:acme/scoped-event", "source", resource),
                 ("entity_state:acme/ent_1", "parent", "tenant:acme"),
@@ -694,10 +700,10 @@ class TestTasksDatabasePipelines:
                     {
                         "tenant_id": "acme",
                         "resource": target,
-                        "relation": relation,
-                        "subject": subject,
+                        "relation": relationship,
+                        "subject": recipient,
                     }
-                    for target, relation, subject in expected
+                    for target, relationship, recipient in expected
                 ],
                 separators=(",", ":"),
             )
