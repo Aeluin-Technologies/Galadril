@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import repeat
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 import orjson
@@ -157,21 +158,14 @@ async def resolve_entities_batch(
     records: list[dict[str, object]] | None = None,
     candidate_top_k: int = 8,
 ) -> list[list[dict[str, object]]]:
-    """Resolves extracted entities through pgvector candidates and LI-ESKG.
-
-    Args:
-        state: Runtime database connections state reference tracking active storage layers.
-        postgres_config: Target system connection properties configuration metadata blocks.
-        inference_results: Unstructured record output arrays returned from active prediction targets.
-        tenant_ids: Matching list containing authorization tracking string indices.
-        modality: Fallback processing identity used when inference variables lack explicit type definitions.
-        threshold: Calibrated vector-similarity midpoint.
-        resolver: Actor-local LI-ESKG runtime, or None for the kill-switch path.
-        records: Canonical input records aligned with inference results.
-        candidate_top_k: Bounded pgvector candidate domain size.
+    """Resolve inference results against their admitted tenant and evidence.
 
     Returns:
-        Nested list containing localized dictionary elements mapping resolved database parameters.
+        Resolved items in input order, including empty results.
+
+    Raises:
+        TenantIsolationError: Input rows lack aligned tenant or source evidence.
+        IdentityResolutionError: Candidate lookup or native inference failed.
     """
     if not -1.0 <= threshold <= 1.0:
         raise ValueError(
@@ -179,27 +173,27 @@ async def resolve_entities_batch(
         )
     if not 1 <= candidate_top_k <= 256:
         raise ValueError("candidate_top_k must be within [1, 256]")
-    logger.debug(
-        "before_get_pg",
-        step="resolve_entities",
-        items=len(inference_results),
-    )
-    _, vector_store, _ = await get_pg_stores(postgres_config, state)
-    logger.debug(
-        "after_get_pg",
-        step="resolve_entities",
-        items=len(inference_results),
-    )
+
+    record_count = len(inference_results)
+    if record_count != len(tenant_ids) or (
+        records is not None and len(records) != record_count
+    ):
+        raise TenantIsolationError("identity batch evidence is misaligned")
+    try:
+        tenants = tuple(normalize_tenant_id(tenant) for tenant in tenant_ids)
+    except ValueError:
+        raise TenantIsolationError("identity batch tenant is invalid") from None
+
     resolved_batch: list[list[dict[str, object]]] = []
     pending_resolutions: list[
-        tuple[dict[str, object], str, str, dict[str, object], int]
+        tuple[dict[str, object], str, str, Mapping[str, object], int]
     ] = []
 
     async def _resolve_item(
         item: dict[str, object],
         tenant_id_val: str,
         modality_key: str,
-        record: dict[str, object],
+        record: Mapping[str, object],
         ordinal: int,
     ) -> None:
         vector = item.get("embedding")
@@ -404,15 +398,16 @@ async def resolve_entities_batch(
                 "accuracy_meters": spatial.accuracy_meters,
             }
 
-    aligned_records = records or [{} for _ in inference_results]
+    aligned_records = (
+        records if records is not None else repeat({}, record_count)
+    )
     for inference_data, tenant_id, record in zip(
-        inference_results, tenant_ids, aligned_records, strict=False
+        inference_results, tenants, aligned_records, strict=True
     ):
         if not inference_data or inference_data.get("error"):
             resolved_batch.append([])
             continue
 
-        tenant_id_val = tenant_id or "acme"
         prediction = inference_data.get("prediction") or {}
         raw_model_name = inference_data.get("model_name")
         model_name = (
@@ -440,12 +435,13 @@ async def resolve_entities_batch(
             item["model_name"] = item_modality
             item.setdefault("modality", item_modality)
             pending_resolutions.append(
-                (item, tenant_id_val, item_modality, record, ordinal)
+                (item, tenant_id, item_modality, record, ordinal)
             )
 
         resolved_batch.append(items)
 
     if pending_resolutions:
+        _, vector_store, _ = await get_pg_stores(postgres_config, state)
         worker_limit = _vector_concurrency_limit(
             postgres_config, len(pending_resolutions)
         )

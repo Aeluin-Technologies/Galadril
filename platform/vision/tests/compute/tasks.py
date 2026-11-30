@@ -723,6 +723,42 @@ def anyio_backend() -> str:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("tenant_ids", "records"),
+    [
+        ([], None),
+        ([""], None),
+        (["tenant:"], None),
+        (["acme"], []),
+        (["acme"], [{}, {}]),
+    ],
+)
+async def test_resolution_rejects_unbound_batch_rows_before_storage(
+    tenant_ids: list[str],
+    records: list[dict[str, object]] | None,
+) -> None:
+    vector_store = AsyncMock(spec_set=VectorStore)
+    vector_store.find_resolution_candidates.return_value = []
+    storage = AsyncMock(return_value=(None, vector_store, None))
+
+    with (
+        patch("galadril_vision.compute.tasks.get_pg_stores", new=storage),
+        pytest.raises(TenantIsolationError),
+    ):
+        await resolve_entities_batch(
+            state=PostgresRuntimeState(),
+            postgres_config=_postgres_config(),
+            inference_results=[{"prediction": {"embedding": [0.1]}}],
+            tenant_ids=tenant_ids,
+            modality="image",
+            threshold=0.8,
+            records=records,
+        )
+
+    storage.assert_not_awaited()
+
+
+@pytest.mark.anyio
 async def test_failed_identity_batch_drains_sibling_candidate_searches() -> (
     None
 ):
