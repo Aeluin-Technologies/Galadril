@@ -141,12 +141,8 @@ async def get_pg_stores(
 def _vector_concurrency_limit(
     postgres_config: PostgresConnectorConfig, item_count: int
 ) -> int:
-    """Calculates maximum execution slots allowable given active pool targets."""
-    max_connections = max(
-        int(getattr(postgres_config, "max_connections", 5)),
-        1,
-    )
-    return max(1, min(max_connections, item_count))
+    """Bound concurrent work by both the pool and the available items."""
+    return max(1, min(postgres_config.max_connections, item_count))
 
 
 async def resolve_entities_batch(
@@ -205,46 +201,33 @@ async def resolve_entities_batch(
         modality_key: str,
         record: dict[str, object],
         ordinal: int,
-        semaphore: asyncio.Semaphore,
     ) -> None:
-        async with semaphore:
-            vector = item.get("embedding")
-            if vector is None:
-                return
+        vector = item.get("embedding")
+        if vector is None:
+            return
 
-            padded_vector = _pad_embedding_if_needed(
-                vector,
-                expected_dim=_get_vector_dimensions(postgres_config),
-            )
-            if padded_vector is None:
-                return
+        padded_vector = _pad_embedding_if_needed(
+            vector,
+            expected_dim=_get_vector_dimensions(postgres_config),
+        )
+        if padded_vector is None:
+            return
 
-            item["embedding"] = padded_vector
-            item["model_name"] = modality_key
-            item.setdefault("modality", modality_key)
-            spatial = _spatial_evidence(record.get("spatial"))
-            probability = _pipeline_probability(item)
-            record_id = str(record.get("record_id") or "record")
-            observation_key = f"{record_id}:{modality_key}:{ordinal}"
+        item["embedding"] = padded_vector
+        item["model_name"] = modality_key
+        item.setdefault("modality", modality_key)
+        spatial = _spatial_evidence(record.get("spatial"))
+        probability = _pipeline_probability(item)
+        record_id = str(record.get("record_id") or "record")
+        observation_key = f"{record_id}:{modality_key}:{ordinal}"
 
-            async def find_candidates() -> Sequence[
-                IdentityCandidate | _LegacyCandidate
-            ]:
-                try:
-                    if hasattr(vector_store, "find_resolution_candidates"):
-                        return await asyncio.wait_for(
-                            vector_store.find_resolution_candidates(
-                                embedding=padded_vector,
-                                modality=modality_key,
-                                tenant_id=tenant_id_val,
-                                top_k=candidate_top_k,
-                            ),
-                            timeout=_get_vector_search_timeout_s(
-                                postgres_config
-                            ),
-                        )
-                    matches = await asyncio.wait_for(
-                        vector_store.find_similar(
+        async def find_candidates() -> Sequence[
+            IdentityCandidate | _LegacyCandidate
+        ]:
+            try:
+                if hasattr(vector_store, "find_resolution_candidates"):
+                    return await asyncio.wait_for(
+                        vector_store.find_resolution_candidates(
                             embedding=padded_vector,
                             modality=modality_key,
                             tenant_id=tenant_id_val,
@@ -252,110 +235,116 @@ async def resolve_entities_batch(
                         ),
                         timeout=_get_vector_search_timeout_s(postgres_config),
                     )
-                    return [
-                        _LegacyCandidate(entity_id, similarity)
-                        for entity_id, similarity in matches
-                    ]
+                matches = await asyncio.wait_for(
+                    vector_store.find_similar(
+                        embedding=padded_vector,
+                        modality=modality_key,
+                        tenant_id=tenant_id_val,
+                        top_k=candidate_top_k,
+                    ),
+                    timeout=_get_vector_search_timeout_s(postgres_config),
+                )
+                return [
+                    _LegacyCandidate(entity_id, similarity)
+                    for entity_id, similarity in matches
+                ]
+            except TimeoutError:
+                logger.warning(
+                    "identity.candidate_search.failed", reason="deadline"
+                )
+                raise IdentityResolutionError(
+                    "candidate search timed out; refusing to create an "
+                    "identity from an unverified empty domain"
+                ) from None
+            except Exception:
+                logger.warning(
+                    "identity.candidate_search.failed", reason="backend"
+                )
+                raise IdentityResolutionError(
+                    "candidate search failed; refusing to create an "
+                    "identity from an unverified empty domain"
+                ) from None
+
+        async def native_decision(
+            active_resolver: IdentityResolver,
+            candidates: Sequence[IdentityCandidate | _LegacyCandidate],
+        ) -> ResolutionDecision:
+            candidate_evidence = tuple(
+                CandidateEvidence(
+                    entity_id=candidate.entity_id,
+                    similarity=candidate.similarity,
+                    licorne_identity_id=getattr(
+                        candidate, "licorne_identity_id", None
+                    ),
+                    spatial=_candidate_spatial(candidate),
+                )
+                for candidate in candidates
+            )
+            return await active_resolver.resolve(
+                ResolutionRequest(
+                    tenant_id=tenant_id_val,
+                    observation_key=observation_key,
+                    source=str(record.get("source") or "unknown"),
+                    modality=modality_key,
+                    event_time_micros=_event_time_micros(
+                        record.get("timestamp")
+                    ),
+                    pipeline_probability=probability,
+                    candidates=candidate_evidence,
+                    spatial=spatial,
+                    vector_similarity_midpoint=threshold,
+                )
+            )
+
+        if resolver is not None and isinstance(vector_store, VectorStore):
+
+            async def discover() -> CandidateSnapshot:
+                try:
+                    return await asyncio.wait_for(
+                        vector_store.discover_resolution_candidates(
+                            embedding=padded_vector,
+                            modality=modality_key,
+                            tenant_id=tenant_id_val,
+                            top_k=candidate_top_k,
+                        ),
+                        timeout=_get_vector_search_timeout_s(postgres_config),
+                    )
                 except TimeoutError:
                     logger.warning(
-                        "identity.candidate_search.failed", reason="deadline"
+                        "identity.candidate_search.failed",
+                        reason="deadline",
                     )
                     raise IdentityResolutionError(
-                        "candidate search timed out; refusing to create an "
-                        "identity from an unverified empty domain"
+                        "candidate discovery timed out"
                     ) from None
                 except Exception:
                     logger.warning(
                         "identity.candidate_search.failed", reason="backend"
                     )
                     raise IdentityResolutionError(
-                        "candidate search failed; refusing to create an "
-                        "identity from an unverified empty domain"
+                        "candidate discovery failed"
                     ) from None
 
-            async def native_decision(
-                active_resolver: IdentityResolver,
-                candidates: Sequence[IdentityCandidate | _LegacyCandidate],
-            ) -> ResolutionDecision:
-                candidate_evidence = tuple(
-                    CandidateEvidence(
-                        entity_id=candidate.entity_id,
-                        similarity=candidate.similarity,
-                        licorne_identity_id=getattr(
-                            candidate, "licorne_identity_id", None
-                        ),
-                        spatial=_candidate_spatial(candidate),
-                    )
-                    for candidate in candidates
-                )
-                return await active_resolver.resolve(
-                    ResolutionRequest(
-                        tenant_id=tenant_id_val,
-                        observation_key=observation_key,
-                        source=str(record.get("source") or "unknown"),
-                        modality=modality_key,
-                        event_time_micros=_event_time_micros(
-                            record.get("timestamp")
-                        ),
-                        pipeline_probability=probability,
-                        candidates=candidate_evidence,
-                        spatial=spatial,
-                        vector_similarity_midpoint=threshold,
-                    )
-                )
-
-            if resolver is not None and isinstance(vector_store, VectorStore):
-
-                async def discover() -> CandidateSnapshot:
-                    try:
-                        return await asyncio.wait_for(
-                            vector_store.discover_resolution_candidates(
-                                embedding=padded_vector,
-                                modality=modality_key,
-                                tenant_id=tenant_id_val,
-                                top_k=candidate_top_k,
-                            ),
-                            timeout=_get_vector_search_timeout_s(
-                                postgres_config
-                            ),
+            for _ in range(4):
+                snapshot = await discover()
+                decision = await native_decision(resolver, snapshot.candidates)
+                async with vector_store.resolution_transaction(
+                    tenant_id_val, modality_key
+                ) as connection:
+                    if not await vector_store.confirm_resolution_candidates(
+                        connection, tenant_id_val, modality_key, snapshot
+                    ):
+                        continue
+                    if (
+                        decision.entity_id is not None
+                        and decision.licorne_identity_id is not None
+                        and not any(
+                            candidate.entity_id == decision.entity_id
+                            for candidate in snapshot.candidates
                         )
-                    except TimeoutError:
-                        logger.warning(
-                            "identity.candidate_search.failed",
-                            reason="deadline",
-                        )
-                        raise IdentityResolutionError(
-                            "candidate discovery timed out"
-                        ) from None
-                    except Exception:
-                        logger.warning(
-                            "identity.candidate_search.failed", reason="backend"
-                        )
-                        raise IdentityResolutionError(
-                            "candidate discovery failed"
-                        ) from None
-
-                for _ in range(4):
-                    snapshot = await discover()
-                    decision = await native_decision(
-                        resolver, snapshot.candidates
-                    )
-                    async with vector_store.resolution_transaction(
-                        tenant_id_val, modality_key
-                    ) as connection:
-                        if not await vector_store.confirm_resolution_candidates(
-                            connection, tenant_id_val, modality_key, snapshot
-                        ):
-                            continue
-                        if (
-                            decision.entity_id is not None
-                            and decision.licorne_identity_id is not None
-                            and not any(
-                                candidate.entity_id == decision.entity_id
-                                for candidate in snapshot.candidates
-                            )
-                        ):
-                            await vector_store.store_identity_prototype_on_connection(
+                    ):
+                        await (
+                            vector_store.store_identity_prototype_on_connection(
                                 connection,
                                 tenant_id=tenant_id_val,
                                 modality=modality_key,
@@ -364,55 +353,56 @@ async def resolve_entities_batch(
                                 observation_key=observation_key,
                                 spatial=spatial,
                             )
-                        break
-                else:
-                    raise IdentityResolutionError(
-                        "identity candidate domain changed during confirmation"
-                    )
-            else:
-                candidates = await find_candidates()
-                if resolver is None:
-                    if candidates and candidates[0].similarity >= threshold:
-                        item["resolved_entity_id"] = candidates[0].entity_id
-                        item["is_unknown"] = False
-                        item["resolution_action"] = "assign_legacy"
-                    else:
-                        item["resolved_entity_id"] = _fallback_entity_id(
-                            tenant_id_val,
-                            record_id,
-                            modality_key,
-                            ordinal,
                         )
-                        item["is_unknown"] = True
-                        item["resolution_action"] = "create_legacy"
-                    return
-                decision = await native_decision(resolver, candidates)
+                    break
+            else:
+                raise IdentityResolutionError(
+                    "identity candidate domain changed during confirmation"
+                )
+        else:
+            candidates = await find_candidates()
+            if resolver is None:
+                if candidates and candidates[0].similarity >= threshold:
+                    item["resolved_entity_id"] = candidates[0].entity_id
+                    item["is_unknown"] = False
+                    item["resolution_action"] = "assign_legacy"
+                else:
+                    item["resolved_entity_id"] = _fallback_entity_id(
+                        tenant_id_val,
+                        record_id,
+                        modality_key,
+                        ordinal,
+                    )
+                    item["is_unknown"] = True
+                    item["resolution_action"] = "create_legacy"
+                return
+            decision = await native_decision(resolver, candidates)
 
-            item.update(
-                {
-                    "resolved_entity_id": decision.entity_id,
-                    "is_unknown": decision.entity_id is None,
-                    "resolution_action": decision.action,
-                    "resolution_probability": decision.selected_probability,
-                    "resolution_probabilities": decision.probabilities,
-                    "licorne_identity_id": decision.licorne_identity_id,
-                    "licorne_observation_id": decision.observation_id,
-                    "licorne_decision_id": decision.decision_id,
-                    "licorne_inference_id": decision.inference_id,
-                    "licorne_version": decision.final_version,
-                    "licorne_created_identity": decision.created_identity,
-                    "licorne_iterations": decision.iterations,
-                    "licorne_residual": decision.residual,
-                    "licorne_exact": decision.exact,
-                    "h3_cell": decision.h3_cell,
-                }
-            )
-            if spatial is not None:
-                item["spatial"] = {
-                    "latitude": spatial.latitude,
-                    "longitude": spatial.longitude,
-                    "accuracy_meters": spatial.accuracy_meters,
-                }
+        item.update(
+            {
+                "resolved_entity_id": decision.entity_id,
+                "is_unknown": decision.entity_id is None,
+                "resolution_action": decision.action,
+                "resolution_probability": decision.selected_probability,
+                "resolution_probabilities": decision.probabilities,
+                "licorne_identity_id": decision.licorne_identity_id,
+                "licorne_observation_id": decision.observation_id,
+                "licorne_decision_id": decision.decision_id,
+                "licorne_inference_id": decision.inference_id,
+                "licorne_version": decision.final_version,
+                "licorne_created_identity": decision.created_identity,
+                "licorne_iterations": decision.iterations,
+                "licorne_residual": decision.residual,
+                "licorne_exact": decision.exact,
+                "h3_cell": decision.h3_cell,
+            }
+        )
+        if spatial is not None:
+            item["spatial"] = {
+                "latitude": spatial.latitude,
+                "longitude": spatial.longitude,
+                "accuracy_meters": spatial.accuracy_meters,
+            }
 
     aligned_records = records or [{} for _ in inference_results]
     for inference_data, tenant_id, record in zip(
@@ -456,38 +446,37 @@ async def resolve_entities_batch(
         resolved_batch.append(items)
 
     if pending_resolutions:
-        logger.info(
-            "before_gather",
-            step="resolve_entities",
-            tasks=len(pending_resolutions),
-        )
-        semaphore = asyncio.Semaphore(
-            _vector_concurrency_limit(postgres_config, len(pending_resolutions))
-        )
-        await asyncio.gather(
-            *(
-                _resolve_item(
-                    item,
-                    tenant_id_val,
-                    item_modality,
-                    record,
-                    ordinal,
-                    semaphore,
-                )
-                for (
-                    item,
-                    tenant_id_val,
-                    item_modality,
-                    record,
-                    ordinal,
-                ) in pending_resolutions
-            )
+        worker_limit = _vector_concurrency_limit(
+            postgres_config, len(pending_resolutions)
         )
         logger.info(
-            "after_gather",
-            step="resolve_entities",
-            tasks=len(pending_resolutions),
+            "identity.batch.started",
+            items=len(pending_resolutions),
+            workers=worker_limit,
         )
+
+        pending = iter(pending_resolutions)
+
+        async def run_worker() -> None:
+            # Claim the next item on the event loop before yielding to I/O.
+            for item in pending:
+                await _resolve_item(*item)
+
+        workers: list[asyncio.Task[None]] = []
+        try:
+            async with asyncio.TaskGroup() as group:
+                for _ in range(worker_limit):
+                    workers.append(group.create_task(run_worker()))
+        except ExceptionGroup as failure:
+            # Keep the normal single-error contract after all siblings drain.
+            if len(failure.exceptions) == 1:
+                raise failure.exceptions[0] from None
+            raise
+
+        if any(worker.cancelled() for worker in workers):
+            raise asyncio.CancelledError
+
+        logger.info("identity.batch.completed", items=len(pending_resolutions))
 
     return resolved_batch
 

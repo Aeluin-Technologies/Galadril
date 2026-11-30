@@ -717,6 +717,64 @@ def anyio_backend() -> str:
 
 
 @pytest.mark.anyio
+async def test_failed_identity_batch_drains_sibling_candidate_searches() -> (
+    None
+):
+    sibling_started = asyncio.Event()
+    sibling_released = asyncio.Event()
+    sibling_finished = asyncio.Event()
+    sibling_cancelled = asyncio.Event()
+
+    async def search(
+        *, embedding: list[float], **_scope: object
+    ) -> Sequence[IdentityCandidate]:
+        if embedding[0] < 0.5:
+            await asyncio.wait_for(sibling_started.wait(), timeout=5)
+            raise RuntimeError("candidate backend failed")
+
+        sibling_started.set()
+        try:
+            await sibling_released.wait()
+        except asyncio.CancelledError:
+            sibling_cancelled.set()
+            raise
+        finally:
+            sibling_finished.set()
+        return ()
+
+    vector_store = AsyncMock(spec_set=VectorStore)
+    vector_store.find_resolution_candidates.side_effect = search
+
+    try:
+        with (
+            patch(
+                "galadril_vision.compute.tasks.get_pg_stores",
+                return_value=(None, vector_store, None),
+            ),
+            pytest.raises(
+                IdentityResolutionError, match="candidate search failed"
+            ),
+        ):
+            await resolve_entities_batch(
+                state=PostgresRuntimeState(),
+                postgres_config=_postgres_config(),
+                inference_results=[
+                    {"prediction": {"embedding": [0.1]}},
+                    {"prediction": {"embedding": [0.9]}},
+                ],
+                tenant_ids=["acme", "acme"],
+                modality="image",
+                threshold=0.8,
+            )
+        assert sibling_cancelled.is_set()
+        assert sibling_finished.is_set()
+    finally:
+        sibling_released.set()
+        if sibling_started.is_set():
+            await asyncio.wait_for(sibling_finished.wait(), timeout=5)
+
+
+@pytest.mark.anyio
 async def test_sink_missing_admission_creates_no_database_effects() -> None:
     with patch(
         "galadril_vision.compute.tasks.get_pg_stores", new=AsyncMock()
