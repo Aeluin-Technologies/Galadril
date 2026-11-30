@@ -981,14 +981,8 @@ impl ControlPlaneService {
     }
 }
 
-const fn bounded(limit: usize) -> usize {
-    if limit < 1 {
-        1
-    } else if limit > HARD_LIMIT {
-        HARD_LIMIT
-    } else {
-        limit
-    }
+fn bounded(limit: usize) -> usize {
+    limit.clamp(1, HARD_LIMIT)
 }
 
 #[cfg(test)]
