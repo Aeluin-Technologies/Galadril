@@ -360,9 +360,12 @@ async fn main() -> Result<()> {
         );
         let utils = crate::adapters::outbound::utils::UtilsClient::from_environment()?.map(|service| Arc::new(service) as Arc<dyn crate::application::ports::email::EmailService>);
         if let Some(service) = &utils { chat_tools.set_email(Arc::clone(service))?; }
-        let pipeline_runtime: Arc<dyn ConversationAgent> = ScribeAgent::new(&config.scribe, Arc::clone(&chat_tools))
+        let scribe_runtime = ScribeAgent::new(&config.scribe, Arc::clone(&chat_tools))
             .context("Failed to initialize pipeline capability runtime")?;
-        let control_plane = Arc::new(control_plane.with_plugin_catalog(Arc::clone(&pipeline_runtime)));
+        let control_plane = Arc::new(
+            control_plane.with_plugin_catalog(scribe_runtime.clone()),
+        );
+        let pipeline_runtime: Arc<dyn ConversationAgent> = scribe_runtime;
         let scribe = crate::adapters::outbound::scribe::chat_agent(config.scribe.enabled, Arc::clone(&pipeline_runtime));
         search.set_evidence_runtime(Arc::downgrade(&scribe))?;
         let pipelines = Arc::new(PipelineService::new(

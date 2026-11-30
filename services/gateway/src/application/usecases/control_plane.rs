@@ -10,9 +10,8 @@ use crate::application::ports::audit_store::{AuditEvent, AuditFilter};
 use crate::application::ports::control_plane_store::{
     ControlPlaneStore, GolDisclosure, GolPackageOrigin, GolPublication,
     GolSummary, GolValidation, GolWorkspace, GolWrite, PipelineExecution,
-    PipelineOntologyBinding, PluginGolPackage,
+    PipelineOntologyBinding, PluginGolPackage, PluginOntologyCatalog,
 };
-use crate::application::ports::conversation_agent::ConversationAgent;
 use crate::application::usecases::audit::{
     AuditAction, AuditService, AuditTarget,
 };
@@ -30,7 +29,7 @@ pub struct ControlPlaneService {
     auth: Arc<dyn Authorization>,
     audit: Arc<AuditService>,
     disclosure: Arc<dyn GolDisclosure>,
-    plugin_catalog: Option<Arc<dyn ConversationAgent>>,
+    plugin_catalog: Option<Arc<dyn PluginOntologyCatalog>>,
 }
 
 impl ControlPlaneService {
@@ -92,7 +91,7 @@ impl ControlPlaneService {
     /// Connects the deployment inventory independently of chat availability.
     pub fn with_plugin_catalog(
         mut self,
-        catalog: Arc<dyn ConversationAgent>,
+        catalog: Arc<dyn PluginOntologyCatalog>,
     ) -> Self {
         self.plugin_catalog = Some(catalog);
         self
@@ -104,6 +103,7 @@ impl ControlPlaneService {
         };
         let packages = catalog.plugin_ontologies().await?;
         let mut ids = HashSet::with_capacity(packages.len());
+
         for package in &packages {
             Self::validate_ontology_id(&package.id)?;
             package.origin().validate()?;
@@ -150,6 +150,7 @@ impl ControlPlaneService {
     ) -> Result<GolSummary> {
         Self::validate_ontology_id(ontology_id)?;
         origin.validate()?;
+
         ensure!(
             self.ontology_permission(
                 tenant,
@@ -164,6 +165,7 @@ impl ControlPlaneService {
         self.disclosure
             .admit_creation(tenant, user, context, ontology_id)
             .await?;
+
         if let Some(revision) = expected_revision {
             Self::validate_revision(revision)?;
             self.require_gol_permission(
@@ -184,6 +186,7 @@ impl ControlPlaneService {
                 )
                 .await?;
         }
+
         let package = self
             .deployed_gol_packages()
             .await?
@@ -192,6 +195,15 @@ impl ControlPlaneService {
                 package.id == ontology_id && package.origin() == *origin
             })
             .context("GOL package version unavailable")?;
+        galadril_registry::gol::validate_files(&package.files)?;
+        let draft = GolWrite {
+            ontology_id,
+            display_name: &package.name,
+            files: &package.files,
+            expected_revision,
+            origin: Some(origin.clone()),
+        };
+
         let operation = self
             .audit
             .begin(
@@ -205,41 +217,11 @@ impl ControlPlaneService {
                 context,
             )
             .await?;
-        let result = async {
-            self.disclosure
-                .admit_creation(tenant, user, context, ontology_id)
-                .await?;
-            if expected_revision.is_none() {
-                // Register tenant ownership first so an interrupted install
-                // remains discoverable.
-                self.auth
-                    .upsert_relationship(
-                        "ontology",
-                        &format!("{tenant}/{ontology_id}"),
-                        "parent",
-                        "tenant",
-                        tenant,
-                    )
-                    .await?;
-            }
-            let workspace = self
-                .store
-                .save_gol_ontology(
-                    tenant,
-                    user,
-                    GolWrite {
-                        ontology_id,
-                        display_name: &package.name,
-                        files: &package.files,
-                        expected_revision,
-                        origin: Some(package.origin()),
-                    },
-                )
-                .await?;
-            Ok(workspace.summary)
-        }
-        .await;
-        match result {
+
+        match self
+            .persist_installed_draft(tenant, user, context, draft)
+            .await
+        {
             Ok(summary) => {
                 operation.succeeded().await?;
                 galadril_telemetry::contract::emit_gol_package_install_completed(None);
@@ -255,6 +237,38 @@ impl ControlPlaneService {
                 Err(error)
             },
         }
+    }
+
+    /// Rechecks admission before registering a new draft and handing it to
+    /// Registry.
+    async fn persist_installed_draft(
+        &self,
+        tenant: &str,
+        user: &str,
+        context: &QueryContext,
+        draft: GolWrite<'_>,
+    ) -> Result<GolSummary> {
+        self.disclosure
+            .admit_creation(tenant, user, context, draft.ontology_id)
+            .await?;
+
+        if draft.expected_revision.is_none() {
+            // Keep a new draft discoverable if the request ends during the
+            // save.
+            self.auth
+                .upsert_relationship(
+                    "ontology",
+                    &format!("{tenant}/{}", draft.ontology_id),
+                    "parent",
+                    "tenant",
+                    tenant,
+                )
+                .await?;
+        }
+
+        let workspace =
+            self.store.save_gol_ontology(tenant, user, draft).await?;
+        Ok(workspace.summary)
     }
 
     /// Checks a management permission without exposing source contents.

@@ -9,7 +9,9 @@ use futures::StreamExt as _;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::application::ports::control_plane_store::PluginGolPackage;
+use crate::application::ports::control_plane_store::{
+    PluginGolPackage, PluginOntologyCatalog,
+};
 use crate::application::ports::conversation_agent::{
     AgentChunk, AgentModelCatalog, AgentRequest, AgentStream,
     ConversationAgent,
@@ -108,6 +110,33 @@ impl ScribeAgent {
         attachments: &[crate::application::ports::conversation_agent::AgentAttachment],
     ) -> Vec<serde_json::Value> {
         attachments.iter().map(|attachment| json!({"kind": attachment.kind.as_str(), "url": attachment.url})).collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl PluginOntologyCatalog for ScribeAgent {
+    #[tracing::instrument(skip_all, name = "scribe.gol.catalog")]
+    async fn plugin_ontologies(&self) -> Result<Vec<PluginGolPackage>> {
+        #[derive(Deserialize)]
+        struct Inventory {
+            packages: Vec<PluginGolPackage>,
+        }
+        let base = self
+            .models_endpoint
+            .strip_suffix("/models")
+            .context("Invalid Scribe catalog route")?;
+        let data = fetch_catalog_body(
+            &self.client,
+            &format!("{base}/plugin-ontologies"),
+            8 * 1024 * 1024,
+        )
+        .await?;
+        let inventory: Inventory = serde_json::from_slice(&data)?;
+        anyhow::ensure!(
+            inventory.packages.len() <= 32,
+            "Plugin ontology inventory exceeds limit"
+        );
+        Ok(inventory.packages)
     }
 }
 
@@ -270,30 +299,6 @@ impl ConversationAgent for ScribeAgent {
             "Invalid pipeline capability target"
         );
         Ok(catalog)
-    }
-
-    #[tracing::instrument(skip_all, name = "scribe.gol.catalog")]
-    async fn plugin_ontologies(&self) -> Result<Vec<PluginGolPackage>> {
-        #[derive(Deserialize)]
-        struct Inventory {
-            packages: Vec<PluginGolPackage>,
-        }
-        let base = self
-            .models_endpoint
-            .strip_suffix("/models")
-            .context("Invalid Scribe catalog route")?;
-        let data = fetch_catalog_body(
-            &self.client,
-            &format!("{base}/plugin-ontologies"),
-            8 * 1024 * 1024,
-        )
-        .await?;
-        let inventory: Inventory = serde_json::from_slice(&data)?;
-        anyhow::ensure!(
-            inventory.packages.len() <= 32,
-            "Plugin ontology inventory exceeds limit"
-        );
-        Ok(inventory.packages)
     }
 
     async fn validate_pipeline_capabilities(

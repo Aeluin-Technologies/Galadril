@@ -1,6 +1,7 @@
 //! Source authoring and catalog discovery must pass independent security
 //! gates.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
@@ -18,6 +19,13 @@ struct MemoryStore {
     publications: AtomicUsize,
     published: bool,
     imports: bool,
+    installed_draft: Mutex<Option<InstalledDraft>>,
+}
+
+struct InstalledDraft {
+    origin: GolPackageOrigin,
+    expected_revision: Option<String>,
+    paths: Vec<String>,
 }
 
 fn summary() -> GolSummary {
@@ -77,9 +85,26 @@ impl ControlPlaneStore for MemoryStore {
         &self,
         _tenant: &str,
         _user: &str,
-        _input: GolWrite<'_>,
+        input: GolWrite<'_>,
     ) -> Result<GolWorkspace> {
         self.saves.fetch_add(1, Ordering::Relaxed);
+        if let Some(origin) = input.origin {
+            *self
+                .installed_draft
+                .lock()
+                .map_err(|_| anyhow::anyhow!("test draft lock poisoned"))? =
+                Some(InstalledDraft {
+                    origin,
+                    expected_revision: input
+                        .expected_revision
+                        .map(str::to_owned),
+                    paths: input
+                        .files
+                        .iter()
+                        .map(|file| file.path.clone())
+                        .collect(),
+                });
+        }
         Ok(workspace())
     }
 
@@ -126,6 +151,161 @@ impl ControlPlaneStore for MemoryStore {
 struct Disclosure(bool);
 
 struct MainSourceOnly;
+
+struct PackageCatalog(&'static str);
+
+#[async_trait::async_trait]
+impl PluginOntologyCatalog for PackageCatalog {
+    async fn plugin_ontologies(&self) -> Result<Vec<PluginGolPackage>> {
+        Ok(vec![PluginGolPackage {
+            id: "communication.mail".into(),
+            name: "Deployed mail".into(),
+            version: "1.0.0".into(),
+            plugin_id: "mail".into(),
+            plugin_version: "1.2.0".into(),
+            files: vec![GolFile {
+                path: self.0.into(),
+                text: "unfinished".into(),
+            }],
+            requires_plugins: Default::default(),
+        }])
+    }
+}
+
+fn package_origin(version: &str) -> GolPackageOrigin {
+    GolPackageOrigin {
+        plugin_id: "mail".into(),
+        plugin_version: "1.2.0".into(),
+        package_version: version.into(),
+    }
+}
+
+#[tokio::test]
+async fn package_install_rejects_invalid_file_paths_before_saving()
+-> Result<()> {
+    let store = Arc::new(MemoryStore::default());
+    let auth = TestAuthorization::new(AuthorizationDecision::Allow);
+    let (audit, _) = audit();
+    let service = ControlPlaneService::new(
+        store.clone(),
+        identity(true),
+        auth.clone(),
+        audit,
+        Arc::new(Disclosure(true)),
+    )
+    .with_plugin_catalog(Arc::new(PackageCatalog("../outside.gol")));
+
+    assert!(
+        service
+            .install_gol_ontology_package(
+                "tenant_a",
+                "user_a",
+                &QueryContext::default(),
+                "communication.mail",
+                &package_origin("1.0.0"),
+                None,
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(store.saves.load(Ordering::Relaxed), 0);
+    assert_eq!(store.publications.load(Ordering::Relaxed), 0);
+    assert!(
+        auth.mutations
+            .lock()
+            .map_err(|_| anyhow::anyhow!("test authorization lock poisoned"))?
+            .is_empty()
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn package_install_creates_only_a_draft_of_the_requested_version()
+-> Result<()> {
+    let store = Arc::new(MemoryStore::default());
+    let (audit, _) = audit();
+    let service = ControlPlaneService::new(
+        store.clone(),
+        identity(true),
+        TestAuthorization::new(AuthorizationDecision::Allow),
+        audit,
+        Arc::new(Disclosure(true)),
+    )
+    .with_plugin_catalog(Arc::new(PackageCatalog("mail.gol")));
+
+    assert!(
+        service
+            .install_gol_ontology_package(
+                "tenant_a",
+                "user_a",
+                &QueryContext::default(),
+                "communication.mail",
+                &package_origin("2.0.0"),
+                None,
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(store.saves.load(Ordering::Relaxed), 0);
+
+    let summary = service
+        .install_gol_ontology_package(
+            "tenant_a",
+            "user_a",
+            &QueryContext::default(),
+            "communication.mail",
+            &package_origin("1.0.0"),
+            None,
+        )
+        .await?;
+    assert_eq!(summary.status, "draft");
+    assert_eq!(store.saves.load(Ordering::Relaxed), 1);
+    assert_eq!(store.publications.load(Ordering::Relaxed), 0);
+    let draft = store
+        .installed_draft
+        .lock()
+        .map_err(|_| anyhow::anyhow!("test draft lock poisoned"))?
+        .take()
+        .context("no draft passed to Registry")?;
+    assert_eq!(draft.origin, package_origin("1.0.0"));
+    assert_eq!(draft.expected_revision, None);
+    assert_eq!(draft.paths, ["mail.gol"]);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn package_install_upgrade_requires_source_authorization() -> Result<()>
+{
+    let store = Arc::new(MemoryStore::default());
+    let (audit, _) = audit();
+    let service = ControlPlaneService::new(
+        store.clone(),
+        identity(true),
+        TestAuthorization::new(AuthorizationDecision::Allow),
+        audit,
+        Arc::new(CreationOnly),
+    )
+    .with_plugin_catalog(Arc::new(PackageCatalog("mail.gol")));
+
+    assert!(
+        service
+            .install_gol_ontology_package(
+                "tenant_a",
+                "user_a",
+                &QueryContext::default(),
+                "communication.mail",
+                &package_origin("1.0.0"),
+                Some(&"a".repeat(40)),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(store.saves.load(Ordering::Relaxed), 0);
+
+    Ok(())
+}
 
 #[async_trait::async_trait]
 impl GolDisclosure for MainSourceOnly {
