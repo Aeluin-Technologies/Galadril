@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { measureScript, resolveSource, writeLcov } from "./browser-profile.ts";
+import {
+  measureScript,
+  resolveSource,
+  writeBrowserProfile,
+  writeLcov,
+} from "./browser-profile.ts";
 
 await test("maps Vue source only when both repository path and bytes agree", () => {
   const panel = {
@@ -210,4 +222,93 @@ await test("an invalid Vue template column does not erase valid script points", 
     Object.values(mapped.fnMap).map((item) => item.decl.start.line),
     [2],
   );
+});
+
+await test("the report distinguishes executed, never loaded and unmeasured chunks", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "galadril-browser-report-"));
+  const front = join(workspace, "front");
+  const sources = join(front, "ui", "src");
+  const assets = join(workspace, "assets");
+  const artifacts = join(workspace, "artifacts");
+  const origin = "http://localhost";
+  const mappings = "AAAA,iBAAiB;AACjB,iBAAiB";
+  const requested: string[] = [];
+
+  try {
+    mkdirSync(sources, { recursive: true });
+    mkdirSync(assets);
+    mkdirSync(artifacts);
+    for (const name of ["executed", "lazy", "unmeasured"]) {
+      writeFileSync(join(sources, `${name}.ts`), code);
+      writeFileSync(
+        join(assets, `${name}.js`),
+        `${code}\n//# sourceMappingURL=${name}.js.map\n`,
+      );
+      writeFileSync(
+        join(assets, `${name}.js.map`),
+        JSON.stringify(map(`front/ui/src/${name}.ts`, code, mappings)),
+      );
+    }
+
+    const readMap = (url: string) => {
+      requested.push(url);
+      return Promise.resolve({
+        ok: () => true,
+        status: () => 200,
+        text: () =>
+          Promise.resolve(
+            readFileSync(join(assets, "executed.js.map"), "utf8"),
+          ),
+      });
+    };
+    await writeBrowserProfile(
+      { get: readMap },
+      [
+        {
+          scriptId: "1",
+          url: `${origin}/_nuxt/executed.js`,
+          source: readFileSync(join(assets, "executed.js"), "utf8"),
+          functions,
+        },
+        {
+          scriptId: "2",
+          url: `${origin}/_nuxt/unmeasured.js`,
+          source: readFileSync(join(assets, "unmeasured.js"), "utf8"),
+          functions: [],
+        },
+      ],
+      {
+        origin,
+        workspace,
+        stagedFront: front,
+        directory: artifacts,
+        assets,
+        diagnostics: artifacts,
+      },
+    );
+
+    assert.deepEqual(requested, [`${origin}/_nuxt/executed.js.map`]);
+    const files = readdirSync(artifacts);
+    const report = files.find((file) => file.endsWith(".dat"));
+    const diagnostics = files.find((file) => file.endsWith(".json"));
+    assert.ok(report);
+    assert.ok(diagnostics);
+
+    const lcov = readFileSync(join(artifacts, report), "utf8");
+    const records = lcov.split("end_of_record");
+    const executed = records.find((record) => record.includes("executed.ts"));
+    const lazy = records.find((record) => record.includes("lazy.ts"));
+    assert.ok(executed);
+    assert.ok(lazy);
+    assert.match(executed, /^FNDA:1,hit$/m);
+    assert.match(lazy, /^FNDA:0,hit$/m);
+    assert.match(lazy, /^LF:2$/m);
+    assert.doesNotMatch(lcov, /unmeasured\.ts/);
+    assert.match(
+      readFileSync(join(artifacts, diagnostics), "utf8"),
+      /unmeasured\.js.*No Chromium profile data/,
+    );
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
 });

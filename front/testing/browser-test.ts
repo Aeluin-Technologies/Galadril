@@ -22,16 +22,14 @@ export const test = base.extend<{ browserCoverage: void }>({
       } finally {
         const profile = await page.coverage.stopJSCoverage();
         const { writeBrowserProfile } = await import("./browser-profile.ts");
-        await writeBrowserProfile(
-          page,
-          profile,
-          new URL(baseURL).origin,
-          join(TEST_SRCDIR, TEST_WORKSPACE),
-          dirname(process.cwd()),
-          COVERAGE_DIR,
-          process.env.GALADRIL_BROWSER_ASSETS,
-          process.env.TEST_UNDECLARED_OUTPUTS_DIR ?? COVERAGE_DIR,
-        );
+        await writeBrowserProfile(page.request, profile, {
+          origin: new URL(baseURL).origin,
+          workspace: join(TEST_SRCDIR, TEST_WORKSPACE),
+          stagedFront: dirname(process.cwd()),
+          directory: COVERAGE_DIR,
+          assets: process.env.GALADRIL_BROWSER_ASSETS,
+          diagnostics: process.env.TEST_UNDECLARED_OUTPUTS_DIR ?? COVERAGE_DIR,
+        });
       }
     },
     { auto: true },

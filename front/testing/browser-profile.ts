@@ -147,8 +147,17 @@ function inlineMap(reference: string): unknown {
   return JSON.parse(text);
 }
 
+type SourceMapResponse = Pick<
+  Awaited<ReturnType<Page["request"]["get"]>>,
+  "ok" | "status" | "text"
+>;
+
+interface SourceMapClient {
+  get(url: string): Promise<SourceMapResponse>;
+}
+
 async function loadMap(
-  page: Page,
+  client: SourceMapClient,
   scriptURL: URL,
   reference: string,
 ): Promise<unknown> {
@@ -157,7 +166,7 @@ async function loadMap(
   const url = new URL(reference, scriptURL);
   if (url.origin !== scriptURL.origin)
     throw new Error("Cross-origin source map in a first-party browser test");
-  const response = await page.request.get(url.href);
+  const response = await client.get(url.href);
   if (!response.ok())
     throw new Error(`Browser source map returned HTTP ${response.status()}`);
   return JSON.parse(await response.text());
@@ -183,86 +192,122 @@ function splitLines(text: string): string[] {
   return text.split(/\r\n|[\n\r\u2028\u2029]/);
 }
 
+interface OriginalSource {
+  path: string;
+  content: string;
+  lines: readonly string[];
+}
+
+type VueDescriptors = Map<
+  string,
+  ReturnType<typeof parseComponent>["descriptor"]
+>;
+
+function insideVueTemplate(
+  source: OriginalSource,
+  line: number,
+  descriptors: VueDescriptors,
+): boolean {
+  if (!source.path.endsWith(".vue")) return false;
+
+  let descriptor = descriptors.get(source.path);
+  if (!descriptor) {
+    const parsed = parseComponent(source.content, { filename: source.path });
+    if (parsed.errors.length)
+      throw new Error("Invalid Vue source in browser map");
+    descriptor = parsed.descriptor;
+    descriptors.set(source.path, descriptor);
+  }
+
+  const template = descriptor.template?.loc;
+  if (!template || line < template.start.line || line > template.end.line) {
+    return false;
+  }
+
+  return ![descriptor.script, descriptor.scriptSetup].some(
+    (script) =>
+      script && script.loc.start.line <= line && line <= script.loc.end.line,
+  );
+}
+
+function checkOriginalPosition(
+  original: OriginalSource,
+  line: number,
+  offset: number,
+  descriptors: VueDescriptors,
+): boolean {
+  const text = original.lines[line];
+  if (text === undefined || offset < 0) {
+    throw new Error("Browser source map points outside original code");
+  }
+  if (offset <= text.length) return true;
+
+  // Vue can emit out-of-line columns for multiline template expressions.
+  // Their segments lose attribution without invalidating nearby script points.
+  if (insideVueTemplate(original, line + 1, descriptors)) return false;
+  throw new Error("Browser source map points outside original code");
+}
+
+function originalSegment(
+  segment: SourceMapSegment,
+  map: PreparedMap,
+  originals: readonly (OriginalSource | undefined)[],
+  descriptors: VueDescriptors,
+): SourceMapSegment {
+  const [column, source, line, offset, name] = segment;
+  if (source === undefined) return segment;
+  if (line === undefined || offset === undefined) {
+    throw new Error("Browser source map has an incomplete segment");
+  }
+  if (
+    map.sources[source] === undefined ||
+    (name !== undefined && map.names[name] === undefined)
+  ) {
+    throw new Error("Browser source map references an unknown source or name");
+  }
+
+  const original = originals[source];
+  if (!original || checkOriginalPosition(original, line, offset, descriptors)) {
+    return segment;
+  }
+  return [column];
+}
+
 function checkMappings(
   map: PreparedMap,
   code: string,
   verified: ReadonlySet<string>,
 ): number {
-  if (!map.mappings || !/^[A-Za-z0-9+/,;]+$/.test(map.mappings))
+  if (!map.mappings || !/^[A-Za-z0-9+/,;]+$/.test(map.mappings)) {
     throw new Error("Browser source map has no valid mappings");
+  }
 
   const generated = splitLines(code);
-  const originals = map.sourcesContent.map((content) =>
-    content === null ? null : splitLines(content),
-  );
-  const vueLocations = new Map<
-    number,
-    ReturnType<typeof parseComponent>["descriptor"]
-  >();
+  const originals = map.sources.map((path, index) => {
+    const content = map.sourcesContent[index];
+    return content == null || !verified.has(path)
+      ? undefined
+      : { path, content, lines: splitLines(content) };
+  });
+  const descriptors: VueDescriptors = new Map();
   let unmapped = 0;
+
   const mappings = decodedMappings(new TraceMap(map)).map((segments, index) =>
-    segments.map((segment): SourceMapSegment => {
-      const [column, source, line, offset, name] = segment;
+    segments.map((segment) => {
+      const [column] = segment;
       const row = generated[index];
-      if (row === undefined || column < 0 || column > row.length)
+      if (row === undefined || column < 0 || column > row.length) {
         throw new Error("Browser source map points outside generated code");
-      if (source === undefined) return segment;
-      if (line === undefined || offset === undefined)
-        throw new Error("Browser source map has an incomplete segment");
-
-      const original = originals[source];
-      if (
-        original === undefined ||
-        (name !== undefined && map.names[name] === undefined)
-      )
-        throw new Error(
-          "Browser source map references an unknown source or name",
-        );
-      const path = map.sources[source];
-      const content = map.sourcesContent[source];
-      if (original === null || path === undefined || !verified.has(path))
-        return segment;
-
-      const text = original[line];
-      if (text === undefined || offset < 0)
-        throw new Error("Browser source map points outside original code");
-      if (offset <= text.length) return segment;
-
-      if (path.endsWith(".vue") && typeof content === "string") {
-        let descriptor = vueLocations.get(source);
-        if (!descriptor) {
-          const parsed = parseComponent(content, { filename: path });
-          if (parsed.errors.length)
-            throw new Error("Invalid Vue source in browser map");
-          descriptor = parsed.descriptor;
-          vueLocations.set(source, descriptor);
-        }
-
-        // Vue can emit out-of-line columns for multiline template expressions.
-        // An unmapped segment retains the surrounding valid script mappings.
-        const position = line + 1;
-        const template = descriptor.template?.loc;
-        const inScript = [descriptor.script, descriptor.scriptSetup].some(
-          (script) =>
-            script &&
-            script.loc.start.line <= position &&
-            position <= script.loc.end.line,
-        );
-        if (
-          template &&
-          template.start.line <= position &&
-          position <= template.end.line &&
-          !inScript
-        ) {
-          unmapped++;
-          return [column];
-        }
       }
-      throw new Error("Browser source map points outside original code");
+
+      const checked = originalSegment(segment, map, originals, descriptors);
+      if (checked !== segment) unmapped++;
+      return checked;
     }),
   );
-  if (unmapped)
+  if (unmapped) {
     map.mappings = encodedMappings(new TraceMap({ ...map, mappings }));
+  }
   return unmapped;
 }
 
@@ -390,58 +435,87 @@ export function writeLcov(
   create("lcovonly", { file, projectRoot: workspace }).execute(context);
 }
 
-/** Record reliable Chromium measurements and preserve instrumentation diagnostics. */
-export async function writeBrowserProfile(
-  page: Page,
+interface BrowserProfileOutput {
+  origin: string;
+  workspace: string;
+  stagedFront: string;
+  directory: string;
+  assets: string | undefined;
+  diagnostics: string;
+}
+
+interface CoverageDiagnostic {
+  script: string;
+  source?: string;
+  reason: string;
+}
+
+interface Collection {
+  sourceInputs: readonly Source[];
+  workspace: string;
+  reports: CoverageMapData[];
+  failures: CoverageDiagnostic[];
+}
+
+function recordMeasurement(
+  collection: Collection,
+  script: string,
+  measurement: Measurement,
+): void {
+  if (measurement.status === "external") return;
+  if (measurement.status === "missing") {
+    collection.failures.push({ script, reason: measurement.reason });
+    return;
+  }
+
+  collection.reports.push(measurement.data);
+  for (const source of measurement.unresolvedSourceInputs) {
+    collection.failures.push({
+      script,
+      source,
+      reason: "Source bytes or paths differ from Bazel inputs",
+    });
+  }
+  if (measurement.unmappedTemplateSegments) {
+    collection.failures.push({
+      script,
+      reason: `${measurement.unmappedTemplateSegments} invalid Vue template map segments left unmeasured`,
+    });
+  }
+}
+
+async function collectScript(
+  collection: Collection,
+  script: Script,
+  readMap: () => unknown,
+): Promise<void> {
+  try {
+    const measurement = await measureScript(
+      script,
+      await readMap(),
+      collection.sourceInputs,
+      collection.workspace,
+    );
+    recordMeasurement(collection, script.url, measurement);
+  } catch (error: unknown) {
+    collection.failures.push({ script: script.url, reason: String(error) });
+  }
+}
+
+async function collectObservedScripts(
+  collection: Collection,
+  client: SourceMapClient,
   profile: BrowserProfile,
   origin: string,
-  workspace: string,
-  stagedFront: string,
-  directory: string,
-  assets: string | undefined,
-  diagnostics: string,
-): Promise<void> {
-  const sourceInputs = repositorySources(stagedFront);
-  const reports: CoverageMapData[] = [];
-  const failures: { script: string; source?: string; reason: string }[] = [];
+): Promise<Set<string>> {
   const observed = new Set<string>();
-  const collect = async (script: Script, readMap: () => unknown) => {
-    try {
-      const measurement = await measureScript(
-        script,
-        await readMap(),
-        sourceInputs,
-        workspace,
-      );
-      if (measurement.status === "measured") {
-        reports.push(measurement.data);
-
-        for (const source of measurement.unresolvedSourceInputs) {
-          failures.push({
-            script: script.url,
-            source,
-            reason: "Source bytes or paths differ from Bazel inputs",
-          });
-        }
-        if (measurement.unmappedTemplateSegments)
-          failures.push({
-            script: script.url,
-            reason: `${measurement.unmappedTemplateSegments} invalid Vue template map segments left unmeasured`,
-          });
-      }
-      if (measurement.status === "missing")
-        failures.push({ script: script.url, reason: measurement.reason });
-    } catch (error: unknown) {
-      failures.push({ script: script.url, reason: String(error) });
-    }
-  };
-
   for (const script of profile) {
     if (!script.url.startsWith(`${origin}/`)) continue;
     const url = new URL(script.url);
     observed.add(url.pathname);
+
     if (!script.source || !script.functions.length) {
-      failures.push({
+      collection.failures.push({
         script: url.pathname,
         reason: "No Chromium profile data",
       });
@@ -449,37 +523,86 @@ export async function writeBrowserProfile(
     }
     const reference = sourceMapReference(script.source);
     if (!reference) {
-      failures.push({ script: url.pathname, reason: "No browser source map" });
+      collection.failures.push({
+        script: url.pathname,
+        reason: "No browser source map",
+      });
       continue;
     }
-    await collect(
+
+    await collectScript(
+      collection,
       { code: script.source, url: script.url, functions: script.functions },
-      () => loadMap(page, url, reference),
+      () => loadMap(client, url, reference),
     );
   }
 
-  // Empty V8 ranges establish zero only for actual emitted code from a profiled build.
-  if (assets && reports.length && existsSync(assets)) {
-    for (const file of readdirSync(assets).sort()) {
-      if (!file.endsWith(".js")) continue;
-      const path = `/_nuxt/${file}`;
-      if (observed.has(path)) continue;
-      const code = readFileSync(join(assets, file), "utf8");
-      const reference = sourceMapReference(code);
-      await collect(
-        { code, url: new URL(path, origin).href, functions: [] },
-        () => {
-          if (!reference) throw new Error("No source map for emitted chunk");
-          if (reference.startsWith("data:application/json"))
-            return inlineMap(reference);
-          if (reference !== `${file}.map`)
-            throw new Error("Unexpected emitted source map path");
-          return JSON.parse(readFileSync(join(assets, reference), "utf8"));
-        },
-      );
-    }
-  }
+  return observed;
+}
 
+function emittedSourceMap(assets: string, file: string, code: string): unknown {
+  const reference = sourceMapReference(code);
+  if (!reference) throw new Error("No source map for emitted chunk");
+  if (reference.startsWith("data:application/json"))
+    return inlineMap(reference);
+  if (reference !== `${file}.map`)
+    throw new Error("Unexpected emitted source map path");
+
+  return JSON.parse(readFileSync(join(assets, reference), "utf8"));
+}
+
+async function collectNeverLoadedScripts(
+  collection: Collection,
+  observed: ReadonlySet<string>,
+  origin: string,
+  assets: string | undefined,
+): Promise<void> {
+  // Empty V8 ranges establish zero only for actual emitted code from a profiled build.
+  if (!assets || !collection.reports.length || !existsSync(assets)) return;
+
+  for (const file of readdirSync(assets).sort()) {
+    if (!file.endsWith(".js")) continue;
+    const path = `/_nuxt/${file}`;
+    if (observed.has(path)) continue;
+
+    const code = readFileSync(join(assets, file), "utf8");
+    await collectScript(
+      collection,
+      { code, url: new URL(path, origin).href, functions: [] },
+      () => emittedSourceMap(assets, file, code),
+    );
+  }
+}
+
+/** Write measurements and diagnostic artifacts for one Chromium session. */
+export async function writeBrowserProfile(
+  client: SourceMapClient,
+  profile: BrowserProfile,
+  {
+    origin,
+    workspace,
+    stagedFront,
+    directory,
+    assets,
+    diagnostics,
+  }: BrowserProfileOutput,
+): Promise<void> {
+  const collection: Collection = {
+    sourceInputs: repositorySources(stagedFront),
+    workspace,
+    reports: [],
+    failures: [],
+  };
+
+  const observed = await collectObservedScripts(
+    collection,
+    client,
+    profile,
+    origin,
+  );
+  await collectNeverLoadedScripts(collection, observed, origin, assets);
+
+  const { failures, reports } = collection;
   if (!reports.length)
     failures.push({
       script: origin,
