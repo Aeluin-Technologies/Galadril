@@ -24,6 +24,7 @@ def validate_address(value: str) -> str:
         value,
     ):
         raise ValueError("Invalid email address")
+
     return value
 
 
@@ -63,6 +64,7 @@ class DraftInput(MailDraftContract):
     @field_validator("to", "cc", "bcc")
     @classmethod
     def recipients_valid(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        """Apply the same envelope syntax to visible and blind recipients."""
         return tuple(validate_address(item) for item in value)
 
     @field_validator(
@@ -74,6 +76,8 @@ class DraftInput(MailDraftContract):
     )
     @classmethod
     def safe_header(cls, value: str) -> str:
+        """Keep decoded text inside the one header field it belongs to."""
         if any(ord(char) < 32 or ord(char) == 127 for char in value):
             raise ValueError("Invalid header")
+
         return value
