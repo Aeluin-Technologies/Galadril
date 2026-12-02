@@ -36,11 +36,12 @@ let stopPositioning: (() => void) | undefined;
 let generation = 0;
 let hoveringBubble = false;
 
-function clearTimer() {
+const clearTimer = () => {
   if (timer !== undefined) clearTimeout(timer);
   timer = undefined;
-}
-function hide() {
+};
+
+const hide = () => {
   clearTimer();
   generation++;
   ready.value = false;
@@ -50,8 +51,9 @@ function hide() {
   stopPositioning = undefined;
   if (bubble.value?.matches(":popover-open")) bubble.value.hidePopover();
   document.removeEventListener("keydown", escape, true);
-}
-async function updatePosition() {
+};
+
+const updatePosition = async () => {
   const current = generation;
   if (!props.target || !bubble.value || !pointer.value) return;
   try {
@@ -81,8 +83,9 @@ async function updatePosition() {
       hide();
     }
   }
-}
-function show() {
+};
+
+const show = () => {
   clearTimer();
   if (
     dismissed ||
@@ -100,24 +103,28 @@ function show() {
   );
   document.addEventListener("keydown", escape, true);
   document.addEventListener("pointermove", trackHover, { passive: true });
-}
-function focus() {
+};
+
+const focus = () => {
   dismissed = false;
   show();
-}
-function enter() {
+};
+
+const enter = () => {
   dismissed = false;
   clearTimer();
   timer = setTimeout(() => {
     show();
   }, props.delay ?? 300);
-}
-function leave() {
+};
+
+const leave = () => {
   clearTimer();
   timer = setTimeout(hide, 120);
-}
+};
+
 /** Keeps hover content readable without blocking controls beneath the bubble. */
-function trackHover(event: PointerEvent) {
+const trackHover = (event: PointerEvent) => {
   if (!bubble.value || !ready.value) return;
   const bounds = bubble.value.getBoundingClientRect();
   const inside =
@@ -134,14 +141,16 @@ function trackHover(event: PointerEvent) {
       clearTimer();
     else leave();
   }
-}
-function escape(event: KeyboardEvent) {
+};
+
+const escape = (event: KeyboardEvent) => {
   if (event.key !== "Escape" || !bubble.value?.matches(":popover-open")) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   dismissed = true;
   hide();
-}
+};
+
 watch(
   () => props.target,
   (target) => {

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, MutableMapping
+from collections.abc import Generator, Mapping, MutableMapping
 from contextlib import contextmanager
 
 import structlog
@@ -60,7 +60,7 @@ def start_span_from_carrier(
     kind: SpanKind = SpanKind.CONSUMER,
     attributes: Mapping[str, str | int | float | bool | tuple[str, ...]]
     | None = None,
-) -> Iterator[Span]:
+) -> Generator[Span]:
     """Starts a child span whose remote parent retains the incoming Trace ID."""
     remote_context = extract_trace_context(carrier)
     tracer = trace.get_tracer("galadril.pipeline")
@@ -81,7 +81,7 @@ def bind_pipeline_context(
     pipeline: str,
     step: str,
     entity_id: str | None,
-) -> Iterator[None]:
+) -> Generator[None]:
     """Binds stable payload coordinates to every structured log in scope."""
     with structlog.contextvars.bound_contextvars(
         pipeline=pipeline,

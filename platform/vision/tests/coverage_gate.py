@@ -19,8 +19,7 @@ def _test_paths(root: Path) -> tuple[str, ...]:
         and not path.name.endswith("_e2e.py")
     ]
     discovered.extend(
-        root / "compute" / name
-        for name in ("helpers.py", "loader.py", "tasks.py")
+        root / "compute" / name for name in ("helpers.py", "tasks.py")
     )
     return tuple(str(path) for path in sorted(discovered))
 

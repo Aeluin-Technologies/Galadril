@@ -360,7 +360,7 @@ async fn main() -> Result<()> {
         );
         let utils = crate::adapters::outbound::utils::UtilsClient::from_environment()?.map(|service| Arc::new(service) as Arc<dyn crate::application::ports::email::EmailService>);
         if let Some(service) = &utils { chat_tools.set_email(Arc::clone(service))?; }
-        let scribe_runtime = ScribeAgent::new(&config.scribe, Arc::clone(&chat_tools))
+        let scribe_runtime = ScribeAgent::new(&config.scribe, Arc::clone(&chat_tools.capabilities))
             .context("Failed to initialize pipeline capability runtime")?;
         let control_plane = Arc::new(
             control_plane.with_plugin_catalog(scribe_runtime.clone()),
@@ -382,7 +382,7 @@ async fn main() -> Result<()> {
         }
         let pengolo = Arc::new(crate::application::usecases::pengolo::PengoloService::new(
             pengolo_store, Arc::clone(&scribe), s3.clone(), Arc::clone(&identity), Arc::clone(&authorization), Arc::clone(&iam_store_dyn), access_store,
-        ).with_documents(documents).with_chatgpt(chatgpt_callback.as_ref().map(|callback| callback.redirect.clone())).with_causal_evidence(Arc::clone(&causal)));
+        ).with_documents(documents).with_chatgpt(chatgpt_callback.as_ref().map(|callback| callback.redirect_url())).with_causal_evidence(Arc::clone(&causal)));
         chat_tools.set_pengolo(Arc::downgrade(&pengolo))?;
         if let Some(compiler) = crate::adapters::outbound::document_compiler::CompilerClient::from_environment()? { chat_tools.set_document_compiler(Arc::new(compiler))?; }
         let maintenance=Arc::clone(&pengolo);
@@ -445,7 +445,7 @@ async fn main() -> Result<()> {
             .context("Failed to bind TCP listener")?;
 
         if let Some(callback) = chatgpt_callback {
-            let oauth_listener = TcpListener::bind(callback.bind).await.context("Failed to bind the personal ChatGPT callback")?;
+            let oauth_listener = TcpListener::bind(callback.bind_address()).await.context("Failed to bind the personal ChatGPT callback")?;
             let callback_app = crate::adapters::inbound::pengolo::chatgpt_callback_router(callback_service);
             tokio::try_join!(
                 async { axum::serve(listener, app).await },

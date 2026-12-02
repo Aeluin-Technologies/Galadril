@@ -3,23 +3,20 @@ load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_push")
 load("@rules_pkg//:pkg.bzl", "pkg_tar")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//build:oci_test.bzl", "multiarch_index_test")
 
-rust_binary(
-    name = "intake",
-    srcs = glob(["src/**/*.rs"]),
+rust_library(
+    name = "intake_lib",
+    srcs = glob(["src/**/*.rs"], exclude = ["src/main.rs"]),
     aliases = aliases(),
     compile_data = [
         "//schemas:avro_schema",
     ],
+    crate_name = "intake",
     proc_macro_deps = all_crate_deps(
         proc_macro = True,
     ),
-    rustc_env = {
-        "CARGO_PKG_VERSION": "{STABLE_VERSION}",
-    },
-    visibility = ["//visibility:public"],
     deps = all_crate_deps(
         normal = True,
     ) + [
@@ -28,11 +25,35 @@ rust_binary(
     ],
 )
 
+rust_binary(
+    name = "intake",
+    srcs = ["src/main.rs"],
+    aliases = aliases(),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    rustc_env = {
+        "CARGO_PKG_VERSION": "{STABLE_VERSION}",
+    },
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True) + [
+        ":intake_lib",
+        "//platform/registry",
+        "//platform/telemetry",
+    ],
+)
+
 rust_test(
     name = "intake_test",
-    crate = ":intake",
+    crate = ":intake_lib",
     data = ["//schemas:avro_schema"],
     deps = all_crate_deps(normal_dev = True),
+)
+
+rust_test(
+    name = "pipeline_integration_test",
+    srcs = ["tests/pipeline_integration_tests.rs"],
+    aliases = aliases(),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = all_crate_deps(normal = True, normal_dev = True) + [":intake_lib"],
 )
 
 pkg_tar(
@@ -81,4 +102,4 @@ multiarch_index_test(
     target_under_test = ":images",
 )
 
-engineering_rust_docs(["intake"])
+engineering_rust_docs(["intake", "intake_lib"])

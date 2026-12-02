@@ -6,8 +6,11 @@ use serde_json::{Map, Value, json};
 /// Immutable object metadata available to every parser.
 #[derive(Debug, Clone, Copy)]
 pub struct ParseContext<'a> {
+    /// Exact key of the admitted object.
     pub key: &'a str,
+    /// Bucket containing the admitted object.
     pub bucket: &'a str,
+    /// Media type reported by the storage notification.
     pub media_type: &'a str,
 }
 
@@ -195,6 +198,31 @@ mod tests {
                 "storage_path": "s3://raw-input/tenant/camera/frame.jpg",
             })]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn document_reference_accepts_pdf_and_rejects_audio_visual_media()
+    -> Result<()> {
+        let pdf = ParseContext {
+            media_type: "application/pdf",
+            ..CONTEXT
+        };
+        let records = parse_content("document", b"", &pdf)?;
+        assert_eq!(
+            records
+                .first()
+                .and_then(|record| record.get("mime_type"))
+                .and_then(Value::as_str),
+            Some("application/pdf")
+        );
+        for media_type in ["image/jpeg", "audio/wav", "video/mp4"] {
+            let media = ParseContext {
+                media_type,
+                ..CONTEXT
+            };
+            assert!(parse_content("document", b"", &media).is_err());
+        }
         Ok(())
     }
 

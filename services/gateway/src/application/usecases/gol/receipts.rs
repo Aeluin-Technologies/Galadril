@@ -1,6 +1,7 @@
 //! Authenticate durable IFC provenance without persisting authorization
 //! decisions.
 
+use std::borrow::Borrow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -19,9 +20,10 @@ use uuid::Uuid;
 
 const MAX_VALUE_BYTES: usize = 128 * 1024;
 const MAX_RECEIPT_TOKEN_BYTES: usize = 64 * 1024;
-// The worker accepts 64 KiB on the wire, including the 43-byte encoded
-// SHA-256 tag and its separator.
-const MAX_RECEIPT_BYTES: usize = (MAX_RECEIPT_TOKEN_BYTES - 44) / 4 * 3;
+// SHA-256 adds a 43-byte unpadded tag and a separator.
+const RECEIPT_TAG_SUFFIX_BYTES: usize = 44;
+const MAX_RECEIPT_BYTES: usize =
+    (MAX_RECEIPT_TOKEN_BYTES - RECEIPT_TAG_SUFFIX_BYTES) / 4 * 3;
 const LEGACY_MAX_DEPENDENCIES: usize = 1024;
 pub(super) const MAX_DEPENDENCIES: usize = 4096;
 
@@ -59,8 +61,8 @@ enum DependenciesWire {
 }
 
 /// Interns repeated fields without dropping the individual live obligations.
-fn serialize_dependencies<S: Serializer>(
-    dependencies: &BTreeSet<Dependency>,
+fn serialize_dependencies<S: Serializer, T: Borrow<BTreeSet<Dependency>>>(
+    dependencies: &T,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     let mut keys = BTreeMap::new();
@@ -75,7 +77,7 @@ fn serialize_dependencies<S: Serializer>(
             Ok(*entry.insert(id))
         },
     };
-    for dependency in dependencies {
+    for dependency in dependencies.borrow() {
         let scope = [
             index(dependency.ontology.as_str())?,
             index(dependency.instance_id.as_str())?,
@@ -96,9 +98,13 @@ fn serialize_dependencies<S: Serializer>(
     .serialize(serializer)
 }
 
-fn deserialize_dependencies<'de, D: Deserializer<'de>>(
+fn deserialize_dependencies<
+    'de,
+    D: Deserializer<'de>,
+    T: From<BTreeSet<Dependency>>,
+>(
     deserializer: D,
-) -> Result<BTreeSet<Dependency>, D::Error> {
+) -> Result<T, D::Error> {
     let dependency = |strings: &[String],
                       ontology,
                       target,
@@ -118,66 +124,70 @@ fn deserialize_dependencies<'de, D: Deserializer<'de>>(
             operation,
         })
     };
-    match DependenciesWire::deserialize(deserializer)? {
-        DependenciesWire::Grouped(grouped)
-            if grouped.groups.len() <= MAX_DEPENDENCIES &&
-                grouped
-                    .groups
-                    .iter()
-                    .all(|(_, _, targets)| !targets.is_empty()) &&
-                grouped
-                    .groups
-                    .iter()
-                    .map(|(_, _, targets)| targets.len())
-                    .sum::<usize>() <=
-                    MAX_DEPENDENCIES &&
-                grouped.strings.len() <= 4 * MAX_DEPENDENCIES =>
-        {
-            let mut dependencies = BTreeSet::new();
-            for ([ontology, instance, revision], operation, targets) in
-                grouped.groups
+    let dependencies: Result<BTreeSet<Dependency>, D::Error> =
+        match DependenciesWire::deserialize(deserializer)? {
+            DependenciesWire::Grouped(grouped)
+                if grouped.groups.len() <= MAX_DEPENDENCIES &&
+                    grouped
+                        .groups
+                        .iter()
+                        .all(|(_, _, targets)| !targets.is_empty()) &&
+                    grouped
+                        .groups
+                        .iter()
+                        .map(|(_, _, targets)| targets.len())
+                        .sum::<usize>() <=
+                        MAX_DEPENDENCIES &&
+                    grouped.strings.len() <= 4 * MAX_DEPENDENCIES =>
             {
-                for target in targets {
-                    dependencies.insert(dependency(
-                        &grouped.strings,
-                        ontology,
-                        target,
-                        instance,
-                        revision,
-                        operation,
-                    )?);
+                let mut dependencies = BTreeSet::new();
+                for ([ontology, instance, revision], operation, targets) in
+                    grouped.groups
+                {
+                    for target in targets {
+                        dependencies.insert(dependency(
+                            &grouped.strings,
+                            ontology,
+                            target,
+                            instance,
+                            revision,
+                            operation,
+                        )?);
+                    }
                 }
-            }
-            Ok(dependencies)
-        },
-        DependenciesWire::Legacy(dependencies)
-            if dependencies.len() <= LEGACY_MAX_DEPENDENCIES =>
-        {
-            Ok(dependencies)
-        },
-        DependenciesWire::Indexed(indexed)
-            if indexed.rows.len() <= LEGACY_MAX_DEPENDENCIES &&
-                indexed.strings.len() <= 4 * indexed.rows.len() =>
-        {
-            indexed
-                .rows
-                .into_iter()
-                .map(|(ontology, target, instance, revision, operation)| {
-                    dependency(
-                        &indexed.strings,
-                        ontology,
-                        target,
-                        instance,
-                        revision,
-                        operation,
+                Ok(dependencies)
+            },
+            DependenciesWire::Legacy(dependencies)
+                if dependencies.len() <= LEGACY_MAX_DEPENDENCIES =>
+            {
+                Ok(dependencies)
+            },
+            DependenciesWire::Indexed(indexed)
+                if indexed.rows.len() <= LEGACY_MAX_DEPENDENCIES &&
+                    indexed.strings.len() <= 4 * indexed.rows.len() =>
+            {
+                indexed
+                    .rows
+                    .into_iter()
+                    .map(
+                        |(ontology, target, instance, revision, operation)| {
+                            dependency(
+                                &indexed.strings,
+                                ontology,
+                                target,
+                                instance,
+                                revision,
+                                operation,
+                            )
+                        },
                     )
-                })
-                .collect()
-        },
-        _ => Err(serde::de::Error::custom(
-            "GOL provenance exceeds dependency limit",
-        )),
-    }
+                    .collect()
+            },
+            _ => Err(serde::de::Error::custom(
+                "GOL provenance exceeds dependency limit",
+            )),
+        };
+    Ok(dependencies?.into())
 }
 
 pub(super) struct ReceiptScope<'a> {
@@ -215,9 +225,16 @@ pub(super) struct LineageOrigin {
 }
 
 /// The signature authenticates a label and value binding, never an Allow.
+/// Issuance borrows dependencies; verification owns them for later rechecks.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct LabelReceipt {
+#[serde(
+    deny_unknown_fields,
+    bound(
+        serialize = "Dependencies: Borrow<BTreeSet<Dependency>>",
+        deserialize = "Dependencies: From<BTreeSet<Dependency>>",
+    )
+)]
+pub(super) struct LabelReceipt<Dependencies = BTreeSet<Dependency>> {
     format: u8,
     pub tenant: String,
     pub target: Reference,
@@ -231,7 +248,7 @@ pub(super) struct LabelReceipt {
         serialize_with = "serialize_dependencies",
         deserialize_with = "deserialize_dependencies"
     )]
-    pub dependencies: BTreeSet<Dependency>,
+    pub dependencies: Dependencies,
     value_sha256: [u8; 32],
 }
 
@@ -295,7 +312,7 @@ impl ReceiptSigner {
             source_revision: scope.source_revision.to_owned(),
             flow: flow.clone(),
             lineage: scope.lineage.cloned(),
-            dependencies: scope.dependencies.clone(),
+            dependencies: scope.dependencies,
             value_sha256: value_hash(value)?,
         };
         let bytes = serde_json::to_vec(&receipt)?;
@@ -304,11 +321,14 @@ impl ReceiptSigner {
             "GOL provenance exceeds limit"
         );
         let tag = hmac::sign(&self.key, &bytes);
-        Ok(format!(
-            "{}.{}",
-            URL_SAFE_NO_PAD.encode(bytes),
-            URL_SAFE_NO_PAD.encode(tag.as_ref())
-        ))
+        let payload_len = base64::encoded_len(bytes.len(), false)
+            .context("GOL provenance exceeds limit")?;
+        let mut token =
+            String::with_capacity(payload_len + RECEIPT_TAG_SUFFIX_BYTES);
+        URL_SAFE_NO_PAD.encode_string(bytes, &mut token);
+        token.push('.');
+        URL_SAFE_NO_PAD.encode_string(tag.as_ref(), &mut token);
+        Ok(token)
     }
 
     /// A valid receipt only supplies a floor. The reader must still resolve

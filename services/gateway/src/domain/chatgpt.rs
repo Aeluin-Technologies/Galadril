@@ -6,13 +6,16 @@ use std::net::SocketAddr;
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
-#[derive(Clone)]
-pub struct CallbackConfig {
-    pub bind: SocketAddr,
-    pub redirect: String,
-}
+/// A validated listener for the personal account callback.
+#[derive(Clone, Copy)]
+pub struct CallbackConfig(SocketAddr);
 
 impl CallbackConfig {
+    /// Accepts only unprivileged IPv4 loopback or wildcard listener addresses.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the address is malformed or outside that scope.
     pub fn parse(bind: &str) -> Result<Self> {
         let bind: SocketAddr =
             bind.parse().context("Invalid ChatGPT callback listener")?;
@@ -22,16 +25,25 @@ impl CallbackConfig {
                 bind.port() >= 1024,
             "Invalid personal callback listener"
         );
-        Ok(Self {
-            bind,
-            redirect: format!(
-                "http://127.0.0.1:{}/auth/callback",
-                bind.port()
-            ),
-        })
+        Ok(Self(bind))
+    }
+
+    /// Returns the address on which the HTTP listener must bind.
+    pub fn bind_address(self) -> SocketAddr {
+        self.0
+    }
+
+    /// Keeps the browser redirect on loopback even for a wildcard listener.
+    pub fn redirect_url(self) -> String {
+        format!("http://127.0.0.1:{}/auth/callback", self.0.port())
     }
 }
 
+/// Derives the provider account key from the authenticated tenant and user.
+///
+/// # Errors
+///
+/// Rejects empty, oversized, or NUL-containing identifiers.
 pub fn owner_key(tenant: &str, user: &str) -> Result<String> {
     ensure!(
         [tenant, user].iter().all(|value| !value.is_empty() &&
@@ -67,9 +79,23 @@ mod tests {
     fn public_callback_is_loopback_even_when_a_container_binds_all_interfaces()
     -> anyhow::Result<()> {
         let local = CallbackConfig::parse("127.0.0.1:1455")?;
-        assert_eq!(local.redirect, "http://127.0.0.1:1455/auth/callback");
+        assert_eq!(
+            local.bind_address(),
+            "127.0.0.1:1455".parse::<SocketAddr>()?
+        );
+        assert_eq!(
+            local.redirect_url(),
+            "http://127.0.0.1:1455/auth/callback"
+        );
         let container = CallbackConfig::parse("0.0.0.0:1456")?;
-        assert_eq!(container.redirect, "http://127.0.0.1:1456/auth/callback");
+        assert_eq!(
+            container.bind_address(),
+            "0.0.0.0:1456".parse::<SocketAddr>()?
+        );
+        assert_eq!(
+            container.redirect_url(),
+            "http://127.0.0.1:1456/auth/callback"
+        );
         assert!(CallbackConfig::parse("192.0.2.1:1455").is_err());
         assert!(CallbackConfig::parse("127.0.0.1:80").is_err());
         Ok(())

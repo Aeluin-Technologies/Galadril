@@ -1,5 +1,6 @@
 """Published ontology requirements enforced before invoking step handlers."""
 
+from collections.abc import Mapping, Sequence
 from typing import cast
 
 from galadril_ontology import GolBlockContract, GolSymbolKind
@@ -8,36 +9,37 @@ from galadril_pipeline.config import PipelineStep
 from galadril_vision.application.errors import CommandProcessingError
 
 
+def _string_array(value: object, parameter: str) -> Sequence[str]:
+    """Accept the two sequence shapes used by published block parameters."""
+    if isinstance(value, (list, tuple)):
+        entries = cast(Sequence[object], value)
+        if all(isinstance(item, str) for item in entries):
+            return cast(Sequence[str], entries)
+    raise CommandProcessingError(f"{parameter} must be an array of strings")
+
+
 def ontology_contract(step: PipelineStep) -> GolBlockContract:
     """Compiles explicit block requirements with safe step-kind defaults."""
-    parameters = step.params.model_extra or {}
+    parameters = cast(Mapping[str, object], step.params.model_extra or {})
     if any(key.startswith("ontology_") for key in parameters):
         raise CommandProcessingError(
             "Legacy ontology parameters are unsupported"
         )
-    required_value = parameters.get("gol_required_symbols", ())
-    allowed_value = parameters.get("gol_allowed_kinds")
-    if not isinstance(required_value, list | tuple) or not all(
-        isinstance(item, str) for item in required_value
-    ):
-        raise CommandProcessingError(
-            "gol_required_symbols must be an array of resource identifiers"
-        )
-    if allowed_value is None:
+    required = _string_array(
+        parameters.get("gol_required_symbols", ()), "gol_required_symbols"
+    )
+    allowed = parameters.get("gol_allowed_kinds")
+    if allowed is None:
         allowed_kinds = tuple(GolSymbolKind)
-    elif isinstance(allowed_value, list | tuple) and all(
-        isinstance(item, str) for item in allowed_value
-    ):
+    else:
+        kinds = _string_array(allowed, "gol_allowed_kinds")
         try:
-            allowed_kinds = tuple(GolSymbolKind(item) for item in allowed_value)
+            allowed_kinds = tuple(GolSymbolKind(kind) for kind in kinds)
         except ValueError as error:
             raise CommandProcessingError(
                 "gol_allowed_kinds contains an unsupported resource kind"
             ) from error
-    else:
-        raise CommandProcessingError(
-            "gol_allowed_kinds must be an array of resource kinds"
-        )
+
     state_key = parameters.get("gol_state_symbol_key")
     derived_key = parameters.get("gol_derived_symbol_key")
     release_keys = tuple(
@@ -62,9 +64,6 @@ def ontology_contract(step: PipelineStep) -> GolBlockContract:
     return GolBlockContract(
         state_symbol_key=cast(str | None, state_key),
         derived_symbol_key=cast(str | None, derived_key),
-        required_symbol_keys=tuple(
-            cast(list[str] | tuple[str, ...], required_value)
-        )
-        + cast(tuple[str, ...], release_keys),
+        required_symbol_keys=(*required, *cast(tuple[str, ...], release_keys)),
         allowed_kinds=allowed_kinds,
     )

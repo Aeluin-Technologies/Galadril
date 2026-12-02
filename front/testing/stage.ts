@@ -29,10 +29,10 @@ const generated = new Set(["node_modules", ".nuxt", ".output", ".git"]);
  * @returns The staged consumer path and an idempotent cleanup callback.
  * @throws If the consumer directory is missing or staging cannot complete.
  */
-export function stageFrontend(
+export const stageFrontend = (
   sourceRoot: string,
   application: FrontendApplication,
-): FrontendStage {
+): FrontendStage => {
   if (
     !statSync(join(sourceRoot, application), {
       throwIfNoEntry: false,
@@ -63,9 +63,9 @@ export function stageFrontend(
 
     throw error;
   }
-}
+};
 
-function copyWorkspaceSources(sourceRoot: string, stage: string): void {
+const copyWorkspaceSources = (sourceRoot: string, stage: string): void => {
   for (const name of ["testing", "tsconfig.tools.json"]) {
     const source = join(sourceRoot, name);
     if (existsSync(source)) {
@@ -90,13 +90,13 @@ function copyWorkspaceSources(sourceRoot: string, stage: string): void {
       linkApplicationModules(dependencies, join(target, "node_modules"), stage);
     }
   }
-}
+};
 
-function linkApplicationModules(
+const linkApplicationModules = (
   source: string,
   target: string,
   stage: string,
-): void {
+): void => {
   mkdirSync(target);
   for (const dependency of readdirSync(source)) {
     const destination = join(target, dependency);
@@ -107,13 +107,13 @@ function linkApplicationModules(
       symlinkSync(join(source, dependency), destination, "dir");
     }
   }
-}
+};
 
-function linkRuntimeModules(
+const linkRuntimeModules = (
   sourceRoot: string,
   stage: string,
   application: FrontendApplication,
-): void {
+): void => {
   // Nuxt development transforms inject the application's runtime imports into
   // shared components. Keep those imports visible without writing into runfiles.
   const hostModules = join(stage, application, "node_modules");
@@ -141,4 +141,4 @@ function linkRuntimeModules(
       }
     }
   }
-}
+};

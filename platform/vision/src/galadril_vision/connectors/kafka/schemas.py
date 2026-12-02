@@ -6,6 +6,7 @@ import math
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum, unique
+from typing import cast
 
 from galadril_ontology import source_object_id
 from pydantic import BaseModel, ConfigDict, Field
@@ -242,7 +243,7 @@ class EventNormalizer:
 
         if isinstance(authz, dict):
             for key in ("tenant_id", "tenant"):
-                authz_tenant = authz.get(key)
+                authz_tenant = cast(dict[object, object], authz).get(key)
                 if isinstance(authz_tenant, str):
                     candidates.append(normalize_tenant_id(authz_tenant))
 
@@ -258,25 +259,24 @@ class EventNormalizer:
     @staticmethod
     def _validate_trusted_authz(
         payload: Mapping[str, object], tenant_id: str
-    ) -> dict[str, object]:
+    ) -> Mapping[object, object]:
         """Rejects forged, missing, or cross-tenant Intake security metadata."""
-        authz = payload.get("authz")
-        if not isinstance(authz, dict):
+        value = payload.get("authz")
+        if not isinstance(value, dict):
             raise ValueError("trusted authz context is required")
+        authz = cast(Mapping[object, object], value)
+
         if authz.get("source_principal") != "service:intake":
             raise ValueError("authz context was not established by Intake")
         if authz.get("execution_identity") != "service:intake":
             raise ValueError("unexpected ingestion execution identity")
-        if (
-            not isinstance(authz.get("authentication_provenance"), str)
-            or not authz["authentication_provenance"].strip()
-        ):
+        provenance = authz.get("authentication_provenance")
+        if not isinstance(provenance, str) or not provenance.strip():
             raise ValueError("authentication provenance is required")
-        if (
-            not isinstance(authz.get("delegation_id"), str)
-            or not authz["delegation_id"].strip()
-        ):
+        delegation_id = authz.get("delegation_id")
+        if not isinstance(delegation_id, str) or not delegation_id.strip():
             raise ValueError("delegation identifier is required")
+
         if authz.get("requested_permission") != "materialize":
             raise ValueError("ingestion context lacks materialize permission")
         resource = authz.get("requested_resource")
@@ -287,15 +287,17 @@ class EventNormalizer:
         tuples = authz.get("tuples")
         if not isinstance(tuples, list) or not tuples:
             raise ValueError("authz relationship set is required")
-        for item in tuples:
+        for item in cast(list[object], tuples):
             if not isinstance(item, dict):
                 raise ValueError("authz relationship must be an object")
-            tuple_resource = item.get("resource")
+            relationship = cast(Mapping[object, object], item)
+            tuple_resource = relationship.get("resource")
             if not isinstance(
                 tuple_resource, str
             ) or not tuple_resource.startswith(f"raw:{tenant_id}/"):
                 raise ValueError("cross-tenant authz relationship rejected")
-            if item.get("relation") not in {
+            relation = relationship.get("relation")
+            if not isinstance(relation, str) or relation not in {
                 "parent",
                 "owner",
                 "reader",
@@ -320,133 +322,111 @@ class EventNormalizer:
         tenant_id = EventNormalizer._extract_tenant_id(payload)
         authz = EventNormalizer._validate_trusted_authz(payload, tenant_id)
         observation = EventNormalizer._observation_context(payload)
-        input_type = (
-            observation.input_type.value.lower()
-            if observation is not None
-            else _input_type_from_source(resolved_event_type)
-        )
-        mapped_type = EventNormalizer._event_type(
-            input_type, resolved_event_type
-        )
-
-        timestamp = (
-            observation.event_time
-            if observation is not None
-            else payload.get("timestamp")
-        )
-        ingested_at = (
-            observation.ingestion_time
-            if observation is not None
-            else payload.get("ingested_at")
-        )
-        source = (
-            observation.source.source_id
-            if observation is not None
-            else payload.get("source", "unknown")
-        )
         storage_path = (
-            observation.payload.uri
-            if observation is not None
-            else payload.get("storage_path")
+            payload.get("storage_path")
+            if observation is None
+            else observation.payload.uri
+        )
+        admission = EventNormalizer._source_admission(
+            authz, tenant_id, storage_path
         )
 
-        admission = authz.get("gol_admission")
-        if admission is not None:
-            if (
-                not isinstance(admission, str)
-                or not admission
-                or len(admission) > 4096
-                or any(
-                    character.isspace() or ord(character) < 32
-                    for character in admission
-                )
-            ):
-                raise ValueError("Invalid GOL admission")
-            if not isinstance(storage_path, str):
-                raise ValueError("GOL source object is missing")
-            if source_object_id(storage_path, tenant_id) != authz.get(
-                "requested_resource"
-            ):
-                raise ValueError("GOL source object mismatch")
+        if observation is None:
+            input_type = _input_type_from_source(resolved_event_type)
+            timestamp = payload.get("timestamp")
+            ingested_at = payload.get("ingested_at")
+            observation_fields: dict[str, object] = {
+                "record_id": payload.get("id"),
+                "source": payload.get("source", "unknown"),
+                "source_metadata": None,
+                "payload_ref": None,
+                "quality": {},
+                "lineage": None,
+                "concurrent_group_id": None,
+            }
+            source_kind = None
+            observed_end = None
+        else:
+            input_type = observation.input_type.value.lower()
+            timestamp = observation.event_time
+            ingested_at = observation.ingestion_time
+            observed_end = observation.event_time_end
+            observation_fields = {
+                "record_id": observation.observation_id,
+                "source": observation.source.source_id,
+                "source_metadata": observation.source.model_dump(mode="json"),
+                "payload_ref": observation.payload.model_dump(mode="json"),
+                "quality": observation.quality.model_dump(mode="json"),
+                "lineage": observation.lineage.model_dump(mode="json"),
+                "concurrent_group_id": observation.concurrent_group_id,
+            }
+            source_kind = observation.source.source_kind
+
         sanitized_payload = dict(payload)
         sanitized_payload["authz"] = {
             key: value for key, value in authz.items() if key != "gol_admission"
         }
-        context = {
-            "admission": admission,
-            "record_id": (
-                observation.observation_id
-                if observation is not None
-                else payload.get("id")
-            ),
-            "tenant_id": tenant_id,
-            "timestamp": EventNormalizer._parse_timestamp_value(timestamp),
-            "timestamp_end": (
-                EventNormalizer._parse_timestamp(observation.event_time_end)
-                if observation is not None
-                and observation.event_time_end is not None
-                else None
-            ),
-            "ingested_at": EventNormalizer._parse_timestamp_value(ingested_at),
-            "storage_path": storage_path,
-            "source": source,
-            "raw_payload": sanitized_payload,
-            "metadata": {
+        context = observation_fields
+        context.update(
+            admission=admission,
+            tenant_id=tenant_id,
+            timestamp=EventNormalizer._parse_timestamp_value(timestamp),
+            timestamp_end=EventNormalizer._parse_timestamp(observed_end)
+            if observed_end is not None
+            else None,
+            ingested_at=EventNormalizer._parse_timestamp_value(ingested_at),
+            storage_path=storage_path,
+            raw_payload=sanitized_payload,
+            metadata={
                 "input_type": input_type,
                 "mime_type": payload.get("mime_type"),
                 "language": payload.get("language"),
-                "source_kind": (
-                    observation.source.source_kind
-                    if observation is not None
-                    else None
-                ),
+                "source_kind": source_kind,
             },
-            "input_type": input_type,
-            "modality": "data",
-            "source_metadata": (
-                observation.source.model_dump(mode="json")
-                if observation is not None
-                else None
+            input_type=input_type,
+            modality="data",
+            event_type=EventNormalizer._event_type(
+                input_type, resolved_event_type
             ),
-            "payload_ref": (
-                observation.payload.model_dump(mode="json")
-                if observation is not None
-                else None
-            ),
-            "quality": (
-                observation.quality.model_dump(mode="json")
-                if observation is not None
-                else {}
-            ),
-            "lineage": (
-                observation.lineage.model_dump(mode="json")
-                if observation is not None
-                else None
-            ),
-            "concurrent_group_id": (
-                observation.concurrent_group_id
-                if observation is not None
-                else None
-            ),
-            "spatial": None,
-            "event_type": mapped_type,
-        }
+        )
 
+        spatial = None
         if observation is not None and observation.spatial is not None:
-            context["spatial"] = EventNormalizer._extract_observation_spatial(
+            spatial = EventNormalizer._extract_observation_spatial(
                 observation.spatial
             )
-        elif "geometry" in payload and payload["geometry"]:
-            context["spatial"] = (
-                EventNormalizer._extract_spatial_from_bbox_value(
-                    payload["geometry"]
-                )
-            )
-
-        if context["spatial"] is None:
-            del context["spatial"]
+        elif geometry := payload.get("geometry"):
+            spatial = EventNormalizer._extract_spatial_from_bbox_value(geometry)
+        if spatial is not None:
+            context["spatial"] = spatial
 
         return context
+
+    @staticmethod
+    def _source_admission(
+        authz: Mapping[object, object], tenant_id: str, storage_path: object
+    ) -> str | None:
+        """Bind an opaque admission handle to the exact persisted source object."""
+        admission = authz.get("gol_admission")
+        if admission is None:
+            return None
+        if (
+            not isinstance(admission, str)
+            or not admission
+            or len(admission) > 4096
+            or any(
+                character.isspace() or ord(character) < 32
+                for character in admission
+            )
+        ):
+            raise ValueError("Invalid GOL admission")
+        if not isinstance(storage_path, str):
+            raise ValueError("GOL source object is missing")
+        if source_object_id(storage_path, tenant_id) != authz.get(
+            "requested_resource"
+        ):
+            raise ValueError("GOL source object mismatch")
+        return admission
 
     @staticmethod
     def _observation_context(
@@ -506,7 +486,7 @@ class EventNormalizer:
         if not isinstance(value, dict):
             return None
         geometry: dict[str, float] = {}
-        for key, coordinate in value.items():
+        for key, coordinate in cast(dict[object, object], value).items():
             if (
                 not isinstance(key, str)
                 or isinstance(coordinate, bool)

@@ -45,7 +45,10 @@ py_test(
         "//platform/ontology/src/galadril_ontology",
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/connectors/postgres",
+        "//platform/vision/src/galadril_vision/identity:contracts",
         "@pip//anyio",  # keep: pytest plugin loaded at runtime
+        "@pip//psycopg",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )
@@ -60,6 +63,8 @@ py_test(
         "//platform/vision/src/galadril_vision/connectors/postgres",
         "@pip//anyio",  # keep: pytest plugin loaded at runtime
         "@pip//orjson",
+        "@pip//psycopg",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )

@@ -7,9 +7,9 @@ import base64
 import random
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import orjson
-import structlog
 from galadril_vision.common.config import (
     KafkaConnectorConfig,
     SpiceDBConnectorConfig,
@@ -24,8 +24,9 @@ from galadril_vision.connectors.kafka.producer import (
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 from pydantic import JsonValue, TypeAdapter
+from structlog.stdlib import get_logger
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 
 _OUTBOX_LEASE_SECONDS = 30.0
@@ -45,8 +46,8 @@ def _utcnow() -> datetime:
 
 
 def _compute_backoff(*, base_ms: int, max_ms: int, attempt: int) -> int:
-    exp = min(attempt, 30)
-    delay_ms = min(max_ms, base_ms * (2**exp))
+    exp = min(max(attempt, 0), 30)
+    delay_ms = min(max_ms, base_ms * (1 << exp))
     return random.randint(0, delay_ms)
 
 
@@ -139,19 +140,16 @@ class AuthzOutboxFlusher:
                 """,
                 (now, int(limit), lease_until),
             )
-            raw_rows = await res.fetchall()
+            # Match the column order and types in RETURNING.
+            raw_rows = cast(
+                list[tuple[int, str, str, object, int]], await res.fetchall()
+            )
 
         out: list[OutboxRow] = []
-        out_append = out.append
 
-        for r in raw_rows:
+        for row_id, raw_tenant, object_id, tuples_json, attempts in raw_rows:
             try:
-                row_id = int(r[0])
-                tenant_id = normalize_tenant_id(r[1])
-                object_id = str(r[2])
-                tuples_json = r[3]
-                attempts = int(r[4])
-
+                tenant_id = normalize_tenant_id(raw_tenant)
                 tuples = self._parse_tuples(
                     tuples_json=tuples_json,
                     tenant_id=tenant_id,
@@ -168,10 +166,10 @@ class AuthzOutboxFlusher:
             except Exception:
                 await self._dlq_poison_pill(
                     conn=conn,
-                    row_id=int(r[0]),
-                    tenant_id=str(r[1]),
-                    object_id=str(r[2]),
-                    tuples_json=r[3],
+                    row_id=row_id,
+                    tenant_id=raw_tenant,
+                    object_id=object_id,
+                    tuples_json=tuples_json,
                     reason="tuple_parse_failed",
                 )
 
@@ -212,27 +210,28 @@ class AuthzOutboxFlusher:
         if tuples_json is None:
             raise TenantIsolationError("tuples_json is missing")
 
-        if isinstance(tuples_json, (bytes, bytearray, memoryview)):
-            data = orjson.loads(bytes(tuples_json))
-        elif isinstance(tuples_json, str):
-            data = orjson.loads(tuples_json)
-        else:
-            data = tuples_json
+        data: object = tuples_json
+        if isinstance(tuples_json, memoryview):
+            data = cast(object, orjson.loads(tuples_json.tobytes()))
+        elif isinstance(tuples_json, (str, bytes, bytearray)):
+            data = cast(object, orjson.loads(tuples_json))
 
         if not isinstance(data, list):
             raise TenantIsolationError("tuples_json must be a list")
 
         out: list[AuthzTuple] = []
-        out_append = out.append
-        for item in data:
+        for item in cast(list[object], data):
             if not isinstance(item, dict):
                 raise TenantIsolationError(
                     "authorization tuple must be an object"
                 )
-            resource = item.get("resource") or item.get("object")
-            relation = item.get("relation") or item.get("permission")
+            fields = cast(dict[object, object], item)
+            resource = fields.get("resource") or fields.get("object")
+            relation = fields.get("relation") or fields.get("permission")
             subject = (
-                item.get("subject") or item.get("principal") or item.get("user")
+                fields.get("subject")
+                or fields.get("principal")
+                or fields.get("user")
             )
             if (
                 isinstance(resource, str)
@@ -242,16 +241,17 @@ class AuthzOutboxFlusher:
                 and relation
                 and subject
             ):
-                s_type, s_id = self._split_reference(
-                    subject.split("#", 1)[0], "subject"
+                subject_reference, separator, subject_relation = (
+                    subject.partition("#")
                 )
-                normalized_subject = f"{s_type}:{s_id}"
-                if "#" in subject:
-                    normalized_subject = (
-                        f"{normalized_subject}#{subject.split('#', 1)[1]}"
-                    )
+                subject_type, subject_id = self._split_reference(
+                    subject_reference, "subject"
+                )
+                normalized_subject = (
+                    f"{subject_type}:{subject_id}{separator}{subject_relation}"
+                )
 
-                out_append(
+                out.append(
                     AuthzTuple(
                         tenant_id=tenant_id_val,
                         resource=self._scope_resource(tenant_id_val, resource),

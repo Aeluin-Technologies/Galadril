@@ -299,10 +299,13 @@ impl CausalService {
         let receipt_hash =
             format!("{:x}", Sha256::digest(envelope.gol_receipt.as_bytes()));
         let value = &envelope.gol_value;
+        let target_entity = value
+            .get("target")
+            .and_then(Value::as_str)
+            .and_then(|target| target.strip_prefix("entity:"));
         if value.get("cache_key").and_then(Value::as_str) !=
             Some(run.cache_key.as_str()) ||
-            value.get("target").and_then(Value::as_str) !=
-                Some(format!("entity:{entity_id}").as_str()) ||
+            target_entity != Some(entity_id) ||
             value.get("status").and_then(Value::as_str) != Some("success") ||
             expected.is_some_and(|(key, hash)| {
                 key != run.cache_key || hash != receipt_hash
@@ -314,6 +317,7 @@ impl CausalService {
             );
             return Ok(None);
         }
+
         if self
             .release
             .authorize(tenant_id, user_id, &context, &envelope)
@@ -535,6 +539,20 @@ mod tests {
             service
                 .replayable(
                     "tenant_a", "owner", &context, "entity_a", &evidence
+                )
+                .await?
+        );
+        let (_, receipt_hash) = evidence
+            .split_once(':')
+            .ok_or_else(|| anyhow::anyhow!("Missing evidence receipt hash"))?;
+        assert!(
+            !service
+                .replayable(
+                    "tenant_a",
+                    "owner",
+                    &context,
+                    "entity_a",
+                    &format!("other_run:{receipt_hash}"),
                 )
                 .await?
         );

@@ -11,12 +11,11 @@ use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use schema_registry_converter::async_impl::avro::AvroEncoder;
 use schema_registry_converter::async_impl::schema_registry::{
-    SrSettings, perform_sr_call, post_schema,
+    SrSettings, post_schema,
 };
 use schema_registry_converter::schema_registry_common::{
-    SchemaType, SrCall, SubjectNameStrategy, SuppliedSchema,
+    SchemaType, SubjectNameStrategy, SuppliedSchema,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::domain::ports::{EventProducer, PipelineIdentity};
@@ -40,22 +39,6 @@ struct SchemaDescriptor {
     content: String,
     fullname: String,
     dependencies: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct RegistryReference<'a> {
-    name: &'a str,
-    subject: &'a str,
-    version: u32,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RegistrySchemaBody<'a> {
-    schema: &'a str,
-    schema_type: &'static str,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    references: Vec<RegistryReference<'a>>,
 }
 
 impl KafkaProducerAdapter {
@@ -97,7 +80,9 @@ impl KafkaProducerAdapter {
         })
     }
 
-    /// Registers schemas in explicit dependency order.
+    /// Registers self-contained Avro schemas in dependency order.
+    /// A registration ID confirms success. Encoding resolves schemas by
+    /// subject.
     async fn compile_and_register_schemas(
         sr_settings: &SrSettings,
         raw_schemas: Vec<(PathBuf, String)>,
@@ -133,17 +118,21 @@ impl KafkaProducerAdapter {
                 );
             }
 
-            let subject = descriptor.fullname.clone();
             let registry_content = inline_registry_dependencies(
                 &descriptor,
                 &registered_schemas,
             )?;
-            let version = register_schema(
+            let registered = post_schema(
                 sr_settings,
-                &subject,
-                &descriptor.fullname,
-                &registry_content,
-                Vec::new(),
+                descriptor.fullname.clone(),
+                SuppliedSchema {
+                    name: Some(descriptor.fullname.clone()),
+                    schema_type: SchemaType::Avro,
+                    schema: registry_content,
+                    references: Vec::new(),
+                    properties: None,
+                    tags: None,
+                },
             )
             .await
             .with_context(|| {
@@ -167,7 +156,7 @@ impl KafkaProducerAdapter {
                 path = ?descriptor.path,
                 fullname = %descriptor.fullname,
                 dependencies = ?descriptor.dependencies,
-                version,
+                schema_id = registered.id,
                 "schema registered and resolved"
             );
             let dependencies = descriptor.dependencies;
@@ -395,55 +384,6 @@ fn is_record_fullname(value: &str) -> bool {
         .is_some_and(char::is_uppercase)
 }
 
-fn serialize_registry_body(
-    content: &str,
-    references: Vec<RegistryReference<'_>>,
-) -> Result<String> {
-    serde_json::to_string(&RegistrySchemaBody {
-        schema: content,
-        schema_type: "AVRO",
-        references,
-    })
-    .context("failed serializing schema registry request")
-}
-
-async fn register_schema(
-    sr_settings: &SrSettings,
-    subject: &str,
-    fullname: &str,
-    content: &str,
-    references: Vec<RegistryReference<'_>>,
-) -> Result<u32> {
-    let has_references = !references.is_empty();
-    let body = serialize_registry_body(content, references)?;
-
-    if has_references {
-        let registered =
-            perform_sr_call(sr_settings, SrCall::PostNew(subject, &body))
-                .await?;
-        if registered.id.is_none() {
-            bail!("schema registry omitted the id for {subject}");
-        }
-    } else {
-        let supplied = SuppliedSchema {
-            name: Some(fullname.to_owned()),
-            schema_type: SchemaType::Avro,
-            schema: content.to_owned(),
-            references: vec![],
-            properties: None,
-            tags: None,
-        };
-        post_schema(sr_settings, subject.to_owned(), supplied).await?;
-    }
-
-    perform_sr_call(sr_settings, SrCall::PostForVersion(subject, &body))
-        .await?
-        .version
-        .ok_or_else(|| {
-            anyhow!("schema registry omitted the version for {subject}")
-        })
-}
-
 #[async_trait]
 impl EventProducer for KafkaProducerAdapter {
     async fn publish(
@@ -498,9 +438,9 @@ impl EventProducer for KafkaProducerAdapter {
         tracing::debug!(
             event.name = "kafka.event.published",
             %topic,
-            tenant_id = %identity.tenant_id,
-            pipeline_id = %identity.pipeline_id,
-            revision_id = %identity.revision_id,
+            tenant_id = %identity.tenant_id(),
+            pipeline_id = %identity.pipeline_id(),
+            revision_id = %identity.revision_id(),
             traceparent = trace_carrier.get("traceparent"),
             "event published"
         );
@@ -725,24 +665,111 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_registry_reference_body_omits_unsupported_metadata() {
-        let references = vec![RegistryReference {
-            name: "com.galadril.auth.Authz",
-            subject: "com.galadril.auth.Authz",
-            version: 1,
-        }];
+    #[tokio::test]
+    async fn a_registry_registration_id_is_sufficient_to_resolve_schema_aliases()
+    -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
 
-        let result = serialize_registry_body("{}", references);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let settings = SrSettings::new_builder(format!(
+            "http://{}",
+            listener.local_addr()?
+        ))
+        .build()?;
+        let server = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await?;
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let count = client.read(&mut buffer).await?;
+                anyhow::ensure!(
+                    count > 0,
+                    "Registry client closed before sending headers"
+                );
+                request.extend_from_slice(
+                    buffer.get(..count).context("invalid read size")?,
+                );
+            }
+            anyhow::ensure!(
+                request.starts_with(
+                    b"POST /subjects/com.galadril.test.Sample/versions "
+                ),
+                "unexpected schema registration endpoint"
+            );
+            client.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 9\r\nConnection: close\r\n\r\n{\"id\":41}",
+            ).await?;
+            client.shutdown().await?;
+            Ok::<(), anyhow::Error>(())
+        });
 
-        assert!(result.is_ok());
-        if let Ok(body) = result {
-            assert!(body.contains(
-                r#""references":[{"name":"com.galadril.auth.Authz","subject":"com.galadril.auth.Authz","version":1}]"#
-            ));
-            assert!(!body.contains("properties"));
-            assert!(!body.contains("tags"));
+        let aliases = tokio::time::timeout(
+            Duration::from_secs(8),
+            KafkaProducerAdapter::compile_and_register_schemas(
+                &settings,
+                vec![(
+                    PathBuf::from("schemas/sample.avsc"),
+                    r#"{"type":"record","name":"Sample","namespace":"com.galadril.test","fields":[]}"#.to_owned(),
+                )],
+            ),
+        ).await??;
+
+        assert_eq!(
+            aliases.get("sample.avsc").map(String::as_str),
+            Some("com.galadril.test.Sample")
+        );
+        server.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publishes_record_with_immutable_identity_headers() -> Result<()> {
+        use rdkafka::consumer::{Consumer, StreamConsumer};
+        use rdkafka::message::{Headers, Message};
+        use rdkafka::mocking::MockCluster;
+
+        let cluster = MockCluster::new(1)?;
+        let topic = "raw-records";
+        cluster.create_topic(topic, 1, 1)?;
+        let brokers = cluster.bootstrap_servers();
+        let producer = KafkaProducerAdapter::new(
+            &brokers,
+            "http://127.0.0.1:1",
+            Vec::new(),
+        )
+        .await?;
+        let identity =
+            PipelineIdentity::new("tenant", "pipeline", "revision")?;
+        let payload = serde_json::json!({"data": "sample"});
+        producer
+            .publish(topic, None, "stable-key", &payload, &identity)
+            .await?;
+
+        let mut config = ClientConfig::new();
+        config
+            .set("bootstrap.servers", brokers)
+            .set("group.id", "intake-publisher-regression")
+            .set("enable.auto.commit", "false")
+            .set("auto.offset.reset", "earliest");
+        let consumer: StreamConsumer = config.create()?;
+        consumer.subscribe(&[topic])?;
+        let message =
+            tokio::time::timeout(Duration::from_secs(10), consumer.recv())
+                .await??;
+        assert_eq!(message.key(), Some(b"stable-key".as_slice()));
+        let body = message.payload().context("missing record payload")?;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(body)?,
+            payload
+        );
+
+        let headers = message.headers().context("missing record headers")?;
+        for (key, value) in identity.header_entries() {
+            assert!(headers.iter().any(|header| header.key == key &&
+                header.value == Some(value.as_bytes())));
         }
+        Ok(())
     }
 
     #[tokio::test]

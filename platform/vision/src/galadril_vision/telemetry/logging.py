@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping
+from typing import cast
 
 import structlog
 from galadril_pipeline.telemetry_contract import Attribute
@@ -58,15 +59,16 @@ class EventSchemaProcessor:
     def __call__(
         self, _logger: object, _method_name: str, event_dict: EventDict
     ) -> EventDict:
-        raw_event = str(event_dict.get("event", "log.record")).strip().lower()
+        fields = cast("Mapping[str, object]", event_dict)
+        raw_event = str(fields.get("event", "log.record")).strip().lower()
         identifier = _event_identifier(raw_event)
-        message = str(event_dict.get("message", raw_event)).strip().lower()
+        message = str(fields.get("message", raw_event)).strip().lower()
         if message == raw_event:
             message = _EVENT_SEPARATOR.sub(" ", raw_event).strip()
 
-        normalized: EventDict = {
+        normalized = {
             str(key).lower(): value
-            for key, value in event_dict.items()
+            for key, value in fields.items()
             if key not in {"event", "message"}
         }
         normalized["event.name"] = identifier
@@ -103,12 +105,13 @@ def _event_identifier(phrase: str) -> str:
 
 def _publication_startup_handler() -> logging.Handler:
     """Mirrors only the readiness event for supervisors that cannot depend on OTLP."""
+
+    def is_publication_pending(record: logging.LogRecord) -> bool:
+        fields = cast("Mapping[str, object]", vars(record))
+        return fields.get("event.name") == "pipeline.publication.pending"
+
     handler = logging.StreamHandler()
-    handler.addFilter(
-        lambda record: (
-            record.__dict__.get("event.name") == "pipeline.publication.pending"
-        )
-    )
+    handler.addFilter(is_publication_pending)
     handler.setFormatter(
         logging.Formatter(
             '{"event.name":"pipeline.publication.pending"}', validate=False
@@ -130,7 +133,9 @@ def configure_logging(
         otlp_logger_provider: Optional OTLP logger provider.
     """
     del enable_json_format
-    log_level = getattr(logging, default_level.upper(), logging.INFO)
+    log_level = logging.getLevelNamesMapping().get(
+        default_level.upper(), logging.INFO
+    )
 
     shared_processors: list[Processor] = [
         structlog.contextvars.merge_contextvars,

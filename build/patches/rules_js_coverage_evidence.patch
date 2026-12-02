@@ -1,7 +1,7 @@
 diff --git a/js/private/coverage/coverage.js b/js/private/coverage/coverage.js
 --- a/js/private/coverage/coverage.js
 +++ b/js/private/coverage/coverage.js
-@@ -16100,13 +16100,21 @@
+@@ -16100,13 +16100,35 @@
      tempDirectory: process.env.COVERAGE_DIR,
      resolve: '',
      src: pwd,
@@ -11,21 +11,57 @@ diff --git a/js/private/coverage/coverage.js b/js/private/coverage/coverage.js
      reporter: ['lcovonly'],
  })
      .run()
-     .then(() => {
--        require$$0$1.renameSync(
--            require$$0$2.join(process.env.COVERAGE_DIR, 'lcov.info'),
+-    .then(() => {
++    .then(async () => {
 +        const report = require$$0$2.join(process.env.COVERAGE_DIR, 'lcov.info');
++        if (include.some((file) => file.startsWith('front/'))) {
++            const { pathToFileURL } = require('node:url');
++            const adapter = pathToFileURL(require$$0$2.join(pwd, 'front/testing/node-profile.ts'));
++            const { replaceNativeTypeScriptCoverage } = await import(adapter.href);
++            const diagnostics = await replaceNativeTypeScriptCoverage({
++                existingReport: report,
++                directory: process.env.COVERAGE_DIR,
++                workspace: pwd,
++                manifest: include,
++            });
++            if (diagnostics.length > 0) {
++                console.warn('Node V8 coverage delegated to Bazel c8:', JSON.stringify(diagnostics));
++            }
++        }
 +        for (const file of require$$0$1.readdirSync(process.env.COVERAGE_DIR).sort()) {
 +            if (/^browser-[a-f0-9-]+\.dat$/.test(file)) {
 +                const browserLcov = require$$0$2.join(process.env.COVERAGE_DIR, file);
 +                require$$0$1.appendFileSync(report, require$$0$1.readFileSync(browserLcov));
 +            }
 +        }
-+        require$$0$1.renameSync(
+         require$$0$1.renameSync(
+-            require$$0$2.join(process.env.COVERAGE_DIR, 'lcov.info'),
 +            report,
              process.env.COVERAGE_OUTPUT_FILE
          );
      })
+diff --git a/js/private/coverage/merger.bzl b/js/private/coverage/merger.bzl
+--- a/js/private/coverage/merger.bzl
++++ b/js/private/coverage/merger.bzl
+@@ -10,6 +10,7 @@
+         default = Label("//js/private/coverage:coverage.sh.tpl"),
+         allow_single_file = True,
+     ),
++    "_galadril_coverage_support": attr.label(default = Label("@@//front:node_coverage_support")),
+     "_windows_constraint": attr.label(default = "@platforms//os:windows"),
+ }
+
+@@ -44,7 +45,9 @@
+
+     return DefaultInfo(
+         executable = launcher,
+-        runfiles = ctx.runfiles(files = runfiles),
++        runfiles = ctx.runfiles(files = runfiles).merge(
++            ctx.attr._galadril_coverage_support[DefaultInfo].default_runfiles,
++        ),
+     )
+
+ coverage_merger = rule(
 diff --git a/js/private/js_binary.bzl b/js/private/js_binary.bzl
 --- a/js/private/js_binary.bzl
 +++ b/js/private/js_binary.bzl

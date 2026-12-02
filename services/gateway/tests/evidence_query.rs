@@ -11,7 +11,7 @@ fn evidence_queries_require_a_bounded_period_and_well_formed_filters()
         serde_json::json!({"fromMs":0,"untilMs":1000,"recipient":"Person@Example.org"}),
     )?;
     assert_eq!(
-        filter.validated()?.recipient.as_deref(),
+        filter.validated()?.fields().recipient.as_deref(),
         Some("person@example.org")
     );
     for value in [
@@ -50,6 +50,59 @@ fn evidence_projection_retains_event_provenance_and_rank_status()
     assert_eq!(
         serde_json::to_value(page)?.pointer("/items/0/eventId"),
         Some(&serde_json::json!("event"))
+    );
+    Ok(())
+}
+
+#[test]
+fn evidence_filter_normalizes_an_owned_selector_in_its_existing_buffer()
+-> anyhow::Result<()> {
+    let filter: evidence::EvidenceFilter = serde_json::from_value(
+        serde_json::json!({"fromMs":0,"untilMs":1000,"recipient":"  Person@Example.org  "}),
+    )?;
+    let original_buffer = filter
+        .recipient
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("missing fixture address"))?
+        .as_ptr();
+
+    let validated = filter.validated()?;
+    let recipient = validated
+        .fields()
+        .recipient
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("missing validated address"))?;
+    assert_eq!(recipient, "person@example.org");
+    assert_eq!(recipient.as_ptr(), original_buffer);
+    Ok(())
+}
+
+#[test]
+fn validated_evidence_filter_preserves_the_cursor_scope_encoding()
+-> anyhow::Result<()> {
+    let normalized = serde_json::json!({
+        "fromMs": 0,
+        "untilMs": 1000,
+        "sender": null,
+        "recipient": "person@example.org",
+        "threadId": null,
+        "documentId": "document-1",
+        "ontologyId": null
+    });
+    let cursor_filter: evidence::EvidenceFilter =
+        serde_json::from_value(normalized)?;
+    let incoming: evidence::EvidenceFilter =
+        serde_json::from_value(serde_json::json!({
+            "fromMs": 0,
+            "untilMs": 1000,
+            "recipient": "Person@Example.org",
+            "documentId": " document-1 "
+        }))?;
+
+    let validated: evidence::ValidatedEvidenceFilter = incoming.validated()?;
+    assert_eq!(
+        serde_json::to_vec(&validated)?,
+        serde_json::to_vec(&cursor_filter)?
     );
     Ok(())
 }

@@ -36,16 +36,17 @@ fn scoped<'a>(
     sql: &'a str,
     scope: IndexScope<'a>,
 ) -> QueryScalar<'a, Postgres, Value, PgArguments> {
+    let parameters = scope.input.parameters();
     sqlx::query_scalar(AssertSqlSafe(sql))
         .bind(scope.tenant)
         .bind(scope.owner)
-        .bind(scope.input.project_id.as_deref())
-        .bind(&scope.input.file_ids)
-        .bind(&scope.input.mime_types)
-        .bind(scope.input.updated_after)
-        .bind(scope.input.updated_before)
+        .bind(parameters.project_id.as_deref())
+        .bind(&parameters.file_ids)
+        .bind(&parameters.mime_types)
+        .bind(parameters.updated_after)
+        .bind(parameters.updated_before)
         .bind(now())
-        .bind(&scope.input.query)
+        .bind(&parameters.query)
 }
 
 async fn activate_revision(
@@ -460,7 +461,7 @@ impl DocumentIndex for PgDocumentIndex {
             let keys: Vec<&str> = weights.keys().map(String::as_str).collect();
             let score = "(SELECT sum(weight.value::float8)/sqrt(greatest(cardinality(u.phrases),1)) FROM jsonb_each_text($11::jsonb) weight WHERE weight.key=ANY(u.phrases))";
             let sql = format!(
-                "SELECT jsonb_build_object({HIT},'similarity',NULL,'rankScore',COALESCE({score},0.)) {SCOPE} AND (u.phrases && $10::text[] OR u.id=ANY($12::text[])) AND NOT (u.id=ANY($13::text[])) ORDER BY (u.id=ANY($12::text[])) DESC,COALESCE({score},0.) DESC,u.id LIMIT $14"
+                "SELECT jsonb_build_object({HIT},'similarity',NULL,'rankScore',COALESCE({score},0.)) {SCOPE} AND (u.phrases && $10::text[] OR u.id=ANY($12::text[])) AND NOT (u.id=ANY($13::text[])) ORDER BY (u.id=ANY($12::text[])) DESC,COALESCE({score},0.) DESC,u.id,u.revision LIMIT $14"
             );
             let rows = scoped(&sql, scope)
                 .bind(&keys)
@@ -498,6 +499,7 @@ impl DocumentIndex for PgDocumentIndex {
         vector: Option<&[f32]>,
         profile: Option<&str>,
     ) -> Result<Candidates> {
+        let parameters = scope.input.parameters();
         let mut tx = self.database.tenant(scope.tenant).await?;
         let (bm25,diskann): (bool,bool) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='pg_textsearch'), EXISTS(SELECT 1 FROM pg_extension WHERE extname='vectorscale')").fetch_one(&mut *tx).await?;
         let lexical_score = if bm25 {
@@ -506,14 +508,14 @@ impl DocumentIndex for PgDocumentIndex {
             "ts_rank_cd(to_tsvector('french',u.text),websearch_to_tsquery('french',$9))::float8"
         };
         let sql = format!(
-            "SELECT jsonb_build_object({HIT},'similarity',NULL,'rankScore',({lexical_score})) {SCOPE} ORDER BY ({lexical_score}) {} LIMIT 64",
+            "SELECT jsonb_build_object({HIT},'similarity',NULL,'rankScore',({lexical_score})) {SCOPE} ORDER BY ({lexical_score}) {}, u.id, u.revision LIMIT 64",
             if bm25 { "ASC" } else { "DESC" }
         );
         let mut hits = Vec::<SearchHit>::new();
         let mut lexical = Vec::new();
         let mut dense = Vec::new();
         let mut facts = Vec::<FactHit>::new();
-        if scope.input.mode != SearchMode::Semantic {
+        if parameters.mode != SearchMode::Semantic {
             let rows = scoped(&sql, scope).fetch_all(&mut *tx).await?;
             for value in rows {
                 let hit: SearchHit = serde_json::from_value(value)?;
@@ -553,7 +555,7 @@ impl DocumentIndex for PgDocumentIndex {
             );
             let vector_scope = SCOPE.replacen("FROM retrieval_units u", "FROM retrieval_units u JOIN retrieval_features f ON f.tenant_id=u.tenant_id AND f.unit_id=u.id AND f.revision=u.revision",1);
             let sql = format!(
-                "SELECT jsonb_build_object({HIT},'similarity',({similarity}),'rankScore',0.) {vector_scope}{condition} AND f.ordinal=-1 ORDER BY ({distance}) ASC LIMIT 64"
+                "SELECT jsonb_build_object({HIT},'similarity',({similarity}),'rankScore',0.) {vector_scope}{condition} AND f.ordinal=-1 ORDER BY ({distance}) ASC, u.id, u.revision LIMIT 64"
             );
             for value in scoped(&sql, scope)
                 .bind(profile)
@@ -563,7 +565,7 @@ impl DocumentIndex for PgDocumentIndex {
             {
                 let hit: SearchHit = serde_json::from_value(value)?;
                 if hit.similarity.is_none_or(|score| {
-                    score < scope.input.min_similarity.unwrap_or(0.3)
+                    score < parameters.min_similarity.unwrap_or(0.3)
                 }) {
                     continue;
                 }
@@ -576,9 +578,9 @@ impl DocumentIndex for PgDocumentIndex {
                     hits.push(hit);
                 }
             }
-            if scope.input.mode == SearchMode::Hipporag2 {
+            if parameters.mode == SearchMode::Hipporag2 {
                 let sql = format!(
-                    "SELECT jsonb_build_object('passage_id',u.id,'ordinal',f.ordinal,'fact',u.facts->f.ordinal,'similarity',({similarity})) {vector_scope}{condition} AND f.ordinal>=0 ORDER BY ({distance}) ASC LIMIT 64"
+                    "SELECT jsonb_build_object('passage_id',u.id,'ordinal',f.ordinal,'fact',u.facts->f.ordinal,'similarity',({similarity})) {vector_scope}{condition} AND f.ordinal>=0 ORDER BY ({distance}) ASC, u.id, u.revision, f.ordinal LIMIT 64"
                 );
                 for value in scoped(&sql, scope)
                     .bind(profile)
@@ -588,7 +590,7 @@ impl DocumentIndex for PgDocumentIndex {
                 {
                     let fact: FactHit = serde_json::from_value(value)?;
                     if fact.similarity >=
-                        scope.input.min_similarity.unwrap_or(0.3)
+                        parameters.min_similarity.unwrap_or(0.3)
                     {
                         facts.push(fact);
                     }
@@ -935,6 +937,29 @@ mod tests {
                 .len(),
             1
         );
+        let mut tx = index.database.tenant("tenant_a").await?;
+        sqlx::query(r#"
+            INSERT INTO retrieval_units
+                (tenant_id, source_id, source_checksum, revision, id, ordinal, text, location)
+            SELECT tenant_id, source_id, source_checksum, revision, lpad(to_hex(n), 64, '0'),
+                   n, text, location
+            FROM retrieval_units CROSS JOIN generate_series(65, 1, -1) n
+            WHERE tenant_id = $1 AND source_id = $2 AND revision = $3 AND ordinal = 0
+        "#).bind("tenant_a").bind(&file.id).bind(&job.revision).execute(&mut *tx).await?;
+        sqlx::query(r#"
+            INSERT INTO retrieval_features (tenant_id, unit_id, revision, ordinal, profile_id, embedding)
+            SELECT tenant_id, id, revision, -1, $4, ARRAY[1., 0.]::real[]
+            FROM retrieval_units
+            WHERE tenant_id = $1 AND source_id = $2 AND revision = $3 AND ordinal > 0
+        "#).bind("tenant_a").bind(&file.id).bind(&job.revision).bind("c".repeat(64)).execute(&mut *tx).await?;
+        tx.commit().await?;
+        let tied = index
+            .candidates(read(), Some(&[1., 0.]), Some(&"c".repeat(64)))
+            .await?;
+        let expected =
+            (1..=64).map(|id| format!("{id:064x}")).collect::<Vec<_>>();
+        assert_eq!(tied.lexical, expected);
+        assert_eq!(tied.dense, expected);
         assert!(
             index
                 .candidates(

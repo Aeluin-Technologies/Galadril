@@ -18,33 +18,39 @@ const emit = defineEmits<{ files: [files: File[]] }>();
 const session = new FileDragSession();
 const dragging = ref(false);
 let active = false;
-function reset() {
+const reset = () => {
   session.reset();
   dragging.value = false;
-}
-function hasFiles(event: DragEvent) {
+};
+
+const hasFiles = (event: DragEvent) => {
   return event.dataTransfer?.types.includes("Files") === true;
-}
-function protect(event: DragEvent) {
+};
+
+const protect = (event: DragEvent) => {
   if (active && (hasFiles(event) || session.active)) event.preventDefault();
-}
-function enter(event: DragEvent) {
+};
+
+const enter = (event: DragEvent) => {
   if (props.disabled) return;
   dragging.value = session.enter(event.dataTransfer?.types ?? []);
   if (dragging.value) event.preventDefault();
-}
-function over(event: DragEvent) {
+};
+
+const over = (event: DragEvent) => {
   if (!hasFiles(event) && !session.active) return;
   event.preventDefault();
   if (event.dataTransfer)
     event.dataTransfer.dropEffect = props.disabled ? "none" : "copy";
   if (!props.disabled && !session.active)
     dragging.value = session.enter(event.dataTransfer?.types ?? []);
-}
-function leave() {
+};
+
+const leave = () => {
   dragging.value = session.leave();
-}
-function drop(event: DragEvent) {
+};
+
+const drop = (event: DragEvent) => {
   if (!hasFiles(event) && !session.active) return;
   event.preventDefault();
   event.stopPropagation();
@@ -52,15 +58,18 @@ function drop(event: DragEvent) {
   if (props.disabled) return;
   const files = Array.from(event.dataTransfer?.files ?? []);
   if (files.length) emit("files", files);
-}
-function outsideDrop(event: DragEvent) {
+};
+
+const outsideDrop = (event: DragEvent) => {
   protect(event);
   reset();
-}
-function keydown(event: KeyboardEvent) {
+};
+
+const keydown = (event: KeyboardEvent) => {
   if (event.key === "Escape") reset();
-}
-function start() {
+};
+
+const start = () => {
   if (active) return;
   active = true;
   window.addEventListener("dragover", protect);
@@ -68,8 +77,9 @@ function start() {
   window.addEventListener("dragend", reset);
   window.addEventListener("blur", reset);
   window.addEventListener("keydown", keydown);
-}
-function stop() {
+};
+
+const stop = () => {
   active = false;
   reset();
   window.removeEventListener("dragover", protect);
@@ -77,7 +87,8 @@ function stop() {
   window.removeEventListener("dragend", reset);
   window.removeEventListener("blur", reset);
   window.removeEventListener("keydown", keydown);
-}
+};
+
 watch(
   () => props.disabled,
   () => {

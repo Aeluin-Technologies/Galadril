@@ -1354,7 +1354,23 @@ impl PengoloStore for PgPengoloStore {
     async fn expire_leases(&self, tenant: &str) -> Result<()> {
         for temporary in [false, true] {
             let mut tx = self.database.tenant(tenant).await?;
-            let ids: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!("SELECT id FROM {} WHERE kind='generation' AND data->>'status' IN ('pending','running') AND (data->>'leaseExpires')::bigint<$1 LIMIT 100",table(temporary)))).bind(now()).fetch_all(&mut *tx).await?;
+            let query = format!(
+                r#"
+                SELECT id
+                FROM {}
+                WHERE tenant_id = $1 AND kind = 'generation'
+                  AND data->>'status' IN ('pending', 'running')
+                  AND (data->>'leaseExpires')::bigint < $2
+                ORDER BY (data->>'leaseExpires')::bigint, id
+                LIMIT 100
+                "#,
+                table(temporary)
+            );
+            let ids: Vec<String> = sqlx::query_scalar(AssertSqlSafe(query))
+                .bind(tenant)
+                .bind(now())
+                .fetch_all(&mut *tx)
+                .await?;
             tx.commit().await?;
             for id in ids {
                 if self
@@ -1391,7 +1407,20 @@ impl PengoloStore for PgPengoloStore {
         tenant: &str,
     ) -> Result<Vec<ObjectExpiry>> {
         let mut tx = self.database.tenant(tenant).await?;
-        let rows:Vec<(String,String,bool)>=sqlx::query_as("SELECT kind,id,temporary FROM pengolo_retention WHERE tenant_id=$1 AND kind IN ('file','staging') AND expires_at<=$2 ORDER BY expires_at LIMIT 100").bind(tenant).bind(now()).fetch_all(&mut *tx).await?;
+        let rows: Vec<(String, String, bool)> = sqlx::query_as(
+            r#"
+            SELECT kind, id, temporary
+            FROM pengolo_retention
+            WHERE tenant_id = $1 AND kind IN ('file', 'staging')
+              AND expires_at <= $2
+            ORDER BY expires_at, kind, id, temporary
+            LIMIT 100
+            "#,
+        )
+        .bind(tenant)
+        .bind(now())
+        .fetch_all(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(rows
             .into_iter()
@@ -1414,7 +1443,27 @@ impl PengoloStore for PgPengoloStore {
         let mut result = Vec::new();
         for temporary in [false, true] {
             let mut tx = self.database.tenant(tenant).await?;
-            let rows: Vec<(String,Value)> = sqlx::query_as(AssertSqlSafe(format!("SELECT kind,jsonb_build_object('id',id,'ownerId',owner_id,'projectId',project_id,'expiresAt',expires_at,'revision',revision,'updatedAt',updated_at,'data',data) FROM {} WHERE expires_at<=$1 LIMIT 100",table(temporary)))).bind(now()).fetch_all(&mut *tx).await?;
+            let query = format!(
+                r#"
+                SELECT kind, jsonb_build_object(
+                    'id', id, 'ownerId', owner_id, 'projectId', project_id,
+                    'expiresAt', expires_at, 'revision', revision, 'updatedAt', updated_at,
+                    'data', data
+                )
+                FROM {}
+                WHERE tenant_id = $1 AND expires_at <= $2
+                  AND kind IN ('file', 'chat', 'generation', 'agent_state')
+                ORDER BY expires_at, kind, id
+                LIMIT 100
+                "#,
+                table(temporary)
+            );
+            let rows: Vec<(String, Value)> =
+                sqlx::query_as(AssertSqlSafe(query))
+                    .bind(tenant)
+                    .bind(now())
+                    .fetch_all(&mut *tx)
+                    .await?;
             tx.commit().await?;
             for (kind, value) in rows {
                 let collection = match kind.as_str() {
@@ -1639,7 +1688,10 @@ mod tests {
         let second = second?;
         assert_eq!(first.data, second.data);
         let mut conflicting = record.clone();
-        conflicting.data["checksum"] = json!("changed");
+        *conflicting
+            .data
+            .get_mut("checksum")
+            .context("Missing fixture checksum")? = json!("changed");
         assert!(
             store
                 .reserve_file("tenant_a", &conflicting, false)
@@ -2115,10 +2167,51 @@ mod tests {
             .save("tenant_a", Collection::File, &file, false, None)
             .await?;
         let mut tx = store.database.tenant("tenant_a").await?;
-        sqlx::query("UPDATE pengolo_retention SET expires_at=$1 WHERE tenant_id=$2 AND kind='file' AND id=$3").bind(now()-1).bind("tenant_a").bind(&file.id).execute(&mut *tx).await?;
+        let deadline = now() - 1;
+        sqlx::query("UPDATE pengolo_retention SET expires_at=$1 WHERE tenant_id=$2 AND kind='file' AND id=$3").bind(deadline).bind("tenant_a").bind(&file.id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO pengolo_retention(tenant_id,kind,id,temporary,expires_at) VALUES ('tenant_a','staging','fixture',true,$1),('tenant_a','staging','fixture',false,$1)")
+            .bind(deadline).execute(&mut *tx).await?;
         tx.commit().await?;
         let stale_cleanup = store.expired_objects("tenant_a").await?;
-        assert!(stale_cleanup.iter().any(|expiry| expiry.id == file.id));
+        assert_eq!(
+            stale_cleanup
+                .iter()
+                .map(|expiry| (
+                    expiry.id.as_str(),
+                    expiry.staging,
+                    expiry.temporary
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (file.id.as_str(), false, false),
+                ("fixture", true, false),
+                ("fixture", true, true)
+            ]
+        );
+        let mut tx = store.database.tenant("tenant_a").await?;
+        sqlx::query("DELETE FROM pengolo_retention WHERE tenant_id='tenant_a' AND kind='staging' AND id='fixture'")
+            .execute(&mut *tx).await?;
+        sqlx::query(r#"
+            INSERT INTO pengolo_records (tenant_id, kind, id, owner_id, expires_at, updated_at, data)
+            VALUES ('tenant_a','file',repeat('c',32),'alice',2,0,'{}'),
+                   ('tenant_a','file',repeat('b',32),'alice',2,0,'{}'),
+                   ('tenant_a','file',repeat('d',32),'alice',1,0,'{}')
+        "#).execute(&mut *tx).await?;
+        tx.commit().await?;
+        let expired_ids: Vec<String> = store
+            .expired("tenant_a")
+            .await?
+            .into_iter()
+            .map(|(_, record, _)| record.id)
+            .collect();
+        assert_eq!(
+            expired_ids,
+            ["d".repeat(32), "b".repeat(32), "c".repeat(32)]
+        );
+        let mut tx = store.database.tenant("tenant_a").await?;
+        sqlx::query("DELETE FROM pengolo_records WHERE tenant_id='tenant_a' AND kind='file' AND expires_at IN (1, 2)")
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
         let before = now();
         let renewed = store
             .refresh_file_retention("tenant_a", &file, false)

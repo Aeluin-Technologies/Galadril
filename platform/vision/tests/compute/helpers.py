@@ -5,22 +5,21 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 from galadril_vision.compute.helpers import (
-    _build_state_value,
-    _document_evidence,
-    _get_param,
-    _get_vector_dimensions,
-    _get_vector_search_timeout_s,
     _is_numeric_embedding,
     _normalize_data_modality,
     _normalize_model_key,
-    _pad_embedding_if_needed,
     build_raw_data_record,
+    build_state_value,
     decode_raw_content,
+    document_evidence,
     extract_embedding_items,
     extract_inline_text,
     infer_raw_modality,
     is_tenant_raw_key,
+    pad_embedding_if_needed,
     resolve_raw_storage_location,
+    vector_dimensions,
+    vector_search_timeout_seconds,
 )
 
 
@@ -28,11 +27,11 @@ def test_document_evidence_requires_explicit_immutable_source_binding() -> None:
     payload = {
         "document_evidence": {"source_id": "a" * 32, "checksum": "b" * 64}
     }
-    assert _document_evidence(payload) == [payload["document_evidence"]]
-    assert _document_evidence(
+    assert document_evidence(payload) == [payload["document_evidence"]]
+    assert document_evidence(
         {"document_evidence": [payload["document_evidence"]]}
     ) == [payload["document_evidence"]]
-    assert _document_evidence({}) is None
+    assert document_evidence({}) is None
     for invalid in (
         {"source_id": "../other", "checksum": "b" * 64},
         {"source_id": "a" * 32},
@@ -41,7 +40,7 @@ def test_document_evidence_requires_explicit_immutable_source_binding() -> None:
         [payload["document_evidence"]] * 17,
     ):
         with pytest.raises(ValueError, match="document evidence"):
-            _document_evidence({"document_evidence": invalid})
+            document_evidence({"document_evidence": invalid})
 
 
 class TestHelpersModule:
@@ -49,13 +48,13 @@ class TestHelpersModule:
 
     def test_pad_embedding_if_needed(self) -> None:
         """Tests dimension scaling, alignment adjustments, and input size constraints."""
-        assert _pad_embedding_if_needed(None) is None
+        assert pad_embedding_if_needed(None) is None
 
         exact = [1.0] * 1024
-        assert _pad_embedding_if_needed(exact) == exact
+        assert pad_embedding_if_needed(exact) == exact
 
         short = [1.0, 2.0]
-        padded = _pad_embedding_if_needed(short, expected_dim=5)
+        padded = pad_embedding_if_needed(short, expected_dim=5)
         assert padded == [1.0, 2.0, 0.0, 0.0, 0.0]
 
         long = [1.0] * 10
@@ -63,34 +62,25 @@ class TestHelpersModule:
             ValueError,
             match="Embedding dimension 10 exceeds maximum allowed limit",
         ):
-            _pad_embedding_if_needed(long, expected_dim=5)
+            pad_embedding_if_needed(long, expected_dim=5)
 
     def test_get_vector_dimensions(self) -> None:
         """Validates fallback mechanisms when configuration metadata fields are invalid."""
         mock_config = MagicMock()
         mock_config.vector_dimensions = 512
-        assert _get_vector_dimensions(mock_config) == 512
+        assert vector_dimensions(mock_config) == 512
 
         mock_config.vector_dimensions = "invalid_int"
-        assert _get_vector_dimensions(mock_config) == 1024
+        assert vector_dimensions(mock_config) == 1024
 
     def test_get_vector_search_timeout_s(self) -> None:
         """Validates conversions from milliseconds config attributes to seconds."""
         mock_config = MagicMock()
         mock_config.vector_search_timeout_ms = 3000
-        assert _get_vector_search_timeout_s(mock_config) == 3.0
+        assert vector_search_timeout_seconds(mock_config) == 3.0
 
         mock_config.vector_search_timeout_ms = "string_fail"
-        assert _get_vector_search_timeout_s(mock_config) == 5.0
-
-    def test_get_param(self) -> None:
-        """Tests field extractions from either dictionary contexts or system classes."""
-        assert _get_param(None, "key", "default") == "default"
-        assert _get_param({"target": "value"}, "target") == "value"
-
-        obj = MagicMock()
-        obj.target = "attr_value"
-        assert _get_param(obj, "target") == "attr_value"
+        assert vector_search_timeout_seconds(mock_config) == 5.0
 
     def test_normalize_model_key(self) -> None:
         """Ensures file paths, empty strings, and model definitions reduce to tokens."""
@@ -161,6 +151,19 @@ class TestHelpersModule:
         )
         assert not is_tenant_raw_key("tenant_a/camera/frame.jpg", "tenant_a")
 
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "/tenant_a/raw/sample.txt",
+            "tenant_a//raw/sample.txt",
+            "tenant_a/raw//sample.txt",
+            "tenant_a/raw/sample.txt/",
+        ],
+    )
+    def test_tenant_raw_key_requires_exact_object_path(self, key: str) -> None:
+        """Require the original key to use canonical segment boundaries."""
+        assert not is_tenant_raw_key(key, "tenant_a")
+
     def test_decode_raw_content(self) -> None:
         """Evaluates content reconstruction across media modalities."""
         content = b"fake_bytes"
@@ -230,8 +233,12 @@ class TestHelpersModule:
 
     def test_build_state_value(self) -> None:
         """Ensures dictionary metrics translate accurately to system states."""
-        item = {"confidence": 0.8, "bbox": [1, 2], "metadata": {"meta": "data"}}
-        sv = _build_state_value(
+        item: dict[str, object] = {
+            "confidence": 0.8,
+            "bbox": [1, 2],
+            "metadata": {"meta": "data"},
+        }
+        sv = build_state_value(
             item, modality="m", model_name="mn", event_id="evt"
         )
         assert sv["modality"] == "m"
@@ -248,7 +255,7 @@ class TestHelpersModule:
         }
         items = extract_embedding_items(prediction, "e2e_deterministic")
         assert len(items) == 1
-        state = _build_state_value(
+        state = build_state_value(
             items[0], modality="e2e", model_name="e2e", event_id="evt_trial"
         )
         assert state["scalar_evidence"] == {"treatment": 1.0, "outcome": 6.5}
@@ -258,7 +265,7 @@ class TestHelpersModule:
     ) -> None:
         """Row identifiers must not be rounded through binary floats."""
         source_row = 2**53 + 1
-        state = _build_state_value(
+        state = build_state_value(
             {"scalar_evidence": {"source_row": source_row, "score": 0.5}},
             modality="e2e",
             model_name="e2e",
@@ -269,6 +276,70 @@ class TestHelpersModule:
             "source_row": source_row,
             "score": 0.5,
         }
+
+
+def test_state_projection_keeps_only_supported_numeric_evidence() -> None:
+    state = build_state_value(
+        {
+            "spatial": {
+                "latitude": 51,
+                "longitude": -0.5,
+                "accuracy_meters": 4,
+            },
+            "scalar_evidence": {
+                "accepted_score": 0.75,
+                42: 2,
+                "": 1,
+                "x" * 65: 3,
+                "bad name": 4,
+                "boolean": True,
+                "string": "5",
+                "non_finite": float("inf"),
+            },
+        },
+        modality="image",
+        model_name="face",
+        event_id="event",
+    )
+
+    assert state == {
+        "modality": "image",
+        "model_name": "face",
+        "event_id": "event",
+        "lat": 51.0,
+        "lon": -0.5,
+        "accuracy_meters": 4.0,
+        "scalar_evidence": {"accepted_score": 0.75},
+    }
+
+
+@pytest.mark.parametrize(
+    "scalar_evidence",
+    [
+        {},
+        {"invalid": False},
+        {f"measurement_{index}": index for index in range(17)},
+    ],
+)
+def test_state_projection_omits_incomplete_spatial_and_scalar_evidence(
+    scalar_evidence: dict[str, object],
+) -> None:
+    state = build_state_value(
+        {
+            "spatial": {"latitude": 51, "accuracy_meters": "unknown"},
+            "scalar_evidence": scalar_evidence,
+            "metadata": {},
+        },
+        modality="image",
+        model_name="face",
+        event_id="event",
+    )
+
+    assert state == {
+        "modality": "image",
+        "model_name": "face",
+        "event_id": "event",
+    }
 
 
 def test_extraction_preserves_explicit_gol_business_values() -> None:

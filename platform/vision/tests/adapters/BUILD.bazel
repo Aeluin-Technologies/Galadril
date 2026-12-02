@@ -10,6 +10,7 @@ py_test(
         "//platform/pipeline/src/galadril_pipeline/config",
         "//platform/vision/src/galadril_vision/adapters:routing",
         "@pip//httpx",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )
@@ -24,7 +25,9 @@ py_test(
         "//platform/pipeline/src/galadril_pipeline/config",
         "//platform/vision/src/galadril_vision/adapters:memory",
         "//platform/vision/src/galadril_vision/application",
+        "//platform/vision/src/galadril_vision/common",
         "@pip//httpx",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )

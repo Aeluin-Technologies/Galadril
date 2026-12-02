@@ -89,6 +89,7 @@ impl LibraryNotifications {
 }
 
 impl Database {
+    /// Lists tenants by their oldest eligible indexing job.
     pub async fn document_index_tenants(&self) -> Result<Vec<String>> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
@@ -96,7 +97,20 @@ impl Database {
         )
         .execute(&mut *tx)
         .await?;
-        let tenants = sqlx::query_scalar("SELECT DISTINCT tenant_id FROM retrieval_jobs WHERE attempts < 8 AND next_attempt <= (extract(epoch FROM clock_timestamp())*1000)::bigint AND lease_expires <= (extract(epoch FROM clock_timestamp())*1000)::bigint LIMIT 32").fetch_all(&mut *tx).await?;
+        let tenants = sqlx::query_scalar(
+            r#"
+            SELECT tenant_id
+            FROM retrieval_jobs
+            WHERE attempts < 8
+              AND next_attempt <= (extract(epoch FROM statement_timestamp()) * 1000)::bigint
+              AND lease_expires <= (extract(epoch FROM statement_timestamp()) * 1000)::bigint
+            GROUP BY tenant_id
+            ORDER BY min(greatest(next_attempt, lease_expires)), tenant_id
+            LIMIT 32
+            "#,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(tenants)
     }
@@ -126,7 +140,18 @@ impl Database {
         )
         .execute(&mut *tx)
         .await?;
-        let tenants = sqlx::query_scalar("SELECT DISTINCT tenant_id FROM pengolo_retention WHERE expires_at <= (extract(epoch FROM clock_timestamp()) * 1000)::BIGINT LIMIT 100").fetch_all(&mut *tx).await?;
+        let tenants = sqlx::query_scalar(
+            r#"
+            SELECT tenant_id
+            FROM pengolo_retention
+            WHERE expires_at <= (extract(epoch FROM statement_timestamp()) * 1000)::bigint
+            GROUP BY tenant_id
+            ORDER BY min(expires_at), tenant_id
+            LIMIT 100
+            "#,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(tenants)
     }
@@ -307,6 +332,38 @@ mod tests {
                 .zip(pair.get(1))
                 .is_some_and(|(left, right)| left < right)
         }));
+    }
+
+    #[tokio::test]
+    async fn maintenance_prefers_earliest_eligible_tenant_and_breaks_ties()
+    -> Result<()> {
+        let container = Postgres::default()
+            .with_init_sql(ROLE_SQL.as_bytes().to_vec())
+            .with_tag("18.6-alpine")
+            .start()
+            .await?;
+        let database = Database::connect(&format!(
+            "postgres://galadril_app:galadril_app@{}:{}/postgres",
+            container.get_host().await?,
+            container.get_host_port_ipv4(5432).await?,
+        ))
+        .await?;
+        for (tenant, deadline) in
+            [("tenant_a", 2_i64), ("tenant_c", 1), ("tenant_b", 1)]
+        {
+            let mut tx = database.tenant(tenant).await?;
+            sqlx::query("INSERT INTO pengolo_records(tenant_id,kind,id,owner_id,revision,updated_at,data) VALUES ($1,'file',repeat('a',32),'owner',1,0,'{}')")
+                .bind(tenant).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO retrieval_jobs(tenant_id,source_id,source_checksum,next_attempt) VALUES ($1,repeat('a',32),'checksum',$2)")
+                .bind(tenant).bind(deadline).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO pengolo_retention(tenant_id,kind,id,temporary,expires_at) VALUES ($1,'file',repeat('a',32),false,$2)")
+                .bind(tenant).bind(deadline).execute(&mut *tx).await?;
+            tx.commit().await?;
+        }
+        let expected = ["tenant_b", "tenant_c", "tenant_a"];
+        assert_eq!(database.document_index_tenants().await?, expected);
+        assert_eq!(database.pengolo_cleanup_tenants().await?, expected);
+        Ok(())
     }
 
     #[test]
@@ -708,6 +765,11 @@ mod tests {
 
     #[tokio::test]
     async fn audit_history_is_immutable_and_tenant_isolated() -> Result<()> {
+        use crate::adapters::outbound::database::audit::PgAuditStore;
+        use crate::application::ports::audit_store::{
+            AuditFilter, AuditOutcome, AuditStore, NewAuditEvent,
+        };
+
         let container = Postgres::default()
             .with_init_sql(ROLE_SQL.as_bytes().to_vec())
             .with_tag("18.6-alpine")
@@ -724,27 +786,46 @@ mod tests {
         )
         .await?;
 
+        let audit = PgAuditStore::new(database.clone());
         for (tenant_id, audit_id, actor_id) in [
             ("tenant_a", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "user_a"),
             ("tenant_b", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "user_b"),
         ] {
-            let mut transaction = database.tenant(tenant_id).await?;
-            sqlx::query(
-                r#"
-                INSERT INTO audit_events (
-                    tenant_id, audit_id, operation_id, actor_type, actor_id,
-                    action, resource_type, resource_id, outcome, request_id
-                ) VALUES ($1, $2, $2, 'user', $3, 'create_user', 'user', $3,
-                          'succeeded', $2)
-                "#,
-            )
-            .bind(tenant_id)
-            .bind(audit_id)
-            .bind(actor_id)
-            .execute(&mut *transaction)
-            .await?;
-            transaction.commit().await?;
+            audit
+                .append(&NewAuditEvent {
+                    tenant_id: tenant_id.into(),
+                    audit_id: audit_id.into(),
+                    operation_id: audit_id.into(),
+                    actor_type: "user".into(),
+                    actor_id: actor_id.into(),
+                    action: "create_user".into(),
+                    resource_type: "user".into(),
+                    resource_id: actor_id.into(),
+                    outcome: AuditOutcome::Succeeded,
+                    failure_kind: None,
+                    request_id: audit_id.into(),
+                    trace_id: None,
+                    revision_id: None,
+                    publication_id: None,
+                    details: serde_json::json!({"source": "fixture"}),
+                })
+                .await?;
         }
+
+        let mut filter = AuditFilter {
+            action: Some("create_user".into()),
+            resource_type: Some("user".into()),
+            resource_id: Some("user_a".into()),
+            outcome: Some(AuditOutcome::Succeeded),
+        };
+        let events = audit.list("tenant_a", &filter, 1).await?;
+        assert!(matches!(events.as_slice(), [event]
+            if event.actor_id == "user_a"
+                && event.outcome == AuditOutcome::Succeeded
+                && event.details == serde_json::json!({"source": "fixture"})
+                && event.occurred_at_ms > 0));
+        filter.resource_id = Some("user_b".into());
+        assert!(audit.list("tenant_a", &filter, 1).await?.is_empty());
 
         let mut transaction = database.tenant("tenant_a").await?;
         let actors: Vec<String> =

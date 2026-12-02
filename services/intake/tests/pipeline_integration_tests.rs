@@ -1,9 +1,8 @@
 //! Integration testing suite for the `intake` processing pipeline.
 
-use std::sync::Arc;
-
 use anyhow::Result;
 use async_trait::async_trait;
+use bytes::Bytes;
 use chrono::Utc;
 use intake::application::IngestionService;
 use intake::application::router::PipelineRouter;
@@ -21,11 +20,8 @@ mock! {
 
     #[async_trait]
     impl BlobStorage for BlobStorageMock {
-        async fn upload_file(&self, file_name: &str, data: &[u8]) -> Result<String>;
-        async fn upload_file_with_authz(&self, key: &str, data: &[u8], authz: &AuthzHints) -> Result<String>;
-        async fn download_file(&self, key: &str) -> Result<Vec<u8>>;
+        async fn download_file(&self, key: &str) -> Result<Bytes>;
         async fn authz_hints(&self, bucket: &str, key: &str) -> Result<AuthzHints>;
-        async fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<(String, i64)>>;
     }
 }
 
@@ -93,7 +89,7 @@ async fn test_intake_pipeline_e2e_lifecycle() {
             }])
         }
     }
-    let catalog = Arc::new(Catalog(pipeline_json_data));
+    let catalog = Box::new(Catalog(pipeline_json_data));
 
     storage_mock
         .expect_authz_hints()
@@ -151,13 +147,13 @@ async fn test_intake_pipeline_e2e_lifecycle() {
             "tenant-alpha/finance/october_tx.csv",
         ))
         .times(1)
-        .return_once(move |_| Ok(transaction_csv_data.to_vec()));
+        .return_once(move |_| Ok(Bytes::from_static(transaction_csv_data)));
 
     storage_mock
         .expect_download_file()
         .with(mockall::predicate::eq("tenant-beta/identity/audit.json"))
         .times(1)
-        .return_once(move |_| Ok(identity_json_data.to_vec()));
+        .return_once(move |_| Ok(Bytes::from_static(identity_json_data)));
 
     producer_mock
         .expect_publish()
@@ -170,15 +166,21 @@ async fn test_intake_pipeline_e2e_lifecycle() {
                 topic == "finance.gold.transactions" &&
                     *schema == Some("schemas/transaction.avsc") &&
                     !key.is_empty() &&
-                    payload["id"] == "tx_201" &&
+                    payload.get("id").and_then(Value::as_str) ==
+                        Some("tx_201") &&
                     payload.pointer("/authz/gol_admission") ==
                         Some(&serde_json::json!("gateway-admission")) &&
-                    payload["amount"] == 99.99 &&
-                    payload["currency"] == "EUR" &&
-                    payload["observation"]["input_type"] == "TABULAR" &&
-                    identity.tenant_id == "tenant-alpha" &&
-                    identity.pipeline_id == "ingest" &&
-                    identity.revision_id == "revision_1"
+                    payload.get("amount").and_then(Value::as_f64) ==
+                        Some(99.99) &&
+                    payload.get("currency").and_then(Value::as_str) ==
+                        Some("EUR") &&
+                    payload
+                        .pointer("/observation/input_type")
+                        .and_then(Value::as_str) ==
+                        Some("TABULAR") &&
+                    identity.tenant_id() == "tenant-alpha" &&
+                    identity.pipeline_id() == "ingest" &&
+                    identity.revision_id() == "revision_1"
             },
         )
         .times(1)
@@ -195,10 +197,13 @@ async fn test_intake_pipeline_e2e_lifecycle() {
                 topic == "finance.gold.transactions" &&
                     *schema == Some("schemas/transaction.avsc") &&
                     !key.is_empty() &&
-                    payload["id"] == "tx_202" &&
-                    payload["amount"] == 450.00 &&
-                    payload["status"] == "pending" &&
-                    identity.tenant_id == "tenant-alpha"
+                    payload.get("id").and_then(Value::as_str) ==
+                        Some("tx_202") &&
+                    payload.get("amount").and_then(Value::as_f64) ==
+                        Some(450.00) &&
+                    payload.get("status").and_then(Value::as_str) ==
+                        Some("pending") &&
+                    identity.tenant_id() == "tenant-alpha"
             },
         )
         .times(1)
@@ -215,24 +220,23 @@ async fn test_intake_pipeline_e2e_lifecycle() {
                 topic == "iam.gold.events" &&
                     schema.is_none() &&
                     !key.is_empty() &&
-                    payload["user_id"] == "usr_abc123" &&
-                    payload["action"] == "login_attempt" &&
-                    payload["risk_score"] == 0.12 &&
-                    identity.tenant_id == "tenant-beta"
+                    payload.get("user_id").and_then(Value::as_str) ==
+                        Some("usr_abc123") &&
+                    payload.get("action").and_then(Value::as_str) ==
+                        Some("login_attempt") &&
+                    payload.get("risk_score").and_then(Value::as_f64) ==
+                        Some(0.12) &&
+                    identity.tenant_id() == "tenant-beta"
             },
         )
         .times(1)
         .returning(|_, _, _, _, _| Ok(()));
 
-    let storage_mock_arc: Arc<dyn BlobStorage> = Arc::new(storage_mock);
-    let producer_mock_arc: Arc<dyn EventProducer> = Arc::new(producer_mock);
-
-    let pipeline_router = Arc::new(PipelineRouter::new(catalog, 10_000));
-
+    let router = PipelineRouter::new(catalog, 10_000);
     let ingestion_service = IngestionService::new(
-        Arc::clone(&storage_mock_arc),
-        Arc::clone(&producer_mock_arc),
-        pipeline_router,
+        Box::new(storage_mock),
+        Box::new(producer_mock),
+        router,
     );
 
     // Multi-row CSV processing.

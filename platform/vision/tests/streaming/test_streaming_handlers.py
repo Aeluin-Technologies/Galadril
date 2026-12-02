@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Never
 from unittest.mock import Mock
 from uuid import UUID, uuid4, uuid5
 
@@ -18,6 +19,7 @@ from galadril_ontology import (
 )
 from galadril_pipeline.config import (
     PipelineConfig,
+    PipelineOrigin,
     PipelineStep,
     RetryPolicy,
     Source,
@@ -27,6 +29,7 @@ from galadril_pipeline.config import (
 from galadril_pipeline.events import (
     EventStatus,
     Failure,
+    LineageEvent,
     PipelineCommand,
     ResourceClass,
     StepResult,
@@ -142,11 +145,11 @@ def _pipeline(max_retries: int = 0) -> PipelineConfig:
     )
 
 
-def _envelope() -> AvroEnvelope:
+def _envelope(topic: str = "raw") -> AvroEnvelope:
     """Builds a valid deserialized source message."""
     return AvroEnvelope(
         source_id="image_source",
-        topic="raw",
+        topic=topic,
         tenant_id="tenant-1",
         pipeline_id="vision",
         revision_id="revision-1",
@@ -178,15 +181,17 @@ def _envelope() -> AvroEnvelope:
     )
 
 
-def test_ingress_commands_preserve_intake_lineage_context() -> None:
-    """Ensures LI-ESKG evidence provenance survives command construction."""
+@pytest.mark.anyio
+async def test_ingress_commands_preserve_intake_lineage_context() -> None:
+    """Release lineage without putting the admission handle on the broker."""
+    gate = _PublicationGate()
     handler = IngressHandler(
         pipeline="vision",
         routes=PipelineRouteTable(_pipeline()),
         publisher=_Publisher(),
         topics=TopicLayout(),
         metrics=PipelineMetrics(),
-        publication_gate=_PublicationGate(),
+        publication_gate=gate,
     )
     correlation_id = UUID("8a445b78-e6d5-57c0-98c4-cf2851ad25bc")
     record = CanonicalRecord(
@@ -207,25 +212,26 @@ def test_ingress_commands_preserve_intake_lineage_context() -> None:
         ),
     )
 
-    commands = handler._commands("image_source", "vision.silver", record)
-
-    assert commands[0].admission == "server-admission"
-    assert "admission" not in commands[0].payload["record"]
-    assert "admission" not in commands[0].attributes
-    assert commands[0].correlation_id == uuid5(
-        correlation_id, "image_source:obs-1"
-    )
-    assert commands[0].attributes["source_correlation_id"] == str(
-        correlation_id
-    )
-    assert commands[0].attributes["ingestion_id"] == "ing-1"
-    assert commands[0].attributes["input_type"] == "image"
-    assert commands[0].attributes["trace_id"] == (
-        "4bf92f3577b34da6a3ce929d0e0e4736"
+    (command,) = await handler.handle_record(
+        _envelope(topic="vision.silver"), record
     )
 
+    assert gate.admissions[0] == "server-admission"
+    assert command.admission is None
+    payload = command.payload["record"]
+    assert isinstance(payload, dict)
+    assert "admission" not in payload
+    assert "admission" not in command.attributes
+    assert command.correlation_id == uuid5(correlation_id, "image_source:obs-1")
+    assert command.attributes["source_correlation_id"] == str(correlation_id)
+    assert command.attributes["ingestion_id"] == "ing-1"
+    assert command.attributes["input_type"] == "image"
+    assert command.attributes["source_topic"] == "vision.silver"
+    assert command.attributes["trace_id"] == "4bf92f3577b34da6a3ce929d0e0e4736"
 
-def test_ingress_rows_from_one_object_have_distinct_command_ids() -> None:
+
+@pytest.mark.anyio
+async def test_ingress_rows_from_one_object_have_distinct_command_ids() -> None:
     """One CSV object may yield many independently idempotent observations."""
     handler = IngressHandler(
         pipeline="vision",
@@ -252,9 +258,10 @@ def test_ingress_rows_from_one_object_have_distinct_command_ids() -> None:
             ),
         )
 
-    first = handler._commands("image_source", "raw", record("row-0"))[0]
-    second = handler._commands("image_source", "raw", record("row-1"))[0]
-    replay = handler._commands("image_source", "raw", record("row-0"))[0]
+    envelope = _envelope()
+    (first,) = await handler.handle_record(envelope, record("row-0"))
+    (second,) = await handler.handle_record(envelope, record("row-1"))
+    (replay,) = await handler.handle_record(envelope, record("row-0"))
 
     assert first.correlation_id != second.correlation_id
     assert first.event_id != second.event_id
@@ -318,7 +325,8 @@ async def test_ingress_validates_and_publishes_deterministic_entry_command() -> 
     assert publisher.items[1].topic == TopicLayout().lineage
 
 
-def test_pipeline_identity_separates_shared_ingress_command_ids() -> None:
+@pytest.mark.anyio
+async def test_pipeline_identity_separates_shared_ingress_command_ids() -> None:
     """The same tenant record can fan out without command ID collisions."""
     record = CanonicalRecord(
         record_id="record-1",
@@ -326,7 +334,7 @@ def test_pipeline_identity_separates_shared_ingress_command_ids() -> None:
         source="image_source",
         input_type="image",
     )
-    first = IngressHandler(
+    first_route = IngressHandler(
         pipeline="tenant-1/first/revision-a",
         tenant_id="tenant-1",
         routes=PipelineRouteTable(_pipeline()),
@@ -334,8 +342,8 @@ def test_pipeline_identity_separates_shared_ingress_command_ids() -> None:
         topics=TopicLayout(),
         metrics=PipelineMetrics(),
         publication_gate=_PublicationGate(),
-    )._commands("image_source", "raw", record)
-    second = IngressHandler(
+    )
+    second_route = IngressHandler(
         pipeline="tenant-1/second/revision-b",
         tenant_id="tenant-1",
         routes=PipelineRouteTable(_pipeline()),
@@ -343,9 +351,12 @@ def test_pipeline_identity_separates_shared_ingress_command_ids() -> None:
         topics=TopicLayout(),
         metrics=PipelineMetrics(),
         publication_gate=_PublicationGate(),
-    )._commands("image_source", "raw", record)
+    )
 
-    assert first[0].event_id != second[0].event_id
+    envelope = _envelope()
+    (first,) = await first_route.handle_record(envelope, record)
+    (second,) = await second_route.handle_record(envelope, record)
+    assert first.event_id != second.event_id
 
 
 @pytest.mark.anyio
@@ -402,17 +413,22 @@ async def test_completed_redelivery_skips_actor_and_replays_successors() -> (
         for item in publisher.items
         if item.topic == TopicLayout().commands_cpu
     )
-    completed_lineage = next(
-        item.message
+    lineage_events = (
+        LineageEvent.model_validate(item.message)
         for item in publisher.items
         if item.topic == TopicLayout().lineage
-        and isinstance(item.message, dict)
-        and item.message["status"] == EventStatus.COMPLETED.value
     )
-    result_event = next(
-        item.message
-        for item in publisher.items
-        if item.topic == TopicLayout().results
+    completed_lineage = next(
+        event
+        for event in lineage_events
+        if event.status is EventStatus.COMPLETED
+    )
+    result_event = StepResult.model_validate(
+        next(
+            item.message
+            for item in publisher.items
+            if item.topic == TopicLayout().results
+        )
     )
     await handler.handle(command)
     replayed_downstream = [
@@ -423,16 +439,56 @@ async def test_completed_redelivery_skips_actor_and_replays_successors() -> (
 
     assert dispatcher.calls == 1
     assert first_downstream.key == replayed_downstream.key
-    assert isinstance(first_downstream.message, dict)
-    assert isinstance(result_event, dict)
-    assert isinstance(completed_lineage, dict)
-    assert first_downstream.message["causation_id"] == result_event["event_id"]
     downstream = PipelineCommand.model_validate(first_downstream.message)
+    assert downstream.causation_id == result_event.event_id
     assert downstream.admission is None
     assert (
         downstream.lineage == f"lineage:{downstream.step}:{downstream.event_id}"
     )
-    assert completed_lineage["output_refs"] == [result_event["event_id"]]
+    assert completed_lineage.output_refs == (str(result_event.event_id),)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("tenant_id", "another-tenant"),
+        ("pipeline", "another-revision"),
+        ("admission", "another-admission"),
+    ],
+)
+async def test_cached_result_with_changed_scope_cannot_be_released(
+    field: str, value: str
+) -> None:
+    command = PipelineCommand(
+        correlation_id=uuid4(),
+        tenant_id="tenant-1",
+        pipeline="vision",
+        step="infer",
+        step_type=StepType.INFERENCE,
+        resource_class=ResourceClass.GPU,
+    )
+    cached = await _Dispatcher().dispatch(command)
+    ledger = MemoryExecutionLedger()
+    await ledger.claim(command)
+    await ledger.complete(command, cached.model_copy(update={field: value}))
+    publisher = _Publisher()
+    dispatcher = _Dispatcher()
+    handler = CommandHandler(
+        routes=PipelineRouteTable(_pipeline()),
+        publisher=publisher,
+        dispatcher=dispatcher,
+        ledger=ledger,
+        topics=TopicLayout(),
+        metrics=PipelineMetrics(),
+        publication_gate=_PublicationGate(),
+    )
+
+    with pytest.raises(GolDenied, match="cached result unavailable"):
+        await handler.handle(command)
+
+    assert publisher.items == []
+    assert dispatcher.calls == 0
 
 
 @pytest.mark.anyio
@@ -520,7 +576,6 @@ async def test_failed_command_retains_a_safe_diagnostic_code() -> None:
         for item in publisher.items
         if item.topic == topics.dead_letter
     )
-    assert isinstance(dead_letter, dict)
     assert StepResult.model_validate(dead_letter).failure == cause.failure
     assert "private receipt" not in str(dead_letter)
 
@@ -538,8 +593,8 @@ async def test_routing_decision_survives_replay_without_reclassifying() -> None:
                 "branches": {"legal": ["legal"], "other": ["other"]},
             }
         ),
-        PipelineStep(step="legal", type="sink", input_from=["classify"]),
-        PipelineStep(step="other", type="sink", input_from=["classify"]),
+        PipelineStep(step="legal", type=StepType.SINK, input_from=["classify"]),
+        PipelineStep(step="other", type=StepType.SINK, input_from=["classify"]),
     ]
 
     class Classifier(_Dispatcher):
@@ -573,23 +628,24 @@ async def test_routing_decision_survives_replay_without_reclassifying() -> None:
         correlation_id=uuid4(),
         pipeline="vision",
         step="classify",
-        step_type="route",
-        resource_class="cpu",
+        step_type=StepType.ROUTE,
+        resource_class=ResourceClass.CPU,
     )
     await handler.handle(command)
     await handler.handle(command)
     assert dispatcher.calls == 1
     successors = [
-        item.message
+        PipelineCommand.model_validate(item.message)
         for item in publisher.items
         if item.topic == topics.commands_for(ResourceClass.CPU)
     ]
-    assert [item["step"] for item in successors] == ["legal", "legal"]
-    assert successors[0]["event_id"] == successors[1]["event_id"]
+    first, replayed = successors
+    assert first.step == replayed.step == "legal"
+    assert first.event_id == replayed.event_id
     assert all(
-        item["payload"]["routing_model"] == "api-backup"
-        and item["payload"]["routing_fallback"] is True
-        for item in successors
+        command.payload["routing_model"] == "api-backup"
+        and command.payload["routing_fallback"] is True
+        for command in successors
     )
 
 
@@ -597,6 +653,11 @@ class _PublicationGate:
     def __init__(self) -> None:
         self.allowed = True
         self.calls = 0
+        self.admissions: list[str | None] = []
+
+    async def resume(self, command: PipelineCommand) -> str:
+        assert command.lineage is not None
+        return "opaque-server-handle"
 
     async def authorize_state(self, command: PipelineCommand) -> None:
         return None
@@ -607,8 +668,9 @@ class _PublicationGate:
         command: PipelineCommand,
         *,
         handoff: PipelineCommand | None = None,
-    ) -> AsyncIterator[str | None]:
+    ) -> AsyncGenerator[str | None]:
         self.calls += 1
+        self.admissions.append(command.admission)
         if not self.allowed:
             raise GolDenied("GOL publication unavailable")
         yield f"lineage:{handoff.step}:{handoff.event_id}" if handoff else None
@@ -629,7 +691,7 @@ async def test_completed_lineage_preflight_failure_replays_durable_result(
             command: PipelineCommand,
             *,
             handoff: PipelineCommand | None = None,
-        ) -> AsyncIterator[str | None]:
+        ) -> AsyncGenerator[str | None]:
             if self.calls == 2 and not self.interrupted:
                 self.interrupted = True
                 raise GolUnavailable("private transport detail")
@@ -638,8 +700,10 @@ async def test_completed_lineage_preflight_failure_replays_durable_result(
 
     publisher = _Publisher()
     dispatcher = _Dispatcher()
-    log = Mock()
-    monkeypatch.setattr("galadril_vision.streaming.handlers.logger", log)
+    warning = Mock()
+    monkeypatch.setattr(
+        "galadril_vision.streaming.handlers.logger", Mock(warning=warning)
+    )
     topics = TopicLayout()
     handler = CommandHandler(
         routes=PipelineRouteTable(_pipeline()),
@@ -664,7 +728,7 @@ async def test_completed_lineage_preflight_failure_replays_durable_result(
         topics.lineage,
         topics.results,
     ]
-    log.warning.assert_called_once_with(
+    warning.assert_called_once_with(
         "pipeline_publication_failed",
         phase="authorize",
         topic=topics.lineage,
@@ -891,6 +955,12 @@ async def test_concrete_gate_preserves_scope_and_fresh_release_checks() -> None:
                 }
             )
 
+        async def resume(self, *_args: object, **_kwargs: object) -> Never:
+            raise AssertionError("Unexpected lineage resumption")
+
+        def authorized_reads(self, *_args: object, **_kwargs: object) -> Never:
+            raise AssertionError("Unexpected state read")
+
         @asynccontextmanager
         async def protected(
             self,
@@ -899,7 +969,7 @@ async def test_concrete_gate_preserves_scope_and_fresh_release_checks() -> None:
             admission: str,
             *,
             effects: object,
-        ) -> AsyncIterator[tuple[None]]:
+        ) -> AsyncGenerator[tuple[None]]:
             self.transfers += 1
             if not self.allowed:
                 raise GolDenied("GOL publication unavailable")
@@ -916,11 +986,11 @@ async def test_concrete_gate_preserves_scope_and_fresh_release_checks() -> None:
                 step="__linked_1",
                 type="sink",
                 input_from=["infer"],
-                origin={
-                    "pipeline_id": "origin-mail",
-                    "revision_id": "origin-revision-1234567890",
-                    "block_id": "origin-sink",
-                },
+                origin=PipelineOrigin(
+                    pipeline_id="origin-mail",
+                    revision_id="origin-revision-1234567890",
+                    block_id="origin-sink",
+                ),
                 params={
                     "gol_transfer_symbol_key": "communication.mail::Message"
                 },
@@ -933,8 +1003,8 @@ async def test_concrete_gate_preserves_scope_and_fresh_release_checks() -> None:
         tenant_id="tenant-1",
         pipeline=config.name,
         step="__linked_1",
-        step_type="sink",
-        resource_class="cpu",
+        step_type=StepType.SINK,
+        resource_class=ResourceClass.CPU,
         admission="opaque-server-handle",
         payload={"record": {"storage_path": "s3://raw/tenant-1/source/object"}},
     )
@@ -973,10 +1043,6 @@ async def test_concrete_gate_preserves_scope_and_fresh_release_checks() -> None:
     assert len(gateway.opens) == 3
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
-
-
 @pytest.mark.anyio
 async def test_kafka_io_remains_inside_the_live_permit() -> None:
     class Gate(_PublicationGate):
@@ -988,7 +1054,7 @@ async def test_kafka_io_remains_inside_the_live_permit() -> None:
             command: PipelineCommand,
             *,
             handoff: PipelineCommand | None = None,
-        ) -> AsyncIterator[str | None]:
+        ) -> AsyncGenerator[str | None]:
             self.held = True
             try:
                 async with super().protect(command, handoff=handoff) as receipt:
@@ -1000,12 +1066,26 @@ async def test_kafka_io_remains_inside_the_live_permit() -> None:
 
     class Publisher(_Publisher):
         async def publish(
-            self, message: object, topic: str, **kwargs: object
+            self,
+            message: object,
+            topic: str,
+            *,
+            key: bytes | str | None = None,
+            headers: dict[str, str] | None = None,
+            correlation_id: str | None = None,
+            no_confirm: bool = False,
         ) -> object:
             assert gate.held, (
                 "Kafka I/O escaped the host-retained effect boundary"
             )
-            return await super().publish(message, topic, **kwargs)
+            return await super().publish(
+                message,
+                topic,
+                key=key,
+                headers=headers,
+                correlation_id=correlation_id,
+                no_confirm=no_confirm,
+            )
 
     publisher = Publisher()
     handler = IngressHandler(
@@ -1019,3 +1099,7 @@ async def test_kafka_io_remains_inside_the_live_permit() -> None:
     assert await handler.handle(_envelope())
     assert len(publisher.items) == 2
     assert not gate.held
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

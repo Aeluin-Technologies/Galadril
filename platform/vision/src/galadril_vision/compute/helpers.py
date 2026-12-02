@@ -4,27 +4,29 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from pathlib import PurePosixPath
-from typing import TypeIs, cast
+from typing import TypedDict, TypeIs, cast
 
 import cv2
 import numpy as np
-import structlog
 from numpy.typing import NDArray
 from pydantic import JsonValue, TypeAdapter
+from structlog.stdlib import get_logger
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 _SOURCE_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
 def source_metadata(payload: object) -> dict[str, JsonValue]:
-    """Only explicit source descriptors may enter a queryable evidence index."""
-    if not isinstance(payload, dict) or not isinstance(
-        payload.get("metadata"), dict
-    ):
+    """Project only explicit descriptors into the queryable evidence index."""
+    if not _is_object_dict(payload):
         return {}
-    metadata = payload["metadata"]
+    metadata = payload.get("metadata")
+    if not _is_object_dict(metadata):
+        return {}
+
     allowed = {
         "source_kind",
         "account_id",
@@ -52,32 +54,45 @@ def source_metadata(payload: object) -> dict[str, JsonValue]:
     return result
 
 
-def _document_evidence(payload: object) -> list[dict[str, str]] | None:
-    """Preserve explicit immutable document provenance without inferring identity from labels."""
-    if not isinstance(payload, dict) or "document_evidence" not in payload:
+class _DocumentEvidence(TypedDict):
+    source_id: str
+    checksum: str
+
+
+def document_evidence(payload: object) -> list[_DocumentEvidence] | None:
+    """Preserve exact document provenance supplied by the source.
+
+    Raises:
+        ValueError: A binding is missing a canonical source ID or checksum.
+    """
+    if not _is_object_dict(payload):
+        return None
+    if "document_evidence" not in payload:
         return None
     value = payload["document_evidence"]
-    items = value if isinstance(value, list) else [value]
+    items = value if _is_object_list(value) else [value]
     if not 1 <= len(items) <= 16:
         raise ValueError("Invalid document evidence count")
-    bindings: dict[tuple[str, str], dict[str, str]] = {}
-    for evidence in items:
-        if not isinstance(evidence, dict) or set(evidence) != {
-            "source_id",
-            "checksum",
-        }:
+
+    bindings: dict[tuple[str, str], _DocumentEvidence] = {}
+    for item in items:
+        if not _is_object_dict(item):
             raise ValueError("Invalid document evidence binding")
-        for key, size in (("source_id", 32), ("checksum", 64)):
-            field = evidence[key]
-            if (
-                not isinstance(field, str)
-                or len(field) != size
-                or any(char not in "0123456789abcdef" for char in field)
-            ):
-                raise ValueError("Invalid document evidence identifier")
-        bindings[(evidence["source_id"], evidence["checksum"])] = {
-            "source_id": evidence["source_id"],
-            "checksum": evidence["checksum"],
+        if item.keys() != {"source_id", "checksum"}:
+            raise ValueError("Invalid document evidence binding")
+        source_id, checksum = item["source_id"], item["checksum"]
+        if (
+            not isinstance(source_id, str)
+            or not isinstance(checksum, str)
+            or len(source_id) != 32
+            or len(checksum) != 64
+            or any(char not in "0123456789abcdef" for char in source_id)
+            or any(char not in "0123456789abcdef" for char in checksum)
+        ):
+            raise ValueError("Invalid document evidence identifier")
+        bindings[(source_id, checksum)] = {
+            "source_id": source_id,
+            "checksum": checksum,
         }
     return list(bindings.values())
 
@@ -127,7 +142,7 @@ _TEXT_PAYLOAD_KEYS = (
 )
 
 
-def _pad_embedding_if_needed(
+def pad_embedding_if_needed(
     vector: object, expected_dim: int = 1024
 ) -> list[float] | None:
     """Pads 1D numerical embeddings with zero elements to match target array dims.
@@ -161,7 +176,7 @@ def _pad_embedding_if_needed(
     )
 
 
-def _get_vector_dimensions(postgres_config: object) -> int:
+def vector_dimensions(postgres_config: object) -> int:
     """Extracts target vector dims attribute or falls back to system defaults."""
     raw_value = getattr(postgres_config, "vector_dimensions", 1024)
     try:
@@ -172,7 +187,7 @@ def _get_vector_dimensions(postgres_config: object) -> int:
     return max(dimensions, 1)
 
 
-def _get_vector_search_timeout_s(postgres_config: object) -> float:
+def vector_search_timeout_seconds(postgres_config: object) -> float:
     """Transforms milliseconds timeout attribute into floating-point seconds."""
     raw_value = getattr(postgres_config, "vector_search_timeout_ms", 5000)
     try:
@@ -180,15 +195,6 @@ def _get_vector_search_timeout_s(postgres_config: object) -> float:
     except (TypeError, ValueError):
         timeout_ms = 5000
     return max(timeout_ms, 1) / 1000.0
-
-
-def _get_param(params: object, name: str, default: object = None) -> object:
-    """Extracts a variable parameter from an underlying dict context or model field."""
-    if params is None:
-        return default
-    if isinstance(params, dict):
-        return params.get(name, default)
-    return getattr(params, name, default)
 
 
 def _normalize_model_key(value: object, default: str = "default") -> str:
@@ -219,7 +225,7 @@ def infer_raw_modality(
 ) -> str:
     """Deduces modality grouping context via metadata entries or target file extensions."""
     for container in (metadata, raw_payload):
-        if not isinstance(container, dict):
+        if not _is_object_dict(container):
             continue
         for key in (
             "modality",
@@ -253,7 +259,7 @@ def infer_raw_modality(
 
 def extract_inline_text(raw_payload: object) -> str | None:
     """Extracts inline plain text properties out of raw unstructured payloads."""
-    if not isinstance(raw_payload, dict):
+    if not _is_object_dict(raw_payload):
         return None
     for key in _TEXT_PAYLOAD_KEYS:
         value = raw_payload.get(key)
@@ -273,9 +279,19 @@ def resolve_raw_storage_location(
 
 
 def is_tenant_raw_key(key: str, tenant_id: str) -> bool:
-    """Checks that an object uses the canonical tenant-first raw partition."""
-    components = tuple(part for part in key.split("/") if part)
-    return len(components) >= 3 and components[:2] == (tenant_id, "raw")
+    """Check the tenant and partition on the exact key sent to object storage."""
+    key_tenant, _, remainder = key.partition("/")
+    if not key_tenant or key_tenant != tenant_id:
+        return False
+
+    namespace, _, object_path = remainder.partition("/")
+    return (
+        namespace == "raw"
+        and bool(object_path)
+        and not object_path.startswith("/")
+        and not object_path.endswith("/")
+        and "//" not in object_path
+    )
 
 
 def decode_raw_content(
@@ -296,25 +312,37 @@ def decode_raw_content(
     return content
 
 
+class RawInferenceInput(TypedDict):
+    """Decoded observation and source context passed to an inference engine."""
+
+    record_id: object
+    storage_path: object
+    raw_payload: dict[object, object]
+    metadata: dict[object, object]
+    data: bytes | str | NDArray[np.uint8] | None
+    modality: str
+    mime_type: str | None
+
+
 def build_raw_data_record(
     *,
     record_id: object,
     storage_path: object,
     raw_payload: object,
     metadata: object,
-    content: object,
+    content: bytes | str | NDArray[np.uint8] | None,
     modality: str,
     mime_type: str | None,
-) -> dict[str, object]:
-    """Constructs a consolidated payload envelope configuration."""
+) -> RawInferenceInput:
+    """Keep decoded model input alongside its original source context."""
     return {
         "record_id": record_id,
         "storage_path": storage_path,
         "modality": modality,
         "mime_type": mime_type,
         "data": content,
-        "metadata": metadata if isinstance(metadata, dict) else {},
-        "raw_payload": raw_payload if isinstance(raw_payload, dict) else {},
+        "metadata": metadata if _is_object_dict(metadata) else {},
+        "raw_payload": raw_payload if _is_object_dict(raw_payload) else {},
     }
 
 
@@ -326,7 +354,7 @@ def _is_numeric_embedding(value: object) -> bool:
         return False
     return all(
         isinstance(item, (int, float, np.integer, np.floating))
-        for item in value
+        for item in cast(Sequence[object], value)
     )
 
 
@@ -382,8 +410,8 @@ def extract_embedding_items(
 ) -> list[dict[str, object]]:
     """Own ordered resolution envelopes while borrowing their model vectors.
 
-    Keep face-specific metadata when the model provides face records.
-    Otherwise inherit evidence from containing nodes in depth-first order.
+    Every returned envelope carries a non-null embedding. Keep face metadata
+    from explicit face records. Otherwise inherit evidence in depth-first order.
     """
     if not _is_object_dict(prediction):
         return []
@@ -421,7 +449,7 @@ def extract_embedding_items(
     return extracted
 
 
-def _build_state_value(
+def build_state_value(
     item: dict[str, object],
     *,
     modality: str,
@@ -461,7 +489,7 @@ def _build_state_value(
         if value is not None:
             state_value[key] = _JSON_VALUE.validate_python(value)
     spatial = item.get("spatial")
-    if isinstance(spatial, dict):
+    if _is_object_dict(spatial):
         latitude = spatial.get("latitude")
         longitude = spatial.get("longitude")
         accuracy = spatial.get("accuracy_meters")
@@ -476,8 +504,8 @@ def _build_state_value(
     if isinstance(metadata, dict) and metadata:
         state_value["metadata"] = _JSON_VALUE.validate_python(metadata)
     evidence = item.get("scalar_evidence")
-    if isinstance(evidence, dict) and 0 < len(evidence) <= 16:
-        bounded = {
+    if _is_object_dict(evidence) and 0 < len(evidence) <= 16:
+        bounded: dict[str, JsonValue] = {
             key: value
             for key, value in evidence.items()
             if isinstance(key, str)

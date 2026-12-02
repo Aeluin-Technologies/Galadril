@@ -46,7 +46,7 @@ if (mode === "typecheck" || mode === "tools") {
   ]);
 } else if (mode === "policy") {
   run("nuxt", "bin/nuxt.mjs", ["prepare"]);
-  const fixture = "app/utils/quality-fixture.ts";
+  const fixture = "shared/quality-fixture.ts";
   copyFileSync("tests/quality-fixture.ts.txt", fixture);
   const lint = invoke("eslint", "bin/eslint.js", [fixture], true);
   assert.equal(lint.status, 1, lint.stderr);
@@ -54,6 +54,7 @@ if (mode === "typecheck" || mode === "tools") {
     "no-explicit-any",
     "no-unsafe-assignment",
     "ban-ts-comment",
+    "func-style",
   ]) {
     assert.match(lint.stdout, new RegExp(rule));
   }

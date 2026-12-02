@@ -176,9 +176,10 @@ impl GolValidator for Business<'_> {
         target: &Access,
         proposal: &Value,
     ) -> GolValidation {
+        // The worker passes the same immutable proposal to both checks.
         if super::owner(&target.route.target)
             .is_ok_and(|owner| owner == self.contract.owner()) &&
-            proposal == self.value &&
+            (std::ptr::eq(proposal, self.value) || proposal == self.value) &&
             self.contract.check(self, Limits::default()).is_ok()
         {
             GolValidation::Accepted
@@ -361,6 +362,11 @@ mod tests {
         );
         assert!(matches!(
             business.validate(&target, &proposal).await,
+            GolValidation::Accepted,
+        ));
+        let equal_proposal = proposal.clone();
+        assert!(matches!(
+            business.validate(&target, &equal_proposal).await,
             GolValidation::Accepted,
         ));
 

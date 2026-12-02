@@ -370,8 +370,30 @@ def test_ray_initializes_process_local_runtime_without_dashboard(
         ignore_reinit_error=True,
         log_to_driver=False,
         _system_config={"agent_register_timeout_ms": 120_000},
-        **({"_metrics_export_port": int(metrics_port)} if metrics_port else {}),
+        _metrics_export_port=int(metrics_port) if metrics_port else None,
     )
+
+
+def test_ray_probe_failure_releases_new_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shutdown = MagicMock()
+    ray_module = MagicMock(shutdown=shutdown)
+    ray_module.is_initialized.return_value = False
+    monkeypatch.delenv("RAY_ADDRESS", raising=False)
+    monkeypatch.delenv("RAY_METRICS_EXPORT_PORT", raising=False)
+
+    with (
+        patch.dict(sys.modules, {"ray": ray_module}),
+        patch(
+            "galadril_vision.streaming.app._verify_ray_runtime",
+            side_effect=RuntimeError("Ray probe failed"),
+        ),
+        pytest.raises(RuntimeError, match="Ray probe failed"),
+    ):
+        _initialize_ray(_config())
+
+    shutdown.assert_called_once_with()
 
 
 def test_ray_readiness_requires_two_successful_driver_probes() -> None:
@@ -494,6 +516,40 @@ async def test_cancelled_authz_startup_stops_background_worker() -> None:
     connection_context.__aenter__ = AsyncMock(side_effect=wait_for_connection)
     connection_context.__aexit__ = AsyncMock(return_value=None)
     postgres = MagicMock()
+    postgres.maintenance_connection.return_value = connection_context
+    runtime.postgres = postgres
+
+    with patch("galadril_vision.streaming.app.AuthzOutboxFlusher"):
+        startup = asyncio.create_task(runtime.start_background(MagicMock()))
+        await entered.wait()
+        startup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await startup
+
+    assert runtime.authz_task is None
+
+
+@pytest.mark.anyio
+async def test_authz_startup_preserves_cancellation_on_cleanup_error() -> None:
+    runtime = _Runtime(
+        config=_config(),
+        resources=(ResourceClass.CPU,),
+        registry=MagicMock(configs=()),
+        topics=MagicMock(),
+        metrics=MagicMock(),
+    )
+    entered = asyncio.Event()
+    postgres = MagicMock()
+
+    async def open_connection() -> object:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            raise OSError("fixture connection cleanup failed")
+
+    connection_context = MagicMock()
+    connection_context.__aenter__ = AsyncMock(side_effect=open_connection)
     postgres.maintenance_connection.return_value = connection_context
     runtime.postgres = postgres
 

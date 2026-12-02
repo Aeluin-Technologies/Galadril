@@ -5,10 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from galadril_vision.common.schemas import CanonicalRecord
 from galadril_vision.common.types import EventType
-from galadril_vision.connectors.kafka.schemas import (
-    EventNormalizer,
-    _input_type_from_source,
-)
+from galadril_vision.connectors.kafka.schemas import EventNormalizer
 
 
 def _trusted_authz(tenant_id: str) -> dict[str, object]:
@@ -32,52 +29,70 @@ def _trusted_authz(tenant_id: str) -> dict[str, object]:
     }
 
 
-def test_input_type_extraction_from_source_string() -> None:
-    """Validates legacy registry source strings used as input classifications."""
-    assert _input_type_from_source("image_source") == "image"
-    assert _input_type_from_source("AUDIO_SOURCE") == "audio"
-    assert _input_type_from_source("custom_pipeline_source") == "data"
+def _legacy_record(
+    source: str = "image_source", **fields: object
+) -> CanonicalRecord:
+    payload = {"id": "record", "authz": _trusted_authz("tn-1"), **fields}
+    return CanonicalRecord.model_validate(
+        EventNormalizer.normalize(payload, source)
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("image_source", "image"),
+        ("AUDIO_SOURCE", "audio"),
+        ("custom_pipeline_source", "data"),
+    ],
+)
+def test_input_type_extraction_from_source_string(
+    source: str, expected: str
+) -> None:
+    assert _legacy_record(source).input_type == expected
 
 
 def test_event_normalizer_tenant_id_extraction() -> None:
-    """Verifies validation rules matching internal payload context definitions to prevent tenant mismatches."""
-    payload_ok = {"tenant_id": "tn-1", "authz": {"tenant_id": "tn-1"}}
-    assert EventNormalizer._extract_tenant_id(payload_ok) == "tn-1"
+    assert _legacy_record(tenant_id="tn-1").tenant_id == "tn-1"
 
-    payload_missing = {"source": "test"}
     with pytest.raises(ValueError, match="tenant_id is required"):
-        EventNormalizer._extract_tenant_id(payload_missing)
+        _legacy_record(authz=None)
 
-    payload_mismatch = {"tenant_id": "tn-1", "authz": {"tenant": "tn-2"}}
     with pytest.raises(ValueError, match="tenant_id mismatch"):
-        EventNormalizer._extract_tenant_id(payload_mismatch)
+        _legacy_record(tenant_id="tn-2")
 
 
 def test_event_normalizer_timestamp_parsing() -> None:
-    """Ensures date strings, Unix timestamps, and fallback values resolve to timezone-aware datetimes."""
-    now = datetime.now(UTC)
-    assert EventNormalizer._parse_timestamp(now) is now
+    instant = datetime(2026, 3, 29, 12, 0, tzinfo=UTC)
+    for value in (
+        instant,
+        instant.replace(tzinfo=None),
+        1774785600000,
+        "2026-03-29T12:00:00Z",
+    ):
+        normalized = EventNormalizer.normalize(
+            {"authz": _trusted_authz("tn-1"), "timestamp": value},
+            "image_source",
+        )
+        assert normalized["timestamp"] == instant
 
-    naive = datetime(2026, 3, 29, 12, 0, 0)
-    assert EventNormalizer._parse_timestamp(naive).tzinfo == UTC
-
-    assert EventNormalizer._parse_timestamp(1774785600000) == datetime(
-        2026, 3, 29, 12, 0, tzinfo=UTC
-    )
-    assert isinstance(EventNormalizer._parse_timestamp(None), datetime)
+    before = datetime.now(UTC)
+    observed = _legacy_record().timestamp
+    assert before <= observed <= datetime.now(UTC)
 
 
 def test_event_normalizer_geospatial_center_approximation() -> None:
-    """Validates geographical conversion bounds extracting center points from bounding box coordinates."""
     bbox = {
         "top_left_lat": 10.0,
         "top_left_lon": 20.0,
         "bottom_right_lat": 0.0,
         "bottom_right_lon": 10.0,
     }
-    assert EventNormalizer._extract_center_from_bbox(bbox) == [5.0, 15.0]
-    assert EventNormalizer._extract_center_from_bbox({"bad_key": 1.0}) is None
-    assert EventNormalizer._extract_center_from_bbox(None) is None
+    spatial = _legacy_record(geometry=bbox).spatial
+    assert spatial is not None
+    assert (spatial.latitude, spatial.longitude) == (5.0, 15.0)
+    assert _legacy_record(geometry={"bad_key": 1.0}).spatial is None
+    assert _legacy_record(geometry=None).spatial is None
 
 
 def test_event_normalizer_normalize_mapping_variations() -> None:
@@ -99,15 +114,11 @@ def test_event_normalizer_normalize_mapping_variations() -> None:
 
     ctx_image = EventNormalizer.normalize(base_payload, "image_source")
     assert ctx_image["event_type"] == EventType.OBSERVATION.value
-    spatial = ctx_image["spatial"]
-    assert isinstance(spatial, dict)
-    assert spatial["latitude"] == 3.0
-    assert spatial["longitude"] == 3.0
-    accuracy = spatial["accuracy_meters"]
-    assert isinstance(accuracy, float)
-    assert accuracy > 0.0
     record = CanonicalRecord.model_validate(ctx_image)
     assert record.spatial is not None
+    assert record.spatial.latitude == 3.0
+    assert record.spatial.longitude == 3.0
+    assert record.spatial.accuracy_meters > 0.0
 
     ctx_text = EventNormalizer.normalize(base_payload, "text_source")
     assert ctx_text["event_type"] == EventType.DOCUMENT_PUBLISHED.value
@@ -118,7 +129,7 @@ def test_event_normalizer_normalize_mapping_variations() -> None:
 
 def test_event_normalizer_rejects_forged_or_missing_security_context() -> None:
     """Rejects missing lineage and cross-tenant authorization resources."""
-    payload = {
+    payload: dict[str, object] = {
         "id": "uuid-1",
         "tenant_id": "tenant-a",
         "timestamp": 1774785600000,
@@ -171,6 +182,17 @@ def test_event_normalizer_rejects_forged_or_missing_security_context() -> None:
             ],
             "not owned by Vision",
         ),
+        (
+            "tuples",
+            [
+                {
+                    "resource": "raw:tenant-a/object",
+                    "relation": [],
+                    "subject": "tenant:tenant-a",
+                }
+            ],
+            "not owned by Vision",
+        ),
     ],
 )
 def test_event_normalizer_rejects_each_invalid_security_field(
@@ -196,7 +218,7 @@ def test_event_normalizer_rejects_each_invalid_security_field(
 
 def test_event_normalizer_preserves_li_eskg_observation_contract() -> None:
     """Carries lineage, both clocks, input type, and uncertainty into commands."""
-    payload = {
+    payload: dict[str, object] = {
         "id": "legacy-id",
         "authz": {
             **_trusted_authz("alpha"),
@@ -301,7 +323,9 @@ def test_gol_admission_is_preserved_separately_from_model_payloads() -> None:
     )
     assert record.admission == "server-admission"
     assert "admission" not in record.model_dump()
-    assert "gol_admission" not in record.raw_payload["authz"]
+    normalized_authz = record.raw_payload["authz"]
+    assert isinstance(normalized_authz, dict)
+    assert "gol_admission" not in normalized_authz
     assert authz["gol_admission"] == "server-admission"
 
 

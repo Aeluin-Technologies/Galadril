@@ -15,8 +15,8 @@ import {
   measureScript,
   resolveSource,
   writeBrowserProfile,
-  writeLcov,
 } from "./browser-profile.ts";
+import { writeLcov } from "./coverage-report.ts";
 
 await test("maps Vue source only when both repository path and bytes agree", () => {
   const panel = {
@@ -69,7 +69,7 @@ const functions = [
   },
 ];
 
-function map(name: string, content: string, mappings: string) {
+const map = (name: string, content: string, mappings: string) => {
   return {
     version: 3,
     sources: [name],
@@ -77,7 +77,29 @@ function map(name: string, content: string, mappings: string) {
     names: [],
     mappings,
   };
-}
+};
+
+const fixtureLcov = async (
+  path: string,
+  content: string,
+  mappings: string,
+  profile: typeof functions,
+): Promise<string> => {
+  const result = await measureScript(
+    { code, url, functions: profile },
+    map(path, content, mappings),
+    [{ path, content }],
+    "/workspace",
+  );
+  assert.equal(result.status, "measured", JSON.stringify(result));
+  const directory = mkdtempSync(join(tmpdir(), "galadril-coverage-test-"));
+  try {
+    writeLcov(directory, "fixture.dat", "/workspace", [result.data]);
+    return readFileSync(join(directory, "fixture.dat"), "utf8");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+};
 
 await test("emits covered and uncovered functions from the same Chromium script", async () => {
   const path = "front/ui/src/example.ts";
@@ -112,6 +134,29 @@ await test("an invalid source map leaves the script non-measured", async () => {
     "/workspace",
   );
   assert.equal(result.status, "missing");
+});
+
+await test("rejects malformed source map metadata before remapping", async () => {
+  const path = "front/ui/src/example.ts";
+  const valid = map(path, code, "AAAA,iBAAiB;AACjB,iBAAiB");
+  const malformed: readonly unknown[] = [
+    null,
+    { ...valid, version: 2 },
+    { ...valid, mappings: 3 },
+    { ...valid, sourceRoot: 12 },
+    { ...valid, sourcesContent: [] },
+    { ...valid, names: [1] },
+  ];
+
+  for (const sourceMap of malformed) {
+    const result = await measureScript(
+      { code, url, functions },
+      sourceMap,
+      [{ path, content: code }],
+      "/workspace",
+    );
+    assert.equal(result.status, "missing");
+  }
 });
 
 await test("reports unresolved inputs even when another source is measured", async () => {
@@ -183,28 +228,6 @@ await test("emits the original Vue path and function lines", async () => {
   assert.match(lcov, /^DA:3,0$/m);
   assert.doesNotMatch(lcov, /^DA:1,/m);
 });
-
-async function fixtureLcov(
-  path: string,
-  content: string,
-  mappings: string,
-  profile: typeof functions,
-): Promise<string> {
-  const result = await measureScript(
-    { code, url, functions: profile },
-    map(path, content, mappings),
-    [{ path, content }],
-    "/workspace",
-  );
-  assert.equal(result.status, "measured", JSON.stringify(result));
-  const directory = mkdtempSync(join(tmpdir(), "galadril-coverage-test-"));
-  try {
-    writeLcov(directory, "fixture.dat", "/workspace", [result.data]);
-    return readFileSync(join(directory, "fixture.dat"), "utf8");
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
 
 await test("an invalid Vue template column does not erase valid script points", async () => {
   const path = "front/ui/src/Panel.vue";
@@ -308,6 +331,78 @@ await test("the report distinguishes executed, never loaded and unmeasured chunk
     assert.match(
       readFileSync(join(artifacts, diagnostics), "utf8"),
       /unmeasured\.js.*No Chromium profile data/,
+    );
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+await test("decodes inline source maps and records malformed inline maps", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "galadril-inline-maps-"));
+  const front = join(workspace, "front");
+  const sources = join(front, "ui", "src");
+  const artifacts = join(workspace, "artifacts");
+  const origin = "http://localhost";
+  const sourceMaps = [
+    {
+      name: "base64",
+      reference: `data:application/json;base64,${Buffer.from(
+        JSON.stringify(
+          map("front/ui/src/base64.ts", code, "AAAA,iBAAiB;AACjB,iBAAiB"),
+        ),
+      ).toString("base64")}`,
+    },
+    {
+      name: "encoded",
+      reference: `data:application/json,${encodeURIComponent(
+        JSON.stringify(
+          map("front/ui/src/encoded.ts", code, "AAAA,iBAAiB;AACjB,iBAAiB"),
+        ),
+      )}`,
+    },
+    { name: "malformed", reference: "data:application/json" },
+  ];
+
+  try {
+    mkdirSync(sources, { recursive: true });
+    mkdirSync(artifacts);
+    for (const { name } of sourceMaps) {
+      writeFileSync(join(sources, `${name}.ts`), code);
+    }
+
+    await writeBrowserProfile(
+      {
+        get: () => {
+          throw new Error("Inline maps must not request a remote URL");
+        },
+      },
+      sourceMaps.map(({ name, reference }, index) => ({
+        scriptId: String(index),
+        url: `${origin}/_nuxt/${name}.js`,
+        source: `${code}\n//# sourceMappingURL=${reference}\n`,
+        functions,
+      })),
+      {
+        origin,
+        workspace,
+        stagedFront: front,
+        directory: artifacts,
+        assets: undefined,
+        diagnostics: artifacts,
+      },
+    );
+
+    const files = readdirSync(artifacts);
+    const report = files.find((file) => file.endsWith(".dat"));
+    const diagnostics = files.find((file) => file.endsWith(".json"));
+    assert.ok(report);
+    assert.ok(diagnostics);
+    const lcov = readFileSync(join(artifacts, report), "utf8");
+    assert.match(lcov, /SF:front\/ui\/src\/base64\.ts/);
+    assert.match(lcov, /SF:front\/ui\/src\/encoded\.ts/);
+    assert.match(
+      readFileSync(join(artifacts, diagnostics), "utf8"),
+      /malformed\.js.*Invalid inline browser source map/,
     );
   } finally {
     rmSync(workspace, { recursive: true, force: true });

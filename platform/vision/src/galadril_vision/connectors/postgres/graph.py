@@ -7,10 +7,9 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from functools import lru_cache
 from hashlib import sha256
-from typing import TYPE_CHECKING, LiteralString
+from typing import TYPE_CHECKING, LiteralString, cast
 
 import orjson
-import structlog
 from galadril_ontology import (
     GolEffect,
     make_gol_state_effect,
@@ -22,6 +21,7 @@ from galadril_ontology import (
 from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow
 from pydantic import JsonValue, TypeAdapter, ValidationError
+from structlog.stdlib import get_logger
 
 from galadril_vision.common.eskg import (
     ONTOLOGY_KINDS,
@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     from galadril_vision.common.config import PostgresConnectorConfig
     from galadril_vision.connectors.postgres.client import PostgresClient
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _SYSTEM_TENANT_ID = "galadril-system"
 _CYPHER_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -59,7 +59,7 @@ def _cypher_identifier(value: str) -> LiteralString:
             "cypher_identifier",
             f"invalid Cypher identifier: {value!r}",
         )
-    return value
+    return cast(LiteralString, value)
 
 
 def _cypher_set_clause(
@@ -71,7 +71,7 @@ def _cypher_set_clause(
     alias_sql = sql.SQL(_cypher_identifier(alias))
 
     for index, key in enumerate(sorted(properties)):
-        param_name = f"p_{index}"
+        param_name = cast(LiteralString, f"p_{index}")
         assignments.append(
             sql.SQL("{}.{} = ${}").format(
                 alias_sql,
@@ -166,7 +166,7 @@ class GraphStore:
     def _vertex_params(self, vertex: GraphVertex) -> dict[str, JsonValue]:
         """Normalizes tenant constraints and properties for a graph vertex."""
         tenant_id = normalize_tenant_id(vertex.tenant_id)
-        if not isinstance(vertex.vertex_id, str) or not vertex.vertex_id:
+        if not vertex.vertex_id:
             raise GraphOperationError("graph_contract", "vertex ID is required")
         try:
             kind = GraphNodeKind(vertex.label)
@@ -708,7 +708,7 @@ class GraphStore:
                 ) from exc
 
             observations: list[tuple[str, str, str, dict[str, JsonValue]]] = []
-            for row in rows:
+            for row in cast("list[tuple[JsonValue, ...]]", rows):
                 if not row or len(row) < 4:
                     continue
                 raw_properties = row[3]
@@ -716,7 +716,7 @@ class GraphStore:
                     properties = raw_properties
                 elif isinstance(raw_properties, str):
                     try:
-                        decoded = orjson.loads(raw_properties)
+                        decoded = cast(JsonValue, orjson.loads(raw_properties))
                         properties = (
                             decoded if isinstance(decoded, dict) else {}
                         )
@@ -806,7 +806,7 @@ class GraphStore:
                           LIMIT {max_vertices}
                     """).format(
                         graph=sql.Literal(self._graph_name),
-                        max_vertices=sql.SQL(str(max_vertices_val)),
+                        max_vertices=sql.Literal(max_vertices_val),
                         contract=_relation_predicate("e", "n", "r"),
                         reverse_contract=_relation_predicate("n", "e", "r"),
                     )
@@ -829,7 +829,7 @@ class GraphStore:
                             await cur.execute(query, (params,))
                             rows = await cur.fetchall()
                             next_frontier: list[str] = []
-                            for row in rows:
+                            for row in cast("list[tuple[object, ...]]", rows):
                                 if not row or row[0] is None:
                                     continue
                                 node_id = str(row[0]).strip('"')
@@ -931,7 +931,7 @@ class GraphStore:
                         LIMIT {max_events}
                     """).format(
                         graph_name=sql.Literal(self._graph_name),
-                        max_events=sql.SQL(str(max_events_val)),
+                        max_events=sql.Literal(max_events_val),
                         contract=_relation_predicate("ent", "ev", "r"),
                         reverse_contract=_relation_predicate("ev", "ent", "r"),
                     )
@@ -945,7 +945,7 @@ class GraphStore:
 
             return [
                 str(row[0]).strip('"')
-                for row in rows
+                for row in cast("list[tuple[object, ...]]", rows)
                 if row and row[0] is not None
             ]
 
@@ -1178,7 +1178,9 @@ class GraphStore:
         async with protected_gol_effects(
             effects, tenant_id=tenant_id
         ) as receipts:
-            params = []
+            params: list[
+                tuple[str, str, str, str, str | None, datetime, str]
+            ] = []
             for index, (state, effect, receipt) in enumerate(
                 zip(states, effects, receipts, strict=True)
             ):

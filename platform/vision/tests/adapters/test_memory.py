@@ -3,22 +3,30 @@
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, MagicMock, patch
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager, nullcontext
+from typing import cast
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import httpx
 import pytest
-from galadril_ontology import GolLease
-from galadril_pipeline.config import PipelineStep
-from galadril_pipeline.events import PipelineCommand
+from galadril_ontology import (
+    AuthorizedSymbol,
+    GolEffect,
+    GolLease,
+    GolSymbolKind,
+)
+from galadril_pipeline.config import PipelineStep, StepType
+from galadril_pipeline.events import PipelineCommand, ResourceClass
 from galadril_vision.adapters.memory import MemorySink, evidence_units
 from galadril_vision.application.errors import CommandProcessingError
+from galadril_vision.common.config import VisionConfig
+from pydantic import JsonValue
 
 
 def test_units_are_bounded_stable_and_tenant_qualified() -> None:
-    raw = {
+    raw: dict[str, JsonValue] = {
         "content": "Résumé " * 1000,
         "metadata": {
             "subject": "Meeting",
@@ -34,80 +42,124 @@ def test_units_are_bounded_stable_and_tenant_qualified() -> None:
         evidence_units("tenant_a", "record", {"content": "x" * 300000})
 
 
-def test_memory_persists_only_after_complete_bound_extraction() -> None:
-    async def run(forged: bool) -> None:
-        held = [False]
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "valid",
+        "forged",
+        "missing-target",
+        "missing-receipt",
+        "missing-revision",
+        "missing-admission",
+        "foreign-admission",
+        "unscoped-time",
+    ],
+)
+def test_memory_persists_only_after_complete_bound_extraction(
+    scenario: str,
+) -> None:
+    async def run() -> None:
+        held = False
+        requests = 0
+        saved_rows: list[tuple[object, ...]] = []
+        facts = [
+            {"subject": "Alice", "predicate": "attended", "object": "Meeting"}
+        ]
 
         @asynccontextmanager
         async def protected(
-            effects: object, **kwargs: object
-        ) -> AsyncIterator[tuple[str, ...]]:
-            held[0] = True
+            effects: Sequence[GolEffect], **_kwargs: object
+        ) -> AsyncGenerator[tuple[str, ...]]:
+            nonlocal held
+            held = True
             try:
-                yield ("signed-receipt",)
+                if (
+                    scenario == "missing-receipt"
+                    and effects[0].operation == "write"
+                ):
+                    yield ("",)
+                else:
+                    yield ("signed-receipt",)
             finally:
-                held[0] = False
+                held = False
 
         def respond(request: httpx.Request) -> httpx.Response:
-            assert held[0], "LLM I/O escaped its effect boundary"
-            data = json.loads(request.content)
+            nonlocal requests
+            requests += 1
+            assert held, "LLM I/O escaped its effect boundary"
+            data = cast("dict[str, JsonValue]", json.loads(request.content))
             if request.url.path.endswith("extract"):
+                passages = cast("list[dict[str, JsonValue]]", data["passages"])
                 return httpx.Response(
                     200,
                     json={
                         "passages": [
                             {
-                                "id": "f" * 64 if forged else passage["id"],
-                                "facts": [],
+                                "id": "f" * 64
+                                if scenario == "forged"
+                                else passage["id"],
+                                "facts": facts,
                             }
-                            for passage in data["passages"]
+                            for passage in passages
                         ]
                     },
                 )
+            texts = data["texts"]
+            assert isinstance(texts, list)
             return httpx.Response(
                 200,
                 json={
                     "profile_id": "a" * 64,
-                    "vectors": [[0.1, 0.2] for _ in data["texts"]],
+                    "vectors": [[0.1, 0.2] for _ in texts],
                 },
             )
 
-        config = MagicMock()
-        config.connectors.scribe_endpoint = "http://scribe:8090"
-        config.ontology_pipeline_id = "mail"
-        config.runtime_revision_id = "a" * 32
-        client = MagicMock()
-        connection = MagicMock()
-        cursor = AsyncMock()
-
-        async def write(*args: object, **kwargs: object) -> None:
-            assert held[0], "SQL I/O escaped its effect boundary"
-
-        cursor.executemany.side_effect = write
-        connection.cursor.return_value.__aenter__.return_value = cursor
-        client.tenant_connection.return_value.__aenter__.return_value = (
-            connection
+        config = MagicMock(
+            spec=VisionConfig,
+            connectors=MagicMock(scribe_endpoint="http://scribe:8090"),
+            ontology_pipeline_id="mail",
+            runtime_revision_id=(
+                None if scenario == "missing-revision" else "a" * 32
+            ),
         )
-        http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        sink = MemorySink(config, http=http)
-        step = PipelineStep(
-            step="memory",
-            type="sink",
-            input_from=["source"],
-            capability_id="core.output.hipporag2",
-            params={"gol_derived_symbol_key": "communication.mail::Message"},
+
+        async def write(
+            _statement: str, rows: list[tuple[object, ...]]
+        ) -> None:
+            assert held, "SQL I/O escaped its effect boundary"
+            saved_rows.extend(rows)
+
+        cursor = MagicMock(executemany=write)
+        connection = MagicMock(
+            cursor=MagicMock(return_value=nullcontext(cursor))
+        )
+        client = MagicMock(
+            tenant_connection=MagicMock(return_value=nullcontext(connection))
+        )
+        step = PipelineStep.model_validate(
+            {
+                "step": "memory",
+                "type": "sink",
+                "input_from": ["source"],
+                "capability_id": "core.output.hipporag2",
+                "params": {}
+                if scenario == "missing-target"
+                else {"gol_derived_symbol_key": "communication.mail::Message"},
+            }
         )
         command = PipelineCommand(
             correlation_id=uuid4(),
             pipeline="mail",
             tenant_id="tenant_a",
             step="memory",
-            step_type="sink",
-            resource_class="cpu",
+            step_type=StepType.SINK,
+            resource_class=ResourceClass.CPU,
             payload={
                 "record": {
                     "record_id": "record",
-                    "timestamp": "2026-10-26T00:00:00Z",
+                    "timestamp": "2026-10-26T00:00:00"
+                    if scenario == "unscoped-time"
+                    else "2026-10-26T00:00:00Z",
                     "raw_payload": {
                         "content": "Hello",
                         "metadata": {
@@ -119,62 +171,90 @@ def test_memory_persists_only_after_complete_bound_extraction() -> None:
             },
         )
         projection = GolLease(
-            tenant_id="tenant_a",
-            ontology_id="communication.mail",
-            ontology_version="1.0.0",
-            source_revision="s",
-            generation_id="g",
-            context_id="server-context",
+            tenantId="tenant_b"
+            if scenario == "foreign-admission"
+            else "tenant_a",
+            ontologyId="communication.mail",
+            ontologyVersion="1.0.0",
+            sourceRevision="s",
+            generationId="g",
+            contextId="server-context",
             symbols=(
-                {
-                    "key": "communication.mail::Message",
-                    "name": "Message",
-                    "kind": "entity",
-                    "version": "1.0.0",
-                },
+                AuthorizedSymbol(
+                    key="communication.mail::Message",
+                    name="Message",
+                    kind=GolSymbolKind.ENTITY,
+                    version="1.0.0",
+                ),
             ),
         )
-        with (
-            patch(
-                "galadril_vision.adapters.memory.protected_gol_effects",
-                side_effect=protected,
-                create=True,
-            ),
-            patch(
-                "galadril_vision.adapters.memory.active_gol_lease",
-                return_value=projection,
-            ),
-            patch(
-                "galadril_vision.adapters.memory.scoped_instance_id",
-                side_effect=lambda value: "scoped-" + value,
-            ),
-            patch(
-                "galadril_vision.adapters.memory.get_pg_stores",
-                return_value=(client, None, None),
-            ),
-        ):
-            if forged:
-                with pytest.raises(CommandProcessingError):
-                    await sink.execute(command, step)
-                cursor.executemany.assert_not_called()
-            else:
-                result = await sink.execute(command, step)
-                assert result["indexed_units"] == 1
-                saved = cursor.executemany.await_args.args[1]
-                assert saved[0][0] == "tenant_a"
-                assert saved[0][3] == "scoped-evt_record"
-                provenance = json.loads(saved[0][7])
-                instance_id = provenance["gol_instance_id"]
-                assert instance_id.startswith("scoped-memory:")
-                assert (
-                    saved[0][2]
-                    == hashlib.sha256(instance_id.encode()).hexdigest()
-                )
-                assert held == [False]
-        await http.aclose()
 
-    asyncio.run(run(False))
-    asyncio.run(run(True))
+        def scope_id(value: str) -> str:
+            return f"scoped-{value}"
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as http:
+            sink = MemorySink(config, http=http)
+
+            with (
+                patch(
+                    "galadril_vision.adapters.memory.protected_gol_effects",
+                    side_effect=protected,
+                    create=True,
+                ),
+                patch(
+                    "galadril_vision.adapters.memory.active_gol_lease",
+                    return_value=None
+                    if scenario == "missing-admission"
+                    else projection,
+                ),
+                patch(
+                    "galadril_vision.adapters.memory.scoped_instance_id",
+                    new=scope_id,
+                ),
+                patch(
+                    "galadril_vision.adapters.memory.get_pg_stores",
+                    return_value=(client, None, None),
+                ),
+            ):
+                if scenario != "valid":
+                    with pytest.raises(CommandProcessingError):
+                        await sink.execute(command, step)
+                    assert saved_rows == []
+                    if scenario in {
+                        "missing-target",
+                        "missing-admission",
+                        "foreign-admission",
+                        "unscoped-time",
+                    }:
+                        assert requests == 0
+                else:
+                    result = await sink.execute(command, step)
+                    assert result["indexed_units"] == 1
+                    (saved,) = saved_rows
+                    assert saved[0] == "tenant_a"
+                    assert saved[3] == "scoped-evt_record"
+                    metadata, facts_json = saved[7], saved[8]
+                    assert isinstance(metadata, str)
+                    assert isinstance(facts_json, str)
+                    provenance = cast(
+                        "dict[str, JsonValue]", json.loads(metadata)
+                    )
+                    value = provenance["gol_value"]
+                    assert isinstance(value, dict)
+                    assert value["facts"] == facts
+                    assert cast(object, json.loads(facts_json)) == facts
+                    instance_id = provenance["gol_instance_id"]
+                    assert isinstance(instance_id, str)
+                    assert instance_id.startswith("scoped-memory:")
+                    assert (
+                        saved[2]
+                        == hashlib.sha256(instance_id.encode()).hexdigest()
+                    )
+                    assert not held
+
+    asyncio.run(run())
 
 
 if __name__ == "__main__":

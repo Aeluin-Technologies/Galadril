@@ -15,3 +15,8 @@ export const typePolicy: Linter.RulesRecord = {
   "@typescript-eslint/no-unsafe-return": "error",
   "@typescript-eslint/no-unsafe-type-assertion": "error",
 };
+
+export const arrowFunctionPolicy: Linter.RulesRecord = {
+  "func-style": ["error", "expression", { allowArrowFunctions: true }],
+  "prefer-arrow-callback": "error",
+};

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import time
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-import structlog
 from galadril_ontology import GolDenied
 from galadril_pipeline.events import (
     EventStatus,
@@ -26,6 +25,7 @@ from galadril_pipeline.telemetry_contract import (
     VisionTimingPhase,
 )
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from structlog.stdlib import get_logger
 
 from galadril_vision.application.errors import (
     CommandProcessingError,
@@ -43,7 +43,7 @@ from galadril_vision.telemetry.context import (
 from galadril_vision.telemetry.failures import record_failure
 from galadril_vision.telemetry.metrics import PipelineMetrics
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _IDENTITY_SEGMENT = r"^[A-Za-z0-9_-]+$"
 
 
@@ -71,13 +71,13 @@ class Publisher(Protocol):
 
     async def publish(
         self,
-        message: object,
+        message: dict[str, JsonValue],
         topic: str,
         *,
         key: bytes | str | None = None,
         headers: dict[str, str] | None = None,
         correlation_id: str | None = None,
-        no_confirm: bool = False,
+        no_confirm: Literal[False] = False,
     ) -> object: ...
 
 
@@ -255,12 +255,12 @@ class IngressHandler:
     async def _publish(
         self,
         command: PipelineCommand,
-        message: object,
+        message: dict[str, JsonValue],
         topic: str,
         *,
         key: bytes | str | None = None,
         correlation_id: str | None = None,
-        no_confirm: bool = False,
+        no_confirm: Literal[False] = False,
     ) -> None:
         """Keeps broker dispatch adjacent to its noncached release decision."""
         if self._publication_gate is None:
@@ -303,7 +303,7 @@ class IngressHandler:
                     ),
                 }
             )
-        commands = []
+        commands: list[PipelineCommand] = []
         for step_name in self._routes.entry_steps(source_id):
             route = self._routes.route(step_name)
             commands.append(
@@ -393,12 +393,12 @@ class CommandHandler:
     async def _publish(
         self,
         command: PipelineCommand,
-        message: object,
+        message: dict[str, JsonValue],
         topic: str,
         *,
         key: bytes | str | None = None,
         correlation_id: str | None = None,
-        no_confirm: bool = False,
+        no_confirm: Literal[False] = False,
         status: EventStatus | None = None,
     ) -> None:
         """Keeps broker dispatch adjacent to its noncached release decision."""

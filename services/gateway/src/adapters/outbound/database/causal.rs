@@ -1,7 +1,7 @@
 //! RLS applies before the application projects a root-scoped analysis.
 
 use anyhow::Result;
-use sqlx::Row as _;
+use serde_json::Value;
 
 use super::connection::Database;
 use crate::application::ports::causal_store::{CausalRun, CausalStore};
@@ -33,26 +33,85 @@ impl CausalStore for PgCausalStore {
         if !exists {
             return Ok(None);
         }
-        let row = sqlx::query(
-            "SELECT cache_key, result_summary FROM causal_runs
+        let row = sqlx::query_as::<_, (String, Value)>(
+            "SELECT cache_key, result_summary FROM public.causal_runs
              WHERE tenant_id = $1 AND target = $2 AND status = 'success'
                AND ($3::text IS NULL OR cache_key = $3)
-             ORDER BY created_at DESC LIMIT 1",
+             ORDER BY created_at DESC, cache_key LIMIT 1",
         )
         .bind(tenant_id)
         .bind(format!("entity:{entity_id}"))
         .bind(cache_key)
         .fetch_optional(&mut *transaction)
         .await?;
-        let result = row
-            .map(|row| -> Result<CausalRun> {
-                Ok(CausalRun {
-                    cache_key: row.try_get("cache_key")?,
-                    summary: row.try_get("result_summary")?,
-                })
-            })
-            .transpose()?;
         transaction.commit().await?;
-        Ok(result)
+
+        Ok(row.map(|(cache_key, summary)| CausalRun { cache_key, summary }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use testcontainers_modules::postgres::Postgres;
+    use testcontainers_modules::testcontainers::ImageExt as _;
+    use testcontainers_modules::testcontainers::runners::AsyncRunner;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn causal_lookup_breaks_timestamp_ties_and_preserves_exact_replay()
+    -> Result<()> {
+        let server = Postgres::default()
+            .with_init_sql(b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app; CREATE EXTENSION pg_trgm;".to_vec())
+            .with_tag("18.6-alpine")
+            .start()
+            .await?;
+        let database = Database::connect(&format!(
+            "postgres://galadril_app:galadril_app@{}:{}/postgres",
+            server.get_host().await?,
+            server.get_host_port_ipv4(5432).await?,
+        ))
+        .await?;
+        let store = PgCausalStore::new(database.clone());
+        assert!(store.for_entity("tenant_a", "root", None).await?.is_none());
+
+        let mut transaction = database.tenant("tenant_a").await?;
+        sqlx::raw_sql(r#"
+            CREATE TABLE causal_runs (
+                tenant_id text NOT NULL, cache_key text NOT NULL, target text NOT NULL,
+                status text NOT NULL, created_at timestamptz NOT NULL, result_summary jsonb NOT NULL,
+                PRIMARY KEY (tenant_id, cache_key)
+            );
+            INSERT INTO causal_runs VALUES
+                ('tenant_a','run-b','entity:root','success',to_timestamp(1),'{"marker":"replay"}'),
+                ('tenant_a','run-a','entity:root','success',to_timestamp(1),'{"marker":"latest"}'),
+                ('tenant_a','run-c','entity:root','failed',to_timestamp(2),'{}'),
+                ('tenant_a','run-d','entity:other','success',to_timestamp(3),'{}'),
+                ('tenant_b','run-e','entity:root','success',to_timestamp(4),'{}');
+            ALTER TABLE causal_runs ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE causal_runs FORCE ROW LEVEL SECURITY;
+            CREATE POLICY tenant_isolation ON causal_runs
+                USING (tenant_id = current_setting('app.tenant_id', true));
+        "#)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+
+        let latest = store.for_entity("tenant_a", "root", None).await?;
+        assert!(matches!(latest, Some(run)
+            if run.cache_key == "run-a" && run.summary == serde_json::json!({"marker":"latest"})));
+        let replay =
+            store.for_entity("tenant_a", "root", Some("run-b")).await?;
+        assert!(matches!(replay, Some(run)
+            if run.cache_key == "run-b" && run.summary == serde_json::json!({"marker":"replay"})));
+        for excluded in ["run-c", "run-d", "run-e"] {
+            assert!(
+                store
+                    .for_entity("tenant_a", "root", Some(excluded))
+                    .await?
+                    .is_none()
+            );
+        }
+        Ok(())
     }
 }

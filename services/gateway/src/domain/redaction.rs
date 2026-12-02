@@ -279,6 +279,7 @@ mod tests {
         let valid = json!({"mime":"text/plain","content_base64":"cHVibGlj","match_count":1,"pages":0,"requires_review":true,"layout_preserved":true,"coverage":"provided_rules_only","warnings":[]});
         let result: RedactionResult = serde_json::from_value(valid.clone())?;
         assert_eq!(result.validate("text/plain")?, b"public");
+        assert_eq!(result.content_base64, "cHVibGlj");
         assert!(result.validate("application/pdf").is_err());
         for patch in [
             json!({"requires_review":false}),

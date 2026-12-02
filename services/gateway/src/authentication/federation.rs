@@ -366,7 +366,10 @@ mod tests {
         let valid = json!({"connectionId":"provider", "enabled":true,"mappings":[{"externalGroup":"Finance","roleName":"analyst"}]});
         for role in ["admin", "Administrator", "owner", "other/analyst", ""] {
             let mut value = valid.clone();
-            value["mappings"][0]["roleName"] = json!(role);
+            *value
+                .pointer_mut("/mappings/0/roleName")
+                .ok_or_else(|| anyhow::anyhow!("Missing fixture role"))? =
+                json!(role);
             assert!(
                 serde_json::from_value::<FederationConfig>(value)?
                     .validate()
@@ -374,7 +377,9 @@ mod tests {
             );
         }
         let mut oversized = valid;
-        oversized["mappings"] = json!((0..65).map(|index| json!({"externalGroup":format!("Group{index}"),"roleName":"analyst"})).collect::<Vec<_>>());
+        *oversized.get_mut("mappings")
+            .ok_or_else(|| anyhow::anyhow!("Missing fixture mappings"))? =
+            json!((0..65).map(|index| json!({"externalGroup":format!("Group{index}"),"roleName":"analyst"})).collect::<Vec<_>>());
         assert!(
             serde_json::from_value::<FederationConfig>(oversized)?
                 .validate()

@@ -39,7 +39,6 @@ py_test(
         "//platform/vision/tests/authz:test_writer",
         "//platform/vision/tests/causal:test_runner",
         "//platform/vision/tests/compute:test_helpers",
-        "//platform/vision/tests/compute:test_loader",
         "//platform/vision/tests/compute:test_tasks",
         "//platform/vision/tests/identity:test_licorne",
         "//platform/vision/tests/kafka:test_producer",

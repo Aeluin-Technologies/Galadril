@@ -13,7 +13,6 @@ from contextlib import AbstractContextManager
 from types import TracebackType
 from typing import Literal, TypeVar, cast, overload
 
-import structlog
 from opentelemetry import context, metrics, propagate, trace
 from opentelemetry.instrumentation.system_metrics import (
     SystemMetricsInstrumentor,
@@ -37,8 +36,10 @@ from opentelemetry.trace.propagation.tracecontext import (
     TraceContextTextMapPropagator,
 )
 from opentelemetry.util.types import AttributeValue
+from structlog.contextvars import bound_contextvars
+from structlog.stdlib import get_logger
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 F = TypeVar("F", bound=Callable[..., object])
 _PROPAGATOR = TraceContextTextMapPropagator()
 
@@ -437,9 +438,7 @@ class _UdfTraceContext:
             self.target_name, links=self.links
         )
         self._span = self._span_manager.__enter__()
-        self._log_manager = structlog.contextvars.bound_contextvars(
-            span_name=self.target_name
-        )
+        self._log_manager = bound_contextvars(span_name=self.target_name)
         self._log_manager.__enter__()
         return self
 
@@ -468,16 +467,16 @@ class _UdfTraceContext:
         return False
 
 
-def _build_span_links(
-    args: tuple[object, ...], kwargs: dict[str, object]
-) -> list[Link]:
+def _build_span_links(kwargs: dict[str, object]) -> list[Link]:
     trace_parents = kwargs.get("trace_parents") or kwargs.get("trace_ids")
 
     if not isinstance(trace_parents, list):
         return []
 
-    unique_parents = list(
-        dict.fromkeys(p for p in trace_parents if isinstance(p, str) and p)
+    unique_parents = dict.fromkeys(
+        parent
+        for parent in cast("list[object]", trace_parents)
+        if isinstance(parent, str) and parent
     )
     links: list[Link] = []
 
@@ -505,7 +504,11 @@ def instrument(span_name: str | None = None) -> Callable[[F], F]:
         def _resolve_instruments() -> tuple[Counter, Histogram]:
             nonlocal local_version, cached_counter, cached_histogram
             current_version = _MANAGER.state_version
-            if cached_counter is None or local_version != current_version:
+            if (
+                cached_counter is None
+                or cached_histogram is None
+                or local_version != current_version
+            ):
                 cached_counter = _REGISTRY.get_instrument(
                     "counter",
                     "pipeline_udf_executions_total",
@@ -518,12 +521,6 @@ def instrument(span_name: str | None = None) -> Callable[[F], F]:
                     unit="s",
                 )
                 local_version = current_version
-            if not isinstance(cached_counter, Counter) or not isinstance(
-                cached_histogram, Histogram
-            ):
-                raise TypeError(
-                    "Telemetry registry returned invalid instruments"
-                )
             return cached_counter, cached_histogram
 
         def _resolve_failure_counter() -> Counter:
@@ -535,16 +532,12 @@ def instrument(span_name: str | None = None) -> Callable[[F], F]:
                     "pipeline_udf_failures_total",
                     "Total execution failures",
                 )
-            if not isinstance(cached_fail_counter, Counter):
-                raise TypeError(
-                    "Telemetry registry returned an invalid counter"
-                )
             return cached_fail_counter
 
         @functools.wraps(func)
         async def async_wrapper(*args: object, **kwargs: object) -> object:
             counter, histogram = _resolve_instruments()
-            links = _build_span_links(args, kwargs)
+            links = _build_span_links(kwargs)
 
             with _UdfTraceContext(
                 target_name,
@@ -568,7 +561,7 @@ def instrument(span_name: str | None = None) -> Callable[[F], F]:
         @functools.wraps(func)
         def sync_wrapper(*args: object, **kwargs: object) -> object:
             counter, histogram = _resolve_instruments()
-            links = _build_span_links(args, kwargs)
+            links = _build_span_links(kwargs)
 
             with _UdfTraceContext(
                 target_name,

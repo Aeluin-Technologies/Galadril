@@ -8,10 +8,10 @@ from typing import Annotated, cast
 
 import httpx
 import orjson
-import structlog
 from galadril_ontology import (
     GolDenied,
     GolEffect,
+    GolLease,
     active_gol_lease,
     protected_gol_effects,
     scoped_instance_id,
@@ -28,6 +28,7 @@ from pydantic import (
     JsonValue,
     TypeAdapter,
 )
+from structlog.stdlib import get_logger
 
 from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.common.config import VisionConfig
@@ -37,6 +38,7 @@ from galadril_vision.compute.helpers import (
 )
 from galadril_vision.compute.tasks import PostgresRuntimeState, get_pg_stores
 
+logger = get_logger(__name__)
 _OBJECT = TypeAdapter(dict[str, JsonValue])
 _ID = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
@@ -73,10 +75,17 @@ class Embedded(Contract):
     ] = Field(min_length=1, max_length=32)
 
 
+type _PassageFeatures = tuple[str, tuple[Fact, ...], str, tuple[float, ...]]
+
+
 def evidence_units(
     tenant: str, record: str, raw: dict[str, JsonValue]
 ) -> list[dict[str, str]]:
-    """Stable IDs include tenant and source, so retries cannot duplicate or merge evidence."""
+    """Split source evidence into passages with stable, tenant-scoped IDs.
+
+    Raises:
+        ValueError: The evidence is missing or exceeds the ingestion limit.
+    """
     content = extract_inline_text(raw)
     if not content or len(content) > 262144 or len(content.encode()) > 1048576:
         raise ValueError("Evidence text is unavailable or exceeds limit")
@@ -89,7 +98,7 @@ def evidence_units(
     text = (headers + "\n\n" + content) if headers else content
     if len(text) > 262144:
         raise ValueError("Evidence text exceeds limit")
-    units = []
+    units: list[dict[str, str]] = []
     for start in range(0, len(text), 2048):
         passage = text[start : start + 2048]
         identifier = hashlib.sha256(
@@ -143,7 +152,7 @@ class MemorySink:
                 span.set_status(
                     Status(StatusCode.ERROR, "evidence_indexing_failed")
                 )
-                structlog.get_logger(__name__).warning(
+                logger.warning(
                     "pipeline.memory.unavailable",
                     error_type=type(error).__name__,
                 )
@@ -151,38 +160,12 @@ class MemorySink:
                     "Evidence indexing unavailable"
                 ) from None
 
-    async def _index(
-        self, command: PipelineCommand, step: PipelineStep
-    ) -> dict[str, JsonValue]:
-        """Keep extraction complete before committing any feature or pruning old units."""
-        record = _OBJECT.validate_python(command.payload.get("record"))
-        raw = _OBJECT.validate_python(record.get("raw_payload"))
-        record_id = record.get("record_id")
-        if (
-            not isinstance(record_id, str)
-            or not record_id
-            or len(record_id) > 252
-        ):
-            raise ValueError("Invalid evidence record identity")
-        timestamp = record.get("timestamp")
-        if not isinstance(timestamp, str):
-            raise ValueError("Missing evidence timestamp")
-        event_time = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-        if event_time.tzinfo is None:
-            raise ValueError("Evidence timestamp must include its timezone")
-        units = evidence_units(command.tenant_id, record_id, raw)
-        metadata = source_metadata(raw)
-        checksum = hashlib.sha256(orjson.dumps(raw)).hexdigest()
-        features: list[
-            tuple[str, tuple[Fact, ...], str, tuple[float, ...]]
-        ] = []
-        ontology = active_gol_lease()
-        if ontology is not None and ontology.tenant_id != command.tenant_id:
-            raise ValueError("Evidence ontology tenant mismatch")
-        if ontology is None or not ontology.symbols:
-            raise GolDenied(
-                "Evidence processing requires an admitted GOL calculation"
-            )
+    async def _extract_features(
+        self, ontology: GolLease, tenant_id: str, units: list[dict[str, str]]
+    ) -> list[_PassageFeatures]:
+        """Collect and correlate every passage before any persistence begins."""
+        features: list[_PassageFeatures] = []
+
         transfers = tuple(
             GolEffect(
                 operation="transfer",
@@ -192,9 +175,7 @@ class MemorySink:
             )
             for symbol in ontology.symbols
         )
-        async with protected_gol_effects(
-            transfers, tenant_id=command.tenant_id
-        ):
+        async with protected_gol_effects(transfers, tenant_id=tenant_id):
             projection = ontology.projection().model_dump(mode="json")
             for start in range(0, len(units), 8):
                 batch = units[start : start + 8]
@@ -227,6 +208,37 @@ class MemorySink:
                         batch, embedded.vectors, strict=True
                     )
                 )
+        return features
+
+    async def _index(
+        self, command: PipelineCommand, step: PipelineStep
+    ) -> dict[str, JsonValue]:
+        """Index a complete source under one admitted write scope."""
+        record = _OBJECT.validate_python(command.payload.get("record"))
+        raw = _OBJECT.validate_python(record.get("raw_payload"))
+        record_id = record.get("record_id")
+        if (
+            not isinstance(record_id, str)
+            or not record_id
+            or len(record_id) > 252
+        ):
+            raise ValueError("Invalid evidence record identity")
+        timestamp = record.get("timestamp")
+        if not isinstance(timestamp, str):
+            raise ValueError("Missing evidence timestamp")
+        event_time = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if event_time.tzinfo is None:
+            raise ValueError("Evidence timestamp must include its timezone")
+        units = evidence_units(command.tenant_id, record_id, raw)
+        metadata = source_metadata(raw)
+        checksum = hashlib.sha256(orjson.dumps(raw)).hexdigest()
+        ontology = active_gol_lease()
+        if ontology is not None and ontology.tenant_id != command.tenant_id:
+            raise ValueError("Evidence ontology tenant mismatch")
+        if ontology is None or not ontology.symbols:
+            raise GolDenied(
+                "Evidence processing requires an admitted GOL calculation"
+            )
         parameters = step.params.model_extra or {}
         derived_target = parameters.get("gol_derived_symbol_key")
         derived_symbol = (
@@ -239,14 +251,26 @@ class MemorySink:
                 "Evidence indexing requires an explicit derived GOL target"
             )
         derived_target = derived_symbol.key
+
+        features = await self._extract_features(
+            ontology, command.tenant_id, units
+        )
+
         unit_ids = {
             unit["id"]: scoped_instance_id("memory:" + unit["id"])
             for unit in units
         }
-        values = tuple(
+        values: tuple[dict[str, JsonValue], ...] = tuple(
             {
                 "source_id": record_id,
-                "facts": [fact.model_dump(mode="json") for fact in facts],
+                "facts": [
+                    {
+                        "subject": fact.subject,
+                        "predicate": fact.predicate,
+                        "object": fact.object,
+                    }
+                    for fact in facts
+                ],
             }
             for _, facts, _, _ in features
         )
@@ -257,7 +281,7 @@ class MemorySink:
                 destination="eskg",
                 purpose="persistence",
                 proposal=value,
-                instance_id=unit_ids[unit_id],
+                instanceId=unit_ids[unit_id],
             )
             for (unit_id, _, _, _), value in zip(features, values, strict=True)
         )
@@ -316,16 +340,14 @@ class MemorySink:
                     orjson.dumps(
                         {**metadata, **unit_proofs[unit["id"]]}
                     ).decode(),
-                    orjson.dumps(
-                        [fact.model_dump() for fact in facts]
-                    ).decode(),
+                    orjson.dumps(value["facts"]).decode(),
                     profile,
                     list(vector),
                     pipeline,
                     revision,
                 )
-                for unit, (_, facts, profile, vector) in zip(
-                    units, features, strict=True
+                for unit, (_, _, profile, vector), value in zip(
+                    units, features, values, strict=True
                 )
             ]
             async with client.tenant_connection(
@@ -343,7 +365,5 @@ class MemorySink:
                     """,
                         rows,
                     )
-            structlog.get_logger(__name__).info(
-                "pipeline.memory.indexed", units=len(rows)
-            )
+            logger.info("pipeline.memory.indexed", units=len(rows))
             return {**command.payload, "indexed_units": len(rows)}

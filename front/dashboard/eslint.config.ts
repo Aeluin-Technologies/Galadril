@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import withNuxt from "./.nuxt/eslint.config.mjs";
-import { typePolicy } from "../testing/type-policy.ts";
+import { arrowFunctionPolicy, typePolicy } from "../testing/type-policy.ts";
 
 export default withNuxt({
   files: ["**/*.{ts,tsx,mts,cts,vue}"],
@@ -17,4 +17,7 @@ export default withNuxt({
     // Use the void-element form emitted by Prettier in Vue templates.
     "vue/html-self-closing": ["error", { html: { void: "always" } }],
   },
+}).append({
+  files: ["shared/**/*.{ts,tsx,mts,cts,vue}"],
+  rules: { ...arrowFunctionPolicy },
 });

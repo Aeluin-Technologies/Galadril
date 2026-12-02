@@ -1,4 +1,4 @@
-"""Automatic SQL tables and indexes handler."""
+"""SQLAlchemy metadata used to provision and migrate Vision storage."""
 
 from datetime import datetime
 
@@ -9,6 +9,7 @@ from pydantic import JsonValue
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Constraint,
     DateTime,
     Index,
     Integer,
@@ -23,9 +24,9 @@ EMBEDDING_DIM = 1024
 
 
 class Base(DeclarativeBase):
-    """Base class for all SQLAlchemy models in this application."""
+    """Share metadata and the supported table declarations across Vision."""
 
-    pass
+    __table_args__: tuple[Constraint | Index, ...]
 
 
 class EntityState(Base):

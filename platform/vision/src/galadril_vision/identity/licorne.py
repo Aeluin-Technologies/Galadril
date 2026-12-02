@@ -576,11 +576,6 @@ class LicorneActorRuntime:
             (str(label), float(probability))
             for label, probability in resolution.probabilities
         )
-        entity_by_licorne = {
-            item.licorne_identity_id: item.entity_id
-            for item in request.candidates
-            if item.licorne_identity_id is not None
-        }
         licorne_identity_id = (
             int(resolution.identity_id)
             if resolution.identity_id is not None
@@ -589,7 +584,14 @@ class LicorneActorRuntime:
         entity_id: str | None = None
         selected_label: str | None = None
         if resolution.host_reference is not None:
-            _, entity_id, _ = resolution.host_reference
+            backend_id, entity_id, snapshot = resolution.host_reference
+            if (backend_id, snapshot) != (
+                self._config.postgres_backend_id,
+                self._config.host_snapshot,
+            ):
+                raise IdentityResolutionError(
+                    "Native host reference lacks authorized evidence"
+                )
             selected = next(
                 (
                     candidate
@@ -617,7 +619,14 @@ class LicorneActorRuntime:
                     f"licorne_{licorne_identity_id:016x}"
                 )
             else:
-                entity_id = entity_by_licorne.get(licorne_identity_id)
+                entity_id = next(
+                    (
+                        candidate.entity_id
+                        for candidate in reversed(request.candidates)
+                        if candidate.licorne_identity_id == licorne_identity_id
+                    ),
+                    None,
+                )
                 if entity_id is None:
                     raise IdentityResolutionError(
                         "Native identity lacks authorized evidence"

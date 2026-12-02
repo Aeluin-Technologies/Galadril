@@ -407,11 +407,15 @@ impl DocumentRetrieval {
         input: &SearchInput,
         context: &QueryContext,
     ) -> Result<SearchPage> {
+        let parameters = input.parameters();
         let mut warnings = Vec::new();
-        let embedding = if input.mode == SearchMode::Lexical {
+        let embedding = if parameters.mode == SearchMode::Lexical {
             None
         } else {
-            match self.embeddings(vec![&input.query], true, Vec::new()).await {
+            match self
+                .embeddings(vec![&parameters.query], true, Vec::new())
+                .await
+            {
                 Ok(value) => Some(value),
                 Err(_) => {
                     warnings.push("embeddings_unavailable".into());
@@ -426,10 +430,7 @@ impl DocumentRetrieval {
             .as_ref()
             .and_then(|embedding| embedding.vectors.first())
             .map(Vec::as_slice);
-        let mut effective = input.clone();
-        if vector.is_none() && input.mode == SearchMode::Semantic {
-            effective.mode = SearchMode::Lexical;
-        }
+        let effective = input.for_index(vector.is_some());
         let mut candidates = self
             .index
             .candidates(
@@ -443,13 +444,14 @@ impl DocumentRetrieval {
             )
             .await?;
         let mut recognized = Vec::new();
-        if input.mode == SearchMode::Hipporag2 && !candidates.facts.is_empty()
+        if parameters.mode == SearchMode::Hipporag2 &&
+            !candidates.facts.is_empty()
         {
             match self
                 .agent
                 .document_operation(
                     DocumentOperation::Recognize,
-                    json!({"query":input.query,"facts":candidates.facts}),
+                    json!({"query":parameters.query,"facts":candidates.facts}),
                 )
                 .await
                 .and_then(|value| {
@@ -521,7 +523,8 @@ impl DocumentRetrieval {
         let mut engine = "first-stage".to_owned();
         let mut graph_links = Vec::new();
         let initial_candidates = candidates.hits.len();
-        if input.mode == SearchMode::Hipporag2 && input.include_eskg {
+        if parameters.mode == SearchMode::Hipporag2 && parameters.include_eskg
+        {
             match self
                 .graph_view(
                     IndexScope {
@@ -582,10 +585,13 @@ impl DocumentRetrieval {
             }
         }
         if !candidates.hits.is_empty() &&
-            matches!(input.mode, SearchMode::Hybrid | SearchMode::Hipporag2)
+            matches!(
+                parameters.mode,
+                SearchMode::Hybrid | SearchMode::Hipporag2
+            )
         {
             let passages: Vec<Value> = candidates.hits.iter().take(256).map(|hit|json!({"id":hit.unit_id,"text":hit.text,"dense_score":hit.similarity.unwrap_or(0.),"visual":hit.mime.starts_with("image/"),"facts":hit.facts})).collect();
-            let mut ranking = self.agent.document_operation(DocumentOperation::Rank, json!({"query":input.query,"passages":passages,"facts":candidates.facts,"strategy":if input.mode==SearchMode::Hipporag2 {"hipporag2"} else {"hybrid"},"min_relevance":input.min_relevance,"recognized":{"indices":recognized},"eskg_links":graph_links})).await;
+            let mut ranking = self.agent.document_operation(DocumentOperation::Rank, json!({"query":parameters.query,"passages":passages,"facts":candidates.facts,"strategy":if parameters.mode==SearchMode::Hipporag2 {"hipporag2"} else {"hybrid"},"min_relevance":parameters.min_relevance,"recognized":{"indices":recognized},"eskg_links":graph_links})).await;
             if !graph_links.is_empty() {
                 let units: Vec<_> = candidates
                     .hits
@@ -682,7 +688,7 @@ impl DocumentRetrieval {
             *count += 1;
             *count <= 2
         });
-        candidates.hits.truncate(input.limit);
+        candidates.hits.truncate(parameters.limit);
         for hit in &mut candidates.hits {
             hit.eskg_refs = graph_links
                 .iter()

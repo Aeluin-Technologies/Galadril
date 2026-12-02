@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from types import SimpleNamespace
 from typing import cast
 
 import orjson
@@ -27,6 +26,7 @@ from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.application.execution import StepHandler
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.compute.helpers import (
+    RawInferenceInput,
     build_raw_data_record,
     decode_raw_content,
     extract_inline_text,
@@ -180,16 +180,16 @@ class BuiltinStepAdapter:
             secret_key=models_store.secret_key,
             region_name=models_store.region_name,
         )
-        modality = str(raw_data.get("modality") or "data")
-        data = raw_data.get("data")
+        modality = raw_data["modality"]
+        data = raw_data["data"]
         features: dict[str, object] = {
             "action": action,
             "data": data,
             "modality": modality,
-            "mime_type": raw_data.get("mime_type"),
-            "storage_path": raw_data.get("storage_path"),
-            "metadata": raw_data.get("metadata") or {},
-            "raw_payload": raw_data.get("raw_payload") or {},
+            "mime_type": raw_data["mime_type"],
+            "storage_path": raw_data["storage_path"],
+            "metadata": raw_data["metadata"] or {},
+            "raw_payload": raw_data["raw_payload"] or {},
         }
         if modality in {"image", "text", "audio", "video"}:
             features[modality] = data
@@ -227,7 +227,7 @@ class BuiltinStepAdapter:
         record: dict[str, JsonValue],
         config: VisionConfig,
         tenant_id: str,
-    ) -> dict[str, object]:
+    ) -> RawInferenceInput:
         """Loads inline text or S3 bytes once inside the long-lived actor."""
         raw_payload = record.get("raw_payload")
         metadata = record.get("metadata")
@@ -300,6 +300,12 @@ class BuiltinStepAdapter:
         inference = _required_object(command.payload, "data")
         params = step.params.model_extra or {}
         identity_config = config.identity_resolution
+        threshold = cast("Mapping[str, object]", params).get("threshold")
+        if threshold is not None and not isinstance(
+            threshold, (str, int, float)
+        ):
+            raise CommandProcessingError("Resolution threshold must be numeric")
+
         if identity_config.enabled and self._identity_state.runtime is None:
             self._identity_state.runtime = LicorneActorRuntime(identity_config)
         resolved = await resolve_entities_batch(
@@ -308,10 +314,9 @@ class BuiltinStepAdapter:
             inference_results=[cast(dict[str, object], inference)],
             tenant_ids=[command.tenant_id],
             modality=str(params.get("modality") or "data"),
-            threshold=float(
-                params.get("threshold")
-                or identity_config.vector_similarity_midpoint
-            ),
+            threshold=identity_config.vector_similarity_midpoint
+            if threshold is None
+            else float(threshold),
             resolver=self._identity_state.runtime
             if identity_config.enabled
             else None,
@@ -331,10 +336,13 @@ class BuiltinStepAdapter:
         """Persists one resolved record in a database transaction."""
         record = _required_object(command.payload, "record")
         resolved = command.payload.get("data")
-        if not isinstance(resolved, list):
+        if not isinstance(resolved, list) or any(
+            not isinstance(item, dict) for item in resolved
+        ):
             raise CommandProcessingError(
-                "Sink command data must be a JSON array"
+                "Sink command data must be a JSON array of objects"
             )
+
         params = step.params.model_extra or {}
         success = await sink_to_db_batch(
             state=self._postgres_state,
@@ -377,25 +385,26 @@ class BuiltinStepAdapter:
         config: VisionConfig,
     ) -> dict[str, JsonValue]:
         """Runs a scheduled causal slice using actor-local database resources."""
-        from galadril_vision.causal.runner import (
-            AmarthCausalRunner,
-            build_slice_spec_from_step_params,
-        )
-
-        client, _, graph = await get_pg_stores(
-            config.postgres, self._postgres_state
-        )
         params = dict(step.params.model_extra or {})
-        target = command.payload.get("target")
-        if isinstance(target, str):
-            params["target"] = target
-        namespace = SimpleNamespace(**params)
-        spec = build_slice_spec_from_step_params(namespace)
         outcome = str(params.get("amarth_target_outcome") or "")
         if not outcome:
             raise CommandProcessingError(
                 f"Causal step '{step.step}' requires amarth_target_outcome"
             )
+
+        from galadril_vision.causal.runner import (
+            AmarthCausalRunner,
+            build_slice_spec_from_step_params,
+        )
+
+        target = command.payload.get("target")
+        if isinstance(target, str):
+            params["target"] = target
+        spec = build_slice_spec_from_step_params(params)
+
+        client, _, graph = await get_pg_stores(
+            config.postgres, self._postgres_state
+        )
         result = await AmarthCausalRunner(
             pg=client,
             graph=graph,

@@ -10,7 +10,8 @@
     ".nuxt/**/*.d.ts",
     "app/**/*.d.ts",
     "app/**/*.vue",
-    "app/**/*.ts"
+    "app/**/*.ts",
+    "shared/**/*.ts"
   ],
   "exclude": ["node_modules", ".output"]
 }

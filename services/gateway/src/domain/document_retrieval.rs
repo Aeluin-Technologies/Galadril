@@ -28,7 +28,7 @@ pub enum SearchMode {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SearchInput {
+pub struct SearchParameters {
     pub query: String,
     #[serde(default)]
     pub project_id: Option<String>,
@@ -67,9 +67,49 @@ fn identifier(value: &str, length: usize) -> bool {
         })
 }
 
+/// A query with bounded filters and a valid retrieval configuration.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "SearchParameters")]
+pub struct SearchInput(SearchParameters);
+
 impl SearchInput {
+    /// Validates the external query before it reaches retrieval or storage.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed inputs, invalid filters and requests outside the
+    /// supported bounds.
     pub fn parse(value: Value) -> Result<Self> {
-        let input: Self = serde_json::from_value(value)?;
+        serde_json::from_value(value).map_err(Into::into)
+    }
+
+    /// Borrows the validated criteria for retrieval planning and SQL binding.
+    pub fn parameters(&self) -> &SearchParameters {
+        &self.0
+    }
+
+    /// Limits private projects to lexical retrieval without graph enrichment.
+    pub fn restrict_to_private_project(&mut self) {
+        self.0.mode = SearchMode::Lexical;
+        self.0.include_eskg = false;
+    }
+
+    /// Supplies a lexical fallback when semantic retrieval has no vector.
+    pub fn for_index(&self, has_vector: bool) -> std::borrow::Cow<'_, Self> {
+        if self.0.mode == SearchMode::Semantic && !has_vector {
+            let mut fallback = self.clone();
+            fallback.0.mode = SearchMode::Lexical;
+            std::borrow::Cow::Owned(fallback)
+        } else {
+            std::borrow::Cow::Borrowed(self)
+        }
+    }
+}
+
+impl TryFrom<SearchParameters> for SearchInput {
+    type Error = anyhow::Error;
+
+    fn try_from(input: SearchParameters) -> Result<Self> {
         ensure!(
             !input.query.trim().is_empty() && input.query.len() <= 2048,
             "Invalid document query"
@@ -109,7 +149,7 @@ impl SearchInput {
                 .is_none_or(|(first, last)| first <= last),
             "Invalid document date filter"
         );
-        Ok(input)
+        Ok(Self(input))
     }
 }
 
@@ -270,12 +310,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn index_fallback_only_changes_semantic_search_without_a_vector()
+    -> Result<()> {
+        let semantic =
+            SearchInput::parse(json!({"query":"charte","mode":"semantic"}))?;
+        assert!(std::ptr::eq(semantic.for_index(true).as_ref(), &semantic));
+        let fallback = semantic.for_index(false);
+        assert_eq!(fallback.parameters().mode, SearchMode::Lexical);
+        assert_eq!(semantic.parameters().mode, SearchMode::Semantic);
+
+        let hybrid =
+            SearchInput::parse(json!({"query":"charte","mode":"hybrid"}))?;
+        assert!(std::ptr::eq(hybrid.for_index(false).as_ref(), &hybrid));
+        Ok(())
+    }
+
+    #[test]
     fn search_scope_cannot_supply_tenant_or_expand_its_source_filters()
     -> anyhow::Result<()> {
         let valid = SearchInput::parse(
             json!({"query":"irrégularité", "mode":"hipporag2", "limit":8,"minSimilarity":0.4}),
         )?;
-        assert_eq!(valid.limit, 8);
+        assert_eq!(valid.parameters().limit, 8);
         for invalid in [
             json!({"query":"x","tenant":"another"}),
             json!({"query":"x","limit":1000}),
@@ -283,6 +339,10 @@ mod tests {
             json!({"query":"x","minSimilarity":2.0}),
             json!({"query":" "}),
         ] {
+            assert!(
+                serde_json::from_value::<SearchInput>(invalid.clone())
+                    .is_err()
+            );
             assert!(SearchInput::parse(invalid).is_err());
         }
         Ok(())

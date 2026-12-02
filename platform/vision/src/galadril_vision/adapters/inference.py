@@ -84,15 +84,7 @@ async def get_inference_engine(
     cached = _INFERENCE_ENGINES.get(key)
     if cached is None:
         task = asyncio.create_task(
-            _load_inference_engine(
-                model_name=model_name,
-                models_bucket=models_bucket,
-                models_prefix=models_prefix,
-                endpoint_url=endpoint_url,
-                access_key=access_key,
-                secret_key=secret_key,
-                region_name=region_name,
-            ),
+            _load_inference_engine(key),
             name=f"load-model:{model_name}",
         )
         _INFERENCE_ENGINES[key] = task
@@ -126,31 +118,22 @@ def _complete_model_load(
         del _INFERENCE_ENGINES[key]
 
 
-async def _load_inference_engine(
-    *,
-    model_name: str,
-    models_bucket: str,
-    models_prefix: str,
-    endpoint_url: str | None,
-    access_key: str | None,
-    secret_key: str | None,
-    region_name: str,
-) -> InferenceEngine:
-    """Creates an engine and resolves its model artifact asynchronously."""
+async def _load_inference_engine(key: EngineKey) -> InferenceEngine:
+    """Load the artifact from the origin recorded in the cache key."""
     started_at = time.perf_counter()
     loader = S3Loader(
-        bucket=models_bucket,
-        prefix=models_prefix,
-        endpoint_url=endpoint_url,
-        aws_access_key=access_key,
-        aws_secret_key=secret_key,
-        aws_region=region_name,
+        bucket=key.bucket,
+        prefix=key.prefix,
+        endpoint_url=key.endpoint_url,
+        aws_access_key=key.access_key,
+        aws_secret_key=key.secret_key,
+        aws_region=key.region,
     )
     engine = InferenceEngine(loader=loader)
-    await engine.load_model(model_name)
+    await engine.load_model(key.model_name)
     logger.info(
         "ray_actor_model_loaded",
-        model=model_name,
+        model=key.model_name,
         duration_seconds=time.perf_counter() - started_at,
     )
     return engine

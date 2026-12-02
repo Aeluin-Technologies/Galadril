@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from galadril_vision.common.config import VisionConfig
-from galadril_vision.runtime import configure_runtime
+from galadril_vision.runtime import configure_runtime, prepare_database
 
 
 def _vision_config(*, telemetry_enabled: bool) -> VisionConfig:
@@ -113,8 +114,6 @@ def test_configure_runtime_wires_otlp_logging_provider(
 
 
 def test_database_preparation_closes_its_pool_even_on_failure() -> None:
-    import asyncio
-
     import galadril_vision.runtime as runtime
 
     config = _vision_config(telemetry_enabled=False)
@@ -129,6 +128,26 @@ def test_database_preparation_closes_its_pool_even_on_failure() -> None:
     client.connect.assert_awaited_once_with(
         initialize_database_infrastructure=True
     )
+    client.close.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize(
+    "startup_error",
+    [RuntimeError("schema rejected"), asyncio.CancelledError("shutdown")],
+)
+def test_database_cleanup_preserves_the_original_outcome(
+    startup_error: RuntimeError | asyncio.CancelledError,
+) -> None:
+    config = _vision_config(telemetry_enabled=False)
+    client = MagicMock()
+    client.connect = AsyncMock(side_effect=startup_error)
+    client.close = AsyncMock(side_effect=RuntimeError("cleanup failed"))
+
+    with patch("galadril_vision.runtime.PostgresClient", return_value=client):
+        with pytest.raises(type(startup_error)) as failure:
+            asyncio.run(prepare_database(config))
+
+    assert failure.value is startup_error
     client.close.assert_awaited_once_with()
 
 

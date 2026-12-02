@@ -501,12 +501,21 @@ mod tests {
     -> Result<()> {
         let mut value = serde_json::json!({"name":"Case","icon":"folder","color":"#d97706"});
         assert!(ProjectInput::parse(value.clone())?.instructions.is_none());
-        value["instructions"] = serde_json::json!("Use a formal tone.");
+        value
+            .as_object_mut()
+            .context("Missing fixture project")?
+            .insert(
+                "instructions".into(),
+                serde_json::json!("Use a formal tone."),
+            );
         assert_eq!(
             ProjectInput::parse(value.clone())?.instructions.as_deref(),
             Some("Use a formal tone.")
         );
-        value["instructions"] = serde_json::json!("x".repeat(2001));
+        *value
+            .get_mut("instructions")
+            .context("Missing fixture instructions")? =
+            serde_json::json!("x".repeat(2001));
         assert!(ProjectInput::parse(value).is_err());
         Ok(())
     }
@@ -712,7 +721,10 @@ fn registered_project_contexts_require_a_project_library() -> Result<()> {
     let project = serde_json::json!({"name":"Case","icon":"folder","color":"#d97706","executionContext":"fixture.review"});
     assert!(ProjectInput::parse(project.clone()).is_ok());
     let mut personal = project;
-    personal["contextMode"] = serde_json::json!("personal");
+    personal
+        .as_object_mut()
+        .context("Missing fixture project")?
+        .insert("contextMode".into(), serde_json::json!("personal"));
     assert!(ProjectInput::parse(personal).is_err());
     Ok(())
 }

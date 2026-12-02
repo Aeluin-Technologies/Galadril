@@ -162,26 +162,35 @@ impl RequestedEffect {
 
     /// Selects fields only after the caller treats the whole proposal as
     /// signed input.
-    pub(super) fn read_fields(&self) -> Result<Vec<&str>> {
+    pub(super) fn read_fields(&self) -> Result<impl Iterator<Item = &str>> {
         let value = self
             .proposal
             .as_ref()
             .and_then(Value::as_object)
             .context("GOL record provenance required")?;
-        let Some(fields) = &self.read_fields else {
-            return Ok(value.keys().map(String::as_str).collect());
+        let (all, selected) = match &self.read_fields {
+            None => (Some(value.keys()), None),
+            Some(fields) => {
+                ensure!(
+                    self.operation == EffectOperation::Read &&
+                        self.receipt.is_some() &&
+                        !fields.is_empty() &&
+                        fields.len() <= 128 &&
+                        fields.iter().collect::<BTreeSet<_>>().len() ==
+                            fields.len() &&
+                        fields
+                            .iter()
+                            .all(|field| value.contains_key(field)),
+                    "GOL read projection unavailable"
+                );
+                (None, Some(fields.iter()))
+            },
         };
-        ensure!(
-            self.operation == EffectOperation::Read &&
-                self.receipt.is_some() &&
-                !fields.is_empty() &&
-                fields.len() <= 128 &&
-                fields.iter().collect::<BTreeSet<_>>().len() ==
-                    fields.len() &&
-                fields.iter().all(|field| value.contains_key(field)),
-            "GOL read projection unavailable"
-        );
-        Ok(fields.iter().map(String::as_str).collect())
+        Ok(all
+            .into_iter()
+            .flatten()
+            .chain(selected.into_iter().flatten())
+            .map(String::as_str))
     }
 }
 
@@ -470,7 +479,12 @@ mod tests {
             "receipt": "signed-value",
             "readFields": ["time", "measurement"]
         }))?;
-        assert_eq!(effect.read_fields()?, ["time", "measurement"]);
+        assert!(effect.read_fields()?.eq(["time", "measurement"]));
+        effect.read_fields = None;
+        assert_eq!(
+            effect.read_fields()?.collect::<BTreeSet<_>>(),
+            BTreeSet::from(["measurement", "private_note", "time"])
+        );
         effect.read_fields = Some(vec!["unknown".into()]);
         assert!(effect.read_fields().is_err());
         effect.read_fields = Some(vec!["time".into(), "time".into()]);

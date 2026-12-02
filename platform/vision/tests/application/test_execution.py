@@ -1,16 +1,14 @@
 """Contract tests for infrastructure-independent command execution."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import cast
 from uuid import uuid4
 
 import pytest
 from galadril_ontology import (
     GolBlockContract,
     GolRequest,
-    GolRuntimeManager,
 )
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand, ResourceClass
@@ -19,7 +17,35 @@ from galadril_vision.application.execution import (
     ExecutionRoute,
     PipelineExecutor,
 )
+from galadril_vision.application.ontology import ontology_contract
 from pydantic import JsonValue
+
+
+@pytest.mark.parametrize(
+    ("parameters", "message"),
+    [
+        ({"gol_required_symbols": "mail::Message"}, "gol_required_symbols"),
+        ({"gol_allowed_kinds": [42]}, "gol_allowed_kinds"),
+        ({"gol_allowed_kinds": ["unknown"]}, "unsupported resource kind"),
+        ({"gol_transfer_symbol_key": 42}, "must be symbol selectors"),
+    ],
+)
+def test_invalid_ontology_declarations_cannot_bind(
+    parameters: dict[str, object], message: str
+) -> None:
+    step = PipelineStep.model_validate(
+        {
+            "step": "route",
+            "type": "algorithm",
+            "input_from": ["source"],
+            "capability_id": "utils.algorithm.email_context",
+            "capability_version": "1.0.0",
+            "params": parameters,
+        }
+    )
+
+    with pytest.raises(CommandProcessingError, match=message):
+        ontology_contract(step)
 
 
 class RecordingHandler:
@@ -43,7 +69,7 @@ def _step() -> PipelineStep:
 
 
 def _command(
-    route: str = "tenant-a/daily/rev1", **updates: object
+    route: str = "tenant-a/daily/rev1", /, **updates: object
 ) -> PipelineCommand:
     values = {
         "correlation_id": uuid4(),
@@ -84,7 +110,7 @@ class Admitted:
         contract: GolBlockContract,
         *,
         admission: str | None,
-    ) -> AsyncIterator[None]:
+    ) -> AsyncGenerator[None]:
         assert admission == "opaque"
         yield
 
@@ -97,7 +123,7 @@ def test_selects_backend_by_published_route() -> None:
             _route("tenant-a/daily/rev1", "tenant-a", first),
             _route("tenant-b/daily/rev1", "tenant-b", second),
         ),
-        ontology_runtime=cast(GolRuntimeManager, Admitted()),
+        ontology_runtime=Admitted(),
     )
     result = asyncio.run(
         executor.process(_command("tenant-b/daily/rev1", tenant_id="tenant-b"))
@@ -140,9 +166,7 @@ def test_snapshots_step_definitions_and_bindings() -> None:
         steps=(step,),
         handlers=bindings,
     )
-    executor = PipelineExecutor(
-        (route,), ontology_runtime=cast(GolRuntimeManager, Admitted())
-    )
+    executor = PipelineExecutor((route,), ontology_runtime=Admitted())
     bindings.clear()
     assert step.params.model_extra is not None
     step.params.model_extra["marker"] = "changed"
@@ -208,7 +232,7 @@ def test_compiled_child_requests_ontology_through_deployed_root() -> None:
             contract: GolBlockContract,
             *,
             admission: str | None,
-        ) -> AsyncIterator[None]:
+        ) -> AsyncGenerator[None]:
             self.requests.append(request)
             yield
 
@@ -237,7 +261,7 @@ def test_compiled_child_requests_ontology_through_deployed_root() -> None:
                 {"__linked_1": handler},
             ),
         ),
-        ontology_runtime=cast(GolRuntimeManager, ontology),
+        ontology_runtime=ontology,
     )
     asyncio.run(
         executor.process(
@@ -279,7 +303,7 @@ def test_email_blocks_preserve_their_ontology_requirements(
             contract: GolBlockContract,
             *,
             admission: str | None,
-        ) -> AsyncIterator[None]:
+        ) -> AsyncGenerator[None]:
             self.calls += 1
             yield
 
@@ -310,7 +334,7 @@ def test_email_blocks_preserve_their_ontology_requirements(
                 {"save": handler},
             ),
         ),
-        ontology_runtime=cast(GolRuntimeManager, ontology),
+        ontology_runtime=ontology,
     )
     asyncio.run(executor.process(_command(step_type=step.type)))
     assert ontology.calls == 1
@@ -326,7 +350,7 @@ def test_explicit_mail_ontology_flag_keeps_required_binding() -> None:
             contract: GolBlockContract,
             *,
             admission: str | None,
-        ) -> AsyncIterator[None]:
+        ) -> AsyncGenerator[None]:
             raise CommandProcessingError("required binding unavailable")
             yield
 
@@ -352,7 +376,7 @@ def test_explicit_mail_ontology_flag_keeps_required_binding() -> None:
                 {"save": handler},
             ),
         ),
-        ontology_runtime=cast(GolRuntimeManager, Ontologies()),
+        ontology_runtime=Ontologies(),
     )
     with pytest.raises(
         CommandProcessingError, match="required binding unavailable"

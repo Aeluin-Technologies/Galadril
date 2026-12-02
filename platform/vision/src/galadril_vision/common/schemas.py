@@ -138,13 +138,9 @@ class CanonicalRecord(BaseModel):
 
     @field_validator("tenant_id", mode="before")
     @classmethod
-    def _validate_tenant_id(cls, v: object) -> str:
-        if not isinstance(v, str):
-            raise ValueError("tenant_id must be a string")
-        tenant_id = normalize_tenant_id(v)
-        if not isinstance(tenant_id, str):
-            raise TypeError("tenant normalizer returned a non-string value")
-        return tenant_id
+    def _validate_tenant_id(cls, value: object) -> str:
+        """Apply the tenant key contract shared with the storage layer."""
+        return normalize_tenant_id(value)
 
 
 class SchemaViolation(BaseModel):

@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
 
 from galadril_ontology import (
+    GolBlockContract,
     GolDenied,
     GolError,
     GolRequest,
-    GolRuntimeManager,
     GolUnavailable,
     source_object_id,
 )
@@ -29,6 +30,18 @@ class StepHandler(Protocol):
     async def execute(
         self, command: PipelineCommand, step: PipelineStep
     ) -> dict[str, JsonValue]: ...
+
+
+class OntologyAdmission(Protocol):
+    """Retains a command's ontology context for the duration of execution."""
+
+    def bind(
+        self,
+        request: GolRequest,
+        contract: GolBlockContract,
+        *,
+        admission: str | None,
+    ) -> AbstractAsyncContextManager[object]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +79,7 @@ class PipelineExecutor:
         self,
         routes: Sequence[ExecutionRoute],
         *,
-        ontology_runtime: GolRuntimeManager | None = None,
+        ontology_runtime: OntologyAdmission | None = None,
     ) -> None:
         """Rejects ambiguous or incomplete compositions before accepting work."""
         if not routes:
@@ -129,11 +142,11 @@ class PipelineExecutor:
                 "GOL source object unavailable"
             ) from None
         request = GolRequest(
-            tenant_id=command.tenant_id,
-            source_object_id=source_scope,
-            pipeline_id=route.pipeline_id,
-            pipeline_revision_id=route.revision_id,
-            block_id=command.step,
+            tenantId=command.tenant_id,
+            sourceObjectId=source_scope,
+            pipelineId=route.pipeline_id,
+            pipelineRevisionId=route.revision_id,
+            blockId=command.step,
         )
         phase = VisionPhase.RUNTIME_OPEN
         try:

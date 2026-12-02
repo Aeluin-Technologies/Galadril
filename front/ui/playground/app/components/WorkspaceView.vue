@@ -45,12 +45,13 @@ const createOpen = ref(false);
 const syncCount = ref(0);
 const failureCount = ref(0);
 const feedback = ref<{ title: string; tone: Tone } | null>(null);
-function rename() {
+const rename = () => {
   draft.value = name.value;
   error.value = "";
   renameOpen.value = true;
-}
-function save() {
+};
+
+const save = () => {
   if (!draft.value.trim()) {
     error.value = "Enter a workspace name.";
     return;
@@ -58,24 +59,28 @@ function save() {
   name.value = draft.value.trim();
   renameOpen.value = false;
   feedback.value = { title: "Workspace renamed", tone: "success" };
-}
+};
+
 /** Simulates a local request so the gallery demonstrates pending and result states. */
-async function synchronize() {
+const synchronize = async () => {
   feedback.value = null;
   await new Promise<void>((resolve) => setTimeout(resolve, 800));
   syncCount.value++;
   feedback.value = { title: "Sources synchronized", tone: "success" };
-}
-function fail(): Promise<never> {
+};
+
+const fail = (): Promise<never> => {
   failureCount.value++;
   return Promise.reject(new Error("Demonstration failure"));
-}
-function failed() {
+};
+
+const failed = () => {
   feedback.value = {
     title: "The operation failed. Try again.",
     tone: "danger",
   };
-}
+};
+
 defineExpose({
   synchronize,
   create: () => {

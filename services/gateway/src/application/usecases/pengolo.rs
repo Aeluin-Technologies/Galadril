@@ -785,7 +785,7 @@ impl PengoloService {
         self.verify(actor).await?;
         let mut input =
             crate::domain::document_retrieval::SearchInput::parse(value)?;
-        let private = match &input.project_id {
+        let private = match &input.parameters().project_id {
             Some(project) => {
                 self.private_project(&self.project(actor, project).await?)
                     .await?
@@ -793,9 +793,7 @@ impl PengoloService {
             None => false,
         };
         if private {
-            input.mode =
-                crate::domain::document_retrieval::SearchMode::Lexical;
-            input.include_eskg = false;
+            input.restrict_to_private_project();
         }
         let documents = self
             .documents
@@ -805,7 +803,8 @@ impl PengoloService {
             .search(actor.tenant, actor.user, &input, actor.context)
             .await?;
         self.verify(actor).await?;
-        if let Some(project) = &input.project_id {
+        let project_id = input.parameters().project_id.as_deref();
+        if let Some(project) = project_id {
             self.project(actor, project).await?;
         }
         for hit in &page.hits {
@@ -815,9 +814,8 @@ impl PengoloService {
                 .await?
                 .context("Document unavailable")?;
             ensure!(
-                file.project_id == input.project_id &&
-                    (input.project_id.is_some() ||
-                        file.owner_id == actor.user) &&
+                file.project_id.as_deref() == project_id &&
+                    (project_id.is_some() || file.owner_id == actor.user) &&
                     file.data.get("checksum").and_then(Value::as_str) ==
                         Some(hit.source_checksum.as_str()) &&
                     file.data.get("status").and_then(Value::as_str) ==

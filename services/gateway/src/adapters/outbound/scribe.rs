@@ -16,14 +16,15 @@ use crate::application::ports::conversation_agent::{
     AgentChunk, AgentModelCatalog, AgentRequest, AgentStream,
     ConversationAgent,
 };
-use crate::application::usecases::chat_tools::ChatTools;
+use crate::application::usecases::chat_tools::Capabilities;
 use crate::config::ScribeRuntimeConfig;
 
 pub struct ScribeAgent {
     client: reqwest::Client,
-    endpoint: String,
+    base_endpoint: String,
+    runs_endpoint: String,
     models_endpoint: String,
-    tools: Arc<ChatTools>,
+    capabilities: Arc<Capabilities>,
 }
 
 pub struct DisabledScribeAgent;
@@ -73,36 +74,38 @@ enum RuntimeChunk {
     },
 }
 
+/// Validates the configured origin and preserves its complete deployment
+/// prefix.
+fn scribe_base_endpoint(configured: &str) -> Result<String> {
+    let endpoint =
+        reqwest::Url::parse(configured).context("Invalid Scribe endpoint")?;
+    anyhow::ensure!(
+        matches!(endpoint.scheme(), "http" | "https") &&
+            endpoint.username().is_empty() &&
+            endpoint.password().is_none() &&
+            endpoint.query().is_none() &&
+            endpoint.fragment().is_none(),
+        "Invalid Scribe endpoint"
+    );
+    Ok(endpoint.as_str().trim_end_matches('/').to_owned())
+}
+
 impl ScribeAgent {
     pub fn new(
         config: &ScribeRuntimeConfig,
-        tools: Arc<ChatTools>,
+        capabilities: Arc<Capabilities>,
     ) -> Result<Arc<Self>> {
-        let endpoint = reqwest::Url::parse(&config.endpoint)
-            .context("Invalid Scribe endpoint")?;
-        anyhow::ensure!(
-            matches!(endpoint.scheme(), "http" | "https") &&
-                endpoint.username().is_empty() &&
-                endpoint.password().is_none() &&
-                endpoint.query().is_none() &&
-                endpoint.fragment().is_none(),
-            "Invalid Scribe endpoint"
-        );
+        let base_endpoint = scribe_base_endpoint(&config.endpoint)?;
         Ok(Arc::new(Self {
             client: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(900))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
-            endpoint: format!(
-                "{}/runs",
-                endpoint.as_str().trim_end_matches('/')
-            ),
-            models_endpoint: format!(
-                "{}/models",
-                endpoint.as_str().trim_end_matches('/')
-            ),
-            tools,
+            runs_endpoint: format!("{base_endpoint}/runs"),
+            models_endpoint: format!("{base_endpoint}/models"),
+            base_endpoint,
+            capabilities,
         }))
     }
 
@@ -121,10 +124,7 @@ impl PluginOntologyCatalog for ScribeAgent {
         struct Inventory {
             packages: Vec<PluginGolPackage>,
         }
-        let base = self
-            .models_endpoint
-            .strip_suffix("/models")
-            .context("Invalid Scribe catalog route")?;
+        let base = &self.base_endpoint;
         let data = fetch_catalog_body(
             &self.client,
             &format!("{base}/plugin-ontologies"),
@@ -161,11 +161,8 @@ impl ConversationAgent for ScribeAgent {
         &self,
         request: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        let endpoint = self
-            .endpoint
-            .strip_suffix("/runs")
-            .context("Invalid Scribe route")?;
-        let mut response = self
+        let endpoint = &self.base_endpoint;
+        let response = self
             .client
             .post(format!("{endpoint}/openai/accounts"))
             .json(&request)
@@ -177,18 +174,9 @@ impl ConversationAgent for ScribeAgent {
             response.status().is_success(),
             "ChatGPT account operation unavailable"
         );
-        let mut body = Vec::with_capacity(4096);
-        while let Some(part) = response
-            .chunk()
+        let body = bounded_body(response, 65_536)
             .await
-            .context("ChatGPT account response interrupted")?
-        {
-            anyhow::ensure!(
-                body.len().saturating_add(part.len()) <= 65536,
-                "Account response exceeds limit"
-            );
-            body.extend_from_slice(&part);
-        }
+            .context("ChatGPT account response unavailable")?;
         serde_json::from_slice(&body)
             .context("Invalid ChatGPT account response")
     }
@@ -199,11 +187,8 @@ impl ConversationAgent for ScribeAgent {
         operation: crate::application::ports::conversation_agent::DocumentOperation,
         request: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        let url = format!(
-            "{}/documents/{}",
-            self.endpoint.trim_end_matches("/runs"),
-            operation.path()
-        );
+        let url =
+            format!("{}/documents/{}", self.base_endpoint, operation.path());
         let response = self
             .client
             .post(url)
@@ -219,26 +204,16 @@ impl ConversationAgent for ScribeAgent {
             crate::application::ports::conversation_agent::DocumentOperation::Redact => crate::domain::redaction::MAX_WIRE_BYTES,
             _ => 8_388_608,
         };
-        let mut response = response.bytes_stream();
-        let mut body = Vec::new();
-        while let Some(chunk) = response.next().await {
-            let chunk = chunk?;
-            anyhow::ensure!(
-                body.len() + chunk.len() <= limit,
-                "Document inference response exceeds limit"
-            );
-            body.extend_from_slice(&chunk);
-        }
+        let body = bounded_body(response, limit)
+            .await
+            .context("Document inference response unavailable")?;
         Ok(serde_json::from_slice(&body)?)
     }
 
     async fn capabilities(
         &self,
     ) -> Result<crate::domain::capabilities::CapabilityCatalog> {
-        let base = self
-            .models_endpoint
-            .strip_suffix("/models")
-            .context("Invalid Scribe catalog route")?;
+        let base = &self.base_endpoint;
         let bytes = fetch_catalog_body(
             &self.client,
             &format!("{base}/capabilities"),
@@ -256,10 +231,7 @@ impl ConversationAgent for ScribeAgent {
         struct Catalog {
             templates: Vec<galadril_document_compiler::tools::PluginTemplate>,
         }
-        let base = self
-            .models_endpoint
-            .strip_suffix("/models")
-            .context("Invalid Scribe route")?;
+        let base = &self.base_endpoint;
         let bytes = fetch_catalog_body(
             &self.client,
             &format!("{base}/document-templates"),
@@ -277,10 +249,7 @@ impl ConversationAgent for ScribeAgent {
     async fn pipeline_capabilities(
         &self,
     ) -> Result<crate::domain::capabilities::CapabilityCatalog> {
-        let base = self
-            .models_endpoint
-            .strip_suffix("/models")
-            .context("Invalid Scribe catalog route")?;
+        let base = &self.base_endpoint;
         let bytes = fetch_catalog_body(
             &self.client,
             &format!("{base}/pipeline-capabilities"),
@@ -305,10 +274,7 @@ impl ConversationAgent for ScribeAgent {
         &self,
         definition: &serde_json::Value,
     ) -> Result<()> {
-        let base = self
-            .models_endpoint
-            .strip_suffix("/models")
-            .context("Invalid Scribe catalog route")?;
+        let base = &self.base_endpoint;
         let response = self
             .client
             .post(format!("{base}/pipeline/validate"))
@@ -323,10 +289,7 @@ impl ConversationAgent for ScribeAgent {
         &self,
         request: serde_json::Value,
     ) -> Result<()> {
-        let endpoint = self
-            .endpoint
-            .strip_suffix("/runs")
-            .context("Invalid Scribe route")?;
+        let endpoint = &self.base_endpoint;
         let response = self
             .client
             .post(format!("{endpoint}/generations"))
@@ -356,10 +319,7 @@ impl ConversationAgent for ScribeAgent {
             serde_json::to_vec(&answer)?.len() <= 65536,
             "Answer exceeds limit"
         );
-        let endpoint = self
-            .endpoint
-            .strip_suffix("/runs")
-            .context("Invalid Scribe route")?;
+        let endpoint = &self.base_endpoint;
         let response = self
             .client
             .post(format!("{endpoint}/generations/{id}/answers"))
@@ -385,10 +345,7 @@ impl ConversationAgent for ScribeAgent {
             id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "Invalid generation identifier"
         );
-        let endpoint = self
-            .endpoint
-            .strip_suffix("/runs")
-            .context("Invalid Scribe route")?;
+        let endpoint = &self.base_endpoint;
         let response = self
             .client
             .post(format!("{endpoint}/generations/{id}/cancel"))
@@ -410,7 +367,7 @@ impl ConversationAgent for ScribeAgent {
     }
 
     async fn start(&self, request: AgentRequest<'_>) -> Result<AgentStream> {
-        let lease = self.tools.delegate(&request)?;
+        let lease = self.capabilities.delegate(&request)?;
         let history = request
             .history
             .iter()
@@ -421,7 +378,7 @@ impl ConversationAgent for ScribeAgent {
                 })
             })
             .collect::<Vec<_>>();
-        let response = self.client.post(&self.endpoint)
+        let response = self.client.post(&self.runs_endpoint)
             .json(&json!({"prompt": request.prompt, "model_alias": request.model_alias,
                 "reasoning_effort": request.reasoning_effort,
                 "history": history, "attachments": Self::attachments(&request.attachments),
@@ -478,19 +435,27 @@ async fn fetch_catalog_body(
     bounded_body(response, max_bytes).await
 }
 
+/// Rejects oversized bodies even when the response has no length hint.
 async fn bounded_body(
     mut response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>> {
-    let mut body = Vec::with_capacity(4096.min(max_bytes));
+    let advertised =
+        response.content_length().map(usize::try_from).transpose()?;
+    anyhow::ensure!(
+        advertised.is_none_or(|length| length <= max_bytes),
+        "Scribe response exceeds limit"
+    );
+    let capacity = advertised.unwrap_or(max_bytes).min(4096);
+    let mut body = Vec::with_capacity(capacity);
     while let Some(chunk) = response
         .chunk()
         .await
-        .context("Scribe catalog interrupted")?
+        .context("Scribe response interrupted")?
     {
         anyhow::ensure!(
             body.len().saturating_add(chunk.len()) <= max_bytes,
-            "Scribe catalog exceeds limit"
+            "Scribe response exceeds limit"
         );
         body.extend_from_slice(&chunk);
     }
@@ -580,6 +545,68 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn private_routes_use_the_configured_prefix_without_chat_services()
+    -> Result<()> {
+        let app =
+            axum::Router::new()
+                .route(
+                    "/runs/plugin-ontologies",
+                    axum::routing::get(|| async {
+                        axum::Json(json!({"packages": []}))
+                    }),
+                )
+                .route(
+                    "/runs/openai/accounts",
+                    axum::routing::post(
+                        |axum::Json(request): axum::Json<
+                            serde_json::Value,
+                        >| async {
+                            axum::Json(request)
+                        },
+                    ),
+                )
+                .route(
+                    "/runs/documents/rank",
+                    axum::routing::post(
+                        |axum::Json(request): axum::Json<
+                            serde_json::Value,
+                        >| async {
+                            axum::Json(request)
+                        },
+                    ),
+                );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let config = ScribeRuntimeConfig {
+            enabled: true,
+            endpoint: format!("http://{}/runs/", listener.local_addr()?),
+        };
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    drop(stopped.await);
+                })
+                .await
+        });
+
+        let agent =
+            ScribeAgent::new(&config, Arc::new(Capabilities::default()))?;
+        assert!(agent.plugin_ontologies().await?.is_empty());
+        let request = json!({"request": "fixture"});
+        assert_eq!(agent.chatgpt_operation(request.clone()).await?, request);
+        assert_eq!(
+            agent.document_operation(crate::application::ports::conversation_agent::DocumentOperation::Rank, request.clone()).await?,
+            request
+        );
+
+        stop.send(()).map_err(|()| {
+            anyhow::anyhow!("Scribe test server stopped early")
+        })?;
+        server.await??;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn disabling_chat_preserves_the_pipeline_runtime() -> Result<()> {
@@ -693,6 +720,13 @@ mod tests {
             }),
         )
         .route("/oversized", axum::routing::get(|| async { "x".repeat(65537) }))
+        .route("/chunked", axum::routing::get(|| async {
+            let chunks = futures::stream::iter([
+                Ok::<_, std::convert::Infallible>("abc"),
+                Ok("def"),
+            ]);
+            axum::body::Body::from_stream(chunks)
+        }))
         .route("/invalid", axum::routing::get(|| async { "private-provider-details" }))
         .route("/denied", axum::routing::get(|| async { axum::http::StatusCode::FORBIDDEN }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -716,6 +750,10 @@ mod tests {
             model.provider == "openai" &&
                 model.reasoning_efforts == ["low", "high"]
         }));
+        let chunked = endpoint.replace("/models", "/chunked");
+        let client = reqwest::Client::new();
+        assert_eq!(fetch_catalog_body(&client, &chunked, 6).await?, b"abcdef");
+        assert!(fetch_catalog_body(&client, &chunked, 5).await.is_err());
         for path in ["oversized", "invalid", "denied"] {
             let invalid = endpoint.replace("/models", &format!("/{path}"));
             let result = fetch_models(&reqwest::Client::new(), &invalid).await;
@@ -802,6 +840,24 @@ mod tests {
             serde_json::from_str::<RuntimeChunk>(r#"{"kind":"reasoning"}"#)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn configured_scribe_prefix_preserves_reserved_route_segments()
+    -> Result<()> {
+        assert_eq!(
+            scribe_base_endpoint("https://scribe.example/models/runs/")?,
+            "https://scribe.example/models/runs",
+        );
+        for invalid in [
+            "https://user@scribe.example",
+            "https://scribe.example?unexpected=value",
+            "https://scribe.example#fragment",
+            "file:///tmp/scribe",
+        ] {
+            assert!(scribe_base_endpoint(invalid).is_err());
+        }
         Ok(())
     }
 }

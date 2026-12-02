@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from typing import Literal
+from typing import Literal, cast
 from urllib.parse import urlsplit
 
 import yaml
@@ -22,6 +22,18 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+
+def _load_yaml_mapping(path: str, *, kind: str) -> dict[str, object]:
+    """Read configuration keys before model validation or pipeline merging."""
+    with open(path, encoding="utf-8") as stream:
+        document = cast(object, yaml.safe_load(stream))
+    if not isinstance(document, dict):
+        raise ValueError(f"{kind} configuration must be a mapping")
+    mapping = cast(dict[object, object], document)
+    if any(not isinstance(key, str) for key in mapping):
+        raise ValueError(f"{kind} configuration must use string keys")
+    return cast(dict[str, object], mapping)
 
 
 def _gol_gateway_endpoint() -> str:
@@ -287,6 +299,7 @@ class VisionConfig(BaseModel):
 
     gol_worker_key_path: str | None = Field(
         default_factory=lambda: os.getenv("GOL_WORKER_KEY_PATH"),
+        validate_default=True,
         min_length=1,
         max_length=4096,
         repr=False,
@@ -301,7 +314,10 @@ class VisionConfig(BaseModel):
         return value
 
     gol_gateway_endpoint: str = Field(
-        default_factory=_gol_gateway_endpoint, min_length=1, max_length=2048
+        default_factory=_gol_gateway_endpoint,
+        validate_default=True,
+        min_length=1,
+        max_length=2048,
     )
 
     @field_validator("gol_gateway_endpoint")
@@ -449,14 +465,9 @@ class VisionConfig(BaseModel):
         cls, path: str, pipeline_path: str | None = None
     ) -> VisionConfig:
         """Loads trusted service settings and an explicitly selected local DAG."""
-        with open(path, encoding="utf-8") as stream:
-            data = yaml.safe_load(stream)
-        if not isinstance(data, dict):
-            raise ValueError("Service configuration must be a mapping")
+        data = _load_yaml_mapping(path, kind="Service")
         if pipeline_path is None:
             return cls.model_validate(data)
-        with open(pipeline_path, encoding="utf-8") as stream:
-            definition = yaml.safe_load(stream)
-        if not isinstance(definition, dict):
-            raise ValueError("Pipeline configuration must be a mapping")
+
+        definition = _load_yaml_mapping(pipeline_path, kind="Pipeline")
         return cls.with_pipeline(data, definition)

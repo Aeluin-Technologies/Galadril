@@ -15,7 +15,7 @@ def test_unit_collection_excludes_docker_contracts(tmp_path: Path) -> None:
     for path in (unit, integration, security):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
-    for name in ("helpers.py", "loader.py", "tasks.py"):
+    for name in ("helpers.py", "tasks.py"):
         path = tmp_path / "compute" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
@@ -28,7 +28,6 @@ def test_unit_collection_excludes_docker_contracts(tmp_path: Path) -> None:
             for path in (
                 unit,
                 tmp_path / "compute" / "helpers.py",
-                tmp_path / "compute" / "loader.py",
                 tmp_path / "compute" / "tasks.py",
             )
         )

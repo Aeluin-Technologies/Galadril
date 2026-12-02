@@ -1,8 +1,9 @@
 //! PostgreSQL adapter for searching and fetching entity states.
 
 use anyhow::{Context, Result, bail};
-use serde_json::Value;
 use sqlx::Row;
+use sqlx::postgres::PgRow;
+use sqlx::types::time::OffsetDateTime;
 
 use crate::adapters::outbound::database::connection::Database;
 use crate::application::ports::entity_state_store::{
@@ -35,9 +36,20 @@ impl PgEntityStateStore {
         Ok(s)
     }
 
-    /// Converts PostgreSQL timestamps to GraphQL-compatible milliseconds.
-    fn to_created_at_ms(dt: sqlx::types::time::OffsetDateTime) -> i64 {
-        dt.unix_timestamp() * 1000 + (dt.nanosecond() as i64 / 1_000_000)
+    /// Preserves SQL NULL while propagating schema and timestamp decode
+    /// errors.
+    fn decode_state(row: &PgRow) -> Result<EntityStateRow> {
+        let event_time: Option<OffsetDateTime> = row.try_get("event_time")?;
+
+        Ok(EntityStateRow {
+            entity_id: row.try_get("entity_id")?,
+            metadata: row.try_get("state_value")?,
+            state_type: row.try_get("state_type")?,
+            created_at_ms: event_time.map(|time| {
+                time.unix_timestamp() * 1000 +
+                    i64::from(time.nanosecond()) / 1_000_000
+            }),
+        })
     }
 }
 
@@ -70,7 +82,7 @@ impl EntityStateStore for PgEntityStateStore {
             FROM entity_states
             WHERE tenant_id = $1
               AND search_text_matches(COALESCE(state_value->>'name', '') || ' ' || COALESCE(state_value->>'label', '') || ' ' || entity_id, $2)
-            ORDER BY event_time DESC, entity_id, state_type
+            ORDER BY event_time DESC, entity_id, state_type, event_id
             LIMIT $3 OFFSET $4
             "#,
         )
@@ -86,31 +98,7 @@ impl EntityStateStore for PgEntityStateStore {
             .await
             .context("Failed to commit tenant search transaction")?;
 
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let entity_id: String =
-                row.try_get("entity_id").context("Missing entity_id")?;
-            let state_value: Value =
-                row.try_get("state_value").context("Missing state_value")?;
-            let state_type: Option<String> = row.try_get("state_type").ok();
-
-            let created_at_ms: Option<i64> = row
-                .try_get::<Option<sqlx::types::time::OffsetDateTime>, _>(
-                    "event_time",
-                )
-                .ok()
-                .flatten()
-                .map(Self::to_created_at_ms);
-
-            out.push(EntityStateRow {
-                entity_id,
-                metadata: state_value,
-                state_type,
-                created_at_ms,
-            });
-        }
-
-        Ok(out)
+        rows.iter().map(Self::decode_state).collect()
     }
 
     /// Loads recent state rows for one tenant-local entity.
@@ -141,7 +129,7 @@ impl EntityStateStore for PgEntityStateStore {
             FROM entity_states
             WHERE tenant_id = $1
               AND entity_id = $2
-            ORDER BY event_time DESC, entity_id, state_type
+            ORDER BY event_time DESC, entity_id, state_type, event_id
             LIMIT $3 OFFSET $4
             "#,
         )
@@ -157,37 +145,99 @@ impl EntityStateStore for PgEntityStateStore {
             .await
             .context("Failed to commit tenant latest_states transaction")?;
 
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let entity_id: String =
-                row.try_get("entity_id").context("Missing entity_id")?;
-            let state_value: Value =
-                row.try_get("state_value").context("Missing state_value")?;
-            let state_type: Option<String> = row.try_get("state_type").ok();
-
-            let created_at_ms: Option<i64> = row
-                .try_get::<Option<sqlx::types::time::OffsetDateTime>, _>(
-                    "event_time",
-                )
-                .ok()
-                .flatten()
-                .map(Self::to_created_at_ms);
-
-            out.push(EntityStateRow {
-                entity_id,
-                metadata: state_value,
-                state_type,
-                created_at_ms,
-            });
-        }
-
-        Ok(out)
+        rows.iter().map(Self::decode_state).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use testcontainers_modules::postgres::Postgres;
+    use testcontainers_modules::testcontainers::ImageExt as _;
+    use testcontainers_modules::testcontainers::runners::AsyncRunner;
+
     use super::*;
+
+    #[tokio::test]
+    async fn states_at_the_same_time_page_by_event_id() -> Result<()> {
+        let server = Postgres::default()
+            .with_init_sql(b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app; CREATE EXTENSION pg_trgm;".to_vec())
+            .with_tag("18.6-alpine")
+            .start()
+            .await?;
+        let database = Database::connect(&format!(
+            "postgres://galadril_app:galadril_app@{}:{}/postgres",
+            server.get_host().await?,
+            server.get_host_port_ipv4(5432).await?,
+        ))
+        .await?;
+        let mut transaction = database.tenant("tenant_a").await?;
+        sqlx::raw_sql(r#"
+            CREATE TABLE entity_states (
+                tenant_id text NOT NULL, entity_id text NOT NULL, event_id text NOT NULL,
+                state_type text NOT NULL, event_time timestamptz NOT NULL, state_value jsonb NOT NULL,
+                PRIMARY KEY (tenant_id, entity_id, event_id, event_time)
+            );
+            INSERT INTO entity_states VALUES
+                ('tenant_a','entity','event-b','state',to_timestamp(1),'{"name":"alpha","marker":"second"}'),
+                ('tenant_a','entity','event-a','state',to_timestamp(1),'{"name":"alpha","marker":"first"}'),
+                ('tenant_b','entity','event-0','state',to_timestamp(1),'{"name":"alpha","marker":"hidden"}');
+            ALTER TABLE entity_states ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE entity_states FORCE ROW LEVEL SECURITY;
+            CREATE POLICY tenant_isolation ON entity_states
+                USING (tenant_id = current_setting('app.tenant_id', true));
+        "#).execute(&mut *transaction).await?;
+        transaction.commit().await?;
+
+        let store = PgEntityStateStore::new(database);
+        for (offset, marker) in [(0, "first"), (1, "second")] {
+            let by_name = store
+                .search_by_name_page("tenant_a", "alpha", 1, offset)
+                .await?;
+            let by_entity = store
+                .latest_states_page("tenant_a", "entity", 1, offset)
+                .await?;
+            assert_eq!(by_name, by_entity);
+            assert!(matches!(by_name.as_slice(), [row]
+                if row.metadata.get("marker").and_then(serde_json::Value::as_str) == Some(marker)));
+        }
+        assert!(
+            store
+                .latest_states_page("tenant_a", "entity", 1, 2)
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn nullable_state_fields_distinguish_null_from_decode_failure()
+    -> Result<()> {
+        let server =
+            Postgres::default().with_tag("18.6-alpine").start().await?;
+        let pool = sqlx::PgPool::connect(&format!(
+            "postgres://postgres:postgres@{}:{}/postgres",
+            server.get_host().await?,
+            server.get_host_port_ipv4(5432).await?,
+        ))
+        .await?;
+
+        let nullable = sqlx::query(
+            "SELECT 'state-1'::text AS entity_id, '{}'::jsonb AS state_value, NULL::text AS state_type, NULL::timestamptz AS event_time",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let state = PgEntityStateStore::decode_state(&nullable)?;
+        assert_eq!(state.state_type, None);
+        assert_eq!(state.created_at_ms, None);
+
+        let incompatible = sqlx::query(
+            "SELECT 'state-1'::text AS entity_id, '{}'::jsonb AS state_value, 2::int AS state_type, NULL::timestamptz AS event_time",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(PgEntityStateStore::decode_state(&incompatible).is_err());
+        Ok(())
+    }
 
     #[test]
     fn clamp_limit_enforces_hard_bound() {

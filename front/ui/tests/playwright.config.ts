@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 /** Permit tests to check server ownership for explicit deployment settings. */
-export function configuration(env: NodeJS.ProcessEnv): PlaywrightTestConfig {
+export const configuration = (env: NodeJS.ProcessEnv): PlaywrightTestConfig => {
   const origin = env.GALADRIL_UI_TEST_ORIGIN;
   const port = Number(env.GALADRIL_UI_TEST_PORT ?? "3117");
 
@@ -43,6 +43,6 @@ export function configuration(env: NodeJS.ProcessEnv): PlaywrightTestConfig {
           stderr: "pipe",
         },
   });
-}
+};
 
 export default configuration(process.env);

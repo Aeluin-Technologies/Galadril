@@ -11,7 +11,7 @@ const require = createRequire(resolve(stage.path, "package.json"));
 process.chdir(stage.path);
 if (process.argv[2] === "format") {
   const prettier = await import("prettier");
-  async function verify(path: string): Promise<void> {
+  const verify = async (path: string): Promise<void> => {
     if ((await stat(path)).isDirectory()) {
       for (const name of await readdir(path)) await verify(resolve(path, name));
       return;
@@ -26,7 +26,7 @@ if (process.argv[2] === "format") {
       process.stderr.write(`Formatting required: ${path}\n`);
       process.exitCode = 1;
     }
-  }
+  };
   for (const path of [
     "src",
     "tests",

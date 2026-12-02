@@ -14,10 +14,10 @@ const filtered = computed(() =>
   ),
 );
 
-function clear() {
+const clear = () => {
   search.value = "";
   status.value = "all";
-}
+};
 </script>
 
 <template>

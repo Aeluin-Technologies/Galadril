@@ -44,7 +44,7 @@ class AvroDeserializer(Protocol):
 
     async def __call__(
         self, data: bytes, context: SerializationContext
-    ) -> dict[str, object] | object | None: ...
+    ) -> object: ...
 
 
 DeserializerFactory = Callable[
@@ -56,7 +56,9 @@ async def _create_deserializer(
     client: AsyncSchemaRegistryClient,
 ) -> AvroDeserializer:
     """Creates the Confluent async deserializer once per FastStream process."""
-    return cast(AvroDeserializer, await AsyncAvroDeserializer(client))
+    # Confluent's asyncinit decorator replaces the constructor at runtime.
+    factory = cast(DeserializerFactory, cast(object, AsyncAvroDeserializer))
+    return await factory(client)
 
 
 class AvroMessageDecoder:

@@ -84,6 +84,31 @@ async def test_dispatch_awaits_actor_without_blocking_loop() -> None:
 
 
 @pytest.mark.anyio
+async def test_dispatch_rejects_text_instead_of_a_binary_actor_result() -> None:
+    """Reject a valid JSON document returned with the wrong wire type."""
+    from galadril_vision.application.errors import CommandProcessingError
+
+    class TextActor:
+        class Method:
+            async def remote(
+                self, command_json: bytes, carrier: Mapping[str, str]
+            ) -> str:
+                actor = PipelineActor(_Processor())
+                payload = await actor.execute(command_json, carrier)
+                return payload.decode("utf-8")
+
+        execute = Method()
+
+    dispatcher = RayActorDispatcher(
+        {ResourceClass.GPU: [TextActor()]}, PipelineMetrics()
+    )
+    with pytest.raises(CommandProcessingError) as failure:
+        await dispatcher.dispatch(_command())
+    assert failure.value.failure.code is ErrorCode.INVALID_RESULT
+    assert failure.value.failure.phase is VisionPhase.RESULT
+
+
+@pytest.mark.anyio
 async def test_dispatch_preserves_safe_worker_failure_across_ray() -> None:
     """Checks the wrapper used for errors returned across process boundaries."""
     from galadril_vision.application.errors import CommandProcessingError

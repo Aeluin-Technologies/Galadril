@@ -28,11 +28,49 @@ const HARD_LIMIT: usize = 50;
 const SEARCH_BATCH: usize = 32;
 const SEARCH_SCAN_LIMIT: usize = 1024;
 
+/// Traversal order is encoded numerically in existing continuation tokens.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+enum SearchPhase {
+    States = 0,
+    Events = 1,
+    Embeddings = 2,
+}
+
+impl TryFrom<u8> for SearchPhase {
+    type Error = &'static str;
+
+    fn try_from(value: u8) -> std::result::Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::States),
+            1 => Ok(Self::Events),
+            2 => Ok(Self::Embeddings),
+            _ => Err("Invalid search cursor phase"),
+        }
+    }
+}
+
+impl From<SearchPhase> for u8 {
+    fn from(phase: SearchPhase) -> Self {
+        phase as u8
+    }
+}
+
+impl SearchPhase {
+    fn next(self) -> Option<Self> {
+        match self {
+            Self::States => Some(Self::Events),
+            Self::Events => Some(Self::Embeddings),
+            Self::Embeddings => None,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SearchCursor {
     scope: String,
-    phase: u8,
+    phase: SearchPhase,
     offset: u32,
 }
 
@@ -290,16 +328,14 @@ impl SearchService {
             let cursor: SearchCursor =
                 serde_json::from_slice(&URL_SAFE_NO_PAD.decode(after)?)?;
             anyhow::ensure!(
-                cursor.scope == scope &&
-                    cursor.phase < 3 &&
-                    cursor.offset <= 1_000_000,
+                cursor.scope == scope && cursor.offset <= 1_000_000,
                 "Invalid search cursor"
             );
             cursor
         } else {
             SearchCursor {
                 scope,
-                phase: 0,
+                phase: SearchPhase::States,
                 offset: 0,
             }
         };
@@ -307,9 +343,14 @@ impl SearchService {
         let mut items = Vec::with_capacity(limit);
         let mut scanned = 0;
         let mut embedding = None;
-        while cursor.phase < 3 && scanned < SEARCH_SCAN_LIMIT {
+        let after = loop {
+            if scanned >= SEARCH_SCAN_LIMIT {
+                break Some(
+                    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor)?),
+                );
+            }
             let rows: Vec<GlobalSearchHit> = match cursor.phase {
-                0 => {
+                SearchPhase::States => {
                     let rows = if let Some(entity) = query.entity_id {
                         self.states
                             .latest_states_page(
@@ -339,7 +380,9 @@ impl SearchService {
                         })
                         .collect()
                 },
-                1 if query.event_type.is_some() || query.text.is_some() => {
+                SearchPhase::Events
+                    if query.event_type.is_some() || query.text.is_some() =>
+                {
                     self.store
                         .search_events_page(
                             tenant,
@@ -360,7 +403,7 @@ impl SearchService {
                         })
                         .collect()
                 },
-                2 if query.text.is_some() => {
+                SearchPhase::Embeddings if query.text.is_some() => {
                     if embedding.is_none() {
                         embedding = Some(
                             self.embed
@@ -393,7 +436,7 @@ impl SearchService {
                         })
                         .collect()
                 },
-                _ => Vec::new(),
+                SearchPhase::Events | SearchPhase::Embeddings => Vec::new(),
             };
             let exhausted = rows.len() < SEARCH_BATCH;
             for hit in rows {
@@ -422,14 +465,12 @@ impl SearchService {
                 scanned += 1;
             }
             if exhausted {
-                cursor.phase += 1;
+                let Some(next) = cursor.phase.next() else {
+                    break None;
+                };
+                cursor.phase = next;
                 cursor.offset = 0;
             }
-        }
-        let after = if cursor.phase < 3 {
-            Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor)?))
-        } else {
-            None
         };
         tracing::debug!(
             returned = items.len(),
@@ -916,7 +957,7 @@ mod tests {
         async fn evidence_page(
             &self,
             tenant: &str,
-            _: &crate::domain::evidence::EvidenceFilter,
+            _: &crate::domain::evidence::ValidatedEvidenceFilter,
             _: Option<&str>,
             offset: u32,
             _: usize,
@@ -1118,6 +1159,15 @@ mod tests {
         ));
         let cursor =
             first.after.as_deref().context("Missing next search page")?;
+        let decoded: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(cursor)?)?;
+        assert_eq!(decoded.get("phase"), Some(&serde_json::json!(1)));
+        let invalid = serde_json::json!({
+            "scope": decoded.get("scope").context("Missing cursor scope")?,
+            "phase": 3,
+            "offset": 0,
+        });
+        assert!(serde_json::from_value::<SearchCursor>(invalid).is_err());
         let second = allowed
             .global_search_page(
                 "tenant_a",

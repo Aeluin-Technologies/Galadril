@@ -268,15 +268,15 @@ impl PgAgeRelationsStore {
 
     /// Separates an AGE edge label from its remaining properties.
     fn extract_edge_label_props(value: Value) -> Result<(String, Value)> {
-        let label = value
-            .get("label")
-            .and_then(|v| v.as_str())
-            .context("Missing AGE edge structural relation")?
-            .to_string();
+        let Value::Object(mut fields) = value else {
+            bail!("Missing AGE edge structural relation");
+        };
+        let Some(Value::String(label)) = fields.remove("label") else {
+            bail!("Missing AGE edge structural relation");
+        };
 
-        let props = value
-            .get("properties")
-            .cloned()
+        let props = fields
+            .remove("properties")
             .unwrap_or_else(|| Value::Object(Default::default()));
 
         Ok((label, props))
@@ -384,9 +384,9 @@ impl RelationsStore for PgAgeRelationsStore {
             let path_nodes = path_nodes.as_array().ok_or_else(|| {
                 anyhow::anyhow!("path_nodes is not an array")
             })?;
-            let path_edges = path_edges.as_array().ok_or_else(|| {
-                anyhow::anyhow!("path_edges is not an array")
-            })?;
+            let Value::Array(path_edges) = path_edges else {
+                bail!("path_edges is not an array");
+            };
 
             for (node_pair, edge) in path_nodes.windows(2).zip(path_edges) {
                 let Some(left) = node_pair.first() else {
@@ -395,13 +395,12 @@ impl RelationsStore for PgAgeRelationsStore {
                 let Some(right) = node_pair.get(1) else {
                     continue;
                 };
-                let (from_v, to_v) = Self::edge_endpoints(edge, left, right)?;
+                let (from_v, to_v) = Self::edge_endpoints(&edge, left, right)?;
                 let from = Self::extract_vertex(from_v, "from_v")?;
                 let to = Self::extract_vertex(to_v, "to_v")?;
-                let (label, props) =
-                    Self::extract_edge_label_props(edge.clone())?;
+                let edge_id = Self::extract_edge_id(&edge, &from.id, &to.id);
+                let (label, props) = Self::extract_edge_label_props(edge)?;
                 validate_relation(&label, from.kind, to.kind)?;
-                let edge_id = Self::extract_edge_id(edge, &from.id, &to.id);
                 if !seen_edges.insert(edge_id) {
                     continue;
                 }
@@ -674,4 +673,28 @@ mod tests {
         assert_eq!(rows.len(), 1);
         Ok(())
     }
+}
+#[test]
+fn edge_projection_reuses_the_owned_property_buffer() -> Result<()> {
+    let edge = serde_json::json!({
+        "id": 42,
+        "label": "DERIVED_FROM",
+        "properties": {"description": "projection payload"},
+    });
+    let original = edge
+        .pointer("/properties/description")
+        .and_then(Value::as_str)
+        .context("Missing fixture property")?
+        .as_ptr();
+
+    let (label, properties) =
+        PgAgeRelationsStore::extract_edge_label_props(edge)?;
+    let description = properties
+        .get("description")
+        .and_then(Value::as_str)
+        .context("Missing edge property")?;
+    assert_eq!(label, "DERIVED_FROM");
+    assert_eq!(description, "projection payload");
+    assert_eq!(description.as_ptr(), original);
+    Ok(())
 }

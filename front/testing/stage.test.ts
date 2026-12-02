@@ -11,7 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { stageFrontend } from "./stage.ts";
 
-function withSandbox(run: (sources: string, stages: string) => void): void {
+const withSandbox = (run: (sources: string, stages: string) => void): void => {
   const root = mkdtempSync(join(tmpdir(), "galadril-stage-test-"));
   const previous = process.env.TEST_TMPDIR;
   const sources = join(root, "front");
@@ -29,7 +29,7 @@ function withSandbox(run: (sources: string, stages: string) => void): void {
 
     rmSync(root, { recursive: true, force: true });
   }
-}
+};
 
 await test("removes a partially staged workspace when linking fails", () => {
   withSandbox((sources, stages) => {

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -131,17 +131,20 @@ class _Observation:
         self.payload = payload
 
 
+@dataclass(slots=True)
 class _Resolution:
-    action = "create"
-    identity_id = 7
-    host_reference = None
-    created_identity = True
-    probabilities = [("new", 0.91), ("noise", 0.09)]
-    decision_id = 11
-    inference_id = 12
-    iterations = 1
-    residual = 0.0
-    exact = True
+    action: str = "create"
+    identity_id: int | None = 7
+    host_reference: tuple[int, str, int] | None = None
+    created_identity: bool = True
+    probabilities: list[tuple[str, float]] = field(
+        default_factory=lambda: [("new", 0.91), ("noise", 0.09)]
+    )
+    decision_id: int = 11
+    inference_id: int = 12
+    iterations: int = 1
+    residual: float = 0.0
+    exact: bool = True
 
 
 @dataclass(slots=True)
@@ -187,12 +190,16 @@ class _AsyncResolver:
         self.wait_calls += 1
 
 
+def _geo_point(latitude: float, longitude: float) -> tuple[float, float]:
+    return latitude, longitude
+
+
 def _licorne() -> SimpleNamespace:
     return SimpleNamespace(
         AsyncResolver=_AsyncResolver,
         Candidate=_Candidate,
         FactorTable=_FactorTable,
-        GeoPoint=lambda latitude, longitude: (latitude, longitude),
+        GeoPoint=_geo_point,
         H3CandidateIndex=_H3Index,
         Observation=_Observation,
         ScoreContribution=_ScoreContribution,
@@ -210,7 +217,7 @@ async def test_releases_native_generation_once_on_initialization_failure(
     @asynccontextmanager
     async def scope(
         *_effects: object, **_scope: object
-    ) -> AsyncIterator[tuple[str, ...]]:
+    ) -> AsyncGenerator[tuple[str, ...]]:
         nonlocal held
         held = True
         try:
@@ -284,7 +291,7 @@ async def test_repeated_cancellation_waits_for_native_shutdown_inside_permit() -
     @asynccontextmanager
     async def scope(
         *_effects: object, **_scope: object
-    ) -> AsyncIterator[tuple[str, ...]]:
+    ) -> AsyncGenerator[tuple[str, ...]]:
         try:
             yield ("receipt",)
         finally:
@@ -578,6 +585,71 @@ async def test_actor_runtime_correlates_native_decision_and_h3_cell() -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("host_reference", "identity", "action", "label", "accepted"),
+    [
+        ((1, "candidate", 0), None, "assign", "known:1:candidate", True),
+        ((2, "candidate", 0), None, "assign", "known:1:candidate", False),
+        ((1, "candidate", 1), None, "assign", "known:1:candidate", False),
+        ((1, "unknown", 0), None, "assign", "known:1:unknown", False),
+        (None, 41, "assign", "identity:41", True),
+        (None, 43, "assign", "identity:43", False),
+        (None, None, "reject_noise", "noise", True),
+    ],
+)
+async def test_actor_runtime_binds_native_decision_to_candidate_domain(
+    host_reference: tuple[int, str, int] | None,
+    identity: int | None,
+    action: str,
+    label: str,
+    accepted: bool,
+) -> None:
+    class Resolver(_AsyncResolver):
+        def flush(self, *, tenant_id: str) -> None:
+            decision = _Resolution(
+                action=action,
+                identity_id=identity,
+                host_reference=host_reference,
+                created_identity=False,
+                probabilities=[(label, 0.8)],
+            )
+            self._queue.put_nowait(_Batch([self._ticket], [decision]))
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
+    runtime = LicorneActorRuntime(
+        IdentityResolutionConfig(result_timeout_seconds=1.0),
+        licorne_module=module,
+    )
+    request = ResolutionRequest(
+        tenant_id="tenant-a",
+        observation_key="record",
+        source="source",
+        modality="text",
+        event_time_micros=1,
+        pipeline_probability=0.9,
+        candidates=(CandidateEvidence("candidate", 0.95, 41),),
+    )
+
+    try:
+        if accepted:
+            decision = await runtime.resolve(request)
+            expected_entity = None if action == "reject_noise" else "candidate"
+            assert decision.entity_id == expected_entity
+            assert decision.selected_probability == 0.8
+            assert decision.licorne_identity_id == (
+                None if expected_entity is None else 41
+            )
+        else:
+            with pytest.raises(
+                IdentityResolutionError, match="authorized evidence"
+            ):
+                await runtime.resolve(request)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.anyio
 async def test_native_runtime_creates_when_h3_excludes_far_candidate() -> None:
     """Exercises the compiled LI-ESKG scheduler and H3 candidate gate."""
     native = pytest.importorskip("licorne")
@@ -663,7 +735,7 @@ async def test_missing_state_admission_does_not_initialize_native_ledger() -> (
 @asynccontextmanager
 async def _unit_batch(
     effects: tuple[GolEffect, ...], **_kwargs: object
-) -> AsyncIterator[tuple[str, ...]]:
+) -> AsyncGenerator[tuple[str, ...]]:
     """The native unit adapter exercises I/O ordering independently of policy engines."""
     yield tuple("unit-receipt" for _ in effects)
 
@@ -699,7 +771,7 @@ def _admitted_sql_transport(request: pytest.FixtureRequest) -> Iterator[None]:
         ),
         patch(
             "galadril_vision.identity.licorne.scoped_instance_id",
-            side_effect=lambda local: local,
+            side_effect=str,
         ),
     ):
         yield
@@ -715,7 +787,7 @@ async def test_native_ledger_io_and_results_remain_inside_the_live_effect_scope(
     @asynccontextmanager
     async def scope(
         *_args: object, **_kwargs: object
-    ) -> AsyncIterator[tuple[str, ...]]:
+    ) -> AsyncGenerator[tuple[str, ...]]:
         nonlocal held
         held = True
         try:

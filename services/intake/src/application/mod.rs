@@ -6,11 +6,10 @@ pub mod parser;
 pub mod pipeline;
 pub mod router;
 
-use std::sync::Arc;
-
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use tracing::Instrument as _;
 
 use crate::application::router::PipelineRouter;
 use crate::domain::models::FileEvent;
@@ -20,17 +19,17 @@ use crate::domain::ports::{
 
 /// Standard event processor wrapping I/O bridges and dynamic tenant routing.
 pub struct IngestionService {
-    storage: Arc<dyn BlobStorage>,
-    producer: Arc<dyn EventProducer>,
-    router: Arc<PipelineRouter>,
+    storage: Box<dyn BlobStorage>,
+    producer: Box<dyn EventProducer>,
+    router: PipelineRouter,
 }
 
 impl IngestionService {
     /// Create a new [`IngestionService`].
     pub fn new(
-        storage: Arc<dyn BlobStorage>,
-        producer: Arc<dyn EventProducer>,
-        router: Arc<PipelineRouter>,
+        storage: Box<dyn BlobStorage>,
+        producer: Box<dyn EventProducer>,
+        router: PipelineRouter,
     ) -> Self {
         Self {
             storage,
@@ -147,10 +146,9 @@ impl IngestionService {
 
 #[async_trait]
 impl IngestionServicePort for IngestionService {
-    #[tracing::instrument(
-        name = "intake.process_object",
-        skip(self),
-        fields(
+    async fn process(&self, event: FileEvent) -> Result<()> {
+        let span = tracing::info_span!(
+            "intake.process_object",
             storage.bucket = %event.bucket,
             storage.key = %event.key,
             pipeline = "intake",
@@ -158,9 +156,13 @@ impl IngestionServicePort for IngestionService {
             entity_id = %event.key,
             trace_id = tracing::field::Empty,
             span_id = tracing::field::Empty,
-        )
-    )]
-    async fn process(&self, event: FileEvent) -> Result<()> {
+        );
+        self.ingest(event).instrument(span).await
+    }
+}
+
+impl IngestionService {
+    async fn ingest(&self, event: FileEvent) -> Result<()> {
         crate::telemetry::record_current_trace_identifiers();
         let trace = crate::telemetry::current_trace_metadata();
         let bucket = &event.bucket;
@@ -175,8 +177,7 @@ impl IngestionServicePort for IngestionService {
 
         let tenant = hints
             .require_trusted_ingestion(key)
-            .context("Untrusted or invalid ingestion delegation")?
-            .to_owned();
+            .context("Untrusted or invalid ingestion delegation")?;
         tracing::info!(
             event.name = "security.context.accepted",
             tenant_id = tenant,
@@ -191,7 +192,7 @@ impl IngestionServicePort for IngestionService {
 
         let routes = match self
             .router
-            .resolve_event_routes(&tenant, key, &event.content_type)
+            .resolve_event_routes(tenant, key, &event.content_type)
             .await
         {
             Ok(routes) => routes,
@@ -223,7 +224,7 @@ impl IngestionServicePort for IngestionService {
                 format!("Data payload missing or inaccessible for {key}")
             })?
         } else {
-            vec![]
+            bytes::Bytes::new()
         };
 
         let mut records_published = 0_usize;
@@ -291,7 +292,7 @@ mod tests {
     use super::IngestionService;
     use crate::domain::ports::AuthzHints;
 
-    fn trusted(resource: &str, admission: Option<&str>) -> AuthzHints {
+    fn trusted(resource: &str, admission: &str) -> AuthzHints {
         AuthzHints {
             tenant: Some("tenant-a".to_owned()),
             viewers: Vec::new(),
@@ -303,7 +304,7 @@ mod tests {
                 "https://issuer.example".to_owned(),
             ),
             delegation_id: Some("delegation_1".to_owned()),
-            gol_admission: admission.map(str::to_owned),
+            gol_admission: Some(admission.to_owned()),
         }
     }
 
@@ -312,7 +313,7 @@ mod tests {
         let mut record = json!({"authz": {"gol_admission": "forged"}});
         IngestionService::inject_authz(
             &mut record,
-            &trusted("raw:tenant-a/source/object", Some("gateway-admission")),
+            &trusted("raw:tenant-a/source/object", "gateway-admission"),
         )?;
         assert_eq!(
             record.pointer("/authz/gol_admission"),
@@ -321,13 +322,49 @@ mod tests {
         assert!(
             !format!(
                 "{:?}",
-                trusted(
-                    "raw:tenant-a/source/object",
-                    Some("secret-admission")
-                )
+                trusted("raw:tenant-a/source/object", "secret-admission")
             )
             .contains("secret-admission")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn delegation_accepts_only_local_members_and_user_owners() -> Result<()> {
+        assert_eq!(
+            IngestionService::canonical_subject("alice", "tenant-a", true)?,
+            "user:alice"
+        );
+        for subject in [
+            "role:tenant-a/reviewers#member",
+            "group:tenant-a/reviewers#member",
+        ] {
+            assert_eq!(
+                IngestionService::canonical_subject(
+                    subject, "tenant-a", false
+                )?,
+                subject
+            );
+            assert!(
+                IngestionService::canonical_subject(subject, "tenant-a", true)
+                    .is_err()
+            );
+        }
+        for subject in [
+            "group:tenant-b/reviewers#member",
+            "role:tenant-ab/reviewers#member",
+            "role:tenant-a/reviewers#writer",
+            "user:alice#member",
+            "user:",
+            "user:alice bob",
+        ] {
+            assert!(
+                IngestionService::canonical_subject(
+                    subject, "tenant-a", false
+                )
+                .is_err()
+            );
+        }
         Ok(())
     }
 
@@ -336,7 +373,10 @@ mod tests {
         let mut record = json!({"id": "observation_1"});
         IngestionService::inject_authz(
             &mut record,
-            &trusted("raw:tenant-a/raw/default/report.txt", None),
+            &trusted(
+                "raw:tenant-a/raw/default/report.txt",
+                "gateway-admission",
+            ),
         )?;
         assert_eq!(
             record.pointer("/authz/requested_resource"),

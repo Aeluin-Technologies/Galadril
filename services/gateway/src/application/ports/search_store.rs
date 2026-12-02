@@ -29,7 +29,7 @@ pub trait SearchStore: Send + Sync {
     async fn evidence_page(
         &self,
         _tenant: &str,
-        _filter: &crate::domain::evidence::EvidenceFilter,
+        _filter: &crate::domain::evidence::ValidatedEvidenceFilter,
         _query: Option<&str>,
         _offset: u32,
         _limit: usize,

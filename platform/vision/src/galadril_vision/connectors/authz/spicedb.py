@@ -9,20 +9,20 @@ from dataclasses import dataclass
 from typing import Protocol, cast
 
 import grpc
-import structlog
 from authzed.api.v1 import (
-    PermissionsServiceStub,
     WriteRelationshipsRequest,
     WriteRelationshipsResponse,
 )
+from authzed.api.v1.permission_service_pb2_grpc import PermissionsServiceStub
 from galadril_vision.common.config import SpiceDBConnectorConfig
 from galadril_vision.common.exceptions import TenantIsolationError
 from galadril_vision.common.types import (
     normalize_tenant_id,
     require_same_tenant,
 )
+from structlog.stdlib import get_logger
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _OBJECT_TYPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 _RELATION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -69,6 +69,7 @@ class _PermissionsClient(Protocol):
         metadata: Sequence[tuple[str, str]] | None = None,
     ) -> Awaitable[WriteRelationshipsResponse]:
         """Writes one authorization relationship batch."""
+        ...
 
 
 class SpiceDBWriter:
@@ -112,17 +113,17 @@ class SpiceDBWriter:
                 )
                 channel = grpc.aio.insecure_channel(self._cfg.endpoint)
             else:
-                from grpcutil import bearer_token_credentials
-
-                credentials = bearer_token_credentials(self._cfg.token)
+                credentials = grpc.composite_channel_credentials(
+                    grpc.ssl_channel_credentials(),
+                    grpc.access_token_call_credentials(self._cfg.token),
+                )
                 channel = grpc.aio.secure_channel(
                     self._cfg.endpoint, credentials
                 )
 
-            self._client = cast(
-                _PermissionsClient,
-                PermissionsServiceStub(channel),
-            )
+            # The generated stub declares synchronous calls even for an aio channel.
+            stub = cast(object, PermissionsServiceStub(channel))
+            self._client = cast(_PermissionsClient, stub)
             return self._client
 
     def _split_reference(self, value: str, field_name: str) -> tuple[str, str]:

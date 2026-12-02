@@ -7,9 +7,9 @@ import hashlib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Protocol, SupportsFloat, SupportsIndex, TypedDict, cast
 
 import orjson
-import structlog
 from amarth.observations import (
     CausalLink,
     GraphRelationshipObservation,
@@ -50,20 +50,39 @@ _ESTIMATE_COLUMNS = (
     ("counterfactual_flags", "supports_counterfactual"),
 )
 
-logger = structlog.get_logger(__name__)
+
+class _CausalEffect(Protocol):
+    """Fields Vision persists from an Amarth effect estimate."""
+
+    treatment: str
+    outcome: str
+    ate: float
+    refutation_passed: bool
+
+
+class _AnalysisMetadata(TypedDict):
+    samples_processed: int
+    counterfactual_ready: bool
+
+
+class _AnalysisResult(TypedDict):
+    causal_links: Sequence[CausalLink]
+    causal_effects: Sequence[_CausalEffect]
+    metadata: _AnalysisMetadata
+
+
+class _AnalyzeWindow(Protocol):
+    def __call__(
+        self,
+        window: ObservationWindow,
+        target_outcome: str,
+        *,
+        analysis_window_size: str | None,
+    ) -> _AnalysisResult: ...
 
 
 class CausalJobError(GaladrilVisionError):
     """Raised when a causal job fails."""
-
-
-@dataclass(frozen=True, slots=True)
-class MetricMapping:
-    """Retains compatibility with version-one causal pipeline configuration."""
-
-    metric_id: str
-    expr_sql: str
-    agg_sql: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +94,6 @@ class CausalSliceSpec:
     bucket: str
     max_events: int
     max_states: int
-    state_metrics: tuple[MetricMapping, ...]
     k_min: int
     k_max: int
     max_vertices: int
@@ -159,24 +177,9 @@ def _parse_entity_target(target: str) -> str | None:
     return entity_id or None
 
 
-def _default_state_metrics_v1() -> tuple[MetricMapping, ...]:
-    return (
-        MetricMapping(
-            metric_id="state_avg_confidence",
-            expr_sql="(state_value->>'confidence')::double precision",
-            agg_sql="AVG",
-        ),
-        MetricMapping(
-            metric_id="state_count",
-            expr_sql="1::double precision",
-            agg_sql="COUNT",
-        ),
-    )
-
-
 async def _cache_get(
     client: PostgresClient, tenant_id: str, cache_key: str, target: str
-) -> dict[str, object] | None:
+) -> dict[str, JsonValue] | None:
     if active_gol_lease() is None:
         raise GolDenied("Causal cache requires an admitted generation")
     async with client.tenant_connection(tenant_id) as conn:
@@ -191,9 +194,7 @@ async def _cache_get(
         row = await result.fetchone()
     if row is None:
         return None
-    (metadata,) = row
-    if not isinstance(metadata, dict):
-        raise GolDenied("Causal cache unavailable")
+    (metadata,) = cast(tuple[object], row)
     effect = _read_evidence(metadata, fields=("cache_key", "target", "status"))
     (signed,) = await _admitted_evidence((effect,), tenant_id)
     if signed.get("cache_key") != cache_key or signed.get("target") != target:
@@ -303,18 +304,19 @@ def _read_evidence(
     """Builds a read request from the signed proposal and its stored scope."""
     if not isinstance(metadata, dict):
         raise GolDenied("Causal evidence unavailable")
+    stored = cast(dict[object, object], metadata)
     try:
         value = _JSON_OBJECT.validate_python(
-            metadata.get(f"{prefix}_value"), strict=True
+            stored.get(f"{prefix}_value"), strict=True
         )
         effect = GolEffect.model_validate(
             {
                 "operation": "read",
-                "target": metadata.get(f"{prefix}_symbol_key"),
+                "target": stored.get(f"{prefix}_symbol_key"),
                 "destination": "causal_state",
                 "purpose": "causal_analysis",
-                "instanceId": metadata.get(f"{prefix}_id"),
-                "receipt": metadata.get(f"{prefix}_receipt"),
+                "instanceId": stored.get(f"{prefix}_id"),
+                "receipt": stored.get(f"{prefix}_receipt"),
                 "proposal": value,
                 "readFields": tuple(
                     field for field in fields if field in value
@@ -360,6 +362,14 @@ def _project_evidence(effect: GolEffect) -> dict[str, JsonValue]:
     return {field: effect.proposal[field] for field in effect.read_fields}
 
 
+type _StoredStateRow = tuple[datetime, str, object, str, str]
+type _StateObservationRow = tuple[datetime, str, Mapping[str, object], str, str]
+type _EmbeddingObservationRow = tuple[
+    datetime, str, object, str, Mapping[str, object], str
+]
+type _EventObservationRow = tuple[datetime, str, Mapping[str, object], str]
+
+
 async def _load_state_rows(
     client: PostgresClient,
     *,
@@ -368,7 +378,7 @@ async def _load_state_rows(
     window_start: datetime,
     window_end: datetime,
     max_rows: int,
-) -> tuple[tuple[datetime, str, Mapping[str, object], str, str], ...]:
+) -> tuple[_StateObservationRow, ...]:
     if active_gol_lease() is None:
         raise GolDenied("Causal evidence requires an admitted generation")
     if not entity_ids:
@@ -391,7 +401,8 @@ async def _load_state_rows(
                 max_rows + 1,
             ),
         )
-        rows = await result.fetchall()
+        # The SELECT order matches the positional row returned by psycopg.
+        rows = cast(list[_StoredStateRow], await result.fetchall())
     if len(rows) > max_rows:
         raise GolDenied("Causal evidence exceeds the collection budget")
     effects = (
@@ -400,7 +411,7 @@ async def _load_state_rows(
         )
         for _, _, metadata, _, _ in rows
     )
-    output: list[tuple[datetime, str, Mapping[str, object], str, str]] = []
+    output: list[_StateObservationRow] = []
     values = await _admitted_evidence(effects, tenant_id)
     for (created_at, state_type, _, entity_id, event_id), value in zip(
         rows, values, strict=True
@@ -445,7 +456,7 @@ async def _load_embedding_rows(
     window_start: datetime,
     window_end: datetime,
     max_rows: int,
-) -> tuple[tuple[datetime, str, object, str, Mapping[str, object], str], ...]:
+) -> tuple[_EmbeddingObservationRow, ...]:
     async with protected_gol_state_effect(
         operation="read",
         tenant_id=tenant_id,
@@ -466,7 +477,7 @@ async def _load_embedding_rows(
                 """,
                 (window_start, window_end, list(entity_ids), max_rows),
             )
-            rows = await result.fetchall()
+            rows = cast(list[_EmbeddingObservationRow], await result.fetchall())
         return tuple(rows)
 
 
@@ -478,7 +489,7 @@ async def _load_event_rows(
     window_start: datetime,
     window_end: datetime,
     max_rows: int,
-) -> tuple[tuple[datetime, str, Mapping[str, object], str], ...]:
+) -> tuple[_EventObservationRow, ...]:
     async with protected_gol_state_effect(
         operation="read",
         tenant_id=tenant_id,
@@ -499,7 +510,7 @@ async def _load_event_rows(
                 """,
                 (window_start, window_end, list(event_ids), max_rows),
             )
-            rows = await result.fetchall()
+            rows = cast(list[_EventObservationRow], await result.fetchall())
         return tuple(rows)
 
 
@@ -513,7 +524,10 @@ def _coerce_vector(value: object) -> tuple[float, ...]:
     if isinstance(value, Iterable) and not isinstance(
         value, (str, bytes, Mapping)
     ):
-        return tuple(float(part) for part in value)
+        parts = cast(
+            Iterable[str | bytes | SupportsFloat | SupportsIndex], value
+        )
+        return tuple(float(part) for part in parts)
     raise ValueError("unsupported embedding representation")
 
 
@@ -526,10 +540,11 @@ def _numeric_properties(values: Mapping[str, object]) -> dict[str, float]:
     }
     evidence = values.get("scalar_evidence")
     if isinstance(evidence, Mapping):
+        scalar_fields = cast(Mapping[object, object], evidence)
         numeric.update(
             {
                 key: float(value)
-                for key, value in evidence.items()
+                for key, value in scalar_fields.items()
                 if isinstance(key, str)
                 and isinstance(value, (int, float))
                 and not isinstance(value, bool)
@@ -556,12 +571,12 @@ def _relationship_timestamp(
     value = properties.get("timestamp") or properties.get("observed_at")
     if isinstance(value, datetime):
         parsed = value
-    if isinstance(value, str):
+    elif isinstance(value, str):
         try:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         except ValueError:
             return window_start
-    elif not isinstance(value, datetime):
+    else:
         return window_start
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=window_start.tzinfo or UTC)
@@ -575,12 +590,10 @@ def _build_observation_window(
     window_start: datetime,
     window_end: datetime,
     bucket_seconds: float,
-    state_rows: Sequence[tuple[datetime, str, Mapping[str, object], str, str]],
-    embedding_rows: Sequence[
-        tuple[datetime, str, object, str, Mapping[str, object], str]
-    ],
+    state_rows: Sequence[_StateObservationRow],
+    embedding_rows: Sequence[_EmbeddingObservationRow],
     relationship_rows: Sequence[tuple[str, str, str, Mapping[str, object]]],
-    event_rows: Sequence[tuple[datetime, str, Mapping[str, object], str]] = (),
+    event_rows: Sequence[_EventObservationRow] = (),
 ) -> ObservationWindow:
     """Builds Amarth's native contract from normalized relational and AGE rows."""
     observations: list[Observation] = []
@@ -650,21 +663,11 @@ def _build_observation_window(
     )
 
 
-def _effect_index(effects: Sequence[object]) -> dict[tuple[str, str], object]:
-    index: dict[tuple[str, str], object] = {}
-    for effect in effects:
-        treatment = getattr(effect, "treatment", None)
-        outcome = getattr(effect, "outcome", None)
-        if isinstance(treatment, str) and isinstance(outcome, str):
-            index[(treatment, outcome)] = effect
-    return index
-
-
 def _root_estimates(
-    entity_id: str, links: Sequence[object]
+    entity_id: str, links: Sequence[CausalLink]
 ) -> list[dict[str, JsonValue]]:
     """Publishes root statistics without exposing source identities or paths."""
-    return [
+    estimates: list[dict[str, JsonValue]] = [
         {
             "effect_size": link.effect_size,
             "confidence_score": link.confidence_score,
@@ -675,8 +678,9 @@ def _root_estimates(
             "supports_counterfactual": link.supports_counterfactual,
         }
         for link in links
-        if isinstance(link, CausalLink) and entity_id in link.target_node_ids
-    ][:256]
+        if entity_id in link.target_node_ids
+    ]
+    return estimates[:256]
 
 
 class AmarthCausalRunner:
@@ -813,9 +817,11 @@ class AmarthCausalRunner:
             )
 
         router = AmarthRouter(strict_dag=True)
+        # Amarth returns this projection from its in-process result dictionary.
+        analyze = cast(_AnalyzeWindow, router.analyze_observation_window)
         try:
             result = await asyncio.to_thread(
-                router.analyze_observation_window,
+                analyze,
                 observation_window,
                 effective_outcome,
                 analysis_window_size=effective_window,
@@ -833,13 +839,14 @@ class AmarthCausalRunner:
             )
             raise CausalJobError("Causal analysis unavailable") from None
 
-        links = tuple(result.get("causal_links", ()))
-        effects = tuple(result.get("causal_effects", ()))
-        effects_by_edge = _effect_index(effects)
+        links = result["causal_links"]
+        effects = result["causal_effects"]
+        metadata = result["metadata"]
+        effects_by_edge = {
+            (effect.treatment, effect.outcome): effect for effect in effects
+        }
         persisted = 0
         for link in links:
-            if not isinstance(link, CausalLink):
-                continue
             properties = self._causal_properties(
                 link=link,
                 effect=effects_by_edge.get(
@@ -850,9 +857,7 @@ class AmarthCausalRunner:
                 window_end=window_end,
                 bucket=bucket,
                 target=effective_spec.target,
-                samples_processed=int(
-                    result.get("metadata", {}).get("samples_processed", 0)
-                ),
+                samples_processed=metadata["samples_processed"],
             )
             await self._graph.upsert_causal_link(
                 source_feature=link.source_feature,
@@ -871,9 +876,7 @@ class AmarthCausalRunner:
             "event_scope_size": len(event_ids),
             "observation_count": len(observation_window.observations),
             "relationship_count": len(observation_window.relationships),
-            "counterfactual_ready": bool(
-                result.get("metadata", {}).get("counterfactual_ready", False)
-            ),
+            "counterfactual_ready": metadata["counterfactual_ready"],
         }
         await _cache_put(
             self._pg,
@@ -896,11 +899,9 @@ class AmarthCausalRunner:
     ) -> tuple[
         tuple[str, ...],
         tuple[str, ...],
-        tuple[tuple[datetime, str, Mapping[str, object], str, str], ...],
-        tuple[
-            tuple[datetime, str, object, str, Mapping[str, object], str], ...
-        ],
-        tuple[tuple[datetime, str, Mapping[str, object], str], ...],
+        tuple[_StateObservationRow, ...],
+        tuple[_EmbeddingObservationRow, ...],
+        tuple[_EventObservationRow, ...],
         tuple[tuple[str, str, str, dict[str, JsonValue]], ...],
     ]:
         relationship_types = list(_ALLOWED_ESKG_RELATIONSHIPS)
@@ -995,7 +996,7 @@ class AmarthCausalRunner:
     def _causal_properties(
         *,
         link: CausalLink,
-        effect: object | None,
+        effect: _CausalEffect | None,
         inference_id: str,
         window_start: datetime,
         window_end: datetime,
@@ -1025,61 +1026,45 @@ class AmarthCausalRunner:
             "counterfactual_model": "dowhy.gcm.StructuralCausalModel",
             "updated_at": window_end.isoformat(),
         }
-        ate = getattr(effect, "ate", None)
-        if isinstance(ate, (int, float)):
-            properties["average_treatment_effect"] = float(ate)
-            properties["refutation_passed"] = bool(
-                getattr(effect, "refutation_passed", False)
-            )
+        if effect is not None:
+            properties["average_treatment_effect"] = effect.ate
+            properties["refutation_passed"] = effect.refutation_passed
         return properties
 
 
-def build_slice_spec_from_step_params(params: object) -> CausalSliceSpec:
-    """Builds a bounded slice while retaining version-one configuration fields."""
-    lookback = _parse_lookback(getattr(params, "lookback", None))
-    bucket = str(getattr(params, "bucket", None) or "1h")
-    max_events = max(1, int(getattr(params, "max_events", None) or 20_000))
-    max_states = max(1, int(getattr(params, "max_states", None) or 20_000))
-    target = str(getattr(params, "target", None) or "entity:")
-    k_min_value = getattr(params, "k_min", None)
-    k_max_value = getattr(params, "k_max", None)
-    k_min = max(0, int(k_min_value) if k_min_value is not None else 1)
-    k_max = max(k_min, int(k_max_value) if k_max_value is not None else 2)
-    max_vertices = max(1, int(getattr(params, "max_vertices", None) or 500))
-    include_presence_links = bool(
-        getattr(params, "include_presence_links", True)
-    )
+def _slice_limit(value: object, *, default: int, minimum: int) -> int:
+    if value is None:
+        return default
+    if not isinstance(value, (str, int, float)):
+        raise ValueError("Causal slice limits must be numeric")
+    return max(minimum, int(value))
 
-    mappings = getattr(params, "state_metrics", None)
-    parsed: list[MetricMapping] = []
-    if isinstance(mappings, list):
-        for mapping in mappings:
-            if not isinstance(mapping, dict):
-                continue
-            metric_id = mapping.get("metric_id")
-            expr_sql = mapping.get("expr_sql")
-            agg_sql = mapping.get("agg_sql")
-            if all(
-                isinstance(value, str)
-                for value in (metric_id, expr_sql, agg_sql)
-            ):
-                parsed.append(
-                    MetricMapping(
-                        metric_id=str(metric_id),
-                        expr_sql=str(expr_sql),
-                        agg_sql=str(agg_sql),
-                    )
-                )
 
+def build_slice_spec_from_step_params(
+    params: Mapping[str, object],
+) -> CausalSliceSpec:
+    """Parse runtime settings for one tenant-scoped observation window."""
+    lookback = params.get("lookback")
+    if lookback is not None and not isinstance(lookback, str):
+        raise ValueError("Causal lookback must be a duration string")
+
+    k_min = _slice_limit(params.get("k_min"), default=1, minimum=0)
     return CausalSliceSpec(
-        target=target,
-        lookback=lookback,
-        bucket=bucket,
-        max_events=max_events,
-        max_states=max_states,
-        state_metrics=tuple(parsed) or _default_state_metrics_v1(),
+        target=str(params.get("target") or "entity:"),
+        lookback=_parse_lookback(lookback),
+        bucket=str(params.get("bucket") or "1h"),
+        max_events=_slice_limit(
+            params.get("max_events") or None, default=20_000, minimum=1
+        ),
+        max_states=_slice_limit(
+            params.get("max_states") or None, default=20_000, minimum=1
+        ),
         k_min=k_min,
-        k_max=k_max,
-        max_vertices=max_vertices,
-        include_presence_links=include_presence_links,
+        k_max=_slice_limit(
+            params.get("k_max"), default=max(k_min, 2), minimum=k_min
+        ),
+        max_vertices=_slice_limit(
+            params.get("max_vertices") or None, default=500, minimum=1
+        ),
+        include_presence_links=bool(params.get("include_presence_links", True)),
     )

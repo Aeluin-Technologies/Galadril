@@ -15,6 +15,7 @@ from galadril_vision.common.pipelines import (
     PipelineRuntimeRegistry,
     PipelineUnavailable,
     load_published_pipeline,
+    pipeline_from_artifact,
     wait_for_published_pipeline,
 )
 from galadril_vision.common.schemas import CanonicalRecord
@@ -114,6 +115,14 @@ def test_pinned_loader_rejects_mismatched_response(
     client.close.assert_awaited_once()
 
 
+@pytest.mark.parametrize("data", [b"{", b"[]"])
+def test_registry_artifact_requires_a_json_object(data: bytes) -> None:
+    artifact = PipelineArtifact("daily", "a" * 32, data)
+
+    with pytest.raises(PipelineUnavailable, match="Invalid published pipeline"):
+        pipeline_from_artifact(bootstrap(), "tenant_a", artifact)
+
+
 def test_missing_publication_fails_closed() -> None:
     client = MagicMock()
     client.list_published_pipelines = AsyncMock(return_value=())
@@ -145,6 +154,54 @@ def test_missing_tenant_waits_without_loading_a_pipeline() -> None:
             )
     client.list_published_pipelines.assert_not_called()
     client.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_registry_close_failure_preserves_pending_or_cancelled_lookup(
+    cancelled: bool,
+) -> None:
+    client = MagicMock()
+    client.validate_tenants = AsyncMock(
+        return_value=(MagicMock(tenant_id="tenant_a", exists=True),)
+    )
+    client.list_published_pipelines = (
+        AsyncMock(side_effect=asyncio.CancelledError)
+        if cancelled
+        else AsyncMock(return_value=())
+    )
+    close = AsyncMock(side_effect=RuntimeError("close failed"))
+    client.close = close
+
+    with (
+        patch(
+            "galadril_vision.common.pipelines.RegistryClient",
+            return_value=client,
+        ),
+        pytest.raises(asyncio.CancelledError if cancelled else PipelinePending),
+    ):
+        asyncio.run(load_published_pipeline(bootstrap(), "tenant_a", "daily"))
+
+    close.assert_awaited_once()
+
+
+def test_unexpected_registry_failure_preserves_cause() -> None:
+    failure = OSError("connection interrupted")
+    client = MagicMock()
+    client.validate_tenants = AsyncMock(side_effect=failure)
+    close = AsyncMock()
+    client.close = close
+
+    with (
+        patch(
+            "galadril_vision.common.pipelines.RegistryClient",
+            return_value=client,
+        ),
+        pytest.raises(PipelineUnavailable, match="Unable to load") as raised,
+    ):
+        asyncio.run(load_published_pipeline(bootstrap(), "tenant_a", "daily"))
+
+    assert raised.value.__cause__ is failure
+    close.assert_awaited_once()
 
 
 class _RegistryError(grpc.RpcError):

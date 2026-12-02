@@ -83,7 +83,7 @@ async def test_cancelled_request_does_not_cancel_another_waiter(
     engine = _Engine(object())
     loads = 0
 
-    async def load(**_options: object) -> _Engine:
+    async def load(_key: inference.EngineKey) -> _Engine:
         nonlocal loads
         loads += 1
         started.set()
@@ -114,7 +114,7 @@ async def test_cancelled_model_load_is_not_retained_for_retry(
     engine = _Engine(object())
     loads = 0
 
-    async def load(**_options: object) -> _Engine:
+    async def load(_key: inference.EngineKey) -> _Engine:
         nonlocal loads
         loads += 1
         if loads == 1:
@@ -136,7 +136,7 @@ async def test_loading_failure_releases_the_cache_entry_for_retry(
     engine = _Engine(object())
     loads = 0
 
-    async def load(**_options: object) -> _Engine:
+    async def load(_key: inference.EngineKey) -> _Engine:
         nonlocal loads
         loads += 1
         if loads == 1:
@@ -161,7 +161,7 @@ async def test_completed_load_is_retained_without_waiting_commands(
     engine = _Engine(object())
     loads = 0
 
-    async def load(**_options: object) -> _Engine:
+    async def load(_key: inference.EngineKey) -> _Engine:
         nonlocal loads
         loads += 1
         started.set()
@@ -188,7 +188,7 @@ async def test_completed_load_is_retained_without_waiting_commands(
 async def test_equal_model_names_at_distinct_origins_do_not_share_an_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def load(**_options: object) -> _Engine:
+    async def load(_key: inference.EngineKey) -> _Engine:
         return _Engine(object())
 
     monkeypatch.setattr(inference, "_load_inference_engine", load)

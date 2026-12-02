@@ -1525,7 +1525,7 @@ impl GolService {
             &lease.archive
         };
         let mut checked = Vec::with_capacity(effects.len());
-        let mut roots = Vec::with_capacity(effects.len());
+        let mut root_indices = Vec::with_capacity(effects.len());
         let mut outcome = worker.admission.context.current_label()?;
         for effect in effects {
             *phase = "provenance";
@@ -1875,7 +1875,9 @@ impl GolService {
                     checked.push(field_access);
                 }
             }
-            roots.push(access_clone(&access, operation));
+            // Receipt order follows the request; later observations only
+            // append.
+            root_indices.push(checked.len());
             checked.push(access);
         }
         *phase = "write_visibility";
@@ -2034,8 +2036,8 @@ impl GolService {
             anyhow::bail!("GOL provenance budget exceeded");
         }
         *phase = "sign_receipts";
-        let lineage = if effects.iter().zip(&roots).any(|(effect, access)| {
-            access.route.operation == Operation::Write ||
+        let lineage = if effects.iter().any(|effect| {
+            Operation::from(effect.operation) == Operation::Write ||
                 effect.handoff.is_some()
         }) {
             Some(LineageOrigin {
@@ -2063,8 +2065,11 @@ impl GolService {
         let generation = pinned.generation().to_string();
         effects
             .iter()
-            .zip(&roots)
-            .map(|(effect, access)| {
+            .zip(root_indices)
+            .map(|(effect, root_index)| {
+                let access = checked
+                    .get(root_index)
+                    .context("GOL checked root unavailable")?;
                 let mut handoff_lineage;
                 let (value, lineage) = if let Some(handoff) = &effect.handoff {
                     handoff_lineage =

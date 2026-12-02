@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from galadril_vision.common.config import (
     IdentityResolutionConfig,
@@ -251,6 +253,16 @@ def test_split_configuration_preserves_service_settings() -> None:
     assert config.postgres.user == "app"
 
 
+def test_yaml_pipeline_rejects_non_string_keys(tmp_path: Path) -> None:
+    pipeline = tmp_path / "pipeline.yaml"
+    pipeline.write_text("1: unexpected\nname: daily\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Pipeline configuration.*string keys"):
+        VisionConfig.from_yaml(
+            "infrastructure/docker/connectors.yaml", str(pipeline)
+        )
+
+
 def test_official_configuration_files_form_a_valid_pipeline() -> None:
     config = VisionConfig.from_yaml(
         "infrastructure/docker/connectors.yaml",
@@ -283,6 +295,22 @@ def test_gol_worker_key_is_an_operator_only_setting(
     )
     with pytest.raises(ValueError):
         VisionConfig.with_pipeline({}, {"gol_worker_key_path": "/tmp/attacker"})
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "field"),
+    [
+        ("GOL_WORKER_KEY_PATH", "relative/key", "gol_worker_key_path"),
+        ("GOL_GATEWAY_ENDPOINT", "invalid-origin", "gol_gateway_endpoint"),
+    ],
+)
+def test_operator_gol_defaults_are_validated(
+    monkeypatch: pytest.MonkeyPatch, variable: str, value: str, field: str
+) -> None:
+    monkeypatch.setenv(variable, value)
+
+    with pytest.raises(ValidationError, match=field):
+        VisionConfig.from_yaml("infrastructure/docker/connectors.yaml")
 
 
 if __name__ == "__main__":

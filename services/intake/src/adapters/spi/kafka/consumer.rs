@@ -1,6 +1,5 @@
 //! Kafka consumer for incoming bucket event handling.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
@@ -53,7 +52,6 @@ struct S3Bucket {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 struct S3Object {
     /// Storage key path.
     key: String,
@@ -66,10 +64,10 @@ struct S3Object {
 }
 
 /// Consumer adapter executing tasks on brokers payloads.
-pub struct KafkaConsumerAdapter {
+pub struct KafkaConsumerAdapter<'service> {
     consumer: StreamConsumer,
     metrics: ConsumerMetrics,
-    service: Arc<dyn IngestionServicePort>,
+    service: &'service dyn IngestionServicePort,
 }
 
 struct ConsumerMetrics {
@@ -132,22 +130,22 @@ fn parent_context<H: Headers>(headers: Option<&H>) -> OtelContext {
     })
 }
 
-impl KafkaConsumerAdapter {
+impl<'service> KafkaConsumerAdapter<'service> {
     /// Connects and registers consumer groups against a target topic.
     pub async fn new(
         brokers: &str,
         group_id: &str,
         topic: &str,
-        service: Arc<dyn IngestionServicePort>,
+        service: &'service dyn IngestionServicePort,
     ) -> Result<Self> {
-        let config = ClientConfig::new()
+        let mut config = ClientConfig::new();
+        config
             .set("bootstrap.servers", brokers)
             .set("group.id", group_id)
             .set("auto.offset.reset", "earliest")
-            .set("enable.auto.commit", "false")
-            .clone();
+            .set("enable.auto.commit", "false");
 
-        crate::adapters::spi::kafka::create_topics(&config, topic).await?;
+        super::ensure_topic(&config, topic).await?;
 
         let consumer: StreamConsumer = config.create()?;
         consumer.subscribe(&[topic])?;
@@ -167,77 +165,78 @@ impl KafkaConsumerAdapter {
         })
     }
 
-    /// Primary orchestration block tracking incoming data.
+    /// Processes notifications in broker order and commits each completed
+    /// offset.
+    ///
+    /// # Errors
+    /// Stops on a processing or commit failure so the next process can replay
+    /// from the last committed offset. A later offset must never skip failed
+    /// work.
     pub async fn run(&self) -> Result<()> {
         tracing::info!(
             event.name = "kafka.consumer.listening",
             "listening to kafka events"
         );
-        loop {
-            match self.consumer.recv().await {
-                Ok(message) => {
-                    let payload = match message.payload() {
-                        Some(p) => p,
-                        None => {
-                            tracing::error!(
-                                event.name = "kafka.message.empty",
-                                "empty message payload"
-                            );
-                            continue;
-                        },
-                    };
 
-                    let span = tracing::info_span!(
-                        "kafka.message.process",
-                        otel.kind = "consumer",
-                        messaging.system = "kafka",
-                        messaging.destination.name = %message.topic(),
-                        messaging.kafka.offset = message.offset(),
-                    );
-                    if let Err(error) =
-                        span.set_parent(parent_context(message.headers()))
-                    {
-                        tracing::warn!(
-                            event.name = "trace.parent.rejected",
-                            error = %error,
-                            "incoming kafka trace parent rejected"
-                        );
-                    }
-                    let started_at = Instant::now();
-                    let result =
-                        self.handle_message(payload).instrument(span).await;
-                    self.metrics.record(started_at, result.is_ok());
-                    match result {
-                        Ok(()) => {
-                            if let Err(err) = self
-                                .consumer
-                                .commit_message(&message, CommitMode::Sync)
-                            {
-                                tracing::error!(
-                                    event.name = "kafka.offset.commit.failed",
-                                    ?err,
-                                    "failed to commit message offset"
-                                );
-                            }
-                        },
-                        Err(err) => {
-                            tracing::error!(
-                                event.name = "kafka.message.failed",
-                                ?err,
-                                offset = message.offset(),
-                                "failed to process message at offset"
-                            );
-                        },
-                    }
-                },
-                Err(err) => {
+        loop {
+            let message = match self.consumer.recv().await {
+                Ok(message) => message,
+                Err(error) => {
                     tracing::error!(
                         event.name = "kafka.consumer.failed",
-                        ?err,
-                        "kafka consumer failed"
+                        error = %error,
+                        "kafka receive failed"
                     );
                     tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
                 },
+            };
+
+            if let Some(payload) = message.payload() {
+                let span = tracing::info_span!(
+                    "kafka.message.process",
+                    otel.kind = "consumer",
+                    messaging.system = "kafka",
+                    messaging.destination.name = %message.topic(),
+                    messaging.kafka.offset = message.offset(),
+                );
+                if let Err(error) =
+                    span.set_parent(parent_context(message.headers()))
+                {
+                    tracing::warn!(
+                        event.name = "trace.parent.rejected",
+                        error = %error,
+                        "incoming kafka trace parent rejected"
+                    );
+                }
+
+                let started_at = Instant::now();
+                let result =
+                    self.handle_message(payload).instrument(span).await;
+                self.metrics.record(started_at, result.is_ok());
+                if let Err(error) = result {
+                    tracing::error!(
+                        event.name = "kafka.message.failed",
+                        partition = message.partition(),
+                        offset = message.offset(),
+                        "notification failed before offset commit"
+                    );
+                    return Err(error)
+                        .context("Failed to process Kafka notification");
+                }
+            }
+
+            if let Err(error) =
+                self.consumer.commit_message(&message, CommitMode::Sync)
+            {
+                tracing::error!(
+                    event.name = "kafka.offset.commit.failed",
+                    partition = message.partition(),
+                    offset = message.offset(),
+                    "failed to confirm processed message offset"
+                );
+                return Err(error)
+                    .context("Failed to commit Kafka notification");
             }
         }
     }
@@ -360,8 +359,8 @@ mod tests {
     }
 
     fn create_test_adapter(
-        service: Arc<dyn IngestionServicePort>,
-    ) -> Result<KafkaConsumerAdapter> {
+        service: &dyn IngestionServicePort,
+    ) -> Result<KafkaConsumerAdapter<'_>> {
         let config = ClientConfig::new()
             .set("bootstrap.servers", "localhost:9092")
             .set("group.id", "test-group")
@@ -375,13 +374,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn internal_storage_notifications_do_not_enter_ingestion()
+    async fn a_failed_notification_stops_before_a_later_offset_can_commit()
     -> Result<()> {
-        let service = Arc::new(MockIngestionService {
+        use rdkafka::mocking::MockCluster;
+        use rdkafka::producer::{FutureProducer, FutureRecord};
+
+        let cluster = MockCluster::new(1)?;
+        let topic = "raw-notifications";
+        cluster.create_topic(topic, 1, 1)?;
+
+        let mut config = ClientConfig::new();
+        config.set("bootstrap.servers", cluster.bootstrap_servers());
+        let producer: FutureProducer = config.create()?;
+        let payload = br#"{"Records":[{"eventName":"s3:ObjectCreated:Put","s3":{"bucket":{"name":"lake"},"object":{"key":"tenant/raw/default/data.json"}}}]}"#;
+        producer
+            .send(
+                FutureRecord::to(topic).key("object").payload(payload),
+                Duration::from_secs(3),
+            )
+            .await
+            .map_err(|(error, _)| error)?;
+
+        let service = MockIngestionService {
             processed: Mutex::new(Vec::new()),
             should_fail: true,
-        });
-        let adapter = create_test_adapter(service.clone())?;
+        };
+        config
+            .set("group.id", "intake-failure-regression")
+            .set("enable.auto.commit", "false")
+            .set("auto.offset.reset", "earliest");
+        let consumer: StreamConsumer = config.create()?;
+        consumer.subscribe(&[topic])?;
+        let adapter = KafkaConsumerAdapter {
+            consumer,
+            metrics: ConsumerMetrics::new(),
+            service: &service,
+        };
+
+        let outcome =
+            tokio::time::timeout(Duration::from_secs(10), adapter.run()).await;
+        assert!(
+            matches!(outcome, Ok(Err(_))),
+            "The failed offset must stop consumption"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn internal_storage_notifications_do_not_enter_ingestion()
+    -> Result<()> {
+        let service = MockIngestionService {
+            processed: Mutex::new(Vec::new()),
+            should_fail: true,
+        };
+        let adapter = create_test_adapter(&service)?;
         let payload = br#"{"Records":[{"eventName":"s3:ObjectCreated:Put","s3":{"bucket":{"name":"lake"},"object":{"key":"tenant%2F_lakefs%2Fdummy"}}}]}"#;
         adapter.handle_message(payload).await?;
         assert!(
@@ -396,11 +442,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_message_success() -> Result<()> {
-        let service = Arc::new(MockIngestionService {
+        let service = MockIngestionService {
             processed: Mutex::new(vec![]),
             should_fail: false,
-        });
-        let adapter = create_test_adapter(service.clone())?;
+        };
+        let adapter = create_test_adapter(&service)?;
 
         let payload = r#"{
             "Records": [
@@ -437,11 +483,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_message_skips_non_creation_events() -> Result<()> {
-        let service = Arc::new(MockIngestionService {
+        let service = MockIngestionService {
             processed: Mutex::new(vec![]),
             should_fail: false,
-        });
-        let adapter = create_test_adapter(service.clone())?;
+        };
+        let adapter = create_test_adapter(&service)?;
 
         let payload = r#"{
             "Records": [
@@ -468,11 +514,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_message_path_traversal_protection() -> Result<()> {
-        let service = Arc::new(MockIngestionService {
+        let service = MockIngestionService {
             processed: Mutex::new(vec![]),
             should_fail: false,
-        });
-        let adapter = create_test_adapter(service.clone())?;
+        };
+        let adapter = create_test_adapter(&service)?;
 
         let payload = r#"{
             "Records": [
@@ -499,11 +545,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_message_batch_fault_isolation() -> Result<()> {
-        let service = Arc::new(MockIngestionService {
+        let service = MockIngestionService {
             processed: Mutex::new(vec![]),
             should_fail: true,
-        });
-        let adapter = create_test_adapter(service.clone())?;
+        };
+        let adapter = create_test_adapter(&service)?;
 
         let payload = r#"{
             "Records": [

@@ -34,13 +34,6 @@ impl PgSearchStore {
     fn to_ms(dt: sqlx::types::time::OffsetDateTime) -> i64 {
         dt.unix_timestamp() * 1000 + (dt.nanosecond() as i64 / 1_000_000)
     }
-
-    /// Adapts the fixed request vector to pgvector's owned bind value.
-    fn embedding_to_vector(embedding: &[f32; 1024]) -> Vec<f32> {
-        // pgvector::Vector owns a Vec<f32>; unavoidable heap allocation for
-        // SQL binding. Keep it bounded and deterministic (1024 floats).
-        embedding.to_vec()
-    }
 }
 
 #[async_trait::async_trait]
@@ -48,11 +41,12 @@ impl SearchStore for PgSearchStore {
     async fn evidence_page(
         &self,
         tenant: &str,
-        filter: &crate::domain::evidence::EvidenceFilter,
+        filter: &crate::domain::evidence::ValidatedEvidenceFilter,
         query: Option<&str>,
         offset: u32,
         limit: usize,
     ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
+        let filter = filter.fields();
         let mut tx = self.database.tenant(tenant).await?;
         let rows=sqlx::query(r#"
             SELECT COALESCE(p.source_id,e.properties->>'record_id',e.event_id) AS source_id,
@@ -234,10 +228,9 @@ impl SearchStore for PgSearchStore {
         let lim = Self::clamp_limit(k);
         let mut tx = self.database.tenant(tenant_id).await?;
 
-        let qv = Self::embedding_to_vector(embedding);
-
-        // Use `<->` (L2 distance) as a simple default.
-        // TODO: swap to cosine distance?
+        // Bind the existing array as real[]; PostgreSQL casts it to pgvector
+        // and uses L2 distance. The ID and creation time complete the tenant
+        // key so continuation stays deterministic across equal distances.
         let rows = if let Some(m) = modality {
             sqlx::query(
                 r#"
@@ -245,11 +238,11 @@ impl SearchStore for PgSearchStore {
                 FROM entity_embeddings
                 WHERE tenant_id = $2
                   AND modality = $3
-                ORDER BY embedding <-> $1::real[]::vector ASC, id
+                ORDER BY embedding <-> $1::real[]::vector ASC, id, created_at DESC
                 LIMIT $4 OFFSET $5
                 "#,
             )
-            .bind(qv)
+            .bind(embedding.as_slice())
             .bind(tenant_id)
             .bind(m)
             .bind(lim)
@@ -263,11 +256,11 @@ impl SearchStore for PgSearchStore {
                 SELECT id, entity_id, modality, created_at, metadata, (embedding <-> $1::real[]::vector) AS score
                 FROM entity_embeddings
                 WHERE tenant_id = $2
-                ORDER BY embedding <-> $1::real[]::vector ASC, id
+                ORDER BY embedding <-> $1::real[]::vector ASC, id, created_at DESC
                 LIMIT $3 OFFSET $4
                 "#,
             )
-            .bind(qv)
+            .bind(embedding.as_slice())
             .bind(tenant_id)
             .bind(lim)
             .bind(i64::from(offset))
@@ -282,7 +275,7 @@ impl SearchStore for PgSearchStore {
 
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let id: Option<String> = row.try_get("id").ok();
+            let id: Option<String> = row.try_get("id")?;
             let entity_id: String = row.try_get("entity_id")?;
             let modality: String = row.try_get("modality")?;
             let created_at: sqlx::types::time::OffsetDateTime =
@@ -306,12 +299,172 @@ impl SearchStore for PgSearchStore {
 
 #[cfg(test)]
 mod evidence_tests {
+    use sqlx::Encode;
     use testcontainers_modules::postgres::Postgres;
-    use testcontainers_modules::testcontainers::ImageExt as _;
+    use testcontainers_modules::testcontainers::core::{
+        IntoContainerPort, WaitFor,
+    };
     use testcontainers_modules::testcontainers::runners::AsyncRunner;
+    use testcontainers_modules::testcontainers::{
+        GenericImage, ImageExt as _,
+    };
 
     use super::*;
     use crate::domain::evidence::EvidenceFilter;
+
+    #[tokio::test]
+    async fn nearest_embeddings_are_tenant_scoped_and_reject_invalid_ids()
+    -> Result<()> {
+        let container = GenericImage::new(
+            "ghcr.io/aeluin-technologies/galadril-database",
+            "latest",
+        )
+        .with_exposed_port(5432.tcp())
+        .with_wait_for(WaitFor::message_on_stderr(
+            "database system is ready to accept connections",
+        ))
+        .with_wait_for(WaitFor::message_on_stderr(
+            "database system is ready to accept connections",
+        ))
+        .with_cmd([
+            "postgres",
+            "-c",
+            "listen_addresses=*",
+            "-c",
+            "shared_preload_libraries=timescaledb,age,pg_cron,pg_stat_statements,pg_wait_sampling,pg_textsearch",
+        ])
+        .with_env_var("POSTGRES_PASSWORD", "postgres")
+        .start()
+        .await?;
+        let database = Database::connect(&format!(
+            "postgres://galadril_app:galadril_app@{}:{}/postgres",
+            container.get_host().await?,
+            container.get_host_port_ipv4(5432).await?,
+        ))
+        .await?;
+
+        let mut transaction = database.tenant("tenant_a").await?;
+        sqlx::raw_sql(r#"
+            CREATE TABLE entity_embeddings (
+                tenant_id text NOT NULL, id text NOT NULL, entity_id text NOT NULL,
+                modality text NOT NULL, created_at timestamptz NOT NULL,
+                metadata jsonb NOT NULL, embedding vector(1024) NOT NULL,
+                PRIMARY KEY (tenant_id, id, created_at)
+            );
+            INSERT INTO entity_embeddings VALUES
+                ('tenant_a','1','older','text',to_timestamp(1),'{}',array_fill(0::real, ARRAY[1024])::vector),
+                ('tenant_a','1','near','text',to_timestamp(2),'{}',array_fill(0::real, ARRAY[1024])::vector),
+                ('tenant_a','2','far','image',to_timestamp(2),'{}',array_fill(1::real, ARRAY[1024])::vector),
+                ('tenant_b','0','hidden','text',to_timestamp(1),'{}',array_fill(0::real, ARRAY[1024])::vector);
+            ALTER TABLE entity_embeddings ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE entity_embeddings FORCE ROW LEVEL SECURITY;
+            CREATE POLICY tenant_isolation ON entity_embeddings
+                USING (tenant_id = current_setting('app.tenant_id', true));
+        "#).execute(&mut *transaction).await?;
+        transaction.commit().await?;
+
+        let store = PgSearchStore::new(database.clone());
+        let embedding = [0.; 1024];
+        let first = store
+            .search_embeddings_top_k("tenant_a", None, &embedding, 1)
+            .await?;
+        assert!(
+            matches!(first.as_slice(), [row] if row.id.as_deref() == Some("1") && row.entity_id == "near" && row.score.abs() < f32::EPSILON)
+        );
+        let second = store
+            .search_embeddings_page("tenant_a", None, &embedding, 1, 1)
+            .await?;
+        assert!(
+            matches!(second.as_slice(), [row] if row.entity_id == "older")
+        );
+        let images = store
+            .search_embeddings_top_k("tenant_a", Some("image"), &embedding, 10)
+            .await?;
+        assert!(matches!(images.as_slice(), [row] if row.entity_id == "far"));
+
+        let mut transaction = database.tenant("tenant_a").await?;
+        sqlx::raw_sql(r#"
+            INSERT INTO entity_embeddings
+            SELECT 'tenant_a', (i + 10)::text, 'fixture', 'text', to_timestamp(i),
+                   '{}', array_fill((i % 128 + 1)::real, ARRAY[1024])::vector
+            FROM generate_series(1, 1024) i;
+            CREATE INDEX fixture_embeddings_cosine ON entity_embeddings
+                USING hnsw (embedding vector_cosine_ops);
+            ANALYZE entity_embeddings;
+        "#).execute(&mut *transaction).await?;
+        let previous_plan: Value = sqlx::query_scalar(
+            r#"
+            EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+            SELECT id, entity_id, modality, created_at, metadata,
+                   (embedding <-> $1::real[]::vector) AS score
+            FROM entity_embeddings WHERE tenant_id = $2
+            ORDER BY embedding <-> $1::real[]::vector ASC, id
+            LIMIT $3 OFFSET $4
+        "#,
+        )
+        .bind(embedding.as_slice())
+        .bind("tenant_a")
+        .bind(10_i64)
+        .bind(3_i64)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let current_plan: Value = sqlx::query_scalar(
+            r#"
+            EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+            SELECT id, entity_id, modality, created_at, metadata,
+                   (embedding <-> $1::real[]::vector) AS score
+            FROM entity_embeddings WHERE tenant_id = $2
+            ORDER BY embedding <-> $1::real[]::vector ASC, id, created_at DESC
+            LIMIT $3 OFFSET $4
+        "#,
+        )
+        .bind(embedding.as_slice())
+        .bind("tenant_a")
+        .bind(10_i64)
+        .bind(3_i64)
+        .fetch_one(&mut *transaction)
+        .await?;
+        eprintln!("pgvector previous order: {previous_plan}");
+        eprintln!("pgvector total order: {current_plan}");
+
+        sqlx::query("ALTER TABLE entity_embeddings ALTER COLUMN id TYPE integer USING id::integer")
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        assert!(
+            store
+                .search_embeddings_top_k("tenant_a", None, &embedding, 1)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn embedding_search_binds_a_borrowed_real_array()
+    -> Result<(), sqlx::error::BoxDynError> {
+        let embedding = [0.25_f32; 1024];
+
+        let mut borrowed = sqlx::postgres::PgArgumentBuffer::default();
+        let mut owned = sqlx::postgres::PgArgumentBuffer::default();
+        assert!(matches!(
+            <&[f32] as Encode<sqlx::Postgres>>::encode_by_ref(
+                &embedding.as_slice(),
+                &mut borrowed,
+            )?,
+            sqlx::encode::IsNull::No
+        ));
+        assert!(matches!(
+            <Vec<f32> as Encode<sqlx::Postgres>>::encode_by_ref(
+                &embedding.to_vec(),
+                &mut owned,
+            )?,
+            sqlx::encode::IsNull::No
+        ));
+
+        assert_eq!(borrowed.as_slice(), owned.as_slice());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
@@ -324,19 +477,48 @@ mod evidence_tests {
         ))
         .await?;
         let mut tx = database.tenant("tenant_a").await?;
-        sqlx::query("CREATE TABLE eskg_events(tenant_id text,event_id text,event_time timestamptz,properties jsonb)").execute(&mut *tx).await?;
+        sqlx::query("CREATE TABLE eskg_events(tenant_id text,event_id text,event_type text,event_time timestamptz,properties jsonb)").execute(&mut *tx).await?;
         for (tenant, event, at) in [
             ("tenant_a", "event-1", 1000_i64),
             ("tenant_a", "event-2", 2000),
             ("tenant_b", "hidden", 1000),
         ] {
-            sqlx::query("INSERT INTO eskg_events VALUES($1,$2,to_timestamp($3::double precision/1000),$4)").bind(tenant).bind(event).bind(at).bind(serde_json::json!({"record_id":"mail-1","source_metadata":{"subject":"Examens","sender":"alice@example.org","recipients":["Bob@Example.org"],"thread_id":"thread"},"ontology_id":"legal","document_evidence":[{"source_id":"a".repeat(32),"checksum":"b".repeat(64)}]})).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO eskg_events VALUES($1,$2,'mail',to_timestamp($3::double precision/1000),$4)").bind(tenant).bind(event).bind(at).bind(serde_json::json!({"record_id":"mail-1","source_metadata":{"subject":"Examens","sender":"alice@example.org","recipients":["Bob@Example.org"],"thread_id":"thread"},"ontology_id":"legal","document_evidence":[{"source_id":"a".repeat(32),"checksum":"b".repeat(64)}]})).execute(&mut *tx).await?;
         }
         for unit in ["a".repeat(64), "b".repeat(64)] {
             sqlx::query("INSERT INTO pipeline_evidence(tenant_id,source_id,unit_id,event_id,event_time,checksum,text,metadata,facts,profile_id,embedding,pipeline_id,revision_id) VALUES('tenant_a','mail-1',$1,'event-1',to_timestamp(1),$2,'Examens', $3,'[]',$2,ARRAY[0.1::real],'mail',$2)").bind(unit).bind("c".repeat(64)).bind(serde_json::json!({"subject":"Examens","sender":"alice@example.org","recipients":["Bob@Example.org"],"thread_id":"thread"})).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         let store = PgSearchStore::new(database.clone());
+
+        for (event_type, text) in [
+            (Some("mail"), Some("Examens")),
+            (Some("mail"), None),
+            (None, Some("Examens")),
+        ] {
+            let first =
+                store.search_events("tenant_a", event_type, text, 1).await?;
+            let second = store
+                .search_events_page("tenant_a", event_type, text, 1, 1)
+                .await?;
+            assert!(matches!(first.as_slice(), [event]
+                if event.event_id == "event-2" && event.event_time_ms == 2000));
+            assert!(matches!(second.as_slice(), [event]
+                if event.event_id == "event-1" && event.event_time_ms == 1000));
+            assert!(
+                store
+                    .search_events_page("tenant_a", event_type, text, 1, 2)
+                    .await?
+                    .is_empty()
+            );
+        }
+        assert!(
+            store
+                .search_events("tenant_a", None, None, 1)
+                .await
+                .is_err()
+        );
+
         let filter = EvidenceFilter {
             from_ms: 1000,
             until_ms: 2000,
@@ -346,8 +528,9 @@ mod evidence_tests {
             document_id: Some("a".repeat(32)),
             ontology_id: Some("legal".into()),
         };
+        let validated = filter.clone().validated()?;
         let page = store
-            .evidence_page("tenant_a", &filter, None, 0, 20)
+            .evidence_page("tenant_a", &validated, None, 0, 20)
             .await?;
         anyhow::ensure!(
             page.len() == 1 &&
@@ -356,20 +539,20 @@ mod evidence_tests {
                         row.event_time_ms == 1000)
         );
         let search = store
-            .evidence_page("tenant_a", &filter, Some("Examens"), 0, 20)
+            .evidence_page("tenant_a", &validated, Some("Examens"), 0, 20)
             .await?;
         anyhow::ensure!(search.len() == 2);
-        let mut other = filter.clone();
+        let mut other = filter;
         other.sender = Some("other@example.org".into());
         anyhow::ensure!(
             store
-                .evidence_page("tenant_a", &other, None, 0, 20)
+                .evidence_page("tenant_a", &other.validated()?, None, 0, 20)
                 .await?
                 .is_empty()
         );
         anyhow::ensure!(
             store
-                .evidence_page("tenant_b", &filter, Some("Examens"), 0, 20)
+                .evidence_page("tenant_b", &validated, Some("Examens"), 0, 20)
                 .await?
                 .is_empty()
         );

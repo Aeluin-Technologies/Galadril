@@ -90,6 +90,26 @@ impl Drop for CapabilityLease {
 }
 
 impl Capabilities {
+    /// Binds a token to the authenticated actor rather than tool arguments.
+    pub fn delegate(
+        self: &Arc<Self>,
+        request: &crate::application::ports::conversation_agent::AgentRequest<
+            '_,
+        >,
+    ) -> Result<CapabilityLease> {
+        self.issue(Scope {
+            tenant_id: request.tenant_id.to_owned(),
+            user_id: request.user_id.to_owned(),
+            conversation_id: request.conversation_id.to_owned(),
+            generation_id: request.message_id.to_owned(),
+            context: request.authorization.clone(),
+            expires: Instant::now() + Duration::from_secs(900),
+            pengolo: false,
+            temporary: false,
+            workspace: None,
+        })
+    }
+
     pub fn issue(self: &Arc<Self>, scope: Scope) -> Result<CapabilityLease> {
         let mut scopes = self
             .scopes
@@ -322,26 +342,6 @@ impl ChatTools {
             causal,
             store,
         }
-    }
-
-    /// Binds a token to the authenticated actor rather than tool arguments.
-    pub fn delegate(
-        &self,
-        request: &crate::application::ports::conversation_agent::AgentRequest<
-            '_,
-        >,
-    ) -> Result<CapabilityLease> {
-        self.capabilities.issue(Scope {
-            tenant_id: request.tenant_id.to_owned(),
-            user_id: request.user_id.to_owned(),
-            conversation_id: request.conversation_id.to_owned(),
-            generation_id: request.message_id.to_owned(),
-            context: request.authorization.clone(),
-            expires: Instant::now() + Duration::from_secs(900),
-            pengolo: false,
-            temporary: false,
-            workspace: None,
-        })
     }
 
     pub fn set_email(
