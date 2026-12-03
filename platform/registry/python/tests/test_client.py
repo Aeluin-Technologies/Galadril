@@ -128,25 +128,27 @@ class RegistryClientTenantTest(unittest.IsolatedAsyncioTestCase):
             channel.calls, ["/galadril.registry.v1.Registry/GetGolBinding"]
         )
 
-    async def test_runtime_artifacts_keep_the_published_revision(self) -> None:
+    async def test_runtime_artifacts_use_the_revision_of_the_compiled_snapshot(
+        self,
+    ) -> None:
+        """Accepts snapshots with absent or historical publication pointers."""
         published = "a" * 40
-        unpublished_head = "b" * 40
+        previous_publication = "b" * 40
         channel = FakeChannel(
             [
                 registry_pb2.ListPipelinesResponse(
                     pipelines=[
                         registry_pb2.Pipeline(
                             pipeline_id="mail",
-                            head_revision_id=unpublished_head,
-                            published_revision_id=published,
+                            head_revision_id=published,
                             definition_json=b"{}",
                         )
                     ]
                 ).SerializeToString(),
                 registry_pb2.Pipeline(
                     pipeline_id="mail",
-                    head_revision_id=unpublished_head,
-                    published_revision_id=published,
+                    head_revision_id=published,
+                    published_revision_id=previous_publication,
                     definition_json=b"{}",
                 ).SerializeToString(),
             ]
@@ -160,6 +162,27 @@ class RegistryClientTenantTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(listed[0].revision_id, published)
         self.assertEqual(loaded.revision_id, published)
+
+    async def test_runtime_lookup_rejects_a_different_compiled_revision(
+        self,
+    ) -> None:
+        """A historical publication pointer cannot authorize another snapshot."""
+        requested = "a" * 40
+        channel = FakeChannel(
+            [
+                registry_pb2.Pipeline(
+                    pipeline_id="mail",
+                    head_revision_id="b" * 40,
+                    published_revision_id=requested,
+                    definition_json=b"{}",
+                ).SerializeToString(),
+            ]
+        )
+        with patch("grpc.aio.insecure_channel", return_value=channel):
+            client = RegistryClient(RegistryConfig())
+
+        with self.assertRaisesRegex(ValueError, "different runtime revision"):
+            await client.get_runtime_pipeline("tenant_a", "mail", requested)
 
     async def test_empty_validation_is_rejected_locally(self) -> None:
         channel = FakeChannel([])

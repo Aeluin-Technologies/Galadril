@@ -3496,3 +3496,55 @@ libraries and runtime layer. These checks used `--lockfile_mode=error`.
 - [Cold AMD64 and ARM64 fetch with the Graphite2 snapshot URL blocked](https://app.buildbuddy.io/invocation/b7f470f1-7670-4383-a092-d79a453588f7)
 - [Cold AMD64 and ARM64 fetch with the live Expat URLs blocked](https://app.buildbuddy.io/invocation/d84471ad-bdff-4a13-b5dd-396a60529412)
 - [Final ARM64 sysroot build](https://app.buildbuddy.io/invocation/38164f25-d2e2-4ad3-94a9-ee717c4f5c4c)
+
+### Vision readiness in the pipeline lifecycle test
+
+The presubmit lifecycle test timed out after publication while waiting for
+Vision. An isolated, uncached BuildBuddy replay failed at the same readiness
+check. Both failure artifacts show that PostgreSQL answered its in-container
+diagnostic query and had zero blocked sessions at collection time. Presubmit
+also recorded a connection timeout from the test process during readiness.
+
+The fixture now distinguishes a PostgreSQL connection timeout, an incomplete
+schema and unavailable Kafka consumer groups. It still requires all existing
+readiness conditions within the same deadline. The regression tests failed
+before the diagnostic change and passed after it. The instrumented lifecycle
+replay passed the PostgreSQL probe and timed out on Kafka consumer membership.
+An independent broker probe detected all four active consumer groups. The
+startup-only replay observed Vision restarting, with PostgreSQL and Redpanda
+healthy and the Vision groups absent.
+
+A trace of the first restart located the error in the Python Registry client.
+The runtime RPCs put the compiled snapshot's immutable revision in
+`head_revision_id`, consistent with the Intake client. The
+`published_revision_id` field describes authoring state at that historical
+snapshot and can be absent or point to an earlier publication. The Python
+client now reads the compiled revision and checks both coordinates when
+requesting a specific pipeline revision.
+
+With that correction, the lifecycle reached Gateway upload and then timed out
+waiting for terminal Vision state and an empty authorization outbox. Registry
+writes a tenant marker to the shared notification bucket. Intake now recognizes
+the exact `<tenant>/_registry/tenant.json` key as a control-plane notification.
+That marker previously entered the ingestion path and failed delegation
+validation. Neutralizing the marker at the consumer preserves offset replay
+on processing errors for raw objects.
+
+After the targeted regressions passed, the standalone lifecycle test passed
+in 823 seconds with `--lockfile_mode=error` and test result reuse disabled.
+
+- [Presubmit lifecycle failure](https://app.buildbuddy.io/invocation/7cce4e6a-05c6-4829-a2bf-a9b8e79d944d)
+- [Isolated lifecycle failure before the diagnostic change](https://app.buildbuddy.io/invocation/a35c3083-39ca-4ce3-ad77-ea16fb6ea501)
+- [Readiness regression before the change](https://app.buildbuddy.io/invocation/284fbcdc-3803-4853-9900-a8ce412a3779)
+- [Readiness regression with the change](https://app.buildbuddy.io/invocation/01814503-272d-45da-b3a9-6c985a320aec)
+- [Instrumented lifecycle replay isolating Kafka readiness](https://app.buildbuddy.io/invocation/6e48a4b1-1201-412b-be19-f359fbcf3ec1)
+- [Consumer membership probe against the pinned Redpanda image](https://app.buildbuddy.io/invocation/a870bcbd-2d51-4a54-be50-ec5a17d17dfb)
+- [Startup-only replay observing the Vision restart](https://app.buildbuddy.io/invocation/76df3b80-b3d3-4500-822d-936ea6078bd7)
+- [Exception trace identifying the Registry client](https://app.buildbuddy.io/invocation/13b59feb-6161-496a-8c19-a4f731c9a7b6)
+- [Registry revision regression before the fix](https://app.buildbuddy.io/invocation/783f3cfd-7c3b-450e-b584-575d15c6f056)
+- [Registry, Vision and E2E support tests after the fix](https://app.buildbuddy.io/invocation/1719b4cc-5445-452f-b101-f4563095dcef)
+- [Lifecycle reaching upload after the Registry fix](https://app.buildbuddy.io/invocation/cb0cd0ab-4887-4af9-b8cd-1bef8272a080)
+- [Intake reproducing the Registry marker failure](https://app.buildbuddy.io/invocation/4c30aeeb-1cae-47a5-8ef1-f00b80962705)
+- [Intake, Registry, Vision and E2E support after both fixes](https://app.buildbuddy.io/invocation/820a8242-f048-4167-ac6e-f7d8075622ad)
+- [Intake binary and test targets with strict Rust checks](https://app.buildbuddy.io/invocation/9b612455-7a32-47d9-a7ad-1127e7e4a7ec)
+- [Uncached pipeline lifecycle after both fixes](https://app.buildbuddy.io/invocation/4354e6f3-baaf-44c4-8a2d-b8da7c189ee6)

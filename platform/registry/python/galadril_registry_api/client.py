@@ -90,7 +90,7 @@ class TenantValidation:
 
 class _PipelineMessage(Protocol):
     pipeline_id: str
-    published_revision_id: str | None
+    head_revision_id: str
     definition_json: bytes
 
 
@@ -299,7 +299,11 @@ class RegistryClient:
     async def list_published_pipelines(
         self, tenant_id: str, *, limit: int = 100
     ) -> tuple[PipelineArtifact, ...]:
-        """Lists validated publications with their pinned definitions."""
+        """Lists deployed definitions pinned to their compiled snapshots.
+
+        Registry puts the snapshot revision in ``head_revision_id``. The
+        publication pointer stored inside that snapshot is historical.
+        """
         response = cast(
             _PipelineListMessage,
             await self._channel.unary_unary(
@@ -314,11 +318,9 @@ class RegistryClient:
         )
         artifacts: list[PipelineArtifact] = []
         for item in response.pipelines:
-            revision_id = item.published_revision_id
+            revision_id = item.head_revision_id
             if not revision_id:
-                raise ValueError(
-                    "Registry returned an unpublished runtime pipeline"
-                )
+                raise ValueError("Registry runtime revision is missing")
             artifacts.append(
                 PipelineArtifact(
                     pipeline_id=item.pipeline_id,
@@ -331,7 +333,7 @@ class RegistryClient:
     async def get_runtime_pipeline(
         self, tenant_id: str, pipeline_id: str, revision_id: str
     ) -> PipelineArtifact:
-        """Loads exactly one published pipeline revision for execution."""
+        """Loads the deployed snapshot and verifies its compiled revision."""
         item = cast(
             _PipelineMessage,
             await self._channel.unary_unary(
@@ -348,7 +350,7 @@ class RegistryClient:
         )
         if (
             item.pipeline_id != pipeline_id
-            or item.published_revision_id != revision_id
+            or item.head_revision_id != revision_id
         ):
             raise ValueError("Registry returned a different runtime revision")
         return PipelineArtifact(

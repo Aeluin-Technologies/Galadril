@@ -15,7 +15,7 @@ use tracing::Instrument as _;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use crate::domain::models::FileEvent;
-use crate::domain::ports::IngestionServicePort;
+use crate::domain::ports::{IngestionServicePort, validate_pipeline_tenant};
 
 /// MinIO/S3 notification.
 ///
@@ -258,9 +258,15 @@ impl<'service> KafkaConsumerAdapter<'service> {
                 .map(|decoded| decoded.into_owned())
                 .unwrap_or_else(|_| record.s3.object.key.clone());
 
-            // lakeFS writes share the notification bridge but are not raw
-            // inputs and carry no ingestion delegation.
-            if key.split('/').any(|segment| segment == "_lakefs") {
+            // The shared bucket also emits control-plane writes that cannot
+            // carry an ingestion delegation.
+            let registry_marker =
+                key.split_once('/').is_some_and(|(tenant, path)| {
+                    path == "_registry/tenant.json" &&
+                        validate_pipeline_tenant(tenant).is_ok()
+                });
+            if registry_marker || key.split('/').any(|part| part == "_lakefs")
+            {
                 tracing::debug!(
                     event.name = "storage.internal_notification.skipped"
                 );
@@ -428,7 +434,12 @@ mod tests {
             should_fail: true,
         };
         let adapter = create_test_adapter(&service)?;
-        let payload = br#"{"Records":[{"eventName":"s3:ObjectCreated:Put","s3":{"bucket":{"name":"lake"},"object":{"key":"tenant%2F_lakefs%2Fdummy"}}}]}"#;
+        let payload = br#"{
+            "Records": [
+                {"eventName":"s3:ObjectCreated:Put","s3":{"bucket":{"name":"lake"},"object":{"key":"tenant%2F_lakefs%2Fdummy"}}},
+                {"eventName":"s3:ObjectCreated:Put","s3":{"bucket":{"name":"lake"},"object":{"key":"tenant%2F_registry%2Ftenant.json"}}}
+            ]
+        }"#;
         adapter.handle_message(payload).await?;
         assert!(
             service
