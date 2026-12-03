@@ -16,6 +16,10 @@ pub mod storage;
 
 #[rustfmt::skip]
 #[allow(missing_docs, clippy::all)]
+#[expect(
+    clippy::missing_errors_doc,
+    reason = "prost and tonic generate RPC declarations from the Registry schema"
+)]
 pub mod proto {
     include!("generated/galadril.registry.v1.rs");
 }

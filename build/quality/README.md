@@ -21,6 +21,8 @@ metadata in a dedicated update and review the resulting lockfile diff.
 The CI workflow selects the Rust target set, runs the checks as required jobs
 for publication, and propagates command failures. The gate tests verify named
 diagnostics so that setup failures cannot satisfy the deliberate-violation cases.
+The Clippy gate requires RFC 1574 `# Errors`, `# Panics` and `# Safety`
+sections where applicable. The negative control checks each lint by name.
 Architecture checks enforce inward imports in named domain and application
 layers, the shared UI boundary, the host/plugin checks in `//tests/architecture`,
 and Python and Vue type-suppression directives. Domain modeling, vertical separation,

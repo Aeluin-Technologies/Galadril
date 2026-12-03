@@ -18,8 +18,14 @@ These rules extend the repository instructions for all files under `front/`.
   existing contract, extend it when appropriate, or explain the distinct need.
 * Keep shared component APIs typed and explicit. Prefer props, emits and slots
   over configuration languages, boolean-prop combinations or hidden global state.
-* Extract by responsibility, independently testable behavior or actual reuse.
-  Avoid trivial wrappers and speculative abstractions.
+* Keep Vue components focused on one UI responsibility with a small, typed
+  interface. Extract independently testable behavior or reusable UI into
+  feature components, and move genuinely shared presentation into `front/ui`.
+  Use the [Elk component tree](https://github.com/elk-zone/elk/tree/main/app/components)
+  as a reference for composition by feature. Avoid trivial wrappers and
+  speculative abstractions.
+* Use TSDoc for public TypeScript contracts and for Vue props and emits when
+  their lifecycle, defaults or side effects require explanation.
 * Consumer classes may control placement, width and layout. Shared components
   own typography, color, borders, radii, elevation and interaction states.
 * Use semantic tokens for application chrome. Raw colors belong only to the
