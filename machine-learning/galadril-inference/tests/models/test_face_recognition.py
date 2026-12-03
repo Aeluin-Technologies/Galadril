@@ -17,6 +17,7 @@ from galadril_inference.common.exceptions import (
     SchemaValidationError,
 )
 from galadril_inference.common.types import PredictionRequest
+from galadril_inference.models.image import face_recognition
 from galadril_inference.models.image.face_recognition import (
     FaceRecognitionModel,
 )
@@ -177,6 +178,53 @@ def test_failed_reload_does_not_replace_active_backend(
     assert model.predict(_request()).prediction["faces_count"] == 1
     assert len(active.images) == 1
     assert not broken.images
+
+
+def test_missing_native_dependency_leaves_model_unloaded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def missing_module(name: str) -> ModuleType:
+        raise ModuleNotFoundError(name)
+
+    monkeypatch.setattr(face_recognition, "import_module", missing_module)
+    model = FaceRecognitionModel()
+    with pytest.raises(ModelLoadError, match="required"):
+        model.load(str(tmp_path))
+    with pytest.raises(ModelLoadError, match="Model is not loaded"):
+        model.predict(_request())
+
+
+@pytest.mark.parametrize("has_factory", [False, True])
+def test_malformed_native_backend_is_rejected_before_publication(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, has_factory: bool
+) -> None:
+    insightface = ModuleType("insightface.app")
+    runtime = ModuleType("onnxruntime")
+
+    def create_invalid_analysis(**options: object) -> object:
+        return object()
+
+    def providers() -> tuple[str, ...]:
+        return ("CPUExecutionProvider",)
+
+    if has_factory:
+        monkeypatch.setattr(
+            insightface, "FaceAnalysis", create_invalid_analysis, raising=False
+        )
+    monkeypatch.setattr(
+        runtime, "get_available_providers", providers, raising=False
+    )
+    modules = {insightface.__name__: insightface, runtime.__name__: runtime}
+
+    def import_native(name: str) -> ModuleType:
+        return modules[name]
+
+    monkeypatch.setattr(face_recognition, "import_module", import_native)
+    model = FaceRecognitionModel()
+    with pytest.raises(ModelLoadError, match="could not prepare"):
+        model.load(str(tmp_path))
+    with pytest.raises(ModelLoadError, match="Model is not loaded"):
+        model.predict(_request())
 
 
 def test_cleanup_during_prediction_keeps_the_selected_backend(
