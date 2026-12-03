@@ -914,6 +914,100 @@ test("access map pagination uses the cursor returned for the current search", as
   expect(pages).toEqual([{ search: "report", after: "report-users" }]);
 });
 
+test("saved policies discard denied and superseded scope data", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  const delayedRequest = Promise.withResolvers<undefined>();
+  const releaseDelayed = Promise.withResolvers<undefined>();
+  const delayedSettled = Promise.withResolvers<undefined>();
+  let response: "normal" | "denied" | "delayed" | "current" = "normal";
+  await page.route("**/graphql", async (route) => {
+    const { query } = graphQL(route.request().postDataJSON());
+    if (!query.includes("cedarPolicies {")) return route.fallback();
+
+    if (response === "denied")
+      return route.fulfill({
+        json: { errors: [{ extensions: { code: "FORBIDDEN" } }] },
+      });
+
+    const id = {
+      normal: "private-hours",
+      delayed: "previous-scope-policy",
+      current: "current-scope-policy",
+    }[response];
+    const reply = () =>
+      route.fulfill({
+        json: {
+          data: {
+            administration: {
+              cedarPolicies: [
+                {
+                  id,
+                  content: `// ${id}\nforbid(principal, action, resource);`,
+                  active: true,
+                },
+              ],
+            },
+          },
+        },
+      });
+
+    if (response !== "delayed") return reply();
+    delayedRequest.resolve(undefined);
+    await releaseDelayed.promise;
+    try {
+      await reply();
+    } finally {
+      delayedSettled.resolve(undefined);
+    }
+  });
+
+  await page.goto("/settings/sso#permissions");
+  const showRules = page.getByRole("button", {
+    name: /Set general access rules/,
+  });
+  const back = page.getByRole("button", { name: "All permission options" });
+  const savedRules = page.getByRole("heading", { name: "Saved rules" });
+  await showRules.click();
+  await expect(savedRules).toBeVisible();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const source = page.locator("#cedar-code");
+  await expect(source).toHaveValue(/private-hours/);
+
+  response = "denied";
+  await back.click();
+  await showRules.click();
+  await expect(page.getByRole("alert", { name: "Feedback" })).toContainText(
+    "Your administrator access does not allow this change.",
+  );
+  await expect(savedRules).toBeHidden();
+  await page.getByRole("button", { name: "Cedar code" }).click();
+  await expect(source).toHaveValue("");
+
+  response = "delayed";
+  await back.click();
+  await showRules.click();
+  try {
+    await delayedRequest.promise;
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("pengolo-access-invalidated")),
+    );
+    await expect(showRules).toBeVisible();
+  } finally {
+    response = "current";
+    releaseDelayed.resolve(undefined);
+  }
+  await delayedSettled.promise;
+  await showRules.click();
+  await expect(
+    page.getByText("current-scope-policy", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("previous-scope-policy", { exact: false }),
+  ).toBeHidden();
+});
+
 test("Pengolo row actions, project editing and tool menus preserve their contracts", async ({
   page,
 }) => {

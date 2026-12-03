@@ -3,9 +3,10 @@ import {
   UserGroupIcon,
   ArrowDownTrayIcon,
 } from "@heroicons/vue/24/outline";
-import { useDebounceFn } from "@vueuse/core";
+import { useDebounceFn, useEventListener } from "@vueuse/core";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { pengoloData } from "~/utils/pengolo-api";
+import { record } from "#shared/records.ts";
 import {
   accessGraphLayout,
   administrationError,
@@ -55,6 +56,7 @@ export type PermissionProps = {
   request: <T extends object>(
     query: string,
     variables?: Record<string, unknown>,
+    signal?: AbortSignal,
   ) => Promise<T>;
 };
 export interface PermissionEvents {
@@ -64,11 +66,63 @@ export interface PermissionEvents {
   peopleChanged: () => void;
   managePerson: (person: Person) => void;
 }
+
+/** Owns Cedar source and drafts for one activation of the rules view. */
+const usePolicyView = (request: PermissionProps["request"]) => {
+  const policies = shallowRef<Policy[]>([]);
+  const policyId = ref("custom-access");
+  const policyContent = ref("");
+  const policyActive = ref(true);
+  let scope = new AbortController();
+
+  const discard = () => {
+    scope.abort();
+    scope = new AbortController();
+    policies.value = [];
+    policyId.value = "custom-access";
+    policyContent.value = "";
+    policyActive.value = true;
+  };
+  const loadPolicies = async (signal = scope.signal) => {
+    signal.throwIfAborted();
+    const data = await request<{ cedarPolicies: Policy[] }>(
+      "query { administration { cedarPolicies { id content active } } }",
+      {},
+      signal,
+    );
+    signal.throwIfAborted();
+    policies.value = data.cedarPolicies;
+  };
+
+  return {
+    policies,
+    policyId,
+    policyContent,
+    policyActive,
+    discard,
+    loadPolicies,
+    signal: () => scope.signal,
+  };
+};
+
+const accessDenied = (failure: unknown): boolean => {
+  const { code, statusCode } = record(failure);
+  return (
+    code === "FORBIDDEN" ||
+    code === "UNAUTHENTICATED" ||
+    code === "MFA_REQUIRED" ||
+    statusCode === 401 ||
+    statusCode === 403 ||
+    statusCode === 428
+  );
+};
+
 export function usePermissions(
   props: PermissionProps,
   events: PermissionEvents,
 ) {
   const { t, te } = useI18n();
+  const { session, administrator } = useAccount();
   function formatFailure(error: unknown, fallback: string) {
     return administrationError(
       error,
@@ -245,10 +299,15 @@ export function usePermissions(
   const ruleDraft = ref<ReturnType<typeof generalAccessDraft>>();
   const ruleName = ref(t("administration.office_hours"));
   const ruleId = ref("");
-  const policies = ref<Policy[]>([]);
-  const policyId = ref("custom-access");
-  const policyContent = ref("");
-  const policyActive = ref(true);
+  const {
+    policies,
+    policyId,
+    policyContent,
+    policyActive,
+    discard: discardPolicies,
+    loadPolicies,
+    signal: policySignal,
+  } = usePolicyView(props.request);
   const manifest = ref("");
   const reviewImport = ref(false);
   const confirmImportSettings = ref(false);
@@ -345,18 +404,59 @@ export function usePermissions(
       t("administration.unavailable_resource")
     );
   }
+
+  const discardRuleView = () => {
+    discardPolicies();
+    ruleEpoch++;
+    ruleRoles.value = [];
+    ruleRolesAfter.value = null;
+    ruleScope.value = "";
+    ruleStep.value = 1;
+    ruleMode.value = "blocks";
+    ruleDraft.value = undefined;
+    ruleName.value = t("administration.office_hours");
+    ruleId.value = "";
+    start.value = "08:00";
+    end.value = "18:00";
+  };
+  watch(
+    mode,
+    (_view, previous) => {
+      if (previous !== "rules") return;
+      discardRuleView();
+      roleSearch.value = "";
+    },
+    { flush: "sync" },
+  );
+
+  const revokeRuleView = () => {
+    if (mode.value === "rules") mode.value = "";
+  };
+  watch(
+    [() => session.value?.tenant, () => session.value?.subject, administrator],
+    revokeRuleView,
+    { flush: "sync" },
+  );
+  useEventListener("pengolo-access-invalidated", revokeRuleView);
+  onDeactivated(revokeRuleView);
+  onBeforeUnmount(discardPolicies);
+
   async function perform(
     action: () => Promise<void>,
     success: string,
     fallback: string,
+    scope?: AbortSignal,
   ) {
     if (busy.value) return false;
     busy.value = true;
     try {
       await action();
+      scope?.throwIfAborted();
       if (success) events.success(success);
       return true;
     } catch (error) {
+      if (scope?.aborted) return false;
+      if (mode.value === "rules" && accessDenied(error)) discardRuleView();
       events.failure(formatFailure(error, fallback));
       return false;
     } finally {
@@ -452,6 +552,10 @@ export function usePermissions(
     }
   }
   async function loadRuleRoles(append = false) {
+    const view = mode.value;
+    if (view !== "rules" && view !== "sync") return;
+
+    const signal = view === "rules" ? policySignal() : undefined;
     const epoch = ++ruleEpoch;
     const term = roleSearch.value;
     const after = append ? ruleRolesAfter.value : null;
@@ -462,18 +566,19 @@ export function usePermissions(
     const data = await props.request<{ roles: DirectoryPage<Role> }>(
       "query($search: String, $after: String) { administration { roles(search: $search, after: $after, limit: 20) { items { roleName displayName } after } } }",
       { search: term || null, after },
+      signal,
     );
-    if (epoch !== ruleEpoch || term !== roleSearch.value) return;
+    if (
+      epoch !== ruleEpoch ||
+      term !== roleSearch.value ||
+      mode.value !== view ||
+      signal?.aborted
+    )
+      return;
     ruleRoles.value = append
       ? [...ruleRoles.value, ...data.roles.items]
       : data.roles.items;
     ruleRolesAfter.value = data.roles.after;
-  }
-  async function loadPolicies() {
-    const data = await props.request<{ cedarPolicies: Policy[] }>(
-      "query { administration { cedarPolicies { id content active } } }",
-    );
-    policies.value = data.cedarPolicies;
   }
   async function choose(next: typeof mode.value) {
     mode.value = next;
@@ -483,15 +588,19 @@ export function usePermissions(
         "",
         t("administration.copy.the_access_map_could_not_be_loaded_use"),
       );
-    if (next === "rules")
+    if (next === "rules") {
+      const signal = policySignal();
       await perform(
         async () => {
-          await loadPolicies();
+          await loadPolicies(signal);
+          signal.throwIfAborted();
           await loadRuleRoles();
         },
         "",
         t("administration.copy.your_saved_access_rules_could_not_be_loaded"),
+        signal,
       );
+    }
     if (next === "sync")
       await perform(
         async () => {
@@ -540,22 +649,37 @@ export function usePermissions(
         );
     }, 250),
   );
-  watch(
-    roleSearch,
-    useDebounceFn(
-      () =>
-        loadRuleRoles().catch((error) =>
-          events.failure(
-            formatFailure(
-              error,
-              t(
-                "administration.copy.roles_could_not_be_searched_clear_the_search",
-              ),
+  const searchRoles = useDebounceFn(
+    (view: typeof mode.value, term: string, scope?: AbortSignal) => {
+      if (scope?.aborted || mode.value !== view || roleSearch.value !== term)
+        return;
+      return loadRuleRoles().catch((error) => {
+        if (scope?.aborted || mode.value !== view || roleSearch.value !== term)
+          return;
+        if (view === "rules" && accessDenied(error)) discardRuleView();
+        events.failure(
+          formatFailure(
+            error,
+            t(
+              "administration.copy.roles_could_not_be_searched_clear_the_search",
             ),
           ),
-        ),
-      250,
-    ),
+        );
+      });
+    },
+    250,
+  );
+  watch(
+    roleSearch,
+    (term) => {
+      const view = mode.value;
+      void searchRoles(
+        view,
+        term,
+        view === "rules" ? policySignal() : undefined,
+      );
+    },
+    { flush: "sync" },
   );
   function selectConnection() {
     const saved = syncConfigurations.value.find(
@@ -662,6 +786,7 @@ export function usePermissions(
   }
   async function saveRule() {
     if (!ruleDraft.value) return;
+    const signal = policySignal();
     await perform(
       async () => {
         await props.request(
@@ -671,14 +796,17 @@ export function usePermissions(
             configuration: ruleDraft.value,
             active: true,
           },
+          signal,
         );
-        await loadPolicies();
+        await loadPolicies(signal);
+        signal.throwIfAborted();
         ruleStep.value = 1;
       },
       t(
         "administration.copy.general_access_rule_saved_administrators_keep_access_to",
       ),
       t("administration.copy.this_access_rule_could_not_be_saved_check"),
+      signal,
     );
   }
   async function savePolicy(
@@ -688,18 +816,21 @@ export function usePermissions(
       active: policyActive.value,
     },
   ) {
+    const signal = policySignal();
     await perform(
       async () => {
         await props.request(
           "mutation($id: String!, $content: String!, $active: Boolean!) { administration { setCedarPolicy(policyId: $id, content: $content, isActive: $active) } }",
           policy,
+          signal,
         );
-        await loadPolicies();
+        await loadPolicies(signal);
       },
       t(
         "administration.copy.access_policy_saved_administrators_keep_access_to_manage",
       ),
       t("administration.copy.this_cedar_policy_could_not_be_saved_check"),
+      signal,
     );
   }
   function editPolicy(policy: Policy) {
