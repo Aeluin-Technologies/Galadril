@@ -122,11 +122,15 @@ def fetch_weather_data(
 
 
 async def _forecast(
-    engine: InferenceEngine, request: PredictionRequest
+    engine: InferenceEngine,
+    request: PredictionRequest,
+    cancellation_requested: asyncio.Event,
 ) -> PredictionResult:
     """Own loading, native prediction, and cleanup in one async job."""
     await engine.load_model(request.model_name)
     try:
+        if cancellation_requested.is_set():
+            raise asyncio.CancelledError
         return await asyncio.to_thread(engine.predict, request)
     finally:
         prior_error = sys.exception()
@@ -144,10 +148,14 @@ async def _predict_owned(
     engine: InferenceEngine, request: PredictionRequest
 ) -> PredictionResult:
     """Drain the forecast job before propagating caller cancellation."""
-    work = asyncio.create_task(_forecast(engine, request))
+    cancellation_requested = asyncio.Event()
+    work = asyncio.create_task(
+        _forecast(engine, request, cancellation_requested)
+    )
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError as cancellation:
+        cancellation_requested.set()
         while not work.done():
             try:
                 await asyncio.wait((work,))

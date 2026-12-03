@@ -207,6 +207,8 @@ def test_cancellation_keeps_model_loaded_until_worker_finishes(
                 await invocation
             invocation.cancel()
             await asyncio.sleep(0)
+            invocation.cancel()
+            await asyncio.sleep(0)
             assert not unloaded.is_set()
         finally:
             can_finish.set()
@@ -216,6 +218,61 @@ def test_cancellation_keeps_model_loaded_until_worker_finishes(
         assert unloaded.is_set()
 
     asyncio.run(cancel_after_native_starts())
+
+
+def test_cancellation_during_load_skips_prediction_and_still_unloads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    unloaded = Event()
+    predicted = Event()
+
+    def weather_data(
+        _latitude: float, _longitude: float, *, past_days: int
+    ) -> tuple[list[float | None], list[str]]:
+        assert past_days == 8
+        return [14.0] * 48, ["2026-01-01T00:00"] * 48
+
+    async def cancel_during_load() -> None:
+        started = asyncio.Event()
+        can_finish = asyncio.Event()
+
+        class Engine:
+            def __init__(self, *, loader: object) -> None:
+                assert loader is not None
+
+            async def load_model(self, name: str) -> None:
+                assert name == "timesfm_forecast"
+                started.set()
+                await can_finish.wait()
+
+            def predict(self, _request: PredictionRequest) -> PredictionResult:
+                predicted.set()
+                raise AssertionError(
+                    "Cancelled loading must not start a forecast"
+                )
+
+            def unload_model(self, name: str) -> None:
+                assert name == "timesfm_forecast"
+                unloaded.set()
+
+        monkeypatch.setattr(weather, "InferenceEngine", Engine)
+        invocation = asyncio.create_task(weather.main())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            invocation.cancel()
+            await asyncio.sleep(0)
+            assert not unloaded.is_set()
+        finally:
+            can_finish.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await invocation
+        assert not predicted.is_set()
+        assert unloaded.is_set()
+
+    monkeypatch.setattr(weather, "ARTIFACTS_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(weather, "fetch_weather_data", weather_data)
+    asyncio.run(cancel_during_load())
 
 
 if __name__ == "__main__":
