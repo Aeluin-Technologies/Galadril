@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import (
+    TYPE_CHECKING,
+    Protocol,
+    TypedDict,
+    TypeGuard,
+    cast,
+    runtime_checkable,
+)
 
 import numpy as np
 from numpy.typing import NDArray
@@ -26,6 +35,16 @@ from galadril_inference.models.runtime import (
     run_tensors,
 )
 
+if TYPE_CHECKING:
+    from PIL.Image import Image as PillowImage
+
+type _Array = np.ndarray[tuple[int, ...], np.dtype[np.generic]]
+type _OnnxFloat = np.float16 | np.float32 | np.float64
+type _ScoreVector = np.ndarray[tuple[int], np.dtype[_OnnxFloat]]
+type _ClassVector = np.ndarray[tuple[int], np.dtype[np.intp]]
+type _BoxMatrix = np.ndarray[tuple[int, int], np.dtype[np.float32]]
+type _BoxVector = np.ndarray[tuple[int], np.dtype[np.float32]]
+
 logger = get_logger(__name__)
 
 _MODEL_NAME = "owlv2"
@@ -33,13 +52,64 @@ _MODEL_VERSION = "1.1.0"
 _ONNX_REPO = "onnx-community/owlv2-base-patch16-ensemble-ONNX"
 
 
+@runtime_checkable
+class _ProcessorLoader(Protocol):
+    def from_pretrained(
+        self, path: str, *, local_files_only: bool
+    ) -> object: ...
+
+
+@runtime_checkable
+class _Processor(Protocol):
+    def __call__(
+        self,
+        *,
+        text: list[list[str]],
+        images: PillowImage,
+        return_tensors: str,
+    ) -> object: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Runtime:
+    processor: _Processor
+    session: OnnxSession
+
+
+class _Detection(TypedDict):
+    score: float
+    box: list[float]
+    mask: None
+
+
+class _Concept(TypedDict):
+    count: int
+    instances: list[_Detection]
+
+
+def _is_mapping(value: object) -> TypeGuard[Mapping[object, object]]:
+    return isinstance(value, Mapping)
+
+
+def _load_processor(loader: object, path: Path) -> _Processor:
+    if not isinstance(loader, _ProcessorLoader):
+        raise TypeError(
+            "Transformers does not provide an OwlV2 processor loader."
+        )
+    processor = loader.from_pretrained(str(path), local_files_only=True)
+    if not isinstance(processor, _Processor):
+        raise TypeError(
+            "Transformers returned an incompatible OwlV2 processor."
+        )
+    return processor
+
+
 class OwlV2Model(BaseModel):
     """OwlV2 for zero-shot detection."""
 
     def __init__(self) -> None:
         """Initialize the OwlV2 wrapper."""
-        self._session: OnnxSession | None = None
-        self._processor: Any | None = None
+        self._runtime: _Runtime | None = None
 
     def meta(self) -> ModelMeta:
         """Return the immutable identity of this model."""
@@ -60,7 +130,12 @@ class OwlV2Model(BaseModel):
         compute_type: str = "int8",
         device: str = "auto",
     ) -> None:
-        """Load the quantized OwlV2 ONNX detector."""
+        """Load the requested ONNX graph and processor from a local directory.
+
+        Raises:
+            ModelLoadError: The local graph, processor, or execution provider
+                cannot be initialized.
+        """
         try:
             from transformers import Owlv2Processor
         except ImportError as exc:
@@ -78,16 +153,15 @@ class OwlV2Model(BaseModel):
                     "OwlV2 ONNX artifact is missing. Call download() with "
                     f"compute_type='{compute_type}' before load()."
                 )
-            self._processor = Owlv2Processor.from_pretrained(
-                str(root), local_files_only=True
-            )
-            self._session = create_session(model_path, device=device)
+            processor = _load_processor(Owlv2Processor, root)
+            session = create_session(model_path, device=device)
+            self._runtime = _Runtime(processor, session)
 
             logger.info(
                 "model_loaded",
                 model_name=_MODEL_NAME,
                 compute_type=compute_type,
-                providers=self._session.get_providers(),
+                providers=session.get_providers(),
             )
         except Exception as exc:
             self.cleanup()
@@ -120,93 +194,195 @@ class OwlV2Model(BaseModel):
             raise ModelLoadError(_MODEL_NAME, str(exc)) from exc
 
     def cleanup(self) -> None:
-        """Release models and GPU memory."""
-        self._session = None
-        self._processor = None
+        """Release the active detector and its owned ONNX session reference."""
+        self._runtime = None
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
-        """Run object detection."""
-        session = self._ensure_loaded()
-        from PIL import Image
+        """Detect dot-separated labels and return thresholded pixel boxes.
 
-        image_array = self._extract_image(request)
-        pil_image = Image.fromarray(image_array).convert("RGB")
-
-        raw_text = request.features.get("text")
-        if not raw_text:
-            raise SchemaValidationError(_MODEL_NAME, ["Missing 'text' prompt."])
-
-        labels = [p.strip() for p in raw_text.split(".") if p.strip()]
-        threshold = request.features.get("threshold", 0.1)
+        Raises:
+            ModelLoadError: The detector is unloaded.
+            SchemaValidationError: The image, labels, or threshold are invalid.
+            RuntimeError: The processor or ONNX model returned invalid results.
+        """
+        runtime = self._ensure_loaded()
+        labels, threshold = self._extract_query(request)
+        pil_image = self._prepare_image(request)
 
         try:
-            inputs = self._processor(
-                text=[labels], images=pil_image, return_tensors="np"
-            )
-            input_names = {value.name for value in session.get_inputs()}
-            feeds = {
-                key: np.ascontiguousarray(value)
-                for key, value in inputs.items()
-                if key in input_names
-            }
-            output_meta = session.get_outputs()
-            output_values = run_tensors(session, feeds)
+            feeds = self._prepare_feeds(runtime, labels, pil_image)
+            output_meta = runtime.session.get_outputs()
+            output_values = run_tensors(runtime.session, feeds)
             outputs = {
                 meta.name: value
                 for meta, value in zip(output_meta, output_values, strict=True)
             }
-            logits = np.asarray(outputs["logits"])[0]
-            pred_boxes = np.asarray(outputs["pred_boxes"])[0]
-            class_indices = np.argmax(logits, axis=-1)
-            max_logits = np.max(logits, axis=-1)
-            scores_array = 1.0 / (1.0 + np.exp(-max_logits))
-            keep = scores_array >= float(threshold)
-            boxes_array = self._scale_boxes(
-                pred_boxes[keep], pil_image.width, pil_image.height
-            )
-            scores = scores_array[keep].tolist()
-            text_labels = [labels[index] for index in class_indices[keep]]
 
-            structured_output = {}
-            for box, score, label in zip(
-                boxes_array, scores, text_labels, strict=False
-            ):
-                if label not in structured_output:
-                    structured_output[label] = {"count": 0, "instances": []}
-
-                structured_output[label]["count"] += 1
-                structured_output[label]["instances"].append(
-                    {
-                        "score": float(score),
-                        "box": [float(value) for value in box],
-                        "mask": None,
-                    }
-                )
-
-            return PredictionResult(
-                model_name=_MODEL_NAME,
-                model_version=_MODEL_VERSION,
-                prediction={
-                    "total_objects": len(boxes_array),
-                    "concepts": structured_output,
-                },
-                confidence=1.0,
+            return self._build_prediction(
+                outputs, labels, threshold, pil_image.width, pil_image.height
             )
         except Exception as exc:
             raise RuntimeError(f"OwlV2 inference failed: {exc}") from exc
+        finally:
+            pil_image.close()
+
+    @staticmethod
+    def _extract_query(request: PredictionRequest) -> tuple[list[str], float]:
+        """Parse labels and a finite probability before opening the image."""
+        prompt = request.features.get("text")
+        if not isinstance(prompt, str):
+            raise SchemaValidationError(
+                _MODEL_NAME, ["A 'text' prompt is required."]
+            )
+        labels = [
+            label for part in prompt.split(".") if (label := part.strip())
+        ]
+        if not labels:
+            raise SchemaValidationError(
+                _MODEL_NAME, ["The 'text' prompt must contain a label."]
+            )
+
+        threshold = request.features.get("threshold", 0.1)
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, (int, float))
+            or not 0 <= threshold <= 1
+        ):
+            raise SchemaValidationError(
+                _MODEL_NAME,
+                ["The 'threshold' must be a probability from 0 to 1."],
+            )
+        return labels, float(threshold)
+
+    @staticmethod
+    def _prepare_feeds(
+        runtime: _Runtime, labels: list[str], image: PillowImage
+    ) -> dict[str, NDArray[np.generic]]:
+        """Prepare only the input tensors declared by the ONNX graph."""
+        inputs = runtime.processor(
+            text=[labels], images=image, return_tensors="np"
+        )
+        if not _is_mapping(inputs):
+            raise TypeError("The OwlV2 processor must return a tensor mapping.")
+
+        feeds: dict[str, NDArray[np.generic]] = {}
+        for metadata in runtime.session.get_inputs():
+            if metadata.name not in inputs:
+                continue
+            value = inputs[metadata.name]
+            if not isinstance(value, np.ndarray):
+                raise TypeError("A declared OwlV2 input is not a NumPy tensor.")
+            feeds[metadata.name] = np.ascontiguousarray(
+                cast(NDArray[np.generic], value)
+            )
+        return feeds
+
+    @classmethod
+    def _build_prediction(
+        cls,
+        outputs: Mapping[str, NDArray[np.generic]],
+        labels: list[str],
+        threshold: float,
+        width: int,
+        height: int,
+    ) -> PredictionResult:
+        """Validate one ONNX output batch and group detections in graph order."""
+        logits, center_boxes = cls._read_outputs(outputs, len(labels))
+        class_indices = np.asarray(np.argmax(logits, axis=-1), dtype=np.intp)
+        max_logits = np.max(logits, axis=-1)
+        # A very negative logit yields probability zero when exp overflows.
+        with np.errstate(over="ignore"):
+            scores = 1.0 / (1.0 + np.exp(-max_logits))
+        if not np.all(np.isfinite(scores)):
+            raise ValueError("OwlV2 logits returned invalid detection scores.")
+
+        keep = scores >= threshold
+        accepted_boxes = center_boxes[keep]
+        if not np.all(np.isfinite(accepted_boxes)):
+            raise ValueError("OwlV2 returned non-finite center boxes.")
+        boxes = cast(
+            _BoxMatrix, cls._scale_boxes(accepted_boxes, width, height)
+        )
+        selected_scores = cast(_ScoreVector, scores[keep])
+        selected_classes = cast(_ClassVector, class_indices[keep])
+
+        concepts: dict[str, _Concept] = {}
+        for box, score, label_index in zip(
+            boxes, selected_scores, selected_classes, strict=True
+        ):
+            label = labels[int(label_index)]
+            concept = concepts.setdefault(label, {"count": 0, "instances": []})
+            concept["count"] += 1
+            concept["instances"].append(
+                {
+                    "score": float(score),
+                    "box": [
+                        float(coordinate)
+                        for coordinate in cast(_BoxVector, box)
+                    ],
+                    "mask": None,
+                }
+            )
+
+        return PredictionResult(
+            model_name=_MODEL_NAME,
+            model_version=_MODEL_VERSION,
+            prediction={"total_objects": len(boxes), "concepts": concepts},
+            confidence=1.0,
+        )
+
+    @staticmethod
+    def _read_outputs(
+        outputs: Mapping[str, NDArray[np.generic]], label_count: int
+    ) -> tuple[NDArray[_OnnxFloat], NDArray[_OnnxFloat]]:
+        """Check detector and label axes before indexing native outputs."""
+        logits = outputs.get("logits")
+        boxes = outputs.get("pred_boxes")
+        if (
+            logits is None
+            or boxes is None
+            or logits.ndim != 3
+            or boxes.ndim != 3
+            or logits.shape[0] != 1
+            or boxes.shape[0] != 1
+            or logits.shape[1] != boxes.shape[1]
+            or logits.shape[2] != label_count
+            or boxes.shape[2] != 4
+        ):
+            raise ValueError(
+                "OwlV2 must return matching logits and center boxes."
+            )
+        onnx_float_types = (np.float16, np.float32, np.float64)
+        if (
+            logits.dtype.type not in onnx_float_types
+            or boxes.dtype.type not in onnx_float_types
+        ):
+            raise TypeError(
+                "OwlV2 logits and center boxes must be floating tensors."
+            )
+        return cast(NDArray[_OnnxFloat], logits[0]), cast(
+            NDArray[_OnnxFloat], boxes[0]
+        )
 
     def input_schema(self) -> ModelSchema:
+        """Describe the accepted image, prompt, and probability features."""
         return {
             "type": "object",
             "required": ["image", "text"],
             "properties": {
                 "image": {"type": "ndarray"},
                 "text": {"type": "string"},
-                "threshold": {"type": "number", "default": 0.1},
+                "threshold": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "default": 0.1,
+                },
             },
         }
 
     def output_schema(self) -> ModelSchema:
+        """Describe the detection count and grouped pixel box payload."""
         return {
             "type": "object",
             "properties": {
@@ -237,11 +413,11 @@ class OwlV2Model(BaseModel):
             },
         }
 
-    def _ensure_loaded(self) -> OnnxSession:
-        session = self._session
-        if session is None or self._processor is None:
+    def _ensure_loaded(self) -> _Runtime:
+        runtime = self._runtime
+        if runtime is None:
             raise ModelLoadError(_MODEL_NAME, "Models are not loaded.")
-        return session
+        return runtime
 
     @staticmethod
     def _compute_suffix(compute_type: str) -> str:
@@ -266,7 +442,7 @@ class OwlV2Model(BaseModel):
 
     @staticmethod
     def _scale_boxes(
-        boxes: NDArray[np.floating[Any]], width: int, height: int
+        boxes: NDArray[np.generic], width: int, height: int
     ) -> NDArray[np.float32]:
         """Convert normalized center boxes into clamped pixel corner boxes."""
         if boxes.size == 0:
@@ -284,8 +460,24 @@ class OwlV2Model(BaseModel):
         return corners
 
     @staticmethod
-    def _extract_image(request: PredictionRequest) -> NDArray[np.uint8]:
-        image = request.features.get("image")
-        if image is None or not isinstance(image, np.ndarray):
+    def _prepare_image(request: PredictionRequest) -> PillowImage:
+        """Convert a nonempty Pillow-compatible array to an owned RGB image."""
+        from PIL import Image
+
+        value = request.features.get("image")
+        if not isinstance(value, np.ndarray):
             raise SchemaValidationError(_MODEL_NAME, ["Invalid image format."])
-        return image
+
+        image = cast(_Array, value)
+        if image.ndim not in (2, 3) or 0 in image.shape:
+            raise SchemaValidationError(_MODEL_NAME, ["Invalid image shape."])
+        try:
+            source = Image.fromarray(image)
+            try:
+                return source.convert("RGB")
+            finally:
+                source.close()
+        except (TypeError, ValueError):
+            raise SchemaValidationError(
+                _MODEL_NAME, ["Invalid image format."]
+            ) from None

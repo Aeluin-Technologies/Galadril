@@ -136,6 +136,19 @@ py_test(
 )
 
 py_test(
+    name = "test_owl",
+    srcs = ["test_owl.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/image",
+        "@pip//numpy",
+        "@pip//pillow",
+        "@pip//pytest",
+        "@pip//transformers",
+    ],
+)
+
+py_test(
     name = "test_onnx_models",
     srcs = ["test_onnx_models.py"],
     deps = [
