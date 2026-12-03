@@ -453,6 +453,54 @@ class ConnectionSecurity(unittest.TestCase):
             with self.assertRaises(MailError):
                 self.store.update(actor, self.account_id, 1, self.value, None)
 
+    def test_revoked_mail_reader_keeps_account_metadata_only(self) -> None:
+        """Check each mail read against the persisted grant after revocation."""
+        from galadril_plugins.utils.mime import parse_message
+
+        message = parse_message(
+            b"From: sender@example.org\r\nTo: support@example.org\r\nMessage-ID: <retained@example.org>\r\n\r\nPrivate fixture"
+        )
+        message_id = self.store.record_message(
+            self.owner, self.account_id, "INBOX", 1, 1, message
+        )
+        self.store.grant(
+            self.owner, self.account_id, self.editor.user, ("view", "read")
+        )
+        self.assertEqual(
+            self.store.message(self.editor, self.account_id, message_id).body,
+            message.body,
+        )
+        self.assertEqual(
+            len(
+                _entries_at(
+                    self.store.thread(self.editor, self.account_id, message_id),
+                    "messages",
+                )
+            ),
+            1,
+        )
+
+        self.store.grant(
+            self.owner, self.account_id, self.editor.user, ("view",)
+        )
+        reopened = MailStore(self.path, {"v1": bytes(range(32))}, "v1")
+        (public,) = reopened.accounts(self.editor)
+        self.assertEqual(json_at(public, "id", expected=str), self.account_id)
+        self.assertEqual(public["rights"], ["view"])
+
+        for read in (reopened.message, reopened.thread):
+            with (
+                self.subTest(read=read.__name__),
+                self.assertRaisesRegex(MailError, "^FORBIDDEN$"),
+            ):
+                _ = read(self.editor, self.account_id, message_id)
+        with self.assertRaisesRegex(MailError, "^FORBIDDEN$"):
+            reopened.message_page(self.editor, self.account_id)
+        self.assertEqual(
+            reopened.message(self.owner, self.account_id, message_id).body,
+            message.body,
+        )
+
     def test_editor_rotates_without_reading_old_credentials(self) -> None:
         identifier = self.account_id
         self.store.grant(
