@@ -2008,16 +2008,17 @@ class Worker:
         )
 
     async def run(self, stop: asyncio.Event) -> None:
-        config = uvicorn.Config(
-            create_app(self.service),
-            host=self.host,
-            port=self.port,
-            access_log=False,
-            log_config=None,
-            timeout_graceful_shutdown=15,
-        )
-        server = uvicorn.Server(config)
+        """Serve until stopped and release the database lock on every exit."""
         try:
+            config = uvicorn.Config(
+                create_app(self.service),
+                host=self.host,
+                port=self.port,
+                access_log=False,
+                log_config=None,
+                timeout_graceful_shutdown=15,
+            )
+            server = uvicorn.Server(config)
             async with self.service.shared_http_session():
                 async with asyncio.TaskGroup() as tasks:
                     tasks.create_task(server.serve())

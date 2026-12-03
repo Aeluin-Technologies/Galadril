@@ -1,6 +1,8 @@
 """Worker startup validates private settings and owns cooperative shutdown."""
 
+import asyncio
 import base64
+import fcntl
 import json
 import os
 import signal
@@ -53,6 +55,68 @@ def _ingestion_configuration(tenant: str, token_file: str | list[str]) -> str:
             }
         }
     )
+
+
+class _ControlledServer:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.should_exit = False
+        self.stopped = asyncio.Event()
+
+    async def serve(self) -> None:
+        self.started.set()
+        await self.stopped.wait()
+
+
+class WorkerResources(unittest.IsolatedAsyncioTestCase):
+    async def test_server_setup_failure_releases_database_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            worker = Worker(_worker_environment(directory))
+
+            with (
+                patch(
+                    "galadril_plugins.utils.service.uvicorn.Config",
+                    side_effect=RuntimeError("server setup failed"),
+                ),
+                self.assertRaisesRegex(RuntimeError, "^server setup failed$"),
+            ):
+                await worker.run(asyncio.Event())
+
+            with (directory / "mail.lock").open("a") as competing:
+                fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    async def test_running_worker_shares_and_closes_http_client(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            environment = _worker_environment(directory)
+            ingestion = directory / "ingestion"
+            ingestion.write_text(
+                _ingestion_configuration("tenant", str(directory / "token"))
+            )
+            environment["UTILS_INGESTION_FILE"] = str(ingestion)
+
+            worker = Worker(environment)
+            server = _ControlledServer()
+            stop = asyncio.Event()
+            with patch(
+                "galadril_plugins.utils.service.uvicorn.Server",
+                return_value=server,
+            ):
+                async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                    _ = tasks.create_task(worker.run(stop))
+                    await server.started.wait()
+                    async with (
+                        worker.service.http() as first,
+                        worker.service.http() as second,
+                    ):
+                        self.assertIs(first, second)
+                        self.assertFalse(first.is_closed)
+                    stop.set()
+                    server.stopped.set()
+
+            self.assertTrue(server.should_exit)
+            self.assertTrue(first.is_closed)
 
 
 class Lifecycle(unittest.TestCase):
