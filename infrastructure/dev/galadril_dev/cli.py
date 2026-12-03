@@ -7,6 +7,7 @@ import asyncio
 import getpass
 import ssl
 import sys
+from enum import StrEnum
 from pathlib import Path
 from threading import Event
 
@@ -22,6 +23,22 @@ from .bootstrap import Bootstrap
 from .files import BootstrapError, read
 from .identity import certificates
 from .telemetry import operation
+
+
+class Action(StrEnum):
+    """The operator commands accepted by the CLI and interactive menu."""
+
+    INIT = "init"
+    UP = "up"
+    DOWN = "down"
+    STATUS = "status"
+    DOCTOR = "doctor"
+    CERTIFICATES = "certificates"
+    TRUST = "trust"
+    BUNDLE = "bundle"
+    TENANT = "tenant"
+    TOKEN = "token"
+    MCP_KEYS = "mcp-keys"
 
 
 class Arguments(argparse.Namespace):
@@ -44,19 +61,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument(
         "action",
         nargs="?",
-        choices=(
-            "init",
-            "up",
-            "down",
-            "status",
-            "doctor",
-            "certificates",
-            "trust",
-            "bundle",
-            "tenant",
-            "token",
-            "mcp-keys",
-        ),
+        choices=tuple(Action),
     )
     result.add_argument(
         "--root", type=Path, default=Path(__file__).resolve().parents[3]
@@ -123,46 +128,124 @@ async def prepare_bundle(bootstrap: Bootstrap, console: Console) -> None:
     console.print(f"Bundle ready: {result.files} resources.")
 
 
+async def _choose_action(
+    arguments: Arguments, console: Console, key: SecretStr | None
+) -> tuple[Action, SecretStr | None]:
+    if arguments.no_input or not sys.stdin.isatty():
+        raise BootstrapError("Choose a command, for example: init --no-input")
+
+    console.print(
+        Panel(
+            "Galadril · local environment\nGenerated configuration, verified certificates and an isolated Tectonic compiler."
+        )
+    )
+    choices = (
+        Action.UP,
+        Action.INIT,
+        Action.DOCTOR,
+        Action.TENANT,
+        Action.DOWN,
+        Action.MCP_KEYS,
+    )
+    action = Action(
+        Prompt.ask(
+            "Action",
+            choices=[choice.value for choice in choices],
+            default=Action.UP.value,
+            console=console,
+        )
+    )
+    if action in {Action.UP, Action.INIT}:
+        if Confirm.ask(
+            "Configure a personal OpenAI key?", default=False, console=console
+        ):
+            entered = await asyncio.to_thread(
+                getpass.getpass, "OpenAI key (hidden): "
+            )
+            key = SecretStr(entered) if entered else None
+        arguments.trust_ca = Confirm.ask(
+            "Install the local CA in your trust store?",
+            default=True,
+            console=console,
+        )
+    return action, key
+
+
+async def _inspect_services(
+    bootstrap: Bootstrap, console: Console, *, check_login: bool
+) -> None:
+    await runtime.validate_host(bootstrap)
+    items = await runtime.containers(bootstrap)
+    table = Table("Service", "State", "Health")
+    for item in items:
+        table.add_row(item.service, item.state, item.health or "—")
+    console.print(table)
+    if not check_login:
+        return
+
+    await runtime.wait_for_compiler(bootstrap)
+    context = ssl.create_default_context(
+        cafile=str(bootstrap.state / "identity/ca.pem")
+    )
+    async with httpx.AsyncClient(
+        verify=context, trust_env=False, timeout=10, follow_redirects=False
+    ) as client:
+        response = await client.get(
+            bootstrap.environment()["AUTH_PUBLIC_ORIGIN"] + "/login"
+        )
+        if response.status_code >= 500:
+            raise BootstrapError("The HTTPS application is unavailable")
+    console.print("TLS verified; mandatory compiler checks are ready.")
+
+
+async def _enroll_tenant(
+    arguments: Arguments, bootstrap: Bootstrap, console: Console
+) -> None:
+    email = arguments.email
+    if email is None and not arguments.no_input:
+        email = Prompt.ask("Test administrator email address", console=console)
+    if email is None:
+        raise BootstrapError("tenant requires --email")
+    if arguments.no_input and arguments.password_file is None:
+        raise BootstrapError(
+            "Non-interactive account creation requires --password-file"
+        )
+
+    environment = bootstrap.environment()
+    result = await accounts.enroll(
+        email,
+        environment["AUTH_PUBLIC_ORIGIN"],
+        bootstrap.state / "identity/ca.pem",
+        bootstrap.state / "accounts",
+        arguments.recreate_missing,
+        compose_command=bootstrap.compose_arguments(),
+        environment=environment,
+        root=bootstrap.root,
+        password=private_value(arguments.password_file)
+        if arguments.password_file
+        else None,
+    )
+    token = bootstrap.token(result.owner, result.organization)
+    console.print(
+        f"Tenant: {result.organization}\nAdministrator: {result.email}\nSign in: {result.login}\nTest JWT: {token}",
+        markup=False,
+    )
+
+
 async def execute(arguments: Arguments, console: Console) -> None:
-    action = arguments.action
+    """Run one validated operator command with its required local prerequisites."""
     bootstrap = Bootstrap(arguments.root)
     key = (
         private_value(arguments.openai_key_file)
         if arguments.openai_key_file
         else None
     )
-    if action is None:
-        if arguments.no_input or not sys.stdin.isatty():
-            raise BootstrapError(
-                "Choose a command, for example: init --no-input"
-            )
-        console.print(
-            Panel(
-                "Galadril · local environment\nGenerated configuration, verified certificates and an isolated Tectonic compiler."
-            )
-        )
-        action = Prompt.ask(
-            "Action",
-            choices=["up", "init", "doctor", "tenant", "down", "mcp-keys"],
-            default="up",
-            console=console,
-        )
-        if action in {"up", "init"} and Confirm.ask(
-            "Configure a personal OpenAI key?",
-            default=False,
-            console=console,
-        ):
-            entered = await asyncio.to_thread(
-                getpass.getpass, "OpenAI key (hidden): "
-            )
-            key = SecretStr(entered) if entered else None
-        if action in {"up", "init"}:
-            arguments.trust_ca = Confirm.ask(
-                "Install the local CA in your trust store?",
-                default=True,
-                console=console,
-            )
-    if action == "mcp-keys":
+    if arguments.action is None:
+        action, key = await _choose_action(arguments, console, key)
+    else:
+        action = Action(arguments.action)
+
+    if action == Action.MCP_KEYS:
         if arguments.no_input or not sys.stdin.isatty():
             raise BootstrapError(
                 "MCP credential setup requires a private terminal"
@@ -172,7 +255,13 @@ async def execute(arguments: Arguments, console: Console) -> None:
         )
         console.print("Run up to apply the MCP credential mounts.")
         return
-    if action in {"init", "up", "bundle", "certificates", "trust"}:
+    if action in {
+        Action.INIT,
+        Action.UP,
+        Action.BUNDLE,
+        Action.CERTIFICATES,
+        Action.TRUST,
+    }:
         state = await bootstrap.initialize(
             import_env=arguments.import_env, openai_key=key
         )
@@ -181,7 +270,7 @@ async def execute(arguments: Arguments, console: Console) -> None:
         )
         if arguments.trust_ca:
             await runtime.trust(bootstrap)
-        if action == "init":
+        if action == Action.INIT:
             console.print(
                 "Next command: up. Existing local enrollment and keys are preserved."
             )
@@ -190,11 +279,11 @@ async def execute(arguments: Arguments, console: Console) -> None:
                     "No OpenAI key configured; add a provider before using Pengolo."
                 )
             return
-    if action in {"up", "bundle"}:
+    if action in {Action.UP, Action.BUNDLE}:
         await prepare_bundle(bootstrap, console)
-        if action == "bundle":
+        if action == Action.BUNDLE:
             return
-    if action == "up":
+    if action == Action.UP:
         console.print("Starting Docker, private storage and the compiler…")
         await runtime.start(bootstrap, pull=not arguments.no_pull)
         console.print(
@@ -202,49 +291,29 @@ async def execute(arguments: Arguments, console: Console) -> None:
             markup=False,
         )
         console.print("Test account: tenant --email demo@galadril.test")
-    elif action == "down":
+    elif action == Action.DOWN:
         await runtime.run(
             (*bootstrap.compose_arguments(), "down"),
             environment=bootstrap.environment(),
             root=bootstrap.root,
         )
         console.print("Services stopped. Volumes and secrets are preserved.")
-    elif action in {"doctor", "status"}:
-        await runtime.validate_host(bootstrap)
-        items = await runtime.containers(bootstrap)
-        table = Table("Service", "State", "Health")
-        for item in items:
-            table.add_row(item.service, item.state, item.health or "—")
-        console.print(table)
-        if action == "doctor":
-            await runtime.wait_for_compiler(bootstrap)
-            context = ssl.create_default_context(
-                cafile=str(bootstrap.state / "identity/ca.pem")
-            )
-            async with httpx.AsyncClient(
-                verify=context,
-                trust_env=False,
-                timeout=10,
-                follow_redirects=False,
-            ) as client:
-                response = await client.get(
-                    bootstrap.environment()["AUTH_PUBLIC_ORIGIN"] + "/login"
-                )
-                if response.status_code >= 500:
-                    raise BootstrapError("The HTTPS application is unavailable")
-            console.print("TLS verified; mandatory compiler checks are ready.")
-    elif action == "certificates":
+    elif action in {Action.DOCTOR, Action.STATUS}:
+        await _inspect_services(
+            bootstrap, console, check_login=action == Action.DOCTOR
+        )
+    elif action == Action.CERTIFICATES:
         await asyncio.to_thread(
             certificates, bootstrap.state / "identity", renew=True
         )
         console.print(
             "Certificates renewed, keys preserved. Restart TLS consumers with up."
         )
-    elif action == "trust":
+    elif action == Action.TRUST:
         if not arguments.trust_ca:
             await runtime.trust(bootstrap)
         console.print("Local CA installed in the trust store.")
-    elif action == "token":
+    elif action == Action.TOKEN:
         if arguments.subject is None or arguments.tenant is None:
             raise BootstrapError(
                 "token requires --subject and --tenant from an existing account"
@@ -253,36 +322,8 @@ async def execute(arguments: Arguments, console: Console) -> None:
             f"15-minute JWT saved: {bootstrap.token(arguments.subject, arguments.tenant)}",
             markup=False,
         )
-    elif action == "tenant":
-        email = arguments.email
-        if email is None and not arguments.no_input:
-            email = Prompt.ask(
-                "Test administrator email address", console=console
-            )
-        if email is None:
-            raise BootstrapError("tenant requires --email")
-        if arguments.no_input and arguments.password_file is None:
-            raise BootstrapError(
-                "Non-interactive account creation requires --password-file"
-            )
-        result = await accounts.enroll(
-            email,
-            bootstrap.environment()["AUTH_PUBLIC_ORIGIN"],
-            bootstrap.state / "identity/ca.pem",
-            bootstrap.state / "accounts",
-            arguments.recreate_missing,
-            compose_command=bootstrap.compose_arguments(),
-            environment=bootstrap.environment(),
-            root=bootstrap.root,
-            password=private_value(arguments.password_file)
-            if arguments.password_file
-            else None,
-        )
-        token = bootstrap.token(result.owner, result.organization)
-        console.print(
-            f"Tenant: {result.organization}\nAdministrator: {result.email}\nSign in: {result.login}\nTest JWT: {token}",
-            markup=False,
-        )
+    elif action == Action.TENANT:
+        await _enroll_tenant(arguments, bootstrap, console)
 
 
 def main() -> None:
