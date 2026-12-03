@@ -31,6 +31,8 @@ from galadril_scribe.redaction_pdf import (
     Mask,
     character_text,
     remove_pdf_glyphs,
+    require_handle,
+    utf16_buffer,
 )
 
 _NAME_CONTINUATION = re2.compile(r"[\p{L}\p{M}\p{N}_'’\-]")
@@ -162,9 +164,11 @@ def _glyphs(document: pdfium.PdfDocument, page: int) -> list[_Glyph]:
         closing(document[page]) as current,
         closing(current.get_textpage()) as text,
     ):
-        if text.count_chars() > MAX_TEXT_CHARS:
+        handle = require_handle(text.raw)
+        count = text.count_chars()
+        if not 0 <= count <= MAX_TEXT_CHARS:
             raise ValueError("PDF text limit")
-        for index in range(text.count_chars()):
+        for index in range(count):
             char = character_text(text, index)
             if char.isspace():
                 previous = result[-1] if result else _Glyph("", 0, 0, 0, 1, 1)
@@ -181,11 +185,11 @@ def _glyphs(document: pdfium.PdfDocument, page: int) -> list[_Glyph]:
                 continue
             x, y = ctypes.c_double(), ctypes.c_double()
             if not char.isprintable() or not pdfium.raw.FPDFText_GetCharOrigin(
-                text.raw, index, x, y
+                handle, index, x, y
             ):
                 raise ValueError("Unsupported PDF character mapping")
             left, bottom, right, top = text.get_charbox(index, loose=True)
-            size = pdfium.raw.FPDFText_GetFontSize(text.raw, index)
+            size = pdfium.raw.FPDFText_GetFontSize(handle, index)
             if (
                 not all(
                     math.isfinite(value)
@@ -249,7 +253,8 @@ def _edit_pdf(
 ) -> tuple[bytes, bool]:
     removed = False
     with pdfium.PdfDocument(source) as document:
-        if pdfium.raw.FPDF_GetFormType(document.raw) != 0:
+        document_handle = require_handle(document.raw)
+        if pdfium.raw.FPDF_GetFormType(document_handle) != 0:
             raise ValueError("Interactive PDF forms require private review")
         attachments = document.count_attachments()
         if attachments > 64:
@@ -259,10 +264,14 @@ def _edit_pdf(
             removed = True
         for number in range(len(document)):
             with closing(document[number]) as page:
-                if pdfium.raw.FPDFPage_GetRawThumbnailData(page.raw, None, 0):
+                page_handle = require_handle(page.raw)
+                if pdfium.raw.FPDFPage_GetRawThumbnailData(
+                    page_handle, None, 0
+                ):
                     raise ValueError("PDF thumbnail sanitization unavailable")
                 if any(
-                    pdfium.raw.FPDFPageObj_CountMarks(obj.raw) != 0
+                    pdfium.raw.FPDFPageObj_CountMarks(require_handle(obj.raw))
+                    != 0
                     for obj in page.get_objects()
                 ):
                     raise ValueError("Unsupported PDF marked content")
@@ -280,30 +289,27 @@ def _edit_pdf(
                         "Image and Form XObject sanitization unavailable"
                     )
                 if remove_annotations:
-                    count = pdfium.raw.FPDFPage_GetAnnotCount(page.raw)
+                    count = pdfium.raw.FPDFPage_GetAnnotCount(page_handle)
                     if count < 0 or count > MAX_MATCHES:
                         raise ValueError("PDF annotation limit")
                     for index in reversed(range(count)):
-                        if not pdfium.raw.FPDFPage_RemoveAnnot(page.raw, index):
+                        if not pdfium.raw.FPDFPage_RemoveAnnot(
+                            page_handle, index
+                        ):
                             raise ValueError("PDF annotation removal failed")
                         removed = True
                 for label in labels:
                     if label.page != number:
                         continue
                     obj = pdfium.raw.FPDFPageObj_NewTextObj(
-                        document.raw, b"Helvetica", label.size
+                        document_handle, b"Helvetica", label.size
                     )
                     if not obj:
                         raise ValueError("Public label unavailable")
                     inserted = False
                     try:
-                        text = label.text.encode("utf-16-le") + b"\0\0"
-                        buffer = ctypes.create_string_buffer(text)
                         if not pdfium.raw.FPDFText_SetText(
-                            obj,
-                            ctypes.cast(
-                                buffer, ctypes.POINTER(ctypes.c_ushort)
-                            ),
+                            obj, utf16_buffer(label.text)
                         ):
                             raise ValueError("Public label unavailable")
                         left, bottom, right, top = (
@@ -311,10 +317,10 @@ def _edit_pdf(
                         )
                         if not pdfium.raw.FPDFPageObj_GetBounds(
                             obj,
-                            ctypes.byref(left),
-                            ctypes.byref(bottom),
-                            ctypes.byref(right),
-                            ctypes.byref(top),
+                            left,
+                            bottom,
+                            right,
+                            top,
                         ):
                             raise ValueError("Public label measurement failed")
                         if right.value - left.value > label.width + 0.1:
@@ -327,7 +333,9 @@ def _edit_pdf(
                         ):
                             raise ValueError("Public label color unavailable")
                         inserted = True
-                        if not pdfium.raw.FPDFPage_InsertObject(page.raw, obj):
+                        if not pdfium.raw.FPDFPage_InsertObject(
+                            page_handle, obj
+                        ):
                             raise ValueError("Public label insertion failed")
                     finally:
                         if not inserted:
@@ -480,7 +488,9 @@ def _redact_pdf(
         if (
             any(verification.get_metadata_dict().values())
             or verification.count_attachments()
-            or pdfium.raw.FPDFDoc_GetJavaScriptActionCount(verification.raw)
+            or pdfium.raw.FPDFDoc_GetJavaScriptActionCount(
+                require_handle(verification.raw)
+            )
         ):
             raise ValueError("Private PDF metadata remains")
     return output, count, pages, annotations_removed

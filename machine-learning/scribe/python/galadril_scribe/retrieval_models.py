@@ -5,7 +5,7 @@ import base64
 import hashlib
 import io
 import threading
-from typing import Literal, Protocol, cast
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
@@ -189,32 +189,8 @@ class LocalReranker:
         return await asyncio.to_thread(self._scores, query, documents)
 
 
-class _TextPage(Protocol):
-    def count_chars(self) -> int: ...
-    def get_text_range(self) -> str: ...
-    def close(self) -> None: ...
-
-
 class Ocr(Protocol):
     def read(self, image: bytes) -> str: ...
-
-
-class _Bitmap(Protocol):
-    def to_pil(self) -> object: ...
-    def close(self) -> None: ...
-
-
-class _Page(Protocol):
-    def get_size(self) -> tuple[float, float]: ...
-    def render(self, *, scale: float) -> _Bitmap: ...
-    def get_textpage(self) -> _TextPage: ...
-    def close(self) -> None: ...
-
-
-class _Document(Protocol):
-    def __len__(self) -> int: ...
-    def get_page(self, index: int) -> _Page: ...
-    def close(self) -> None: ...
 
 
 class PdfParser:
@@ -241,7 +217,6 @@ class PdfParser:
 
     def _parse(self, content: bytes, mime: str) -> tuple[TextUnit, ...]:
         import pypdfium2
-        from PIL import Image
 
         if mime in {"image/png", "image/jpeg", "image/webp"}:
             return tuple(
@@ -262,7 +237,7 @@ class PdfParser:
         remaining = 1048576
         # Serialize native PDFium calls; OCR never owns the global PDFium lock.
         with _pdf_lock:
-            document = cast(_Document, pypdfium2.PdfDocument(content))
+            document = pypdfium2.PdfDocument(content)
             page_count = len(document)
         try:
             if page_count > 256:
@@ -287,7 +262,7 @@ class PdfParser:
                                 scale=min(2.0, 1600 / max(width, height))
                             )
                             try:
-                                image = cast(Image.Image, bitmap.to_pil())
+                                image = bitmap.to_pil()
                                 output = io.BytesIO()
                                 image.save(output, format="PNG")
                                 image_content = output.getvalue()

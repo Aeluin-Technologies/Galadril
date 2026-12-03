@@ -27,11 +27,29 @@ class _Character:
     hyphen_box: tuple[float, float, float, float] | None
 
 
+def require_handle[Handle](handle: Handle | None) -> Handle:
+    """Reject closed or null handles before dispatching a native call.
+
+    Raises:
+        ValueError: The owner has closed the handle or PDFium returned null.
+    """
+    if handle is None or not handle:
+        raise ValueError("PDF native handle is unavailable")
+    return handle
+
+
+def utf16_buffer(text: str) -> ctypes.Array[ctypes.c_ushort]:
+    """Own a NUL-terminated UTF-16LE buffer for PDFium's synchronous copy."""
+    encoded = text.encode("utf-16-le") + b"\0\0"
+    return (ctypes.c_ushort * (len(encoded) // 2)).from_buffer_copy(encoded)
+
+
 def character_text(text: pdfium.PdfTextPage, index: int) -> str:
-    code = pdfium.raw.FPDFText_GetUnicode(text.raw, index)
-    if code == 2 and pdfium.raw.FPDFText_IsHyphen(text.raw, index) == 1:
+    handle = require_handle(text.raw)
+    code = pdfium.raw.FPDFText_GetUnicode(handle, index)
+    if code == 2 and pdfium.raw.FPDFText_IsHyphen(handle, index) == 1:
         return "-"
-    if pdfium.raw.FPDFText_HasUnicodeMapError(text.raw, index) == 1:
+    if pdfium.raw.FPDFText_HasUnicodeMapError(handle, index) == 1:
         raise ValueError("Unsupported PDF character mapping")
     return chr(code)
 
@@ -43,18 +61,19 @@ def _characters(
     affected: set[int] = set()
     unmatched = set(selected)
     with closing(page.get_textpage()) as text:
+        handle = require_handle(text.raw)
         count = text.count_chars()
         if count > MAX_TEXT_CHARS:
             raise ValueError("PDF character limit")
         for index in range(count):
-            if pdfium.raw.FPDFText_IsGenerated(text.raw, index):
+            if pdfium.raw.FPDFText_IsGenerated(handle, index):
                 continue
-            obj = pdfium.raw.FPDFText_GetTextObject(text.raw, index)
-            object_id = ctypes.cast(obj, ctypes.c_void_p).value
-            if object_id is None:
+            obj = pdfium.raw.FPDFText_GetTextObject(handle, index)
+            if not obj:
                 continue
+            object_id = ctypes.addressof(obj.contents)
             x, y = ctypes.c_double(), ctypes.c_double()
-            if not pdfium.raw.FPDFText_GetCharOrigin(text.raw, index, x, y):
+            if not pdfium.raw.FPDFText_GetCharOrigin(handle, index, x, y):
                 raise ValueError("PDF character origin unavailable")
             if not math.isfinite(x.value) or not math.isfinite(y.value):
                 raise ValueError("Invalid PDF character origin")
@@ -83,56 +102,56 @@ def _insert_character(
 ) -> None:
     if not char.text.isprintable():
         raise ValueError("Unsupported PDF character")
-    if pdfium.raw.FPDFTextObj_GetTextRenderMode(original.raw) != 0:
+    page_handle = require_handle(page.raw)
+    original_handle = require_handle(original.raw)
+    if pdfium.raw.FPDFTextObj_GetTextRenderMode(original_handle) != 0:
         raise ValueError("Unsupported PDF text rendering mode")
     matrix = original.get_matrix()
     if not all(math.isfinite(value) for value in matrix.get()):
         raise ValueError("Invalid PDF text matrix")
     font = original.get_font()
     raw = pdfium.raw.FPDFPageObj_CreateTextObj(
-        page.pdf.raw, font.raw, original.get_font_size()
+        require_handle(page.pdf.raw),
+        require_handle(font.raw),
+        original.get_font_size(),
     )
     if not raw:
         raise ValueError("PDF text reconstruction unavailable")
     transferred = False
     try:
-        encoded = ctypes.create_string_buffer(
-            char.text.encode("utf-16-le") + b"\0\0"
-        )
-        if not pdfium.raw.FPDFText_SetText(
-            raw, ctypes.cast(encoded, ctypes.POINTER(ctypes.c_ushort))
-        ):
+        if not pdfium.raw.FPDFText_SetText(raw, utf16_buffer(char.text)):
             raise ValueError("PDF character reconstruction unavailable")
-        colors = tuple(ctypes.c_uint() for _ in range(4))
+        red, green, blue, alpha = (ctypes.c_uint() for _ in range(4))
         if not pdfium.raw.FPDFPageObj_GetFillColor(
-            original.raw, *(ctypes.byref(color) for color in colors)
+            original_handle, red, green, blue, alpha
         ) or not pdfium.raw.FPDFPageObj_SetFillColor(
-            raw, *(color.value for color in colors)
+            raw, red.value, green.value, blue.value, alpha.value
         ):
             raise ValueError("PDF text color unavailable")
         position = pdfium.raw.FS_MATRIX(
             matrix.a, matrix.b, matrix.c, matrix.d, char.x, char.y
         )
-        if not pdfium.raw.FPDFPageObj_SetMatrix(raw, ctypes.byref(position)):
+        if not pdfium.raw.FPDFPageObj_SetMatrix(raw, position):
             raise ValueError("PDF character matrix unavailable")
-        if char.hyphen_box is not None:
-            bounds = tuple(ctypes.c_float() for _ in range(4))
+        expected_bounds = char.hyphen_box
+        if expected_bounds is not None:
+            left, bottom, right, top = (ctypes.c_float() for _ in range(4))
 
             def same_shape() -> bool:
                 return bool(
                     pdfium.raw.FPDFPageObj_GetBounds(
-                        raw, *(ctypes.byref(value) for value in bounds)
+                        raw, left, bottom, right, top
                     )
                 ) and all(
                     abs(value.value - expected) < 0.01
                     for value, expected in zip(
-                        bounds, char.hyphen_box, strict=True
+                        (left, bottom, right, top), expected_bounds, strict=True
                     )
                 )
 
             if not same_shape():
                 # Subset fonts can retain a hyphen glyph without a reverse Unicode map.
-                codes = (ctypes.c_uint32 * 1)(45)
+                codes = (ctypes.c_uint * 1)(45)
                 if (
                     not pdfium.raw.FPDFText_SetCharcodes(raw, codes, 1)
                     or not same_shape()
@@ -142,7 +161,7 @@ def _insert_character(
                     )
         # InsertObject consumes the handle even on failure in the pinned PDFium ABI.
         transferred = True
-        if not pdfium.raw.FPDFPage_InsertObject(page.raw, raw):
+        if not pdfium.raw.FPDFPage_InsertObject(page_handle, raw):
             raise ValueError("PDF character insertion failed")
     finally:
         if not transferred:
@@ -156,17 +175,20 @@ def remove_pdf_glyphs(
     created = 0
     with pdfium.PdfDocument(source) as document:
         if len(document) != len(selected) or pdfium.raw.FPDFCatalog_IsTagged(
-            document.raw
+            require_handle(document.raw)
         ):
             raise ValueError("Unsupported PDF structure")
         for number, keys in enumerate(selected):
             if not keys:
                 continue
             with closing(document[number]) as page:
+                page_handle = require_handle(page.raw)
                 records, affected = _characters(page, keys)
                 originals = list(page.get_objects())
                 for original in originals:
-                    object_id = ctypes.cast(original.raw, ctypes.c_void_p).value
+                    object_id = ctypes.addressof(
+                        require_handle(original.raw).contents
+                    )
                     if object_id not in affected:
                         continue
                     if (
@@ -200,7 +222,9 @@ def remove_pdf_glyphs(
                         ):
                             raise ValueError("PDF mask unavailable")
                         transferred = True
-                        if not pdfium.raw.FPDFPage_InsertObject(page.raw, raw):
+                        if not pdfium.raw.FPDFPage_InsertObject(
+                            page_handle, raw
+                        ):
                             raise ValueError("PDF mask insertion failed")
                     finally:
                         if not transferred:
