@@ -9,11 +9,11 @@ import httpx
 import pytest
 from galadril_pipeline.capabilities import Capability
 from galadril_plugins import PluginRegistry
-from galadril_scribe.contracts import RunRequest, Settings
+from galadril_scribe.contracts import HistoryMessage, RunRequest, Settings
 from galadril_scribe.extensions import ToolExtension
 from galadril_scribe.runtime import Runtime, create_app
 from galadril_scribe.teams import AgentDefinition, TeamDefinition, WorkflowSkill
-from pydantic import SecretStr, ValidationError
+from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
@@ -24,6 +24,23 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import FunctionToolset
+
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+
+
+def _json_mapping(value: JsonValue) -> dict[str, JsonValue]:
+    assert isinstance(value, dict)
+    return value
+
+
+def _json_array(value: JsonValue) -> list[JsonValue]:
+    assert isinstance(value, list)
+    return value
+
+
+def _json_text(value: JsonValue) -> str:
+    assert isinstance(value, str)
+    return value
 
 
 def scripted_model(
@@ -215,15 +232,16 @@ async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() 
         instructions="Civil research",
     )
     async with httpx.AsyncClient() as client:
-        manifest = json.loads(
+        manifest = _JSON_OBJECT.validate_json(
             files("galadril_plugins.law").joinpath("plugin.json").read_bytes()
         )
-        for capability in manifest["capabilities"]:
+        for item in _json_array(manifest["capabilities"]):
+            capability = _json_mapping(item)
             if capability["id"] == defense:
                 capability["compatibility"] = {"requires": []}
-            for context in capability.get("execution_profile", {}).get(
-                "contexts", []
-            ):
+            profile = _json_mapping(capability.get("execution_profile", {}))
+            for item in _json_array(profile.get("contexts", [])):
+                context = _json_mapping(item)
                 context["privacy"] = "standard"
         registry = PluginRegistry.from_manifests([manifest])
         runtime = Runtime(
@@ -276,22 +294,23 @@ async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() 
 
 
 def test_delegated_team_cannot_select_trusted_implementations() -> None:
-    payload = team().model_dump(mode="json")
+    payload = _JSON_OBJECT.validate_json(team().model_dump_json())
     payload["id"] = "user.team.watch"
-    payload["agents"][0]["implementation_id"] = "law.agent.privileged"
+    agent = _json_mapping(_json_array(payload["agents"])[0])
+    agent["implementation_id"] = "law.agent.privileged"
+    request_payload = {
+        "prompt": "Watch",
+        "capability": "a" * 64,
+        "team": payload,
+    }
     with pytest.raises(ValidationError):
-        RunRequest(prompt="Watch", capability=SecretStr("a" * 64), team=payload)
-    payload["agents"][0]["implementation_id"] = None
-    request = RunRequest(
-        prompt="Watch", capability=SecretStr("a" * 64), team=payload
-    )
+        RunRequest.model_validate(request_payload)
+    agent["implementation_id"] = None
+    request = RunRequest.model_validate(request_payload)
     assert request.team is not None
     with pytest.raises(ValidationError):
-        RunRequest(
-            prompt="Watch",
-            capability=SecretStr("a" * 64),
-            team=payload,
-            team_id="test.team.watch",
+        RunRequest.model_validate(
+            request_payload | {"team_id": "test.team.watch"}
         )
 
 
@@ -498,17 +517,18 @@ async def test_attachment_search_waits_for_the_owning_chat(
     states: dict[str, object] = {}
 
     async def transport(request: httpx.Request) -> httpx.Response:
-        data = json.loads(request.content)
+        data = _JSON_OBJECT.validate_json(request.content)
         if data.get("operation") == "agent_state":
+            key = _json_text(data["key"])
             if data.get("value") is not None:
-                states[data["key"]] = data["value"]
+                states[key] = data["value"]
                 return httpx.Response(200, json=True)
             return httpx.Response(
                 200,
-                content=json.dumps(states.get(data["key"])),
+                content=json.dumps(states.get(key)),
                 headers={"content-type": "application/json"},
             )
-        sent.append(data["query"])
+        sent.append(_json_text(data["query"]))
         return httpx.Response(200, text="Public result")
 
     async def model(
@@ -545,11 +565,12 @@ async def test_attachment_search_waits_for_the_owning_chat(
         async for chunk in runtime.stream(request):
             if chunk.kind != "activity":
                 continue
-            event = json.loads(chunk.content)
+            event = _JSON_OBJECT.validate_json(chunk.content)
             if event["type"] == "question":
                 reviewed = True
                 assert not sent
-                assert event["questions"][0]["question"].endswith(query)
+                question = _json_mapping(_json_array(event["questions"])[0])
+                assert _json_text(question["question"]).endswith(query)
                 runtime.interactions.answer(
                     request.id,
                     request.capability.get_secret_value(),
@@ -762,7 +783,9 @@ async def test_workers_share_authorized_tools_and_only_orchestrator_publishes() 
                     team_id=team().id,
                     tool_ids=(descriptor.id,),
                     history=[
-                        {"role": "assistant", "content": "old private reply"}
+                        HistoryMessage(
+                            role="assistant", content="old private reply"
+                        )
                     ],
                 )
             )
@@ -772,7 +795,7 @@ async def test_workers_share_authorized_tools_and_only_orchestrator_publishes() 
         "".join(chunk.content for chunk in chunks if chunk.kind == "content")
         == "Final synthesis"
     )
-    assert {role for role, tools in seen} == {"news", "person", "orchestrator"}
+    assert {role for role, _ in seen} == {"news", "person", "orchestrator"}
     worker_tools = {
         frozenset(tools) for role, tools in seen if role != "orchestrator"
     }
@@ -893,9 +916,13 @@ async def test_unknown_team_or_incompatible_skill_rejected_before_admission() ->
             transport=httpx.ASGITransport(app=create_app(runtime)),
             base_url="http://scribe",
         ) as api:
-            assert (await api.get("/teams")).json()["teams"][0][
-                "id"
-            ] == configured.id
+            listing = _JSON_OBJECT.validate_json(
+                (await api.get("/teams")).content
+            )
+            assert (
+                _json_mapping(_json_array(listing["teams"])[0])["id"]
+                == configured.id
+            )
             for identifier in ("test.team.missing", configured.id):
                 for route, extra in [
                     ("/runs", {}),
@@ -925,9 +952,10 @@ async def test_normal_chat_reads_mail_and_proposes_a_reply_without_tool_quota() 
 
     def gateway(request: httpx.Request) -> httpx.Response:
         assert request.headers["authorization"] == "Bearer " + "a" * 64
-        payload = json.loads(request.content)
+        payload = _JSON_OBJECT.validate_json(request.content)
         assert payload["operation"] == "email"
-        operation = payload["request"]["operation"]
+        mail_request = _json_mapping(payload["request"])
+        operation = _json_text(mail_request["operation"])
         calls.append(operation)
         if operation == "accounts":
             return httpx.Response(
@@ -949,7 +977,7 @@ async def test_normal_chat_reads_mail_and_proposes_a_reply_without_tool_quota() 
                 },
             )
         assert operation == "message"
-        assert payload["request"]["message"] == message
+        assert mail_request["message"] == message
         return httpx.Response(
             200,
             json={
@@ -1008,10 +1036,11 @@ async def test_normal_chat_reads_mail_and_proposes_a_reply_without_tool_quota() 
     assert chunks[-1].kind == "completed"
     assert calls == ["accounts", "messages", "message", "message"]
     proposals = [
-        json.loads(chunk.content)
+        _JSON_OBJECT.validate_json(chunk.content)
         for chunk in chunks
         if chunk.kind == "activity"
-        and json.loads(chunk.content).get("type") == "email_draft"
+        and _JSON_OBJECT.validate_json(chunk.content).get("type")
+        == "email_draft"
     ]
     assert len(proposals) == 1
     assert proposals[0]["reply_source"] == {
@@ -1072,7 +1101,7 @@ async def test_team_has_no_tool_quota_while_model_requests_remain_bounded() -> (
 
 
 def test_team_definitions_bound_work_and_reject_authority_fields() -> None:
-    for updates in (
+    updates_cases: tuple[dict[str, object], ...] = (
         {"agents": []},
         {"agents": [team().agents[0]] * 2},
         {
@@ -1081,11 +1110,14 @@ def test_team_definitions_bound_work_and_reject_authority_fields() -> None:
             ]
         },
         {"endpoint": "http://private"},
-    ):
+    )
+    for updates in updates_cases:
         with pytest.raises(ValidationError):
             TeamDefinition.model_validate(team().model_dump() | updates)
     with pytest.raises(ValidationError):
-        AgentDefinition(id="news", mission="Watch", tool_ids=("law.mcp.admin",))
+        AgentDefinition.model_validate(
+            {"id": "news", "mission": "Watch", "tool_ids": ("law.mcp.admin",)}
+        )
     with pytest.raises(ValidationError):
         WorkflowSkill(capability=skill().capability, instructions="x" * 32769)
 
@@ -1218,11 +1250,13 @@ async def test_team_spans_report_usage_without_recording_content(
             and span.attributes["scribe.usage.requests"] == 1
             for span in spans
         )
-        assert {
-            span.attributes["scribe.agent.id"]
-            for span in spans
-            if span.attributes
-        } == {"news", "person"}
+        agent_ids: set[str] = set()
+        for span in spans:
+            assert span.attributes is not None
+            agent_id = span.attributes["scribe.agent.id"]
+            assert isinstance(agent_id, str)
+            agent_ids.add(agent_id)
+        assert agent_ids == {"news", "person"}
         recorded = str(
             [
                 (span.attributes, span.events)
@@ -1271,10 +1305,10 @@ async def test_global_deadline_cancels_worker_and_stops_the_team() -> None:
     assert chunks[-1].kind == "failed"
     assert cancelled == [True, True]
     agents = [
-        json.loads(chunk.content)["agent_id"]
+        _json_text(_JSON_OBJECT.validate_json(chunk.content)["agent_id"])
         for chunk in chunks
         if chunk.kind == "activity"
-        and json.loads(chunk.content).get("phase") == "agent"
+        and _JSON_OBJECT.validate_json(chunk.content).get("phase") == "agent"
     ]
     assert set(agents) == {"news", "person"}
 
@@ -1514,14 +1548,13 @@ async def test_long_specialist_reports_reach_a_durable_orchestrator_checkpoint(
     stored: dict[str, object] = {}
 
     def gateway(incoming: httpx.Request) -> httpx.Response:
-        payload = json.loads(incoming.content)
+        payload = _JSON_OBJECT.validate_json(incoming.content)
         assert payload["operation"] == "agent_state"
+        key = _json_text(payload["key"])
         if payload.get("value") is not None:
-            stored[payload["key"]] = payload["value"]
+            stored[key] = payload["value"]
             return httpx.Response(200, json=True)
-        return httpx.Response(
-            200, content=json.dumps(stored.get(payload["key"]))
-        )
+        return httpx.Response(200, content=json.dumps(stored.get(key)))
 
     selected = TeamDefinition(
         id="test.team.long",
@@ -1545,7 +1578,7 @@ async def test_long_specialist_reports_reach_a_durable_orchestrator_checkpoint(
             async for chunk in runtime.stream(
                 GenerationRequest(
                     prompt="Review evidence",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     id="d" * 32,
                     team_id=selected.id,
                 )
@@ -1571,7 +1604,7 @@ async def test_long_specialist_reports_reach_a_durable_orchestrator_checkpoint(
             async for chunk in runtime.stream(
                 GenerationRequest(
                     prompt="Continue",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     id="e" * 32,
                     team_id=selected.id,
                     resume_source="d" * 32,
@@ -1603,7 +1636,9 @@ async def test_internal_web_search_does_not_ask_for_external_provider_consent() 
         )
 
     def gateway(request: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(request.content)["query"])
+        calls.append(
+            _json_text(_JSON_OBJECT.validate_json(request.content)["query"])
+        )
         return httpx.Response(200, json={"answer": "Public source"})
 
     async with httpx.AsyncClient(
