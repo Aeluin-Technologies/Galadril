@@ -14,7 +14,10 @@ use sha2::{Digest, Sha256};
 
 use super::cache::Key;
 use super::publication::artifact_key;
-use super::{Artifact, Generation, RemoteError, RemoteStore, Window, within};
+use super::{
+    Artifact, Cache, Counters, Generation, RangeFlights, RemoteError,
+    RemoteStore, Window, within,
+};
 use crate::archive::container::{MAX_BLOCK, digest};
 use crate::archive::{RangeReader, RangeRequest};
 
@@ -396,10 +399,18 @@ async fn read_exact(
 }
 
 pub(super) struct Source {
-    store: RemoteStore,
+    object: Arc<PinnedObject>,
+    range_flights: Arc<RangeFlights>,
+    parallelism: usize,
+    lifetime: Window,
+}
+
+struct PinnedObject {
+    storage: S3,
+    cache: Arc<Cache>,
+    counters: Arc<Counters>,
     artifact: Artifact,
     key: String,
-    lifetime: Window,
 }
 
 impl Source {
@@ -410,9 +421,15 @@ impl Source {
     ) -> Self {
         let key = artifact_key(artifact.id);
         Self {
-            store: store.clone(),
-            artifact,
-            key,
+            object: Arc::new(PinnedObject {
+                storage: store.storage.clone(),
+                cache: Arc::clone(&store.cache),
+                counters: Arc::clone(&store.counters),
+                artifact,
+                key,
+            }),
+            range_flights: Arc::clone(&store.range_flights),
+            parallelism: store.options.parallelism,
             lifetime,
         }
     }
@@ -421,60 +438,23 @@ impl Source {
         &self,
         range: RangeRequest,
     ) -> Result<Arc<[u8]>, RemoteError> {
-        end(range.offset, range.length, self.artifact.bytes)?;
-        let key = Key::new(&self.artifact, range);
+        end(range.offset, range.length, self.object.artifact.bytes)?;
+        let key = Key::new(&self.object.artifact, range);
         if let Some(bytes) =
-            self.store.cache.get(key, &self.store.counters).await
+            self.object.cache.get(key, &self.object.counters).await
         {
             return Ok(bytes);
         }
-        let bytes = self.download(range.offset, range.length).await?;
-        self.remember(range, &bytes).await
-    }
-
-    async fn remember(
-        &self,
-        range: RangeRequest,
-        bytes: &[u8],
-    ) -> Result<Arc<[u8]>, RemoteError> {
-        if bytes.len() != range.length || digest(bytes) != range.sha256 {
-            return Err(RemoteError::Integrity);
-        }
-        let authenticated: Arc<[u8]> = bytes.into();
-        self.store
-            .cache
-            .put(Key::new(&self.artifact, range), &authenticated)
-            .await;
-        Ok(authenticated)
-    }
-
-    async fn download(
-        &self,
-        offset: u64,
-        count: usize,
-    ) -> Result<Vec<u8>, RemoteError> {
-        self.store.counters.requests.fetch_add(1, Relaxed);
-        let result = self
-            .store
-            .storage
-            .range(&self.key, &self.artifact, offset, count)
-            .await;
-        match &result {
-            Ok(bytes) => {
-                self.store
-                    .counters
-                    .bytes
-                    .fetch_add(bytes.len() as u64, Relaxed);
-                tracing::trace!(
-                    event.name = "gol.remote.range",
-                    byte_count = bytes.len()
-                );
-            },
-            Err(error) => {
-                tracing::debug!(event.name = "gol.remote.range_failed", reason = ?error)
-            },
-        }
-        result
+        self.range_flights
+            .join(key, &self.object.artifact, || {
+                let object = Arc::clone(&self.object);
+                Box::pin(async move {
+                    let bytes =
+                        object.download(range.offset, range.length).await?;
+                    object.remember(range, &bytes).await
+                })
+            })
+            .await
     }
 
     async fn batch(
@@ -484,10 +464,11 @@ impl Source {
         let mut results = vec![None; ranges.len()];
         let mut misses = Vec::new();
         for (index, range) in ranges.iter().enumerate() {
-            let end = end(range.offset, range.length, self.artifact.bytes)?;
-            let key = Key::new(&self.artifact, *range);
+            let end =
+                end(range.offset, range.length, self.object.artifact.bytes)?;
+            let key = Key::new(&self.object.artifact, *range);
             let slot = results.get_mut(index).ok_or(RemoteError::Integrity)?;
-            *slot = self.store.cache.get(key, &self.store.counters).await;
+            *slot = self.object.cache.get(key, &self.object.counters).await;
             if slot.is_none() {
                 misses.push((index, *range, end));
             }
@@ -496,6 +477,7 @@ impl Source {
         let downloads = futures::future::try_join_all(groups.into_iter().map(
             |group| async move {
                 let bytes = self
+                    .object
                     .download(group.start, (group.end - group.start) as usize)
                     .await?;
                 Ok::<_, RemoteError>((group, bytes))
@@ -510,13 +492,55 @@ impl Source {
                     .ok_or(RemoteError::Integrity)?;
                 let slot =
                     results.get_mut(index).ok_or(RemoteError::Integrity)?;
-                *slot = Some(self.remember(range, slice).await?);
+                *slot = Some(self.object.remember(range, slice).await?);
             }
         }
         results
             .into_iter()
             .map(|result| result.ok_or(RemoteError::Integrity))
             .collect()
+    }
+}
+
+impl PinnedObject {
+    async fn remember(
+        &self,
+        range: RangeRequest,
+        bytes: &[u8],
+    ) -> Result<Arc<[u8]>, RemoteError> {
+        if bytes.len() != range.length || digest(bytes) != range.sha256 {
+            return Err(RemoteError::Integrity);
+        }
+        let authenticated: Arc<[u8]> = bytes.into();
+        self.cache
+            .put(Key::new(&self.artifact, range), &authenticated)
+            .await;
+        Ok(authenticated)
+    }
+
+    async fn download(
+        &self,
+        offset: u64,
+        count: usize,
+    ) -> Result<Vec<u8>, RemoteError> {
+        self.counters.requests.fetch_add(1, Relaxed);
+        let result = self
+            .storage
+            .range(&self.key, &self.artifact, offset, count)
+            .await;
+        match &result {
+            Ok(bytes) => {
+                self.counters.bytes.fetch_add(bytes.len() as u64, Relaxed);
+                tracing::trace!(
+                    event.name = "gol.remote.range",
+                    byte_count = bytes.len()
+                );
+            },
+            Err(error) => {
+                tracing::debug!(event.name = "gol.remote.range_failed", reason = ?error)
+            },
+        }
+        result
     }
 }
 
@@ -550,7 +574,7 @@ fn group_ranges(mut misses: Vec<(usize, RangeRequest, u64)>) -> Vec<Group> {
 
 impl RangeReader for Source {
     fn length(&self) -> io::Result<u64> {
-        Ok(self.artifact.bytes)
+        Ok(self.object.artifact.bytes)
     }
 
     fn read_exact_at(
@@ -593,20 +617,27 @@ impl RangeReader for Source {
     }
 
     fn parallelism(&self) -> usize {
-        self.store.options.parallelism
+        self.parallelism
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::io;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use aws_sdk_s3::config::retry::RetryConfig;
     use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
 
-    use super::{Artifact, Generation, RemoteError, S3, group_ranges};
-    use crate::archive::RangeRequest;
+    use super::{
+        Artifact, Generation, RemoteError, S3, Source, Window, group_ranges,
+    };
+    use crate::archive::remote::{Cache, RemoteOptions, RemoteStore};
+    use crate::archive::{RangeReader, RangeRequest};
 
     type TestError = Box<dyn std::error::Error>;
 
@@ -643,47 +674,34 @@ mod tests {
         );
     }
 
-    async fn faulty_response(
-        headers: &'static str,
-        body: &'static [u8],
-        delay: Duration,
-    ) -> Result<RemoteError, TestError> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let endpoint = format!("http://{}", listener.local_addr()?);
-        let peer = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await?;
-            let mut request = Vec::new();
-            loop {
-                let mut chunk = [0; 256];
-                let count = socket.read(&mut chunk).await?;
-                let data = chunk
-                    .get(..count)
-                    .ok_or(std::io::ErrorKind::InvalidData)?;
-                request.extend_from_slice(data);
-                if count == 0 || request.len() > 8192 {
-                    return Err(std::io::ErrorKind::InvalidData.into());
-                }
-                if request.windows(4).any(|marker| marker == b"\r\n\r\n") {
-                    break;
-                }
+    async fn assert_range_request(
+        socket: &mut TcpStream,
+        range: &str,
+    ) -> io::Result<()> {
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0; 256];
+            let count = socket.read(&mut chunk).await?;
+            let data = chunk.get(..count).ok_or(io::ErrorKind::InvalidData)?;
+            request.extend_from_slice(data);
+            if count == 0 || request.len() > 8192 {
+                return Err(io::ErrorKind::InvalidData.into());
             }
-            let request =
-                String::from_utf8_lossy(&request).to_ascii_lowercase();
-            if !request.contains("range: bytes=0-63") ||
-                !request.contains("if-match: \"fixture\"")
-            {
-                return Err(std::io::ErrorKind::InvalidInput.into());
+            if request.windows(4).any(|marker| marker == b"\r\n\r\n") {
+                break;
             }
-            socket.write_all(headers.as_bytes()).await?;
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
-            }
-            if !body.is_empty() {
-                socket.write_all(body).await?;
-            }
-            socket.shutdown().await
-        });
-        let client = aws_sdk_s3::Client::from_conf(
+        }
+        let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+        if !request.lines().any(|line| line == range) ||
+            !request.lines().any(|line| line == "if-match: \"fixture\"")
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(())
+    }
+
+    fn fixture_client(endpoint: &str) -> aws_sdk_s3::Client {
+        aws_sdk_s3::Client::from_conf(
             aws_sdk_s3::config::Builder::new()
                 .behavior_version(BehaviorVersion::latest())
                 .region(Region::new("us-east-1"))
@@ -698,7 +716,137 @@ mod tests {
                 .endpoint_url(endpoint)
                 .force_path_style(true)
                 .build(),
+        )
+    }
+
+    #[tokio::test]
+    #[ignore = "opens an ephemeral loopback socket for cold range reads"]
+    async fn cold_32_readers_share_one_exact_range() -> Result<(), TestError> {
+        const READERS: usize = 32;
+        const BYTES: usize = 256 * 1024;
+        let content: Arc<[u8]> = vec![42; BYTES].into();
+        let range = RangeRequest {
+            sha256: super::digest(&content),
+            offset: 0,
+            length: BYTES,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let (stop, mut shutdown) = tokio::sync::oneshot::channel::<()>();
+        let payload = Arc::clone(&content);
+        let peer = tokio::spawn(async move {
+            let mut requests = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut shutdown => break,
+                    accepted = listener.accept() => {
+                        let (mut socket, _) = accepted?;
+                        let payload = Arc::clone(&payload);
+                        requests.spawn(async move {
+                            let last = BYTES - 1;
+                            assert_range_request(
+                                &mut socket, &format!("range: bytes=0-{last}")
+                            ).await?;
+                            let headers = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{last}/{BYTES}\r\nContent-Length: {BYTES}\r\nETag: \"fixture\"\r\nConnection: close\r\n\r\n"
+                            );
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            socket.write_all(headers.as_bytes()).await?;
+                            socket.write_all(&payload).await?;
+                            socket.shutdown().await
+                        });
+                    },
+                }
+            }
+            while let Some(request) = requests.join_next().await {
+                request.map_err(io::Error::other)??;
+            }
+            Ok::<_, io::Error>(())
+        });
+
+        let options = RemoteOptions {
+            ram_bytes: 0,
+            ..RemoteOptions::default()
+        };
+        let store = RemoteStore {
+            storage: S3::new(
+                fixture_client(&endpoint),
+                "fixture",
+                "fixture/".into(),
+                options.timeout,
+            ),
+            tenant: "fixture".into(),
+            cache: Arc::new(Cache::new(0, None)),
+            counters: Arc::default(),
+            range_flights: Arc::default(),
+            options,
+        };
+        let artifact = Artifact {
+            id: Generation::new(),
+            pin: [0; 32],
+            bytes: BYTES as u64,
+            etag: "\"fixture\"".into(),
+            provenance: None,
+        };
+        let source = Source::new(
+            &store,
+            artifact,
+            Window::new(store.options.reader_window),
         );
+        let started = std::time::Instant::now();
+        let received = futures::future::try_join_all(
+            (0..READERS).map(|_| source.fetch(range)),
+        )
+        .await?;
+        let elapsed = started.elapsed().as_micros();
+        stop.send(()).map_err(|()| "fixture server stopped early")?;
+        peer.await??;
+
+        assert_eq!(received.len(), READERS);
+        assert!(
+            received
+                .iter()
+                .all(|body| body.as_ref() == content.as_ref())
+        );
+        let distinct_buffers = received
+            .iter()
+            .map(|body| body.as_ptr())
+            .collect::<BTreeSet<_>>()
+            .len();
+        let metrics = store.metrics();
+        eprintln!(
+            "readers={READERS} requests={} wire_bytes={} distinct_buffers={distinct_buffers} payload_bytes={} elapsed_us={elapsed}",
+            metrics.requests,
+            metrics.bytes,
+            distinct_buffers * BYTES
+        );
+        assert_eq!(metrics.requests, 1);
+        assert_eq!(metrics.bytes, BYTES as u64);
+        assert_eq!(distinct_buffers, 1);
+        Ok(())
+    }
+
+    async fn faulty_response(
+        headers: &'static str,
+        body: &'static [u8],
+        delay: Duration,
+    ) -> Result<RemoteError, TestError> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            assert_range_request(&mut socket, "range: bytes=0-63").await?;
+            socket.write_all(headers.as_bytes()).await?;
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            if !body.is_empty() {
+                socket.write_all(body).await?;
+            }
+            socket.shutdown().await
+        });
+        let client = fixture_client(&endpoint);
         let storage = S3::new(
             client,
             "fixture",
