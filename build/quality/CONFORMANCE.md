@@ -51,17 +51,64 @@ exit 0 on the CRAP execution.
 - [Blocking BasedPyright command](https://app.buildbuddy.io/invocation/0d17414d-cb0c-4877-89a8-fa077a6a5c6f)
 - [Blocking CRAP command after CI restoration](https://app.buildbuddy.io/invocation/d096d6f7-4e1f-46b7-8432-6754b2cfafb6)
 
+### Documentation gates and scope
+
+The workspace Rust engineering configuration denies `missing_errors_doc`,
+`missing_panics_doc`, and `missing_safety_doc`. CI applies the Clippy aspect
+to the Rust libraries, binaries, and tests selected from `//...`. The negative
+control [failed before activation](https://app.buildbuddy.io/invocation/f66f1666-dbaa-480b-b1e3-dbc5af222aca)
+and [verified all three diagnostics after activation](https://app.buildbuddy.io/invocation/6c423daf-912f-4f6b-ad68-aeaf218c60f1).
+
+The [CI scope audit](https://app.buildbuddy.io/invocation/3c1fa0ae-44f3-423c-97f0-5b1db1c208bf)
+found 85 targets covering 311 of the 317 tracked Rust files directly through
+`srcs`. Registry's `tests/support/grpc_status.rs` is a `compile_data` input
+compiled via a `#[path]` module in `//platform/registry:registry_test`. Four
+intentional failures run through the gate's negative controls. The remaining
+file is `platform/ontology/rust/proofs/ifc.rs`, which uses Verus syntax and
+has a dedicated verifier target. The shared executable IFC kernel is an
+ordinary Rust source checked by Clippy.
+
+FlatBuffers, Registry RPC and document compiler RPC bindings have narrow
+expectations on the generated modules. All handwritten modules remain
+subject to the documentation lints. The initial
+[Ontology report](https://app.buildbuddy.io/invocation/7da34912-7ab5-4cf4-b390-5840a42464ba)
+recorded 60 unique missing `# Errors` sections across 11 authored files. The
+[intermediate comparison](https://app.buildbuddy.io/invocation/f9596dc6-8a4a-4583-b843-61ca735b1eba)
+resolved all 36 in `archive/{reader,writer}.rs`,
+`authorization/{computation,decision,execution}.rs`, `export.rs`,
+`export/{describe,source}.rs`, and `validation.rs`. The final comparison
+resolves the remaining 24 in `archive/remote.rs` and
+`archive/remote/publication.rs`. The
+[consolidated Ontology Clippy run](https://app.buildbuddy.io/invocation/0d387d50-47cf-4e8c-9b4c-e0b7711de0fc)
+passes. The [generated FlatBuffers target](https://app.buildbuddy.io/invocation/05e7e34c-8511-4ce3-8fa3-6b6050c8b539)
+passes with the generated-module expectations. The
+[document compiler contract tests](https://app.buildbuddy.io/invocation/588e4249-9aad-4c27-8033-cc4fde339425)
+pass after documenting its archive and template APIs in `archive.rs` and
+`domain.rs` and applying the generated-module expectation in `lib.rs`.
+
+Ontology archive, export, invariant and IFC tests pass. The Docker suite
+fails its snapshot and retirement scenario with `Remote title unavailable
+(live: true)`. The same test reports the same failure on the unchanged
+base. [Consolidated tests](https://app.buildbuddy.io/invocation/90225fb7-b38d-41aa-9c81-0ae81a3d9658),
+[baseline reproduction](https://app.buildbuddy.io/invocation/1649aa34-b424-4881-801a-27070818c71c).
+
+Registry's `authoring.rs`, `authoring_service.rs`, `composition.rs` and
+`deployment_file.rs` resolve their 13 missing error contracts. The remaining
+41 authored diagnostics are assigned to the next Registry documentation lot.
+[Clippy comparison](https://app.buildbuddy.io/invocation/ae24c8bf-e668-4e34-82d6-f5064038a004),
+[four passing targets](https://app.buildbuddy.io/invocation/81ce9897-6464-4c98-92d5-8c6410f60ec6).
+
 | Scope | Owner | Current state |
 | --- | --- | --- |
 | Gateway | Gateway agent | Assigned. Reuse the PostgreSQL and earlier production reviews below. |
-| Registry and ontologies | Queued | Reuse the Registry Python client and pipeline lifecycle evidence below. |
+| Registry and ontologies | In review | Rustdoc remediates audited Clippy diagnostics. Reuse the Registry Python client and pipeline lifecycle evidence below. |
 | Vision streaming, actors, Kafka and runtime telemetry | Vision orchestration agent | Assigned. Owns the corresponding production files and tests, including startup and shutdown. |
 | Vision compute and inference | Queued | Owns production compute and inference adapters. |
 | Vision PostgreSQL and GOL persistence | Queued | Owns production persistence and corresponding contracts. |
 | Vision test typing | Queued | Owns tests outside the active Vision worktrees. Transfer overlapping files after their owner finishes. |
 | MCP service and core | MCP agent | Assigned. Core paths previously verified stay in scope for changes since verification. |
 | Scribe and Pengolo | Queued | Coordinate affected Gateway contracts with the Gateway owner. |
-| Frontend TypeScript and Vue | Queued | Reuse verified coverage tooling and follow the frontend guidance. |
+| Frontend TypeScript and Vue | Frontend agent | Pipeline workspace characterization and component boundaries are in review. Reuse verified coverage tooling and follow the frontend guidance. |
 | Machine learning and inference libraries | Queued | Separate production packages from the Vision compute adapter. |
 | Plugins and remaining first-party packages | Queued | Resolve ownership using tracked paths and Bazel package boundaries. |
 | Workspace gates, lockfiles, shared contracts and this inventory | Integration owner | Owns CI restoration, baseline evidence and consumer verification. |
@@ -70,6 +117,71 @@ Each active owner works in a separate checkout rooted at the merged revision.
 Record exact examined paths, changes, targeted validation and integration
 independently. Reconcile cross-component contracts in the integration checkout
 and verify the consolidated changes before marking a workspace gate complete.
+
+### First integrated fixes
+
+| Paths | Review and correction | Targeted evidence |
+| --- | --- | --- |
+| `platform/vision/src/galadril_vision/streaming/app.py`, `platform/vision/tests/streaming/test_faststream_app.py` | Start the CPU authorization outbox after the Kafka broker connects. Drain it before broker shutdown and retain cleanup on exceptional exits. | [Startup regression before the fix](https://app.buildbuddy.io/invocation/5146f9b3-9d53-4d5d-a16a-5d51c963007c), [streaming tests](https://app.buildbuddy.io/invocation/5ff2f5e0-6988-41af-ab38-0c1a7911a23d). |
+| `services/gateway/src/application/usecases/chat_tools.rs`, `services/gateway/src/application/usecases/mcp_delegation.rs` | Derive the advertised MCP expiration from the grant actually issued, including reuse of a shorter-lived grant. A grant with less than one whole second remaining cannot be advertised. | [HTTP regression before the fix](https://app.buildbuddy.io/invocation/a3d08e72-50f8-4b79-84b6-c43c34fe30ef), [HTTP regression after the fix](https://app.buildbuddy.io/invocation/a6c0cdef-7219-440b-b37a-316b3b4b98b9), [workspace and delegation tests](https://app.buildbuddy.io/invocation/e36a03eb-5219-4972-ab7a-9a581447170d). |
+| `services/mcp/src/galadril_mcp_service/package_plugin.py`, `providers/workspace.py`, `providers/response.py`, `services/mcp/tests/test_workspace.py` | Validate required plugin metadata before replacing the output archive. Enforce the upstream response size limit while consuming the stream and give callers typed response content. The provider paths are relative to the service's Python package. | [Provider regressions before the fix](https://app.buildbuddy.io/invocation/fb41bb30-39ba-44b3-80e4-dbaeace87cca), [workspace tests after the fix](https://app.buildbuddy.io/invocation/c33c1776-35aa-4e07-b98d-e6b3f7b185f7). |
+
+The [first consolidated BuildBuddy run](https://app.buildbuddy.io/invocation/80add329-661c-41d6-ad66-a4864d30f246)
+passed all seven targeted gate, streaming, Gateway, MCP and architecture tests.
+The [strict typing comparison](https://app.buildbuddy.io/invocation/9d7d92b0-31d0-41cf-acf4-f6c633286e6f)
+went from 4,358 to 4,348 diagnostics. Eleven MCP production diagnostics were
+resolved. A Vision test introduced one unknown type in the FastStream
+lifespan accessor, assigned to the orchestration typing follow-up.
+
+| Follow-up | Contract and evidence |
+| --- | --- |
+| Vision shutdown and test fixtures | `telemetry/tracing.py` attempts every OTLP cleanup and logs failures by class. Test mocks in `tests/{test_main,test_telemetry}.py`, `tests/actors/test_actor_processor.py` and `tests/streaming/test_faststream_app.py` keep awaited handles typed. The FastStream lifecycle protocol removes the unknown accessor above and tests exercise identity through the decoder. [Telemetry fix](https://app.buildbuddy.io/invocation/292a64dc-71c0-42d0-acbc-fc7939c25bd7), [streaming and startup](https://app.buildbuddy.io/invocation/2b389968-8337-4246-9c47-46e99d8de7fa), [actor fixtures](https://app.buildbuddy.io/invocation/fce50da1-4234-40fa-b980-f3b91fd4fce7). |
+| Vision Avro normalization | `streaming/codec.py` feeds normalized Avro bytes directly to Pydantic's JSON validator and preserves existing timestamp and nested-value representations. A local arm64 comparison at the pinned dependencies measured 17.12 to 10.33 µs median for 3.2 KB and 192.67 to 120.42 µs for 39.5 KB. [Contract test](https://app.buildbuddy.io/invocation/7c700035-ebad-497d-8e70-bfecfcb59192). |
+| Gateway PolIS and MCP documentation | `adapters/outbound/polis.rs` reuses the already validated DNS answers when building its pinned HTTPS client and rejects special-use IPv6 ranges. `application/ports/sso.rs` and the touched use cases describe their fallible contracts. Seven PolIS cases passed. Three missing Rustdoc sections in the Gateway comparison fell to zero under the same lint flags. [PolIS regression](https://app.buildbuddy.io/invocation/3b49f22f-cc07-45ad-8dea-5b03b6fa4940), [strict lint comparison](https://app.buildbuddy.io/invocation/06f47418-9385-431c-99b8-7f7d796f8a24). |
+| MCP service and core | Reviewed all nine unchanged `platform/mcp` paths against their previously verified revision and all service paths, including production modules, tests, manifests, build rules and skills. Typed the provider registry and HTTP response boundary, preserved valid legal search entries when another entry is malformed, and rejected Boolean dates. [Eight contract tests](https://app.buildbuddy.io/invocation/bb27e637-7e76-414a-9f35-869f155d3e1e). The [scoped final coverage](https://app.buildbuddy.io/invocation/c0ac1cd3-a83e-40cc-9b24-336764541896) measures 80 production functions and 43 test functions, with 15 intermediate production scores, none above 30, and none unmeasured. The strict provider checkpoint reduced MCP typing diagnostics from 31 to zero. Live OAuth and hosted ChatGPT are outside this evidence. |
+| TeX bundle bootstrap | `infrastructure/dev/galadril_dev/tex_bundle.py` checks cache field types, the permitted file count and both digests. Its bounded stream is exposed directly to the tar reader without taking ownership of the source. `infrastructure/dev/test_bundle.py` proves that Boolean, string, zero and negative file counts are rejected. [Red regression](https://app.buildbuddy.io/invocation/c9b7a1a4-bd4e-4aec-8bc9-5f552b6c873c), [final bundle test](https://app.buildbuddy.io/invocation/5df991df-6261-4a16-a0a1-9281c4d16617). |
+
+Vision scheduling remains open. The timer generates a command without a
+record while the production GOL admission gate requires one. The scheduler
+needs a trusted provenance contract and a test at that boundary.
+
+The [next integrated consumer run](https://app.buildbuddy.io/invocation/96542ee7-04cd-49a2-9838-b4a65cab9336)
+passed 13 targeted tests and the workspace architecture command. It included
+the MCP provider, Vision fixture and TeX bootstrap follow-ups above.
+The matching [workspace typing report](https://app.buildbuddy.io/invocation/c135adaa-8b25-46f6-b4ec-97d67708956e)
+recorded 4,223 diagnostics, down 135 from 4,358 with no introduced diagnostic
+signatures. Production went from 1,617 to 1,570 and tests from 2,448 to
+2,360. Tools and examples remained at 293.
+
+Vision replay now validates routing before publishing a result or lineage.
+The execution path reuses its pre-commit routing decision. The [replay regression](https://app.buildbuddy.io/invocation/5a18688f-d852-4bf8-9afc-fb5cbef74464)
+and [corrected handler suite](https://app.buildbuddy.io/invocation/0b4e0f36-6cac-4bc8-ab2d-93d179c7db18)
+verify that an invalid cached branch emits nothing. The [orchestration coverage](https://app.buildbuddy.io/invocation/43ddd673-6ee7-4853-b107-92c7efa74f3b)
+passed four test targets. It measures the outbox shutdown at CRAP 4, OTLP
+shutdown at 6.29 and the validated publication path at 2. The scoped report
+still has gaps in the actors, timer and Kafka normalization.
+
+After the final Vision fixture and replay changes, the
+[consolidated BuildBuddy run](https://app.buildbuddy.io/invocation/892b6445-0895-4557-8709-449c6e431a31)
+passed 15 targeted tests and the workspace architecture command. Strict
+typing reached 4,220 diagnostics, 138 fewer than the reference and zero
+introduced signatures. Production remains at 1,570, tests fell to 2,357,
+and tools and examples remain at 293. [Strict Python evidence](https://app.buildbuddy.io/invocation/3dcd8380-1546-4161-a8e6-ce779cdefdb3).
+
+### Pipeline workspace canvas
+
+`front/dashboard/app/components/Pipeline/Workspace.vue` delegates the
+interactive graph, viewport and selection to the 155-line `EditorCanvas.vue`
+and retains workflow state, Registry operations and undo history. Its
+typed `EditorCanvas.d.ts` handle describes selection and fitting in TSDoc.
+`front/dashboard/tests/pipeline-ui.spec.ts` characterizes keyboard zoom,
+fitting, legend disclosure, selection and undo. The same browser contract
+passed before and after the extraction, alongside the dashboard's
+formatting, typed ESLint, Vue TSC and policy checks.
+
+- [Characterization before extraction](https://app.buildbuddy.io/invocation/5821d821-e5e0-479d-aac5-04b4b29b224c)
+- [Three Pipeline targets after extraction](https://app.buildbuddy.io/invocation/501c2f14-2874-443a-a143-e7524f8633ee)
+- [Four frontend quality targets](https://app.buildbuddy.io/invocation/038145e3-65a2-4c72-89a5-024abb9201c7)
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
