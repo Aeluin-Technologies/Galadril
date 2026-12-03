@@ -181,7 +181,19 @@ def test_failed_processor_load_leaves_no_prediction_state(
     def load_processor(_artifact: str, **_options: object) -> object:
         return object()
 
+    def model_load_must_not_start(
+        pretrained_model_name_or_path: str, **_options: object
+    ) -> _Model:
+        raise AssertionError(
+            f"Model load started after invalid processor: {pretrained_model_name_or_path}"
+        )
+
     monkeypatch.setattr(AutoProcessor, "from_pretrained", load_processor)
+    monkeypatch.setattr(
+        AutoModelForImageTextToText,
+        "from_pretrained",
+        model_load_must_not_start,
+    )
     model = GlmOcrModel()
 
     with pytest.raises(ModelLoadError, match="incompatible OCR processor"):
