@@ -1,6 +1,11 @@
 //! Mandatory Linux kernel restrictions shared by the engine and attack probes.
 use anyhow::{Context, Result, ensure};
 /// Kernel restrictions are mandatory and precede any untrusted decoding.
+///
+/// # Errors
+///
+/// Rejects an unexpected worker identity or parent and propagates failures
+/// while establishing or verifying the required process restrictions.
 pub fn restrict_engine(
     paths: &crate::sandbox_policy::WorkerPaths,
 ) -> Result<()> {

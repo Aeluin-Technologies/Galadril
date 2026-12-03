@@ -13,8 +13,12 @@ pub struct ProcessSandbox {
 }
 
 impl ProcessSandbox {
-    /// Unsupported platforms fail before serving requests; no fallback engine
-    /// exists.
+    /// Prepares the isolated worker before the API can serve requests.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the Linux supervisor feature is unavailable or the worker
+    /// runtime cannot pass the supervisor's startup checks.
     pub async fn new(
         runtime: impl AsRef<Path>,
         state: impl AsRef<Path>,

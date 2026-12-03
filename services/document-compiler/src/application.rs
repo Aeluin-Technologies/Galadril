@@ -71,6 +71,11 @@ impl Compiler {
         }
     }
 
+    /// Resolves the current principal and generation from the Gateway grant.
+    ///
+    /// # Errors
+    ///
+    /// Propagates denied, invalid, or unavailable delegation decisions.
     pub async fn resolve(&self, capability: &str) -> Result<Grant> {
         self.auth
             .authorize(
@@ -146,6 +151,12 @@ impl Compiler {
         Ok(template)
     }
 
+    /// Loads the exact immutable revision after checking current view access.
+    ///
+    /// # Errors
+    ///
+    /// Reports invalid references, denied access, unavailable or deleted
+    /// revisions, storage failures, and revision integrity mismatches.
     pub async fn read_template(
         &self,
         capability: &str,
@@ -162,6 +173,12 @@ impl Compiler {
         .await
     }
 
+    /// Returns visible catalog metadata and the cursor for the next page.
+    ///
+    /// # Errors
+    ///
+    /// Reports delegation, cursor validation, and catalog listing failures.
+    /// Unavailable or unreadable individual revisions are omitted.
     pub async fn list_templates(
         &self,
         capability: &str,
@@ -217,6 +234,11 @@ impl Compiler {
     }
 
     /// New revisions cannot change a template's existing ownership or scope.
+    ///
+    /// # Errors
+    ///
+    /// Reports denied delegation, invalid or deleted templates, ownership
+    /// conflicts, and storage or serialization failures.
     pub async fn put_template(
         &self,
         capability: &str,
@@ -311,6 +333,12 @@ impl Compiler {
         })
     }
 
+    /// Records a publication or deletion marker after a fresh access check.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unsupported actions, unauthorized or unavailable revisions,
+    /// and unsuccessful marker writes.
     pub async fn mutate_template(
         &self,
         capability: &str,
@@ -342,6 +370,12 @@ impl Compiler {
         self.objects.put_new(&key, Vec::new()).await
     }
 
+    /// Admits a validated document under its current actor and template pin.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid submissions, denied use or publication, and conflicting
+    /// retries. Propagates immutable storage and queue admission failures.
     pub async fn submit(
         &self,
         capability: &str,
@@ -434,6 +468,12 @@ impl Compiler {
         Ok((grant, job))
     }
 
+    /// Reads or cancels a job belonging to the current actor and generation.
+    ///
+    /// # Errors
+    ///
+    /// Reports invalid IDs, failed delegation, unavailable jobs, and queue
+    /// failures during lookup or cancellation.
     pub async fn get_job(
         &self,
         capability: &str,
@@ -449,6 +489,12 @@ impl Compiler {
         Ok(projection(job))
     }
 
+    /// Retrieves a completed result after rechecking disclosure authority.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unavailable, incomplete, or expired jobs and denied template
+    /// use or PDF disclosure. Propagates bounded artifact read failures.
     pub async fn pdf(&self, capability: &str, id: &str) -> Result<Vec<u8>> {
         let (grant, job) = self.job(capability, id).await?;
         ensure!(
@@ -480,6 +526,12 @@ impl Compiler {
             .await
     }
 
+    /// Compiles a leased submission while checking cancellation and authority.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid or changed inputs, delegation, templates, and leases.
+    /// Propagates rendering, worker execution, and artifact failures.
     #[tracing::instrument(skip_all, name = "document_compiler.execute")]
     pub async fn execute(&self, job: &Job) -> Result<()> {
         let authorized = self.resolve(&job.capability).await?;
@@ -593,6 +645,11 @@ impl Compiler {
     }
 
     /// Fixed concurrency bounds apply equally to fresh and recovered work.
+    ///
+    /// # Errors
+    ///
+    /// Stops polling when the shutdown channel closes or a lease claim fails.
+    /// Individual job and retention failures are recorded independently.
     pub async fn run(
         self: Arc<Self>,
         mut shutdown: tokio::sync::watch::Receiver<bool>,

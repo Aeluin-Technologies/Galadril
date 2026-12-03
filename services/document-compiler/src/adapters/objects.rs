@@ -11,6 +11,11 @@ pub struct S3Objects {
     bucket: String,
 }
 impl S3Objects {
+    /// Verifies that storage responds to the configured bucket credentials.
+    ///
+    /// # Errors
+    ///
+    /// Propagates a rejected or unsuccessful bucket probe.
     pub async fn probe(&self) -> Result<()> {
         self.client
             .head_bucket()
@@ -20,6 +25,11 @@ impl S3Objects {
         Ok(())
     }
 
+    /// Binds the object adapter to one deployment bucket.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an empty bucket name or one longer than 63 bytes.
     pub fn new(client: Client, bucket: String) -> Result<Self> {
         ensure!(
             !bucket.is_empty() && bucket.len() <= 63,

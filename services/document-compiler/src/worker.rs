@@ -76,12 +76,21 @@ impl Bundle for ProjectBundle {
 
 /// The worker receives no environment credentials, paths, or remote bundle
 /// URLs.
+///
+/// # Errors
+///
+/// Propagates [`run_with_status`] failures before writing a successful result.
 pub fn run() -> Result<()> {
     run_with_status(&mut NoopStatusBackend {})
 }
 
 /// Test diagnostics share the exact engine while production suppresses
 /// sources.
+///
+/// # Errors
+///
+/// Reports sandbox setup, frame decoding, project validation, compilation,
+/// and output failures.
 pub fn run_with_status(status: &mut dyn StatusBackend) -> Result<()> {
     let paths = crate::sandbox_policy::WorkerPaths::from_environment()?;
     crate::kernel::restrict_engine(&paths)?;
@@ -147,6 +156,11 @@ pub fn run_with_status(status: &mut dyn StatusBackend) -> Result<()> {
 
 /// Installs only public runtime files; the init container mounts no service
 /// secrets.
+///
+/// # Errors
+///
+/// Rejects malformed or mismatched bundle digests and conflicting runtime
+/// files. Propagates read and installation failures.
 pub fn install_rootfs(target: &std::path::Path) -> Result<()> {
     let expected = match std::env::var("DOCUMENT_COMPILER_BUNDLE_SHA256") {
         Ok(value) => value,
@@ -254,6 +268,11 @@ fn runtime_digest(path: &std::path::Path) -> Result<DigestData> {
 }
 
 /// Readiness validates the exact kernel restrictions in a disposable process.
+///
+/// # Errors
+///
+/// Fails when worker paths or kernel restrictions cannot be established, or
+/// when the readiness signal cannot be written.
 pub fn probe() -> Result<()> {
     let paths = crate::sandbox_policy::WorkerPaths::from_environment()?;
     crate::kernel::restrict_engine(&paths)?;

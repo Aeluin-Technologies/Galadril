@@ -62,6 +62,11 @@ pub struct Queue {
 impl Queue {
     /// A local libSQL file is authoritative; replica reads cannot fence
     /// leases.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-UTF-8 paths and propagates database open or migration
+    /// failures.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path =
             path.as_ref().to_str().context("Queue path must be UTF-8")?;
@@ -101,6 +106,11 @@ impl Queue {
         }
     }
 
+    /// Selects up to 32 terminal jobs whose retention window has elapsed.
+    ///
+    /// # Errors
+    ///
+    /// Propagates database read failures.
     pub fn expired(&mut self, now: i64) -> Result<Vec<Job>> {
         let rows = jobs::compilation_jobs
             .filter(jobs::status.eq_any(["completed", "failed", "cancelled"]))
@@ -113,6 +123,11 @@ impl Queue {
         Ok(rows.into_iter().map(Job::from).collect())
     }
 
+    /// Removes a terminal row when its tenant and lease still match.
+    ///
+    /// # Errors
+    ///
+    /// Propagates deletion failures. A stale snapshot leaves the row intact.
     pub fn forget(&mut self, job: &Job) -> Result<()> {
         diesel::delete(
             jobs::compilation_jobs
@@ -129,6 +144,12 @@ impl Queue {
         Ok(())
     }
 
+    /// Admits a new job or returns a matching idempotent submission.
+    ///
+    /// # Errors
+    ///
+    /// Rejects conflicting submission identity or exhausted queue capacity and
+    /// propagates transaction failures.
     pub fn enqueue(&mut self, item: &NewJob, now: i64) -> Result<Job> {
         self.transaction(|connection| {
             let existing = jobs::compilation_jobs
@@ -180,6 +201,12 @@ impl Queue {
         })
     }
 
+    /// Reads a job within its tenant boundary.
+    ///
+    /// # Errors
+    ///
+    /// Reports an absent or foreign job as not found and propagates database
+    /// failures.
     pub fn get(&mut self, tenant: &str, id: &str) -> Result<Job> {
         Ok(jobs::compilation_jobs
             .find(id)
@@ -189,6 +216,10 @@ impl Queue {
     }
 
     /// Compare-and-swap remains the final fence even with another controller.
+    ///
+    /// # Errors
+    ///
+    /// Propagates failures while selecting, fencing, or recording a claim.
     pub fn claim(&mut self, now: i64) -> Result<Option<Job>> {
         self.transaction(|connection| {
             let eligible = jobs::status
@@ -243,6 +274,10 @@ impl Queue {
 
     /// Cancellation and superseded leases cannot be overwritten by late
     /// results.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unsupported terminal states and propagates database failures.
     pub fn finish(
         &mut self,
         job: &Job,
@@ -265,6 +300,12 @@ impl Queue {
             1)
     }
 
+    /// Cancels an active job and returns its current tenant-scoped state.
+    ///
+    /// # Errors
+    ///
+    /// Reports an absent or foreign job as not found and propagates database
+    /// failures.
     pub fn cancel(&mut self, tenant: &str, id: &str) -> Result<Job> {
         diesel::update(
             jobs::compilation_jobs
