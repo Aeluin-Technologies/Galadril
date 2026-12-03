@@ -12,7 +12,10 @@ from typing import Protocol
 
 import numpy as np
 import pytest
-from galadril_inference.common.exceptions import SchemaValidationError
+from galadril_inference.common.exceptions import (
+    ModelLoadError,
+    SchemaValidationError,
+)
 from galadril_inference.common.types import PredictionRequest
 from galadril_inference.models.audio import whisper
 from numpy.typing import NDArray
@@ -93,7 +96,7 @@ def transcript_model(
         assert task == "translate"
         assert language == "fr"
         assert vad_filter
-        np.testing.assert_array_equal(audio, 1.0)
+        np.testing.assert_allclose(audio[160:-160], 1.0, atol=1e-4)
         return [_Segment(0.0, 2.0, " Bonjour")], SimpleNamespace(language="fr")
 
     def extract_embedding(wav: BytesIO) -> NDArray[np.float32]:
@@ -153,6 +156,62 @@ def test_diarization_accepts_one_anchor(
     assert prediction["chunks"] == [expected_chunk]
 
 
+def test_stereo_resampling_preserves_duration(
+    transcript_model: whisper.WhisperModel,
+) -> None:
+    recording = np.ones((96_000, 2), dtype=np.float32)
+    result = transcript_model.predict(
+        _request(audio={"waveform": recording, "sample_rate": 48_000})
+    )
+    assert result.prediction["text"] == "Bonjour"
+
+
+def test_reload_clears_diarization_if_artifact_is_missing(
+    transcript_model: whisper.WhisperModel,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    unavailable = tmp_path / "unavailable.onnx"
+
+    def missing_artifact(**_options: object) -> str:
+        return str(unavailable)
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", missing_artifact)
+    transcript_model.load(str(tmp_path), device="cpu")
+    assert transcript_model.predict(
+        _request(enable_diarization=True)
+    ).prediction["chunks"] == [
+        {
+            "timestamp": [0.0, 2.0],
+            "text": " Bonjour",
+            "speaker": "UNKNOWN",
+            "speaker_embedding": None,
+        }
+    ]
+    transcript_model.cleanup()
+    with pytest.raises(ModelLoadError, match="Model is not loaded"):
+        transcript_model.predict(_request())
+
+
+def test_download_falls_back_to_unquantized_segmentation(
+    transcript_model: whisper.WhisperModel,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    attempted: list[str] = []
+
+    def download(*, repo_id: str, filename: str, local_dir: str) -> str:
+        assert repo_id == "onnx-community/pyannote-segmentation-3.0"
+        attempted.append(filename)
+        if filename == "onnx/model_fp16.onnx":
+            raise FileNotFoundError("quantized fixture absent")
+        return str(Path(local_dir) / filename)
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", download)
+    transcript_model.download(str(tmp_path / "new"), compute_type="fp16")
+    assert attempted == ["onnx/model_fp16.onnx", "onnx/model.onnx"]
+
+
 @pytest.mark.parametrize(
     "features",
     [
@@ -161,6 +220,7 @@ def test_diarization_accepts_one_anchor(
         {"audio": {"waveform": np.array([complex(1.0, 2.0)])}},
         {"audio": {"waveform": np.array([np.nan])}},
         {"audio": {"waveform": np.array([np.inf])}},
+        {"audio": {"waveform": np.array([np.inf]), "sample_rate": 48_000}},
         {"audio": {"waveform": np.ones((1, 1, 1), dtype=np.float32)}},
         {"audio": {"waveform": np.ones(10), "sample_rate": True}},
         {"audio": {"waveform": np.ones(10), "sample_rate": 0}},
@@ -174,6 +234,40 @@ def test_rejects_malformed_features(
 ) -> None:
     with pytest.raises(SchemaValidationError):
         transcript_model.predict(_request(**features))
+
+
+@pytest.mark.parametrize(
+    "embedding",
+    [np.zeros(2), [float("nan"), 1.0], ["invalid", 1.0], object()],
+)
+def test_invalid_embedding_preserves_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, embedding: object
+) -> None:
+    def transcribe(
+        audio: NDArray[np.float32],
+        *,
+        task: str,
+        language: str | None,
+        vad_filter: bool,
+    ) -> tuple[list[_Segment], SimpleNamespace]:
+        return [_Segment(0.0, 2.0, " Bonjour")], SimpleNamespace(language="fr")
+
+    def extract_embedding(wav: BytesIO) -> object:
+        assert wav.read(4) == b"RIFF"
+        return embedding
+
+    model = _load_model(monkeypatch, tmp_path, transcribe, extract_embedding)
+    prediction = model.predict(_request(enable_diarization=True)).prediction
+
+    assert prediction["text"] == "Bonjour"
+    assert prediction["chunks"] == [
+        {
+            "timestamp": [0.0, 2.0],
+            "text": " Bonjour",
+            "speaker": "UNKNOWN",
+            "speaker_embedding": None,
+        }
+    ]
 
 
 def test_diarization_preserves_order_and_clips_to_waveform(

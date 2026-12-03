@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from importlib import import_module
 from io import BytesIO
 from pathlib import Path
@@ -178,6 +179,14 @@ class _WaveWriter(Protocol):
     def write(self, file: BytesIO, rate: int, data: _Waveform, /) -> None: ...
 
 
+@dataclass(frozen=True, slots=True)
+class _Diarization:
+    """Keep the optional native resources alive as one usable backend."""
+
+    segmentation: OnnxSession
+    speaker: _Speaker
+
+
 def _requested_segmentation_artifact(compute_type: str) -> str:
     if compute_type in ("float16", "fp16"):
         return "onnx/model_fp16.onnx"
@@ -235,6 +244,19 @@ def _create_speaker() -> _Speaker:
     return speaker
 
 
+def _load_diarization(path: str, device: str) -> _Diarization | None:
+    if not Path(path).exists():
+        logger.warning("segmentation_artifact_missing")
+        return None
+    try:
+        speaker = _create_speaker()
+        segmentation = create_session(path, device=device)
+    except ImportError:
+        logger.warning("diarization_dependency_missing")
+        return None
+    return _Diarization(segmentation, speaker)
+
+
 def _prepare_waveform(audio: _AudioInput) -> _Waveform:
     array = audio.waveform
     if array.ndim == 1 and audio.sample_rate == _SAMPLE_RATE:
@@ -274,10 +296,19 @@ def _resample_audio(
         samples = samples.mean(axis=1)
     if sample_rate != _SAMPLE_RATE:
         import librosa
+        from librosa.util.exceptions import ParameterError
 
-        samples = librosa.resample(
-            y=samples, orig_sr=sample_rate, target_sr=_SAMPLE_RATE
-        )
+        try:
+            samples = librosa.resample(
+                y=samples, orig_sr=sample_rate, target_sr=_SAMPLE_RATE
+            )
+        except ParameterError:
+            raise SchemaValidationError(
+                _MODEL_NAME,
+                [
+                    "audio could not be resampled from the supplied waveform and sample rate."
+                ],
+            ) from None
     return samples.astype(np.float32, copy=False)
 
 
@@ -390,14 +421,60 @@ def _speaker_centroids(
     return assignment, centroids
 
 
+def _collect_speaker_embeddings(
+    speaker: _Speaker, segments: list[_Segment], waveform: _Waveform
+) -> tuple[dict[int, _SpeakerVector], list[int]]:
+    """Extract consistent embeddings only for intervals inside the audio buffer."""
+    writer = import_module("scipy.io.wavfile")
+    if not isinstance(writer, _WaveWriter):
+        raise RuntimeError("SciPy does not expose WAV encoding.")
+
+    embeddings: dict[int, _SpeakerVector] = {}
+    anchor_indices: list[int] = []
+    waveform_duration = waveform.size / _SAMPLE_RATE
+    expected_shape: tuple[int, ...] | None = None
+    for index, segment in enumerate(segments):
+        if segment.start >= waveform_duration:
+            continue
+        start = int(segment.start * _SAMPLE_RATE)
+        end_time = (
+            segment.end if segment.end is not None else segment.start + 1.0
+        )
+        end = (
+            waveform.size
+            if end_time >= waveform_duration
+            else int(end_time * _SAMPLE_RATE)
+        )
+        trimmed = _trim_silence(waveform[start:end])
+        duration = trimmed.size / _SAMPLE_RATE
+        if duration < _MIN_SPEAKER_DURATION:
+            continue
+        try:
+            embedding = _speaker_embedding(speaker, writer, trimmed)
+            if expected_shape is not None and embedding.shape != expected_shape:
+                raise ValueError(
+                    "WeSpeaker returned an inconsistent embedding dimension."
+                )
+        except Exception as exc:
+            logger.warning(
+                "speaker_embedding_failed", error_type=type(exc).__name__
+            )
+            continue
+
+        expected_shape = embedding.shape
+        embeddings[index] = embedding
+        if duration >= _MIN_ANCHOR_DURATION:
+            anchor_indices.append(index)
+    return embeddings, anchor_indices
+
+
 class WhisperModel(BaseModel):
     """Whisper transcription with optional WeSpeaker embeddings and diarization."""
 
     def __init__(self) -> None:
         """Initialize an unloaded model."""
         self._pipe: _Transcriber | None = None
-        self._segmentation_session: OnnxSession | None = None
-        self._embedding_inference: _Speaker | None = None
+        self._diarization: _Diarization | None = None
 
     def meta(self) -> ModelMeta:
         """Return the immutable identity of this model."""
@@ -435,34 +512,21 @@ class WhisperModel(BaseModel):
                 artifacts / "diarization", compute_type
             )
 
-            segmentation_session: OnnxSession | None = None
-            speaker: _Speaker | None = None
-            if Path(segmentation_path).exists():
-                try:
-                    speaker = _create_speaker()
-                    segmentation_session = create_session(
-                        segmentation_path, device=device
-                    )
-                except ImportError:
-                    logger.warning(
-                        "onnxruntime or wespeakerruntime not installed, diarization disabled."
-                    )
-                    speaker = None
-            else:
-                logger.warning("ONNX files missing. Diarization disabled.")
-
+            diarization = _load_diarization(segmentation_path, device)
+            providers: Sequence[str] = (
+                []
+                if diarization is None
+                else diarization.segmentation.get_providers()
+            )
             self._pipe = transcriber
-            self._segmentation_session = segmentation_session
-            self._embedding_inference = speaker
+            self._diarization = diarization
             logger.info(
                 "model_loaded",
                 model_name=_MODEL_NAME,
                 backend="faster-whisper",
-                diarization_enabled=segmentation_session is not None,
-                embeddings_enabled=speaker is not None,
-                providers=segmentation_session.get_providers()
-                if segmentation_session is not None
-                else [],
+                diarization_enabled=diarization is not None,
+                embeddings_enabled=diarization is not None,
+                providers=providers,
             )
         except ModelLoadError:
             raise
@@ -483,8 +547,7 @@ class WhisperModel(BaseModel):
     def cleanup(self) -> None:
         """Release models and memory."""
         self._pipe = None
-        self._segmentation_session = None
-        self._embedding_inference = None
+        self._diarization = None
         logger.info("model_cleaned_up", model_name=_MODEL_NAME)
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
@@ -568,52 +631,14 @@ class WhisperModel(BaseModel):
         waveform: _Waveform,
     ) -> None:
         """Attach cluster identities while preserving transcription and order."""
-        speaker = self._embedding_inference
-        embeddings: dict[int, _SpeakerVector] = {}
-        anchor_indices: list[int] = []
-        if speaker is not None:
-            writer = import_module("scipy.io.wavfile")
-            if not isinstance(writer, _WaveWriter):
-                raise RuntimeError("SciPy does not expose WAV encoding.")
-            waveform_duration = waveform.size / _SAMPLE_RATE
-            for index, segment in enumerate(segments):
-                if segment.start >= waveform_duration:
-                    continue
-                start = int(segment.start * _SAMPLE_RATE)
-                end_time = (
-                    segment.end
-                    if segment.end is not None
-                    else segment.start + 1.0
-                )
-                end = (
-                    waveform.size
-                    if end_time >= waveform_duration
-                    else int(end_time * _SAMPLE_RATE)
-                )
-                trimmed = _trim_silence(waveform[start:end])
-                duration = trimmed.size / _SAMPLE_RATE
-                if duration < _MIN_SPEAKER_DURATION:
-                    continue
-                try:
-                    embedding = _speaker_embedding(speaker, writer, trimmed)
-                    if (
-                        embeddings
-                        and embedding.shape
-                        != next(iter(embeddings.values())).shape
-                    ):
-                        raise ValueError(
-                            "WeSpeaker returned an inconsistent embedding dimension."
-                        )
-                except Exception as exc:
-                    logger.warning(
-                        "speaker_embedding_failed",
-                        error_type=type(exc).__name__,
-                    )
-                    continue
-
-                embeddings[index] = embedding
-                if duration >= _MIN_ANCHOR_DURATION:
-                    anchor_indices.append(index)
+        diarization = self._diarization
+        embeddings, anchor_indices = (
+            ({}, [])
+            if diarization is None
+            else _collect_speaker_embeddings(
+                diarization.speaker, segments, waveform
+            )
+        )
 
         if not embeddings:
             for chunk in chunks:
