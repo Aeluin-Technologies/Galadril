@@ -9,6 +9,7 @@ import math
 import sys
 from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
+from threading import Lock
 from typing import Protocol, runtime_checkable
 
 import orjson
@@ -102,6 +103,7 @@ class _NativeResolution(Protocol):
 
 
 class _ResolutionBatch(Protocol):
+    tenant_id: str
     error: object | None
     tickets: Sequence[int]
     resolutions: Sequence[_NativeResolution]
@@ -162,19 +164,49 @@ class _ObservationEvidence:
 _OBSERVATION_EVIDENCE = TypeAdapter(_ObservationEvidence)
 
 
-class _CalibratedPostgresProvider:
-    """LI-ESKG provider over pre-fetched PostgreSQL candidate evidence."""
+@dataclass(frozen=True, slots=True)
+class _SpatialWindow:
+    point: _GeoPoint
+    accuracy_meters: float
 
-    __slots__ = ("_config", "_h3", "_licorne")
+
+@dataclass(frozen=True, slots=True)
+class _SelectedIdentity:
+    entity_id: str | None
+    native_id: int | None
+    probability_label: str | None
+
+
+class _CalibratedPostgresProvider:
+    """Own one admitted observation and lazily prepare its H3 candidate domain."""
+
+    __slots__ = (
+        "_candidate_lock",
+        "_candidates",
+        "_config",
+        "_evidence",
+        "_h3",
+        "_licorne",
+        "_spatial",
+        "_wire",
+    )
 
     def __init__(
-        self, licorne: _LicorneModule, config: IdentityResolutionConfig
+        self,
+        licorne: _LicorneModule,
+        config: IdentityResolutionConfig,
+        payload: bytes,
     ) -> None:
         self._licorne = licorne
         self._config = config
+        self._wire = payload
+        self._evidence = self._parse_observation(payload)
         self._h3 = licorne.H3CandidateIndex(
             config.h3_resolution, config.h3_ring_size
         )
+        self._spatial = self._spatial_window(self._evidence.spatial)
+        self._candidate_lock = Lock()
+        self._candidates: tuple[CandidateEvidence, ...] | None = None
 
     @property
     def provider_id(self) -> int:
@@ -199,9 +231,8 @@ class _CalibratedPostgresProvider:
         del context
         groups: list[list[_Candidate]] = []
         for observation in observations:
-            payload = self._payload(observation)
             group: list[_Candidate] = []
-            for candidate in self._spatially_gated(payload):
+            for candidate in self._candidate_domain(observation):
                 entity_id = candidate.entity_id
                 if not entity_id:
                     continue
@@ -227,12 +258,12 @@ class _CalibratedPostgresProvider:
         for variable, (observation, domain) in enumerate(
             zip(observations, candidates, strict=True)
         ):
+            admitted = self._candidate_domain(observation)
             if not domain:
                 continue
-            payload = self._payload(observation)
+            payload = self._evidence
             evidence = {
-                self._candidate_key(item.entity_id): item
-                for item in self._spatially_gated(payload)
+                self._candidate_key(item.entity_id): item for item in admitted
             }
             pipeline_probability = _bounded_probability(
                 payload.pipeline_probability,
@@ -303,70 +334,88 @@ class _CalibratedPostgresProvider:
             )
         return factors
 
-    def h3_cell(self, spatial: SpatialEvidence | None) -> int | None:
-        """Returns the native H3 cell for an observation point when present."""
-        if spatial is None:
-            return None
-        point = self._licorne.GeoPoint(spatial.latitude, spatial.longitude)
-        return int(self._h3.cell(point))
+    @property
+    def admitted_candidates(self) -> tuple[CandidateEvidence, ...]:
+        """Return the domain prepared by the native evidence callbacks."""
+        return self._candidates or ()
 
-    def _spatially_gated(
-        self, payload: _ObservationEvidence
-    ) -> Sequence[CandidateEvidence]:
+    def h3_cell(self) -> int | None:
+        """Report the same bounded point used for native candidate gating."""
+        spatial = self._spatial
+        return (
+            int(self._h3.cell(spatial.point)) if spatial is not None else None
+        )
+
+    def _candidate_domain(
+        self, observation: _Observation
+    ) -> tuple[CandidateEvidence, ...]:
+        """Bind both native callbacks to the same observation and gated domain."""
+        observed = observation.payload
+        if observed is None:
+            raise IdentityResolutionError(
+                "LI-ESKG observations require inline evidence"
+            )
+        if observed != self._wire:
+            raise IdentityResolutionError(
+                "Native callback did not match admitted LI-ESKG observation evidence"
+            )
+        with self._candidate_lock:
+            if self._candidates is None:
+                self._candidates = self._spatially_gated()
+            return self._candidates
+
+    def _spatially_gated(self) -> tuple[CandidateEvidence, ...]:
         """Query request-local H3 keys while retaining candidates without location."""
-        spatial = payload.spatial
+        candidates = self._evidence.candidates
+        spatial = self._spatial
         if spatial is None:
-            return payload.candidates
-
-        point = self._point(spatial)
-        if point is None:
-            return payload.candidates
+            return candidates
 
         keyed: dict[int, CandidateEvidence] = {}
         candidates_without_location: list[CandidateEvidence] = []
         try:
-            for candidate in payload.candidates:
-                candidate_spatial = candidate.spatial
-                candidate_point = (
-                    self._point(candidate_spatial)
-                    if candidate_spatial is not None
-                    else None
-                )
-                if candidate_spatial is None or candidate_point is None:
-                    candidates_without_location.append(candidate)
-                    continue
+            for candidate in candidates:
                 if not candidate.entity_id:
+                    continue
+                window = self._spatial_window(candidate.spatial)
+                if window is None:
+                    candidates_without_location.append(candidate)
                     continue
 
                 spatial_key = _stable_u64("h3", candidate.entity_id)
-                accuracy = max(
-                    0.0, _finite_float(candidate_spatial.accuracy_meters, 0.0)
-                )
                 # Track the key before calling native code in case it writes then fails.
                 keyed[spatial_key] = candidate
-                self._h3.register(spatial_key, candidate_point, accuracy)
+                self._h3.register(
+                    spatial_key, window.point, window.accuracy_meters
+                )
 
-            observation_accuracy = max(
-                0.0, _finite_float(spatial.accuracy_meters, 0.0)
+            allowed = set(
+                self._h3.query(spatial.point, spatial.accuracy_meters)
             )
-            allowed = set(self._h3.query(point, observation_accuracy))
         finally:
             for spatial_key in keyed:
                 self._h3.remove(spatial_key)
 
-        return candidates_without_location + [
+        candidates_without_location.extend(
             candidate for key, candidate in keyed.items() if key in allowed
-        ]
+        )
+        return tuple(candidates_without_location)
 
-    def _point(self, value: SpatialEvidence) -> _GeoPoint | None:
-        if not math.isfinite(value.latitude) or not math.isfinite(
-            value.longitude
+    def _spatial_window(
+        self, value: SpatialEvidence | None
+    ) -> _SpatialWindow | None:
+        if value is None or not (
+            -90.0 <= value.latitude <= 90.0
+            and -180.0 <= value.longitude <= 180.0
         ):
             return None
         try:
-            return self._licorne.GeoPoint(value.latitude, value.longitude)
+            point = self._licorne.GeoPoint(value.latitude, value.longitude)
         except ValueError:
             return None
+        return _SpatialWindow(
+            point, max(0.0, _finite_float(value.accuracy_meters, 0.0))
+        )
 
     def _candidate_key(self, entity_id: str) -> str:
         return f"known:{self._config.postgres_backend_id}:{entity_id}"
@@ -379,13 +428,7 @@ class _CalibratedPostgresProvider:
         return f"known:{candidate.backend}:{candidate.key}"
 
     @staticmethod
-    def _payload(observation: _Observation) -> _ObservationEvidence:
-        payload = observation.payload
-        if payload is None:
-            raise IdentityResolutionError(
-                "LI-ESKG observations require inline evidence"
-            )
-
+    def _parse_observation(payload: bytes) -> _ObservationEvidence:
         try:
             return _OBSERVATION_EVIDENCE.validate_json(payload, strict=True)
         except ValidationError:
@@ -440,7 +483,10 @@ class LicorneActorRuntime:
             if self._closed:
                 raise IdentityResolutionError("LI-ESKG runtime closed")
 
-            provider = _CalibratedPostgresProvider(self._licorne, self._config)
+            payload = self._payload(request)
+            provider = _CalibratedPostgresProvider(
+                self._licorne, self._config, payload
+            )
             resolver = self._open_resolver(request.tenant_id, provider)
             try:
                 observation_id = _stable_u64(
@@ -451,7 +497,7 @@ class LicorneActorRuntime:
                     _stable_u64("source", request.source),
                     _stable_u32("modality", request.modality),
                     request.event_time_micros,
-                    self._payload(request),
+                    payload,
                 )
 
                 ticket = resolver.submit(
@@ -460,7 +506,7 @@ class LicorneActorRuntime:
                 resolver.flush(tenant_id=request.tenant_id)
                 async with asyncio.timeout(self._config.result_timeout_seconds):
                     resolution, version = await self._receive_resolution(
-                        resolver, ticket
+                        resolver, ticket, request.tenant_id
                     )
 
                 return self._decision(
@@ -501,7 +547,7 @@ class LicorneActorRuntime:
 
     @staticmethod
     async def _receive_resolution(
-        resolver: _AsyncResolver, ticket: int
+        resolver: _AsyncResolver, ticket: int, tenant_id: str
     ) -> tuple[_NativeResolution, int | None]:
         """Require the single result admitted to this resolver generation."""
         try:
@@ -516,6 +562,8 @@ class LicorneActorRuntime:
 
         if batch.error is not None:
             raise IdentityResolutionError("LI-ESKG result unavailable")
+        if batch.tenant_id != tenant_id:
+            raise IdentityResolutionError("LI-ESKG result tenant mismatch")
         if len(batch.tickets) != 1 or batch.tickets[0] != ticket:
             raise IdentityResolutionError("LI-ESKG result ticket mismatch")
         if len(batch.resolutions) != 1:
@@ -572,84 +620,22 @@ class LicorneActorRuntime:
         final_version: int | None,
         observation_id: int,
     ) -> ResolutionDecision:
-        probabilities = tuple(
-            (str(label), float(probability))
-            for label, probability in resolution.probabilities
+        selection = self._select_identity(
+            request, resolution, provider.admitted_candidates
         )
-        licorne_identity_id = (
-            int(resolution.identity_id)
-            if resolution.identity_id is not None
-            else None
-        )
-        entity_id: str | None = None
-        selected_label: str | None = None
-        if resolution.host_reference is not None:
-            backend_id, entity_id, snapshot = resolution.host_reference
-            if (backend_id, snapshot) != (
-                self._config.postgres_backend_id,
-                self._config.host_snapshot,
-            ):
-                raise IdentityResolutionError(
-                    "Native host reference lacks authorized evidence"
-                )
-            selected = next(
-                (
-                    candidate
-                    for candidate in request.candidates
-                    if candidate.entity_id == entity_id
-                ),
-                None,
-            )
-            if selected is None:
-                raise IdentityResolutionError(
-                    "Native identity lacks authorized evidence"
-                )
-            licorne_identity_id = selected.licorne_identity_id
-            selected_label = (
-                f"known:{self._config.postgres_backend_id}:{entity_id}"
-            )
-        elif licorne_identity_id is not None:
-            if resolution.created_identity:
-                licorne_identity_id = (
-                    _stable_u64(request.tenant_id, request.observation_key)
-                    & ((1 << 63) - 1)
-                    or 1
-                )
-                entity_id = scoped_instance_id(
-                    f"licorne_{licorne_identity_id:016x}"
-                )
-            else:
-                entity_id = next(
-                    (
-                        candidate.entity_id
-                        for candidate in reversed(request.candidates)
-                        if candidate.licorne_identity_id == licorne_identity_id
-                    ),
-                    None,
-                )
-                if entity_id is None:
-                    raise IdentityResolutionError(
-                        "Native identity lacks authorized evidence"
-                    )
-            selected_label = (
-                "new"
-                if bool(resolution.created_identity)
-                else f"identity:{licorne_identity_id}"
-            )
-        elif str(resolution.action) == "reject_noise":
-            selected_label = "noise"
+        probabilities = _native_probabilities(resolution.probabilities)
         selected_probability = next(
             (
                 probability
                 for label, probability in probabilities
-                if label == selected_label
+                if label == selection.probability_label
             ),
             None,
         )
         return ResolutionDecision(
-            entity_id=entity_id,
+            entity_id=selection.entity_id,
             action=str(resolution.action),
-            licorne_identity_id=licorne_identity_id,
+            licorne_identity_id=selection.native_id,
             observation_id=observation_id,
             decision_id=int(resolution.decision_id),
             inference_id=int(resolution.inference_id),
@@ -659,11 +645,85 @@ class LicorneActorRuntime:
             final_version=(
                 int(final_version) if final_version is not None else None
             ),
-            h3_cell=provider.h3_cell(request.spatial),
+            h3_cell=provider.h3_cell(),
             iterations=int(resolution.iterations),
             residual=float(resolution.residual),
             exact=bool(resolution.exact),
         )
+
+    def _select_identity(
+        self,
+        request: ResolutionRequest,
+        resolution: _NativeResolution,
+        candidates: tuple[CandidateEvidence, ...],
+    ) -> _SelectedIdentity:
+        """Resolve the winning hypothesis against the exact admitted domain."""
+        reference = resolution.host_reference
+        if reference is not None:
+            backend, key, snapshot = reference
+            if (backend, snapshot) != (
+                self._config.postgres_backend_id,
+                self._config.host_snapshot,
+            ):
+                raise IdentityResolutionError(
+                    "Native host reference lacks authorized evidence"
+                )
+            match = next(
+                (
+                    candidate
+                    for candidate in candidates
+                    if candidate.entity_id == key
+                ),
+                None,
+            )
+            if not key or match is None:
+                raise IdentityResolutionError(
+                    "Native identity lacks authorized evidence"
+                )
+            return _SelectedIdentity(
+                key, match.licorne_identity_id, f"known:{backend}:{key}"
+            )
+
+        native_id = resolution.identity_id
+        if native_id is None:
+            label = "noise" if resolution.action == "reject_noise" else None
+            return _SelectedIdentity(None, None, label)
+
+        if resolution.created_identity:
+            stable_id = (
+                _stable_u64(request.tenant_id, request.observation_key)
+                & ((1 << 63) - 1)
+                or 1
+            )
+            instance = scoped_instance_id(f"licorne_{stable_id:016x}")
+            return _SelectedIdentity(instance, stable_id, "new")
+
+        for candidate in reversed(candidates):
+            if (
+                candidate.licorne_identity_id == native_id
+                and candidate.entity_id
+            ):
+                return _SelectedIdentity(
+                    candidate.entity_id, native_id, f"identity:{native_id}"
+                )
+        raise IdentityResolutionError(
+            "Native identity lacks authorized evidence"
+        )
+
+
+def _native_probabilities(
+    results: Sequence[tuple[str, float]],
+) -> tuple[tuple[str, float], ...]:
+    """Reject out-of-domain native scores before exposing inference metadata."""
+    probabilities: list[tuple[str, float]] = []
+    for label, raw in results:
+        probability = float(raw)
+        if not 0.0 <= probability <= 1.0:
+            raise IdentityResolutionError(
+                "Native probability must be within [0.0, 1.0]"
+            )
+        probabilities.append((str(label), probability))
+    return tuple(probabilities)
 
 
 def _load_licorne() -> object:

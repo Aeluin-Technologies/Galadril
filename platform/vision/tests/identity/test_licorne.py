@@ -147,6 +147,7 @@ class _Batch:
     resolutions: list[_Resolution]
     final_version: int | None = 13
     error: str | None = None
+    tenant_id: str | None = None
 
 
 class _AsyncResolver:
@@ -154,6 +155,9 @@ class _AsyncResolver:
 
     def __init__(self, **kwargs: object) -> None:
         self.providers = kwargs["providers"]
+        tenant = kwargs["tenant_id"]
+        assert isinstance(tenant, str)
+        self.tenant_id = tenant
         self.closed = False
         self.close_calls = 0
         self.wait_calls = 0
@@ -173,7 +177,12 @@ class _AsyncResolver:
         self._queue.put_nowait(_Batch([self._ticket], [_Resolution()]))
 
     async def next_result(self) -> _Batch:
-        return await self._queue.get()
+        batch = await self._queue.get()
+        return (
+            replace(batch, tenant_id=self.tenant_id)
+            if batch.tenant_id is None
+            else batch
+        )
 
     def close(self) -> None:
         self.close_calls += 1
@@ -396,6 +405,7 @@ async def test_repeated_cancellation_waits_for_native_shutdown_inside_permit() -
         (_Batch([1], [], error="backend failure"), "result unavailable"),
         (_Batch([2], [_Resolution()]), "ticket mismatch"),
         (_Batch([1], []), "cardinality mismatch"),
+        (_Batch([1], [_Resolution()], tenant_id="tenant-b"), "tenant mismatch"),
     ],
 )
 @pytest.mark.usefixtures("admitted_native_transport")
@@ -411,7 +421,11 @@ async def test_invalid_native_result_still_releases_its_generation(
             generations.append(self)
 
         async def next_result(self) -> _Batch:
-            return batch
+            return (
+                replace(batch, tenant_id=self.tenant_id)
+                if batch.tenant_id is None
+                else batch
+            )
 
     module = _licorne()
     module.AsyncResolver = Resolver
@@ -498,10 +512,17 @@ async def test_provider_preserves_identity_kind_and_emits_finite_evidence() -> (
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_native_transport")
-async def test_provider_rejects_malformed_candidates_instead_of_using_an_empty_domain() -> (
-    None
-):
-    """Rejects a native callback that supplies malformed inline evidence."""
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        "missing candidate evidence",
+        {"entity_id": "different", "similarity": 0.9},
+    ],
+)
+async def test_provider_requires_the_admitted_observation_payload(
+    candidate: object,
+) -> None:
+    """Reject native callbacks carrying altered or malformed inline evidence."""
 
     class InvalidObservation(_Observation):
         def __init__(
@@ -521,7 +542,7 @@ async def test_provider_rejects_malformed_candidates_instead_of_using_an_empty_d
                     {
                         "pipeline_probability": 0.9,
                         "vector_similarity_midpoint": 0.85,
-                        "candidates": ["missing candidate evidence"],
+                        "candidates": [candidate],
                     }
                 ),
             )
@@ -536,6 +557,177 @@ async def test_provider_rejects_malformed_candidates_instead_of_using_an_empty_d
     with pytest.raises(IdentityResolutionError, match="observation evidence"):
         await runtime.resolve(_evidence_request(()))
     await runtime.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_native_transport")
+@pytest.mark.parametrize("uses_host_reference", [False, True])
+async def test_native_decision_cannot_select_evidence_excluded_by_h3(
+    uses_host_reference: bool,
+) -> None:
+    class Index(_H3Index):
+        def query(
+            self, point: tuple[float, float], accuracy: float
+        ) -> list[int]:
+            return []
+
+    class Resolver(_EvaluatingResolver):
+        def flush(self, *, tenant_id: str) -> None:
+            assert tenant_id == "tenant-a"
+            assert self.candidates == [[]]
+            resolution = _Resolution(
+                action="assign",
+                identity_id=None if uses_host_reference else 41,
+                host_reference=(1, "candidate", 0)
+                if uses_host_reference
+                else None,
+                created_identity=False,
+                probabilities=[
+                    (
+                        "known:1:candidate"
+                        if uses_host_reference
+                        else "identity:41",
+                        0.8,
+                    )
+                ],
+            )
+            self._queue.put_nowait(_Batch([self._ticket], [resolution]))
+
+    module = _licorne()
+    module.H3CandidateIndex = Index
+    module.AsyncResolver = Resolver
+    runtime = LicorneActorRuntime(
+        IdentityResolutionConfig(result_timeout_seconds=1.0),
+        licorne_module=module,
+    )
+    request = _evidence_request(
+        (CandidateEvidence("candidate", 0.95, 41, SpatialEvidence(40, -74)),),
+        spatial=SpatialEvidence(51, 0),
+    )
+
+    try:
+        with pytest.raises(
+            IdentityResolutionError, match="authorized evidence"
+        ):
+            await runtime.resolve(request)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_native_transport")
+@pytest.mark.parametrize(
+    ("latitude", "longitude", "valid"),
+    [
+        (90.0, -180.0, True),
+        (-90.0, 180.0, True),
+        (90.001, 0.0, False),
+        (0.0, -180.001, False),
+    ],
+)
+async def test_spatial_domain_is_prepared_once_at_wgs84_boundaries(
+    latitude: float, longitude: float, valid: bool
+) -> None:
+    registrations: list[float] = []
+    queries: list[float] = []
+    evaluated: list[_EvaluatingResolver] = []
+
+    class Index(_H3Index):
+        def register(
+            self, identity_id: int, point: tuple[float, float], accuracy: float
+        ) -> int:
+            registrations.append(accuracy)
+            return super().register(identity_id, point, accuracy)
+
+        def query(
+            self, point: tuple[float, float], accuracy: float
+        ) -> list[int]:
+            queries.append(accuracy)
+            return super().query(point, accuracy)
+
+    class Resolver(_EvaluatingResolver):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)
+            evaluated.append(self)
+
+    module = _licorne()
+    module.H3CandidateIndex = Index
+    module.AsyncResolver = Resolver
+    runtime = LicorneActorRuntime(
+        IdentityResolutionConfig(), licorne_module=module
+    )
+    request = _evidence_request(
+        (
+            CandidateEvidence("near", 0.95, spatial=SpatialEvidence(51, 0, -5)),
+            CandidateEvidence("unknown-location", 0.9),
+            CandidateEvidence(
+                "invalid-location", 0.89, spatial=SpatialEvidence(91, 0)
+            ),
+        ),
+        spatial=SpatialEvidence(latitude, longitude, -1.0),
+    )
+
+    try:
+        decision = await runtime.resolve(request)
+    finally:
+        await runtime.close()
+
+    assert registrations == ([0.0] if valid else [])
+    assert queries == ([0.0] if valid else [])
+    assert (decision.h3_cell is not None) is valid
+    (resolver,) = evaluated
+    (candidates,) = resolver.candidates
+    (factor,) = resolver.factors
+    expected_order = (
+        ["unknown-location", "invalid-location", "near"]
+        if valid
+        else ["near", "unknown-location", "invalid-location"]
+    )
+    assert [candidate.key for candidate in candidates] == expected_order
+    assert factor.cardinalities == [5]
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_native_transport")
+@pytest.mark.parametrize(
+    ("probability", "valid"),
+    [
+        (0.0, True),
+        (1.0, True),
+        (-0.01, False),
+        (1.01, False),
+        (float("nan"), False),
+        (float("inf"), False),
+    ],
+)
+async def test_native_probability_is_finite_and_bounded(
+    probability: float, valid: bool
+) -> None:
+    class Resolver(_AsyncResolver):
+        def flush(self, *, tenant_id: str) -> None:
+            self._queue.put_nowait(
+                _Batch(
+                    [self._ticket],
+                    [_Resolution(probabilities=[("new", probability)])],
+                )
+            )
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
+    runtime = LicorneActorRuntime(
+        IdentityResolutionConfig(), licorne_module=module
+    )
+    request = _evidence_request(())
+
+    try:
+        if valid:
+            result = await runtime.resolve(request)
+            assert result.selected_probability == probability
+        else:
+            with pytest.raises(IdentityResolutionError, match="probability"):
+                await runtime.resolve(request)
+    finally:
+        await runtime.close()
 
 
 @pytest.mark.anyio
@@ -611,9 +803,7 @@ async def test_native_state_is_not_reused_between_calculations() -> None:
     first = await runtime.resolve(request)
     assert generations[-1].closed
     assert generations[-1].wait_calls == 1
-    second = await runtime.resolve(
-        replace(request, tenant_id="tenant-b", observation_key="second")
-    )
+    second = await runtime.resolve(replace(request, tenant_id="tenant-b"))
     assert first.entity_id != second.entity_id
     assert len(generations) == 2
     assert generations[-1].closed
@@ -673,7 +863,7 @@ async def test_actor_runtime_binds_native_decision_to_candidate_domain(
     label: str,
     accepted: bool,
 ) -> None:
-    class Resolver(_AsyncResolver):
+    class Resolver(_EvaluatingResolver):
         def flush(self, *, tenant_id: str) -> None:
             decision = _Resolution(
                 action=action,
