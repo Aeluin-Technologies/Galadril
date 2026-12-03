@@ -127,6 +127,29 @@ class TestHelpersModule:
             0.0,
         ]
 
+    def test_padding_converts_numeric_text_arrays(self) -> None:
+        """NumPy's text dtype still accepts lossless numeric representations."""
+        vector = np.asarray(["0.5", "1.25"], dtype=np.dtypes.StringDType())
+
+        assert pad_embedding_if_needed(vector, expected_dim=2) == [0.5, 1.25]
+
+    def test_padding_rejects_oversized_array_before_dtype_conversion(
+        self,
+    ) -> None:
+        """A rejected tensor must not allocate a destination float32 buffer."""
+        vector = np.zeros((2, 2048), dtype=np.float64)
+
+        with (
+            patch.object(np, "asarray", wraps=np.asarray) as convert,
+            pytest.raises(
+                ValueError,
+                match="Embedding dimension 4096 exceeds maximum allowed limit",
+            ),
+        ):
+            pad_embedding_if_needed(vector, expected_dim=1024)
+
+        convert.assert_not_called()
+
     @pytest.mark.parametrize("size", [1, 128, 512, 1024, 4096])
     @pytest.mark.parametrize("padding", [0, 17])
     def test_padding_preserves_components_and_is_idempotent(

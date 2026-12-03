@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from pathlib import PurePosixPath
 from sys import float_info
-from typing import TypedDict, TypeIs, cast
+from typing import Protocol, TypedDict, TypeGuard, TypeIs, cast
 
 import cv2
 import numpy as np
@@ -153,10 +153,35 @@ _TEXT_PAYLOAD_KEYS = (
 )
 
 
+class _ArrayDimensions(Protocol):
+    """NumPy array metadata available before vector conversion."""
+
+    @property
+    def size(self) -> int: ...
+
+    @property
+    def dtype(self) -> object: ...
+
+
+def _is_numpy_array(value: object) -> TypeGuard[_ArrayDimensions]:
+    """Read array dimensions and dtype without assuming a scalar representation."""
+    return isinstance(value, np.ndarray)
+
+
+def _check_embedding_dimension(current_dim: int, expected_dim: int) -> None:
+    """Reject vectors larger than the target storage dimension."""
+    if current_dim > expected_dim:
+        raise ValueError(
+            f"Embedding dimension {current_dim} exceeds maximum allowed limit of {expected_dim}."
+        )
+
+
 def pad_embedding_if_needed(
     vector: object, expected_dim: int = 1024
 ) -> list[float] | None:
     """Align a finite model embedding to the PostgreSQL vector dimension.
+
+    Reject oversized NumPy arrays before conversion can allocate a new buffer.
 
     Args:
         vector: Input list or numeric array in model component order.
@@ -171,8 +196,12 @@ def pad_embedding_if_needed(
     if vector is None:
         return None
 
+    source_array = vector if _is_numpy_array(vector) else None
+    if source_array is not None:
+        _check_embedding_dimension(source_array.size, expected_dim)
+
     try:
-        if isinstance(vector, np.ndarray) and vector.dtype == np.float32:
+        if source_array is not None and source_array.dtype == np.float32:
             components = np.asarray(vector, dtype=np.float32)
         else:
             with np.errstate(over="raise"):
@@ -183,10 +212,8 @@ def pad_embedding_if_needed(
         ) from None
 
     current_dim = components.size
-    if current_dim > expected_dim:
-        raise ValueError(
-            f"Embedding dimension {current_dim} exceeds maximum allowed limit of {expected_dim}."
-        )
+    if source_array is None:
+        _check_embedding_dimension(current_dim, expected_dim)
     if not np.isfinite(components).all():
         raise ValueError("Embedding must contain finite float32 values")
 
