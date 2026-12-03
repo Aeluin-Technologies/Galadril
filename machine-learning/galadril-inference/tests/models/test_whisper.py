@@ -156,6 +156,19 @@ def test_diarization_accepts_one_anchor(
     assert prediction["chunks"] == [expected_chunk]
 
 
+def test_runtime_status_is_a_loaded_snapshot(
+    transcript_model: whisper.WhisperModel,
+) -> None:
+    status = transcript_model.runtime_status()
+    assert status is not None
+    assert status == whisper.WhisperRuntimeStatus(
+        diarization_enabled=True, providers=("CPUExecutionProvider",)
+    )
+    transcript_model.cleanup()
+    assert transcript_model.runtime_status() is None
+    assert status.providers == ("CPUExecutionProvider",)
+
+
 def test_stereo_resampling_preserves_duration(
     transcript_model: whisper.WhisperModel,
 ) -> None:
@@ -178,6 +191,9 @@ def test_reload_clears_diarization_if_artifact_is_missing(
 
     monkeypatch.setattr("huggingface_hub.hf_hub_download", missing_artifact)
     transcript_model.load(str(tmp_path), device="cpu")
+    assert transcript_model.runtime_status() == whisper.WhisperRuntimeStatus(
+        diarization_enabled=False, providers=()
+    )
     assert transcript_model.predict(
         _request(enable_diarization=True)
     ).prediction["chunks"] == [

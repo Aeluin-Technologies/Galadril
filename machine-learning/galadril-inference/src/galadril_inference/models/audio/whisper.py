@@ -195,6 +195,14 @@ class _LoadedWhisper:
     diarization: _Diarization | None
 
 
+@dataclass(frozen=True, slots=True)
+class WhisperRuntimeStatus:
+    """Observable capabilities of one loaded Whisper generation."""
+
+    diarization_enabled: bool
+    providers: tuple[str, ...]
+
+
 def _requested_segmentation_artifact(compute_type: str) -> str:
     if compute_type in ("float16", "fp16"):
         return "onnx/model_fp16.onnx"
@@ -554,6 +562,22 @@ class WhisperModel(BaseModel):
         """Release the active backends once any in-flight call finishes."""
         self._loaded = None
         logger.info("model_cleaned_up", model_name=_MODEL_NAME)
+
+    def runtime_status(self) -> WhisperRuntimeStatus | None:
+        """Report ONNX providers and diarization support, or None when unloaded."""
+        loaded = self._loaded
+        if loaded is None:
+            return None
+
+        diarization = loaded.diarization
+        return WhisperRuntimeStatus(
+            diarization_enabled=diarization is not None,
+            providers=(
+                tuple(diarization.segmentation.get_providers())
+                if diarization is not None
+                else ()
+            ),
+        )
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
         """Run inference on a mono waveform or a sample-by-channel matrix.
