@@ -469,6 +469,19 @@ impl Cleanup {
     /// deletion, or verification of orphan candidates fails.
     pub async fn sweep(&self) -> Result<usize, RemoteError> {
         self.store.storage.ensure_unversioned().await?;
+        let (observed_removals, retained) =
+            self.reap_observed_generations().await?;
+        let removed = observed_removals + self.reap_orphaned_uploads().await?;
+        tracing::debug!(event.name = "gol.remote.cleanup", removed, retained);
+        if removed == 0 && retained {
+            return Err(RemoteError::Retained);
+        }
+        Ok(removed)
+    }
+
+    async fn reap_observed_generations(
+        &self,
+    ) -> Result<(usize, bool), RemoteError> {
         let mut removed = 0;
         let mut retained = false;
         for (id, status) in &self.candidates {
@@ -487,26 +500,31 @@ impl Cleanup {
                 removed += 1;
             }
         }
-        // A timed-out PUT may arrive after deletion of its fenced key. Read
-        // the manifest after listing so a new object cannot race its staging
-        // registration.
-        for (key, id) in self.store.storage.list_artifacts().await? {
-            let current = self.store.load().await?;
-            if current.etag.is_some() &&
-                current
-                    .state
-                    .active
-                    .as_ref()
-                    .is_none_or(|active| active.id != id) &&
-                !current.state.pending.contains_key(&id)
-            {
+        Ok((removed, retained))
+    }
+
+    async fn reap_orphaned_uploads(&self) -> Result<usize, RemoteError> {
+        let artifacts = self.store.storage.list_artifacts().await?;
+        if artifacts.is_empty() {
+            return Ok(0);
+        }
+
+        // A timed-out PUT can arrive after cleanup forgets its reservation.
+        // Every upload follows reservation, and generation keys are never
+        // reused. One manifest read after the complete listing therefore
+        // protects each artifact that can still be active or staged.
+        let current = self.store.load().await?;
+        if current.etag.is_none() {
+            return Ok(0);
+        }
+        let active = current.state.active.as_ref().map(|artifact| artifact.id);
+
+        let mut removed = 0;
+        for (key, id) in artifacts {
+            if active != Some(id) && !current.state.pending.contains_key(&id) {
                 self.store.storage.delete(&key).await?;
                 removed += 1;
             }
-        }
-        tracing::debug!(event.name = "gol.remote.cleanup", removed, retained);
-        if removed == 0 && retained {
-            return Err(RemoteError::Retained);
         }
         Ok(removed)
     }
