@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import httpx
-import structlog
 from opentelemetry import propagate
 from pydantic import BaseModel
+from structlog.stdlib import get_logger
 
 from eru.common.exceptions import ReasoningError
 
@@ -50,7 +50,7 @@ class ScribeJsonModel:
                     body.extend(part)
             return schema.model_validate_json(body)
         except Exception as error:
-            structlog.get_logger(__name__).warning(
+            get_logger(__name__).warning(
                 "eru.scribe_generation_failed", error_type=type(error).__name__
             )
             raise ReasoningError(

@@ -25,6 +25,7 @@ FRONTEND_FIXTURES = (
     "front/dashboard/tests/graphql-fixture.ts",
     "front/dashboard/shared/records.ts",
     "front/testing/browser-test.ts",
+    "front/testing/coverage-report.ts",
     "front/testing/browser-profile.ts",
 )
 ACTORS = (

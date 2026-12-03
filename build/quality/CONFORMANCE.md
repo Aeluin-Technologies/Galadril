@@ -1865,3 +1865,1541 @@ large grouped fixture now also inspects version 4 and its 37 wire
 groups. Timing and allocation-call counts were not benchmarked.
 
 - [Borrowed dependency serialization and legacy receipt tests](https://app.buildbuddy.io/invocation/b34bddbd-b56d-4ec2-a34e-f048f58b5d01)
+
+### Published stack checkpoint
+
+Draft PR #194 captures the signed checkpoint `054081d2a` above #192.
+BuildBuddy passed its targeted strict Rust, architecture, redaction and
+document-template checks with the lockfile in error mode. A recursive
+Gateway coverage collection and Rustdoc build were submitted against
+that exact published content before the next local edit.
+
+Reviewed upload key construction in `domain/storage/key.rs`. The
+case-insensitive device-name check now borrows ASCII bytes. The
+secondary filename check uses the library predicate instead of
+allocating an equivalent sanitized string. Both checks retain the
+previous rejection rules, including the 255-byte filename boundary.
+The tests add mixed-case device names and adjacent length limits.
+
+- [Checkpoint CRAP capture](https://app.buildbuddy.io/invocation/f5d1e447-f5bd-41e3-9a2d-ebe7d000f7af)
+- [Checkpoint Rustdoc](https://app.buildbuddy.io/invocation/845c5b7f-f1e4-4d1f-8787-50f0bb844353)
+- [Upload key compatibility](https://app.buildbuddy.io/invocation/f0d84a96-7f99-4fcd-aba8-941def797882)
+
+Upload preparation now borrows the validated group and filename from the
+request. The validated descriptor keeps those fields private and owns
+only the derived audit key. Authorization, staging scope checks and the
+promoted object's nonce-qualified key consume the same validated values.
+The domain test asserts pointer identity for both borrowed components.
+Staging and IAM also reuse the borrowed group validation. Review of the
+remaining storage adapters and complete upload lifecycle stays open.
+
+Rustdoc passed on the published checkpoint.
+
+- [Upload key and GOL promotion tests](https://app.buildbuddy.io/invocation/b72b396a-0306-4918-9864-b702f3c275b4)
+- [Gateway engineering and architecture](https://app.buildbuddy.io/invocation/9742b3af-e6c9-485a-8c40-b29421d2e16f)
+
+Upload promotion now reuses the borrowed nonce from the staging scope
+check. It no longer splits the same key a second time. The denial fixture
+covers tenant, owner, group, invalid nonce and trailing segments and
+checks that rejected requests neither probe storage nor mint an ingress
+receipt.
+
+- [Upload contract validation](https://app.buildbuddy.io/invocation/5c1efb63-8550-4480-b58b-8652457bb6d0)
+- [Gateway engineering and architecture](https://app.buildbuddy.io/invocation/9b52a1a6-7ec1-42c0-acb4-8f647c82e817)
+
+The published checkpoint coverage completed on BuildBuddy. The verified
+report contains 1,556 production-source entries (950 below 10, 294 from
+10 through 30, 153 above 30, 16 missing, 143 not applicable) and 42
+colocated test entries (34 below 10, six from 10 through 30, one above
+30, one not applicable). The comparable earlier production snapshot
+had 159 blocking and 17 missing entries. GOL effect authorization and
+chat-tool dispatch remain the largest blocking functions.
+
+Started reviewing delegation and generation scope reconstruction in
+`application/usecases/chat_tools.rs`. Both authority paths now
+deserialize context directly from the borrowed generation JSON. The
+persistent capability path moves the generation owner after authorization.
+Live authorization and missing-context behavior are unchanged. The
+dispatch branches still need direct coverage.
+
+- [Strict Rust validation after scope ownership changes](https://app.buildbuddy.io/invocation/7c287e9e-044e-495e-a89b-fc21d55c5856)
+
+MCP grant authorization now has its own entry within the chat-tools use
+case. It resolves the delegated token and revalidates the parent
+conversation or Pengolo generation without entering ordinary tool
+dispatch. The extraction preserves the existing verification and
+telemetry order. Direct end-to-end coverage of these authority branches
+is still needed beyond the delegation and workspace contract tests.
+
+- [Chat tool and MCP contract tests](https://app.buildbuddy.io/invocation/5839309f-f562-49e8-a852-630974cdd1e1)
+
+GOL metadata selection now returns the matching target directly after
+its lookup in the Registry binding. Explicit selection no longer
+iterates and filters the entire binding; complete selection preserves
+the existing sorted traversal. The regression checks the singleton
+iterator and continues to reject unknown targets.
+
+- [Worker metadata selection tests](https://app.buildbuddy.io/invocation/dde8a9bc-fc45-4a65-95c0-f05df2dbfe8b)
+
+Worker metadata now reuses the already rendered symbol property names
+and types instead of cloning type references and rendering each type a
+second time. The authorized field set and role metadata still come
+from the same reader-pinned description. The host tests cover adjacent
+metadata contracts; direct coverage of the full archive projection
+remains open.
+
+- [GOL host tests after metadata projection reuse](https://app.buildbuddy.io/invocation/87c1cae0-5aa2-4005-a1de-9f1b3b39edb3)
+
+Worker metadata passes the checked root access from description to
+schema export and moves the root field selection into the response after
+export. It no longer reconstructs access or clones the selected set.
+The archive liveness check and the distinction between withheld,
+unavailable, and failed projections stay in their original order.
+The earlier chat scope ownership change passed strict Rust validation.
+
+- [GOL host tests after projection ownership changes](https://app.buildbuddy.io/invocation/f59bc78c-6873-4ee1-b8a2-9dd13a4a2a86)
+
+Reviewed named-type selection in `application/usecases/gol/snapshot.rs`.
+Projection now groups requirements by borrowed owner in one pass instead
+of scanning every route for each owner. Ordered maps and sets preserve
+ordering and deduplication, and a symbol-only requirement still creates
+an empty member selection. Unsupported targets still fail before any
+selection is exported. Direct coverage of the full archive projection
+remains open.
+
+- [GOL snapshot and worker tests](https://app.buildbuddy.io/invocation/f8f6e78b-23e9-4517-acc6-05cfb54bd53c)
+
+Reviewed snapshot preparation through resource identity construction.
+The resource map now borrows its ordered keys from the requirement
+routes; only the instance construction owns an owner reference. Tenant,
+metadata versus data scope, revision and unsupported-attribute checks
+retain their original order.
+
+| Additional port reviewed | Disposition |
+| --- | --- |
+| `embedding_generator.rs` | Fixed-width vectors already constrain dimension at the application boundary. Numeric validation belongs to the adapter that decodes the external provider response. |
+| `user_directory.rs` | The three status variants preserve the distinction needed by identity verification. Tenant and user are mandatory on each read. |
+| `upload_store.rs` | Finalization borrows trusted metadata and binds the copy to its staging revision. Keep storage and admission as distinct ports. |
+| `federation.rs` | Persistence is tenant-scoped and publishes approved mappings atomically. The application port currently imports its configuration from authentication; ownership merits review with the federation workflows. |
+| `email.rs` | Actor and tenant are explicit; the delegated flag and opaque JSON still need review against the typed provider contracts and existing callers. |
+
+- [GOL snapshot validation](https://app.buildbuddy.io/invocation/b007dcbb-d964-4d9c-bbda-054fb8ad9c8c)
+
+Reviewed the federation persistence adapter's tenant transaction and the
+configuration publication path. Role existence checking is now one
+parameterized database query for any nonempty mapping set, down from
+one per mapping. The predicate still requires every role to be active
+within the same tenant. The transaction, advisory locks and opt-in
+checks are preserved. The rollback fixture now verifies two roles are
+created or rolled back together. The round-trip reduction follows from
+the query count; execution timing is unmeasured.
+
+- [Federation persistence and policy tests](https://app.buildbuddy.io/invocation/40c19582-0eab-49d9-855f-b3ac0be94d45)
+
+Reviewed federation configuration and claim matching across the application
+port, GraphQL administration, SSO use case, PostgreSQL adapter and login
+workflow. The application previously obtained its policy type from the
+authentication module. The domain now owns the configuration and the
+verified-claim matching policy. The standalone policy tests exercise that
+domain code directly. Administration and login retain the same JSON shape,
+claim limits, reserved roles and reconciliation behavior. Validation still
+runs on external input and before publication.
+
+Reviewed the PostgreSQL user directory read against the IAM migration.
+The primary key guarantees at most one row for the requested tenant and
+user. The query now decodes the non-null status as a boolean scalar and
+omits the redundant limit. Transaction-local tenant context, soft
+deletion and the three possible user states are preserved.
+
+- [Federation domain policy, strict Gateway and auth fixture build, architecture](https://app.buildbuddy.io/invocation/f7cc8881-b68f-433a-b531-9906933bad77) (passed).
+- [Gateway engineering and architecture checkpoint](https://app.buildbuddy.io/invocation/9b52a1a6-7ec1-42c0-acb4-8f647c82e817) (passed before the federation domain move).
+
+Reviewed the email application port, outbound Utils adapter, GraphQL
+consumer, delegated chat consumer and standalone bridge tests. The
+callers now name their authority, and the adapter retains the delegated
+operation allowlist and existing wire header. GraphQL maps typed
+service rejections to its existing public codes, independently of
+diagnostic context. The private callback still checks the bridge
+credential through the port. The provider owns the operation payload
+schema.
+
+- [Email error contract regression, test-only revision](https://app.buildbuddy.io/invocation/98db4b23-bcd9-4a97-a8f1-1f76731bbe36) (expected unresolved type, E0432).
+- [Email bridge tests and strict Gateway build](https://app.buildbuddy.io/invocation/1de28e28-ba54-4217-a7ea-e256434820ea) (superseded).
+- [Email bridge validation including private callback authentication](https://app.buildbuddy.io/invocation/1bebd526-ebc9-4054-af90-bab67dfe785f) (bridge tests passed; strict lint rejected a blank line after Rustdoc).
+- [Email bridge tests and strict compilation after Rustdoc correction](https://app.buildbuddy.io/invocation/667d1bb9-62d3-4eb5-80e0-f813783e5a89) (strict compilation identified four remaining workspace consumers).
+
+Reviewed the private mail authorization and ingestion HTTP handlers.
+Both borrow the same credential and actor check. Ingestion previously
+constructed an authorization HTTP request and discarded its JSON response.
+The shared check returns unit and borrows the tenant and user. The header
+reader rejects missing, duplicate and non-text values without allocating a
+collection. The regression test exercises those cases.
+
+Updated every workspace mail operation to pass a named authority.
+Draft and tool operations use delegated authority; an MCP send following
+independent user confirmation uses user-authorized authority. Provider
+wire values and revision checks are preserved.
+
+- [Callback test before workspace consumer migration](https://app.buildbuddy.io/invocation/bb2f5f59-8d14-42af-bb3c-de2b11244747) (superseded).
+- [Mail bridge tests and strict compilation after workspace migration](https://app.buildbuddy.io/invocation/9df74dcf-0de4-42e4-946e-ec87cd681bb7) (passed).
+- [Private callback regression and strict Gateway build after workspace migration](https://app.buildbuddy.io/invocation/9de3f095-0c23-4b16-81e7-4130eb4b7fcd) (passed).
+
+Reviewed the private compiler callback and both delegation routes through
+workspace and persisted generation authorization. They now borrow the
+deserialized template policy from the same request. The callback no
+longer clones template identifiers before route selection, and tuple
+construction borrows the tenant until it creates owned access records.
+Binding, tenant checks, project checks and fallback order remain intact.
+
+Reviewed MCP HTTP header cardinality, OAuth expiry and request context,
+and the SSO enrollment credential boundary. MCP already rejects duplicated
+identity headers and caps delegated lifetime. Enrollment already rejects
+duplicate credentials and is gated separately from tenant administration.
+
+- [Compiler delegation tests and strict Gateway build](https://app.buildbuddy.io/invocation/10325df7-55d8-480c-a6df-315833c3d47b) (submitted).
+
+Extended the tenant-scoped pgvector fixture to check equal-distance
+pagination with a modality filter. It now captures before-and-after
+execution plans and buffers for both tenant lookup predicates with the
+same vector and page window. The indexed document path still needs its
+own BM25 and DiskANN execution-plan evidence.
+
+Reviewed the document candidate read against the extension index DDL.
+Semantic-only requests no longer construct unused lexical SQL. The
+vector join's tenant, unit and revision predicates are expressed once
+in the inner join. Candidate order and scope are preserved.
+
+- [Pgvector modality pagination and paired execution plans](https://app.buildbuddy.io/invocation/c8aea585-488e-42a5-81c8-3edac8a5f25a) (submitted).
+- [Document candidate and tenant isolation tests](https://app.buildbuddy.io/invocation/e97544a3-604f-426c-be57-4f5d5f679ba4) (submitted).
+
+The initial pgvector EXPLAIN harness failed to compile under SQLx's
+dynamic SQL boundary. Its four fixture-owned SQL variants now use the
+same audited SQL wrapper as the document adapter. Query vectors, tenant,
+modality and pagination values remain bound parameters.
+
+- [Pgvector execution plans after SQLx correction](https://app.buildbuddy.io/invocation/f6d604df-2716-4ec7-96ca-32aa76de9ac0) (passed).
+- [Document candidate tests after SQLx correction](https://app.buildbuddy.io/invocation/9cf26eb2-abb4-4a1a-a3fa-0fb725fec03b) (submitted).
+
+Reviewed the Gateway composition root's background task lifecycle. Both
+listeners now bind before indexing or cleanup runs. The listener scope
+owns both periodic futures and drops them before flushing telemetry when
+serving ends. Indexing still skips missed ticks and retains durable lease
+recovery. This change covers server-future return and startup failure.
+OS-signal draining and end-to-end shutdown behavior remain unverified.
+
+- [Gateway maintenance regression](https://app.buildbuddy.io/invocation/5f6034c6-63b9-4c82-8acb-4be8ea457cd5) (submitted).
+- [Strict Gateway build and architecture after lifecycle change](https://app.buildbuddy.io/invocation/7e062d26-3c06-412e-bcb9-68d773fca15c) (passed).
+
+Reviewed the index job failure transaction against the claim and renew
+paths. Previously a stale lease could fail to release the job but still
+mark the document failed based on the current job's attempts. A failure
+now publishes only if the same transaction released that lease at attempt
+eight and the source checksum still matches. Other attempts use one
+database statement for lease release and backoff. The regression invokes
+a stale failure while the current job is on its final attempt.
+
+- [Stale index lease regression before the fix](https://app.buildbuddy.io/invocation/c4b24779-8f01-4463-aa3b-ae2e5a60a3ec) (submitted).
+- [Index lease regression after the fix](https://app.buildbuddy.io/invocation/39b5e92c-8e8e-436e-b980-771e6c6e6888) (passed).
+- [Strict Gateway build and architecture](https://app.buildbuddy.io/invocation/d5bb0ac5-f6bb-46f5-b214-368c11d780cb) (submitted).
+
+Reviewed bounded indexing dispatch and the PostgreSQL claim protocol.
+Each of the two slots now acquires its own lease immediately before
+running it. A failed claim no longer abandons a lease acquired by its
+peer, and a tenant's batch error no longer prevents subsequent tenants
+from being polled in the same tick. The scheduler continues to drain each
+batch and the tick reports its first error. The database regression runs
+two competing claims against a single eligible document.
+
+- [Concurrent lease acquisition and failure regression](https://app.buildbuddy.io/invocation/564dc80c-db6a-4658-9886-a9ca7563a656) (passed).
+- [Bounded scheduler and renewal tests](https://app.buildbuddy.io/invocation/b0c1856c-e8fa-43ed-8ded-797eb4851283) (submitted).
+
+Reviewed the database maintenance selectors and their migration contracts.
+The index inventory excludes exhausted attempts, future retry deadlines
+and active leases before grouping. Its minimum effective deadline plus
+tenant ID gives a total order. The retention query also uses the tenant
+ID to break equal minimum deadlines. Extended the real PostgreSQL fixture
+with one tenant for each exclusion. The inventory scope sees job metadata
+only; source readiness and checksum are rechecked inside each tenant's
+claim transaction. Prolonged saturation by unclaimable sources remains
+unmeasured.
+
+Reviewed the database library notification lifecycle. The shared handle
+owns a dedicated LISTEN session and aborts it when the last pool facade
+drops; a single-connection transaction pool remains available to callers.
+
+- [Maintenance selection and exclusion regression](https://app.buildbuddy.io/invocation/97526446-9590-44cb-8ca0-be4f938ba41c) (passed).
+- [Standalone bounded scheduler tests](https://app.buildbuddy.io/invocation/c9d49224-0d75-47c4-815a-d68ea4e21a73) (passed; the parent invocation also runs the Gateway renewal tests).
+
+Reviewed the Pengolo library notification port, PostgreSQL listener,
+authorization filter and GraphQL subscription. The subscription now
+filters unrelated changes before checking library access. A periodic
+check uses a fixed cadence, with priority over pending notifications,
+so unrelated traffic cannot trigger permission I/O or reset the timer.
+Matching invalidations and lag-triggered resyncs still pass live access
+checks before reaching clients. The database test covers commit delivery
+and scope isolation; subscription behavior under sustained cross-tenant
+traffic remains unmeasured.
+
+- [Library notification regression and strict Gateway build](https://app.buildbuddy.io/invocation/e7153ac6-bcd8-4631-86a7-e0b36fdd93dd) (submitted).
+
+Reviewed generation replay from the PostgreSQL sequence cursor through
+the GraphQL subscription. The database and subscription now share the
+bounded page size. The subscription decodes each replay once and uses
+the typed status and last sequence to decide whether to yield or stop.
+After a full page that advances the cursor, it requests the next page
+without waiting for a notification. Partial pages retain the existing
+cross-replica reconciliation wait. A dedicated subscription test across
+multiple durable pages remains open.
+
+- [Pengolo replay persistence tests and strict Gateway build](https://app.buildbuddy.io/invocation/0dce69ec-bc31-40ed-bf38-b3e7e5cae9e2) (submitted).
+
+Extended the Pengolo persistence replay fixture past one page using
+normal event appends. It checks ordered contiguous sequences on the
+first page, exclusive resume through the terminal event on the second,
+and cross-tenant isolation for both durable and temporary generations.
+This covers the storage cursor contract; a live GraphQL subscription
+test for immediate page draining remains open.
+
+- [Pengolo replay page boundary and tenant isolation](https://app.buildbuddy.io/invocation/71e66f9c-fba2-417b-8cde-cd232e3235bc) (submitted).
+
+The paired modality test passed. Both text-filtered plans used
+`Seq Scan → Result → Sort → Limit`, with 3,433 shared hits and zero
+reads in both cases. Unfiltered plans used the same nodes with 3,436
+shared hits and zero reads. The cosine HNSW index was unused for L2 in
+all four plans. Single execution samples before/after were 4.752/4.073 ms
+for text and 5.522/5.934 ms unfiltered. These samples establish plan and
+buffer behavior on the fixture; production latency and document BM25
+and DiskANN plans remain unmeasured.
+
+Reviewed Pengolo output appends under the generation row lock. Content
+fragments now extend the existing response string in place; activity
+metadata and email proposal handling share one parse. A terminal command
+allocates only a sequence number and borrows the event's content. The
+existing transactional cursor, idempotency, terminal handling and output
+limits remain in place. Allocation changes follow from the code path;
+the append path has no comparative timing measurement yet.
+
+- [Pengolo append and replay regression with strict Gateway build](https://app.buildbuddy.io/invocation/48d62210-578c-49b0-99bf-51fc6d925895) (submitted).
+
+Reviewed Pengolo output callback error reporting and retry policy. The
+application attaches a typed stage to callback failures. The HTTP adapter
+reads that stage directly instead of formatting and scanning the error
+chain up to four times. It retains the allowlisted telemetry values,
+redacted response and classification of transient dependency failures.
+The existing retry test now checks that typed context and the underlying
+SQL error remain available together.
+
+- [Callback error and retry tests with strict Gateway build](https://app.buildbuddy.io/invocation/2e6c1c6a-a370-43a5-9fd7-e3fad64fd604) (submitted).
+- [Strict Gateway build for the replay change](https://app.buildbuddy.io/invocation/7ce56af1-b8ef-4b99-a2a9-fd60507a4107) (passed; persistence tests run in a separate child).
+
+Reviewed the private Scribe event and tool callback ingress against the
+Scribe producer. Both endpoints now require one nonempty Bearer
+credential. The existing producer sends empty heartbeats at sequence
+zero; Gateway now rejects mismatched heartbeat sequences and payloads
+before generation lookup. Internal negative terminal commands remain
+available to the application, while the HTTP callback rejects them.
+Regression tests cover the header and sequence boundaries.
+
+- [Callback credential and sequence regression tests](https://app.buildbuddy.io/invocation/30590cff-acd4-4997-8ade-a2998db6e4d6) (submitted).
+
+Reviewed the reply affordance during overlapping generation reads. A
+terminal output event can commit after the generation snapshot. The
+replay already gave the committed terminal event precedence for status,
+but calculated answer authority from the earlier snapshot. The
+projection now uses the same effective status for both fields. The
+regression checks an active owner and a terminal event overlapping a
+running snapshot.
+
+- [Replay projection regression and strict Gateway build](https://app.buildbuddy.io/invocation/1d904833-b4c3-4c2f-87f2-2f8cb6720f2f) (submitted).
+
+Added an extension-backed document plan fixture using the Galadril
+database image, production migrations and the tenant-scoped application
+role. The fixture creates 1,024 passages and 1,024-dimensional embeddings
+with repeated scores, and requires both extensions. It captures matching
+before/after BM25 and passage DiskANN plans, buffers and timings for the
+same projection and candidate limit. The fact-vector path and production
+performance remain open.
+
+- [Document BM25 and DiskANN execution plans](https://app.buildbuddy.io/invocation/c112b412-c7f1-494e-8687-1049e83b7e5b) (submitted).
+
+Extended the indexed document plan fixture to include two fact vectors
+per passage. Identical embeddings for facts within a passage exercise
+the last tie breaker, the fact ordinal. The same run now measures six
+plans: BM25, passage DiskANN and fact DiskANN before and after the
+deterministic ordering.
+
+- [Paired plans for BM25, passage vectors and fact vectors](https://app.buildbuddy.io/invocation/79507d0b-fd51-43bd-bf81-ad93daa50c38) (submitted).
+
+Reviewed the ordinary conversation replay separately from Pengolo. Its
+PostgreSQL sequence is unique within tenant, conversation and generation,
+and the cursor is exclusive. Authorization previously loaded the full
+conversation, all message payloads and their attachments on every replay
+page. It now fetches only the generation's evidence from the live user
+message under the same tenant and actor checks. The evidence permission
+checks still precede event loading. The fixture checks access for the
+initiator, a different actor and a different tenant. Runtime savings
+have not been measured on long conversations.
+
+- [Conversation replay provenance and PostgreSQL regression](https://app.buildbuddy.io/invocation/928016f5-6140-450a-a176-57bb69bb74e9) (passed).
+
+Reviewed source loading and initial parsing in the document index worker.
+SHA-256 is now computed while reading bounded chunks and reused for the
+parser checksum. The parser request owns the encoded source buffer.
+Public images encode the source once and retain a copy for embeddings;
+the raw source is released before parsing. Resumed non-image documents
+still avoid fetching source bytes, and private documents still request
+pseudonymized parsing without image enrichment. Relative timing and
+peak memory for large image requests remain unmeasured.
+
+- [Document worker and scheduling tests](https://app.buildbuddy.io/invocation/0d8846a3-1c42-44ad-a749-81fd68b88f0d) (submitted).
+- [Strict Gateway build and architecture](https://app.buildbuddy.io/invocation/2b7ec7ea-51f1-4bda-b7ce-a0b87b474dcd) (submitted).
+
+Reviewed preparation of document embedding batches. Passage text now
+borrows from the indexed unit until the request is serialized. Only the
+composed fact text requires an owned string. Candidate order, image
+slots, chunk limits and feature ordinal mapping are preserved. This
+removes one intermediate passage copy per embedding request; the JSON
+transport still owns its serialized request.
+
+- [Strict Gateway build and architecture for embedding preparation](https://app.buildbuddy.io/invocation/6c47d4fd-c332-4960-a7ba-654ccca5550b) (submitted).
+
+Reviewed the single-passage extraction contract. The worker now handles
+one passage directly and verifies the returned identifier without
+allocating a duplicate-detection set. The shared domain validation
+bounds relationship count and text before sending facts for embedding,
+and continues to protect persistence callers. Regression cases cover
+the eight-fact boundary and blank relationship fields.
+
+- [Document facts and indexing domain tests](https://app.buildbuddy.io/invocation/d2c9b3c0-76ef-4f95-99a3-209f15aee602) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/d5107e2f-61d2-4daa-b2a0-c337d43077e1) (submitted).
+
+The indexed document plan fixture passed. The stable order adds an
+Incremental Sort in all three pairs, retaining the BM25 and DiskANN
+index scans. Each sample used zero shared-buffer reads.
+
+| Candidate query | Index retained | Shared hits before → after | Execution ms before → after |
+| --- | --- | ---: | ---: |
+| BM25 | `retrieval_units_bm25` | 38 → 76 | 2.231 → 4.285 |
+| Passage vectors | `retrieval_features_1024_diskann` | 18,890 → 18,704 | 30.200 → 29.978 |
+| Fact vectors | `retrieval_features_1024_diskann` | 3,017 → 3,036 | 4.752 → 4.644 |
+
+The samples are single executions on a synthetic corpus. In particular,
+the extra lexical work at a tied cutoff merits a representative corpus
+measurement before drawing a production latency conclusion.
+
+- [Six indexed document execution plans](https://app.buildbuddy.io/invocation/79507d0b-fd51-43bd-bf81-ad93daa50c38) (passed).
+
+Simplified worker embedding preparation after verifying the single-passage
+and eight-fact bounds. One request sends passage text first and at most
+eight fact strings. Ordinals derive from the same order, starting at -1.
+This removes the intermediate positions vector and unreachable chunking
+while keeping image input on the passage only.
+
+- [Document worker and image alignment tests](https://app.buildbuddy.io/invocation/452a5d07-0bac-4003-8625-29cff6252b16) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/77cc77e8-2676-49a1-84ef-6ca3e3679d8f) (submitted).
+
+Reviewed GOL source-transfer instance construction in the authorization
+batch. The source-object digest is shared lazily within the batch;
+concrete effects do not compute it. Transfer-specific hashing still
+uses the same target, destination and purpose tuple. The generated
+instance identifier and its policy and provenance checks retain the
+existing format and semantics. CPU savings follow from the number of
+hash operations; wall-time impact is unmeasured.
+
+- [GOL host, receipt and effect-scope tests](https://app.buildbuddy.io/invocation/84fd7853-abaf-4d44-83d9-1d849a975e2f) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/5541c862-5de9-442e-b1b6-18f839c3f2af) (submitted).
+- [Standalone document scheduler tests](https://app.buildbuddy.io/invocation/61ce24d3-7297-4d8c-aaf9-e69f52c4c6f6) (passed).
+
+Reviewed ownership of authenticated effect-receipt dependencies. After
+the dependency rechecks, the verified receipt transfers its owned set
+to the worker instead of cloning every dependency under the mutex.
+Subsequent checks retain the verified flow and still require its presence
+for provenance-sensitive destinations. Recheck ordering, cache
+invalidation and lock boundaries are preserved.
+
+- [GOL host, receipt and effect-scope tests after ownership change](https://app.buildbuddy.io/invocation/263b9f35-f4ea-4722-8c8e-92e155bf2cfd) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/4a169c05-04ad-4a07-9d29-bae4cdeeeac0) (submitted).
+
+Reviewed admission bounds and field selection for GOL effect batches.
+The request validates the batch size and the selective-read contract
+before acquiring a worker boundary. Tests include empty and oversized
+batches. Explicit projection now checks field existence and uniqueness
+in one pass using a pre-sized set. Field order, receipt requirements
+and error messages are preserved.
+
+- [GOL runtime bounds and projection tests](https://app.buildbuddy.io/invocation/5ff184a4-2b6f-4bd9-abb9-632339e49454) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/9e67fa0f-28e7-4a40-beb8-a8fd76709018) (passed).
+
+Reviewed field-route construction in GOL effect authorization. Reading
+and writing a field now build the final route directly instead of
+cloning and replacing the original target. The resolver reuses one
+rendered field key across the pinned and current read checks. Both
+archives remain subject to their own lifetime and policy checks.
+Explicit requested read fields keep their existing bound of 128;
+implicit reads follow the signed record's fields and the archive
+authorization contract.
+
+- [GOL field-route, receipt and effect-scope tests](https://app.buildbuddy.io/invocation/4762ba90-b062-4754-b082-2c768685c497) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/fb331bfe-3d4c-40c8-88de-e2060b1fe174) (submitted).
+
+Reviewed the write observation and active archive remapping paths.
+Observation still adds the corresponding read checks and contributes
+their flow before releasing any effect. When the active definition
+differs from the pinned reader, the access now uses the resolved target
+and owner directly. It avoids cloning the pinned route and owner only
+to overwrite them. The tenant, logical instance, operation, destination
+and purpose are preserved across the remap.
+
+- [GOL host tests after active archive remapping](https://app.buildbuddy.io/invocation/4cf669f0-7c8c-4fd0-a40c-8de61f17a279) (failed to compile, E0283).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/12a3f7ef-468d-44a8-b333-e59309f294db) (failed to compile, E0283).
+
+Reviewed receipt issuance after effect authorization. Batches that
+require no receipt now return one empty receipt slot per effect after
+the dependency budget check. They avoid rendering the archive generation
+and walking the checked roots a second time under the dependency lock.
+Write and broker handoff receipts still use the same lineage and
+dependency set and follow request order.
+
+- [GOL host and receipt tests after issuance cleanup](https://app.buildbuddy.io/invocation/cc4a9696-ebe4-40f9-b162-29bc71299364) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/f956f73f-c691-42c4-b020-404fad6be349) (submitted).
+
+The GOL active-archive build caught an ambiguous conversion when
+creating a field route. The route constructor already accepts the
+typed field target, so the redundant conversion has been removed on
+both the read and write paths.
+
+- [GOL tests after field conversion correction](https://app.buildbuddy.io/invocation/e1512eda-3a1b-4a9d-97ff-323dc58304d4) (submitted).
+- [Strict Gateway build and architecture after correction](https://app.buildbuddy.io/invocation/0120b3e3-ad9e-41b0-ade1-bf3ffe376e7f) (passed).
+
+Rechecked both PostgreSQL entity-state reads against Vision's observation
+key. The tenant is fixed by the predicate and RLS, and the ordering
+contains the remaining primary-key fields: event time, entity and event.
+The additional type key preserves the existing type-first tie contract.
+Both timestamp ties and failed decoding already have targeted fixture
+coverage. Offset semantics remain subject to concurrent inserts.
+
+Reviewed causal-result lookup against the Vision table key and target
+index. Exact replay now queries the tenant-qualified cache key directly
+and retains the target and success predicates, without ordering a
+unique result. Latest lookup keeps timestamp and cache-key ordering.
+The optional-table path closes its read transaction explicitly. The
+fixture also covers a missing exact key. The before/after plan on
+representative causal data remains unmeasured.
+
+- [Causal latest and exact replay PostgreSQL tests](https://app.buildbuddy.io/invocation/0509a726-33cb-41ce-8f16-edaa65c6beec) (submitted).
+
+Added a paired causal lookup fixture with 8,192 synthetic rows and the
+Vision target index. It records plans, buffers and execution time for
+the previous optional-key statement and the two specialized statements.
+Both exact and latest lookups are measured under the same tenant role
+and PostgreSQL settings. The existing correctness assertions run before
+adding the measurement data.
+
+- [Causal exact and latest lookup execution plans](https://app.buildbuddy.io/invocation/0c18083a-3519-4e85-8acb-f292e1207007) (submitted).
+
+Reviewed the exact causal replay boundary. A borrowed replay key now
+binds the cache key and canonical lowercase receipt digest, rejecting
+malformed identifiers before authorization or database access.
+Generated evidence IDs already used this digest format. Exact
+receipt equality, root permission and live GOL provenance checks
+still apply for well-formed replay requests.
+
+- [Causal replay and provenance tests](https://app.buildbuddy.io/invocation/352c09f7-1cd9-4b34-a71e-5c68882f0a1d) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/aecd6124-c258-4cf8-b431-b08ae1bd0f6a) (submitted).
+
+Reviewed the conversion of signed causal estimate columns to row
+estimates. The conversion validates all column lengths before grouping
+effect, timing and significance statistics. It also parses the counters
+before allocating the estimates. The regression covers the 256-row
+boundary and rejects unequal column lengths. Existing round-trip
+coverage checks floating-point fidelity and nullable significance values.
+
+- [Causal projection and provenance tests](https://app.buildbuddy.io/invocation/0ce7a722-29ee-42ed-b9ce-0e63129377d2) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/b9b8fc0a-c328-4bb1-9a73-174bd52a9157) (submitted).
+
+Refined the causal plan protocol to prepare each actual statement and
+measure it with EXPLAIN ANALYZE EXECUTE. The session explicitly forces
+generic plans. This tests the optional predicate under plan reuse,
+without relying on planner behavior for parameters on an EXPLAIN
+utility statement. The prepared statements are released before the
+fixture transaction closes.
+
+- [Causal queries measured as prepared generic plans](https://app.buildbuddy.io/invocation/d0cb8fba-3bcd-4673-815a-3daa0b0ff5ce) (passed).
+
+### Gateway local review checkpoint
+
+Started a fresh BuildBuddy coverage collection after the federation,
+mail, document indexing, replay, SQL ordering and GOL ownership batches.
+The published checkpoint remains the comparable baseline until the new
+report is attested. Its 153 production violations were concentrated in
+Pengolo (31 in its main use case), GOL host (15), GOL service (9) and the
+GraphQL schema (9). The 16 missing production entries were in the
+document index adapter (3), Scribe adapter (3), workspace mail (2) and
+workspace tools (8). The classification still excludes colocated tests
+from production totals. Newly exercised paths need source-bound evidence
+before any missing entry can be resolved.
+
+- [Gateway coverage and CRAP checkpoint](https://app.buildbuddy.io/invocation/48c6d94d-609e-4595-a838-71b3731382d2) (submitted).
+- [Gateway strict compilation and Clippy checkpoint](https://app.buildbuddy.io/invocation/1e6131de-3c62-492d-a26d-569240d62257) (failed: two indexing-slicing violations in the GOL test fixture).
+- [Gateway Rustdoc checkpoint](https://app.buildbuddy.io/invocation/c0674f7d-c410-4a91-b9da-9aa14a67c771) (passed).
+
+Replaced unchecked JSON assignment in the GOL budget test fixture with
+checked lookups. Reviewed the Scribe private route test against the three
+previously missing coverage entries: it already calls plugin ontology
+listing, ChatGPT account operations and document inference directly.
+The missing entries therefore still require instrumentation evidence.
+Document inference now distinguishes send failures, upstream status
+failure and malformed JSON through contextual errors. The transport
+fixture covers the latter two failure classes.
+
+- [Scribe private transport tests](https://app.buildbuddy.io/invocation/8eabfebf-5eba-41fa-8174-5a98e91cd8b4) (submitted).
+- [Strict Gateway lint after GOL fixture correction](https://app.buildbuddy.io/invocation/115d527e-e354-4e47-98d2-59ef3a9965c9) (passed).
+
+Reviewed bounded Scribe response collection. The byte limit already
+covered advertised and streamed bodies. Incremental buffer growth now
+caps requested capacity at the same limit, retaining geometric growth
+without an oversized reserve near the boundary. The fixture checks
+fragmented responses at the limit and one byte past it. Whole-process
+peak memory still includes HTTP buffers and JSON decoding.
+
+- [Scribe fragmented and bounded response tests](https://app.buildbuddy.io/invocation/b616b23d-aa13-4f78-a348-b727f2c9a2a8) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/825f603c-c612-400e-bf70-52a2190b7c89) (submitted).
+
+Reviewed the legacy Scribe NDJSON generation stream. Complete frames
+now deserialize directly from the transport chunk and only fragmented
+frames populate the reusable assembly buffer. The frame limit applies
+to the combined partial and incoming data. The regression exercises
+oversize across chunks alongside the existing fragmented, truncated
+and terminal-event cases. Throughput on a representative stream remains
+unmeasured.
+
+- [Scribe stream framing and transport tests](https://app.buildbuddy.io/invocation/abb38972-1471-482e-9b8c-5e7201395922) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/1627d309-9aff-4ae1-a75c-d31cf40e8ff9) (submitted).
+
+Reviewed local generation wakeups against the durable replay scope.
+A notification now identifies the tenant, generation and storage
+lifecycle instead of carrying the generation ID alone. The subscriber
+filters on all three values before replay, and the reconciliation
+deadline has priority over queued unrelated notifications. The
+regression checks mismatches on each axis and an exact wakeup.
+
+- [Pengolo notification scope and strict Gateway build](https://app.buildbuddy.io/invocation/18588ca9-3611-4d3c-af63-ffe0d2104a1e) (submitted).
+
+Reviewed audit history ordering against its tenant-qualified primary key
+and the matching `idx_audit_events_tenant_occurred_at` index. The existing
+descending timestamp and audit ID order is total within a tenant. The
+PostgreSQL regression now inserts equal timestamps and checks both the
+top result and the ordered pair under the same exact filter.
+
+- [Audit ordering, immutability and tenant isolation](https://app.buildbuddy.io/invocation/64cc3b76-ed81-4970-ad70-8287cfb3f07b) (submitted).
+
+The prepared causal plan comparison passed. The exact lookup switched
+from the target index with incremental sort to the tenant/cache-key
+primary key without a sort. Latest lookup retained the target index
+and incremental sort. All four plans reported zero shared reads.
+
+| Lookup | Shared hits before → after | Execution ms before → after |
+| --- | ---: | ---: |
+| Exact replay | 118 → 3 | 0.334 → 0.064 |
+| Latest success | 3 → 3 | 0.133 → 0.091 |
+
+These are single observations on the synthetic fixture and a forced
+generic plan. Production latency still needs representative evidence.
+
+Reviewed audit filters from GraphQL to PostgreSQL. Optional action,
+resource type, resource ID and outcome retain exact equality without
+normalization. A missing filter does not become an empty-string match.
+Administrative authorization precedes the read, and result count is
+bounded at the application and database entry points.
+
+The Gateway coverage invocation completed. The downloaded receipt and
+coverage digest match the CRAP report. Crapper still returned exit 1
+on targeted evidence. Rust syntax and enclosing test attributes were
+used to classify the report rows as production or colocated tests.
+
+| Scope and revision | Measured rows <10 | 10–30 | >30 | Missing | N/A | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Published checkpoint, production | 950 | 294 | 153 | 16 | 143 | 1,556 |
+| Local checkpoint, production | 961 | 294 | 155 | 16 | 144 | 1,570 |
+| Both checkpoints, colocated tests | 34 | 6 | 1 | 0 | 1 | 42 |
+
+The two additional blocking production rows are the shared mail
+`authorize_actor` (56) and MCP `authorize_mcp_delegation` (132).
+They need direct tests for authorization outcomes. The largest existing
+scores remain `authorize_effects` (14,042) and chat-tool `execute`
+(11,556). The instrumentation gaps were unchanged at this checkpoint.
+This report predates subsequent worktree edits.
+
+- [Attested Gateway coverage and Crapper report](https://app.buildbuddy.io/invocation/48c6d94d-609e-4595-a838-71b3731382d2).
+
+Reviewed paired audit event ownership. The operation retains one owned
+event buffer and lends it to the store for each append. Terminal writes
+reuse the payload instead of cloning scope, context and JSON details.
+The append-only port still persists each observation independently and
+telemetry reads from the persisted event fields. The regression checks
+distinct event IDs and an unchanged operation ID for the two records.
+
+- [Audit operation tests and strict Gateway build](https://app.buildbuddy.io/invocation/e6b134aa-23f3-4d07-bdbc-3510dbd61024) (submitted).
+
+Reviewed persisted Pengolo delegation authority used by MCP token
+authorization and workspace invocation. Both now share the same
+generation read and deserialize the authorization context from the
+borrowed snapshot. Current request time is applied once. The existing
+identity, generation, scope and operation checks still run at their
+respective entry points. Direct end-to-end coverage of the authorization
+dispatch remains open.
+
+- [Chat tool and MCP delegation tests](https://app.buildbuddy.io/invocation/dc1b8286-6aaa-453e-ac7b-2fea3c9d07a1) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/4ad23484-10c1-4645-885a-a10b8cf9722d) (submitted).
+
+Reviewed release of MCP authorization responses after live permission
+checks. Both conversation and Pengolo paths now use the same response
+contract and reject a grant which expired during those checks. The
+response takes its resource from the validated grant, keeps the
+existing public fields and omits the parent capability. The regression
+checks release before and at expiry.
+
+- [MCP authorization response and delegation tests](https://app.buildbuddy.io/invocation/9437b642-29fd-4221-95ae-1b46170475f7) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/1abb1e58-f7b2-42cf-a372-96a82bc7d72b) (submitted).
+
+Reviewed delegated workspace invocation after token resolution.
+Conversation and Pengolo retain their own live authorization paths,
+then share ToolRequest decoding and an expiry check immediately before
+dispatch. The expiry calculation is the same one used for the MCP
+authorization response. An invocation admitted before expiry may
+complete under its existing cancellation and parent checks; the new
+gate governs the start of dispatch.
+
+- [MCP invocation and delegation tests](https://app.buildbuddy.io/invocation/b28769c6-7fc8-429f-88f1-d7caf11cba21) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/dbb1aedf-d5b7-49dc-9a74-43096861f29e) (submitted).
+
+Reviewed expiry attenuation in the bounded MCP delegation registry.
+Reuse requires the stored deadline to fit the new request. If several
+otherwise identical grants fit, the registry selects the latest
+eligible deadline. This preserves reuse for repeated tools while
+preventing a shorter request from receiving a longer-lived token.
+The regression issues a short grant after a long one and checks both
+the returned expiry and later reuse of the long grant.
+
+- [MCP lifetime regression and strict Gateway build](https://app.buildbuddy.io/invocation/c7fe1aa8-fc24-4fc9-b637-0b6a5d093270) (passed).
+
+Revisited the private mail actor authorization path, which scored 56
+at the local checkpoint. The handler borrows only the bridge, identity
+service and authorization port needed for that decision. The rejection
+contract is shared across key failure, inactive identity, permission
+denial and backend failure. A direct regression covers those outcomes
+and the successful path. The before/after score remains pending
+source-bound coverage.
+
+- [Mail callback decision regression and strict Gateway build](https://app.buildbuddy.io/invocation/4343a164-6229-4604-b5bd-2b095452db82) (submitted).
+
+Extended the direct mail callback regression to exercise both actor
+identifier size limits with a valid bridge credential. A separately
+attested targeted coverage run covers the mail HTTP adapter tests only.
+Its function evidence will be used to review the callback score, while
+the component-wide checkpoint remains the comparable Gateway baseline.
+
+- [Mail callback targeted coverage and CRAP](https://app.buildbuddy.io/invocation/8ad5d60c-7039-4b4c-b489-08f6f0a019e1) (passed, artifact digest and coverage receipt verified). Scoped results: `supplied_bridge_key` 3.00 and `authorize_actor` 7.00, both at 100% line coverage. This filter produced no hits for `authorize` or `ingest`; their scores require handler-level evidence..
+
+Reviewed tenant settings and bounded connection listing in the SSO
+adapter. Organization name, permission import and passkey policy now
+come from one tenant-keyed row read instead of three statements, so
+the fields share a snapshot. Missing settings keep the existing empty
+name and disabled flags. Connection order is total because domain is
+unique within the tenant. The PostgreSQL fixture checks default and
+configured values. The two fewer requests follow from the code path;
+latency has not been measured.
+
+- [SSO settings and tenant isolation](https://app.buildbuddy.io/invocation/5eaef746-dfb5-4a08-b37d-84e332b21fdb) (submitted).
+
+Extended the SSO inventory fixture beyond its 64-row cap. Connections
+are inserted in reverse domain order. The test verifies the exact
+ascending prefix, including the production-style enrollment row, and
+checks the inventory from a different tenant remains empty.
+
+- [SSO bounded inventory ordering and isolation](https://app.buildbuddy.io/invocation/196a6632-236b-467d-9399-2e4aec1526aa) (submitted).
+
+Reviewed SSO connection protocol metadata across the database, domain
+and GraphQL adapter. The domain now represents OIDC and SAML as an
+enum. PostgreSQL decoding rejects unexpected protocol values and writes
+the canonical names through the same type. GraphQL retains its existing
+string values. The standalone policy test checks both wire values and
+unknown-value rejection.
+
+- [SSO protocol policy and strict Gateway consumers](https://app.buildbuddy.io/invocation/016decd3-0c5b-4b50-bdf7-cdf818ba4e27) (passed).
+
+Reviewed selection of a connection protocol at the Polis and
+PostgreSQL boundaries. Both ask the domain input for its single
+protocol before I/O, so ambiguous inputs cannot be silently interpreted
+as OIDC or SAML by an adapter. Polis compares the typed protocol of
+the existing connection before reconfiguration. The policy test
+covers selecting one protocol and rejecting both or neither.
+
+- [SSO protocol and Polis credential reuse tests](https://app.buildbuddy.io/invocation/aad62af7-a2ae-4ea4-a777-809649ecd444) (submitted).
+- [Strict Gateway compilation and architecture](https://app.buildbuddy.io/invocation/bfc6cbd0-b4eb-453b-a5c5-3026e4aa9fd0) (submitted).
+
+Reviewed selection from the tenant-scoped Polis connection inventory.
+Updates require a unique match for the persisted client ID and never
+fall back to domain matching. Initial recovery may match a unique
+canonical domain. Multiple matches now fail before credentials are
+reused or a connection is modified. Tests cover ambiguous IDs and
+domains, missing updates and absent initial connections.
+
+- [Polis inventory selection and strict Gateway build](https://app.buildbuddy.io/invocation/44fcbb14-20a5-45d2-b424-54dbafa405c6) (submitted).
+
+Reviewed the Polis reconfiguration response contract. PATCH forwards
+only a nonempty string client ID and credential from the selected
+record. The provider response must identify that same client before
+Gateway accepts the result. POST continues to accept a newly assigned
+nonempty client ID. Tests cover matching, changed, empty and incorrectly
+typed response identifiers.
+
+- [Polis reconfiguration identity and strict Gateway build](https://app.buildbuddy.io/invocation/129ba14d-d72d-42ee-b9be-a363fa68b8e0) (submitted).
+
+Reviewed bounded error and response handling for Polis and discovery
+HTTP reads. The existing 256 KiB body limit now also bounds requested
+buffer capacity and rejects an oversized advertised length before
+reading. Fragmented bodies still undergo incremental size checks.
+The regression supplies uneven chunks exactly at the limit and one
+byte beyond it.
+
+- [Polis response budget tests and strict Gateway build](https://app.buildbuddy.io/invocation/1cc6f926-37ff-4b9c-8b0d-2c41b7cbc908) (submitted).
+
+Reviewed the GraphQL administration error mapper, which scored 563.83
+at the local checkpoint. The 24 public mappings now use an ordered
+table of conditions, codes and messages. Classification preserves the
+existing priority, compound conditions and generic fallback, and emits
+only public text and the allowlisted code. The regression adds competing
+causes, a domain ownership error across the cause chain and a
+redacted inactive user error. Typed errors at individual backend
+boundaries remain separate follow-up work.
+
+- [Administration error mapping and strict Gateway build](https://app.buildbuddy.io/invocation/745e7575-0f39-4779-9acc-2bff822e7769) (submitted).
+
+Reviewed identity failure classification across the user directory use
+case and administration GraphQL adapter. Disabled and missing accounts
+now return typed failures whose diagnostic text omits the user ID.
+GraphQL recognizes the type through contextual errors and retains its
+existing public unauthenticated response and mapping priority.
+
+- [Typed identity failure and administration tests](https://app.buildbuddy.io/invocation/bffcfb89-0a3b-43c4-9672-d1917e2144e2) (submitted).
+
+Reviewed the guarded user mutation contract in the IAM store port,
+PostgreSQL adapter, application test double, and GraphQL error mapping.
+Self-suspension and inactive-actor denials now cross these boundaries as
+typed errors. The transaction still locks before rechecking the caller
+and mutating tenant state. The GraphQL regression checks public recovery
+codes and precedence through contextual errors. The PostgreSQL regression
+checks the denial variants for self-suspension and cross-tenant access.
+
+- [GraphQL recovery codes and strict Gateway build](https://app.buildbuddy.io/invocation/98193ac0-be63-48c6-854f-8edbdb44e572) (submitted).
+- [PostgreSQL concurrent IAM mutation contract and Rustdoc](https://app.buildbuddy.io/invocation/e9272659-f5c3-4eca-9555-a8c5b958fcf1) (submitted).
+
+Checked the order of the resumed passage scan in
+`adapters/outbound/database/document_index.rs`. Its tenant, source and
+revision predicates match the prefix of the retrieval-unit uniqueness
+constraint on `(tenant_id, source_id, revision, ordinal)`. Sorting by
+ordinal therefore defines a total order within the scan. The existing
+PostgreSQL fixture already exercises enqueue, progress and checkpoint,
+including stale leases. The component report still lists those three
+functions as missing, so their coverage attribution remains open.
+
+Reviewed the mail callback's ingestion command and pinned-revision
+authorization branches in `adapters/inbound/utils.rs`. The bridge
+validates live access before interpreting operation-specific fields.
+A validated completion now borrows its upload destination and the
+handler dispatches only valid stage or completion commands. All callback
+paths share one authorization context constructor. Pinned authorization
+checks the published revision before querying execute permission.
+The regression covers malformed field combinations and upload limits.
+Handler-level coverage of the external pipeline and upload interactions
+remains open.
+
+- [Mail callback regressions and strict Gateway build](https://app.buildbuddy.io/invocation/5261116b-e3ea-49d8-afb6-b0a02ea6ed39) (submitted).
+
+Audited the bounded conversation reads against PostgreSQL uniqueness.
+Message history breaks timestamp ties on the conversation-local message
+ID. The conversation list breaks update-time ties on the tenant-local
+conversation ID. Generation replay uses the exclusive sequence cursor
+under the full key prefix (tenant, conversation, generation). The replay
+SQL and bind order are unchanged, with query context added for errors.
+The regression now requests two successive one-event pages and verifies
+the terminal cursor returns an empty page.
+
+The Pengolo file reservation scan intentionally has no ordering. A full
+10,000-row batch triggers the quota error before any names are used.
+Below the cap, the advisory-locked scan obtains the entire matching set
+and name allocation uses an unordered set. AGE traversal still caps an
+unordered path stream before edge deduplication. Reproducible membership
+at that cap and the cost of ordering high-degree neighborhoods remain
+open.
+
+- [Conversation replay regression and strict Gateway build](https://app.buildbuddy.io/invocation/df6a939b-5e43-482b-abf1-6cd2b0db61ed) (submitted).
+
+AGE now orders candidate paths by their ordered native vertex and edge
+IDs before the SQL limit. The key distinguishes opposite traversals and
+parallel relationships without sorting the property payloads. Tenant and
+ontology predicates, traversal depth, and the final edge cap are
+unchanged. The regression applies the cap to two competing routes and
+collects paired PostgreSQL plans with and without ordering over the same
+projection. The plan comparison isolates sorting cost on the fixture.
+High-degree workload cost remains unmeasured.
+
+- [AGE traversal, paired plans, and strict Gateway build](https://app.buildbuddy.io/invocation/a376c0a3-b161-4296-95ac-94621d6bb14a) (submitted).
+
+Reviewing the consumers of the shared AGE SQL wrapper exposed a projection
+mismatch in the preceding patch. The point lookup used for relation
+endpoints must also return the new path key. Its tenant-scoped Cypher
+projection now supplies the same ordered native IDs, and the PostgreSQL
+fixture executes the production point query as well as the neighborhood
+query. The invocation below supersedes the earlier AGE submission.
+
+- [AGE point lookup, neighborhood plans, and strict Gateway build](https://app.buildbuddy.io/invocation/e7455cf8-fb70-455d-876b-27a28b547792) (submitted).
+
+Reviewed the relation endpoint, name search, and neighborhood paths in
+`application/usecases/explore.rs`. Neighborhood edge filtering now
+borrows the IDs of already authorized nodes and events from the response
+projection. This removes one ID copy per visible node and another per
+visible event. Both endpoint permissions and visible event provenance
+remain required, and non-administrative responses still omit private
+properties. The existing regressions cover hidden events, edge
+visibility and property redaction. The allocation reduction follows
+from the ownership change; latency remains unmeasured.
+
+- [Graph projection regressions and strict Gateway build](https://app.buildbuddy.io/invocation/b3194855-5cff-483d-86e4-84864d0f8d83) (submitted).
+
+Explicit event and embedding searches now apply the same private worker
+provenance redaction as global and structured searches. Authorization
+still receives the original metadata, including the originating event.
+The regression verifies that ordinary result fields remain visible while
+private GOL fields are removed. Separately, the SSO enrollment fixture
+now disables passkey MFA explicitly before checking the disabled session
+behavior. Its earlier settings assertions had already enabled MFA, which
+caused the sole failure in the prior 378-test Gateway run.
+
+The AGE integration test passed within that prior run. The two-path
+fixture recorded 87 shared buffer hits and no reads in both plans.
+The ordered plan introduced an in-memory quicksort. Single measured
+execution times were 7.807 ms without sorting and 4.476 ms with sorting,
+which do not establish a speedup or a high-degree cost bound.
+
+- [Prior Gateway run and successful AGE integration](https://app.buildbuddy.io/invocation/b437738b-5fa0-4a96-be08-ad60813f281d) (377 passed, SSO fixture failed).
+- [Search regression and updated Gateway suite](https://app.buildbuddy.io/invocation/6f857a67-dfdc-47b2-b14f-cacda46655b0) (submitted).
+- [Strict Gateway build](https://app.buildbuddy.io/invocation/cb808932-448f-4570-b9ec-8c904b6c622f) (submitted).
+- [Gateway Rustdoc](https://app.buildbuddy.io/invocation/04383697-dc7d-41c7-8dbb-c4cb535247ab) (passed).
+
+Reviewed tool-response completion in `application/usecases/chat_tools.rs`
+and `application/usecases/workspace_tools.rs`. Both use the same compact
+JSON byte-budget check. Counting serialization stops at the first
+overflow and avoids materializing a second response buffer. The
+existing chat, agent-state and Workspace limits and audit outcomes
+are preserved. The direct regression checks exact limits, UTF-8 bytes
+and escaped characters. Throughput and latency remain unmeasured.
+
+- [Chat tools and MCP consumer tests](https://app.buildbuddy.io/invocation/ad5b76d6-c6bd-4ce7-998d-ab5163828269) (submitted).
+- [Strict Gateway build](https://app.buildbuddy.io/invocation/9f8a0a22-1207-471f-aa60-016b117913df) (submitted).
+
+Reviewed the eight ordinary Pengolo generation reads in the chat tool
+dispatcher. They now reuse the capability's exact tenant, generation
+and temporary-storage key through one lookup. Conversation memory
+still rejects temporary capabilities before lookup, and delegated MCP
+keeps its separate authorization flow. The web tool deserializes the
+stored input by reference, removing a deep copy of the input JSON.
+The dispatch match and its remaining CRAP blockers are still open.
+
+- [Chat dispatch and MCP consumer tests](https://app.buildbuddy.io/invocation/7e4d553c-0732-4ac6-9313-14f07f65eaac) (submitted).
+- [Strict Gateway build](https://app.buildbuddy.io/invocation/8a544001-c4e6-4bfa-ae3b-2d91a51f13af) (submitted).
+
+Reviewed fallback scope resolution for the chat tool dispatcher.
+Registry-backed scopes remain shared because they can serve concurrent
+requests. A reconstructed Pengolo scope is owned by the request and
+borrowed by dispatch, removing one reference-counted allocation from
+the fallback path. The persisted capability lookup and live generation
+authorization still precede construction of the scope. The audit and
+subsequent tool checks receive the same resolved values.
+
+- [Chat tool and MCP consumer tests](https://app.buildbuddy.io/invocation/0c3a40a3-b4cf-4b83-8425-dd643c41a977) (submitted).
+- [Strict Gateway build](https://app.buildbuddy.io/invocation/0a88c005-3c17-4727-b6c7-ae5dd9685b47) (submitted).
+
+Reviewed issue, resolution and lease release in the in-memory chat
+capability registry. Issue rejects expired scopes before insertion and
+uses one timestamp for validation, cleanup and reuse. Workspace reuse
+also requires the same conversation, generation backend and storage
+scope. Retaining a lease until expiry moves the token out of the lease
+without copying its buffer. Regressions distinguish the added scope
+fields and confirm that a rejected expired scope consumes no slot.
+
+- [Capability registry and MCP consumer tests](https://app.buildbuddy.io/invocation/023c6001-6b53-4d48-a073-3333a0a91ebc) (submitted).
+- [Strict Gateway build](https://app.buildbuddy.io/invocation/1e820985-7945-408d-962a-1cecda163db4) (submitted).
+
+Reviewed the document compiler job dispatch within
+`application/usecases/chat_tools.rs`. Status, cancellation, individual
+save and batch save now live together behind the typed compiler
+operation. The outer dispatcher retains live identity checks, audit
+completion and response limits. The job handler retains its Pengolo
+requirement and the existing per-operation call order. Individual
+save still binds publication to the scoped generation before calling
+the artifact service.
+
+- [Compiler delegation and Gateway tests](https://app.buildbuddy.io/invocation/4a663a35-76be-45b4-a6fe-1b0b4f235358) (submitted).
+- [Strict Gateway build](https://app.buildbuddy.io/invocation/32d3f60e-4b04-42c4-ad53-cdc28c00f094) (submitted).
+
+## Monorepo integration stabilization
+
+GitHub run 46919878880 for PR #194 at head `054081d2` passed the
+multiarchitecture image validation and failed Build and test,
+Engineering checks, and Coverage. Its BuildBuddy test invocation
+reported 309 passing targets and seven failed targets. The required
+GitHub check currently identifies Build and test. Engineering checks
+also recorded Python formatting and strict typing diagnostics and a
+Rust gate failure. These remain part of the stabilization scope.
+
+The Vision outbox called an undefined append alias after successful
+tuple decoding. The existing poison-pill handler consequently treated
+valid entries as broken. The flusher now appends to the actual batch
+list, retaining the existing isolation and invalid-entry behavior.
+The tunnel Compose service now has its required opt-in profiles and
+an explicit name, satisfying the release model and Utils contracts.
+The three failing test targets plus the Vision coverage target are
+being checked together.
+
+Remaining workspace evidence includes strict Python and Rust,
+workspace tests and E2E, the attested CRAP gate, and final CI on the
+integration revision. General Gateway refactoring, high-degree AGE
+benchmarks and documentation improvements are deferred to a separate
+mission except where they address a blocking control.
+
+- [Baseline GitHub CI](https://github.com/Aeluin-Technologies/Galadril/actions/runs/46919878880).
+- [Baseline BuildBuddy tests](https://app.buildbuddy.io/invocation/e4bb5e0e-9871-4fde-a401-1c8a2b042bb8).
+- [Vision and Compose blocking regressions](https://app.buildbuddy.io/invocation/a996e40b-006c-45c1-b435-2ae087533a53) (passed).
+
+The baseline Python job reported 7,271 strict typing errors. Ruff
+identified `third_party/hipporag/graph_reference.py`, which is outside
+the gate's existing upstream-vendor exclusion. The reference file
+has been formatted and a no-op path expression was removed from the
+BGE-M3 loader to fix its unused-expression diagnostic. The workspace
+Python gate is running again to separate the remaining lint and type
+failures from formatting.
+
+The baseline Rust build stops at the generated GOL wire binding.
+Clippy reports ten missing safety contracts and eight unchecked
+Option extractions. The binding's generation and verified consumer
+contracts need a coordinated correction. The lint policy is unchanged.
+The later focused Gateway strict build passed independently.
+
+- [Baseline Engineering checks](https://github.com/Aeluin-Technologies/Galadril/actions/runs/46919878880).
+- [Updated workspace Python gate](https://app.buildbuddy.io/invocation/7a353501-0cbc-43bd-89b3-d39ede5a3071) (submitted).
+- [Focused Gateway strict build](https://app.buildbuddy.io/invocation/32d3f60e-4b04-42c4-ad53-cdc28c00f094) (passed).
+
+The GOL wire binding now documents the reported unsafe operations.
+Defaulted scalar fields explicitly use their schema defaults. Required
+entry keys and digests return optional values at the generated boundary,
+and the archive reader rejects absence as an invalid archive. The
+FlatBuffers schema, verifier and checked public root are unchanged.
+The regeneration instructions record that the hardening must be
+reapplied when refreshing the checked-in binding.
+
+- [GOL wire strict build and archive security tests](https://app.buildbuddy.io/invocation/e98dff2b-b76d-437a-a868-42625c8e38c2) (submitted).
+
+The first GOL validation stopped at Rustfmt. The wire crate uses edition
+2021, so it now uses that edition with the pinned formatter. Its
+resubmission includes the strict build and archive tests.
+
+The dashboard E2E failed before Chromium started: its container could
+not type-check `browser-profile.ts` because `coverage-report.ts` was
+missing from the Bazel runfiles and copied suite. Both lists now include
+that module. Its package dependencies were already present in the
+fixture lockfile. The other failing E2Es are included in the replay:
+Pengolo failed while pulling pinned GHCR images (EOF), and pipeline
+lifecycle timed out waiting for Vision's database and Kafka consumers.
+Their causes remain distinct from the browser fixture.
+
+- [First GOL check, stopped at Rustfmt](https://app.buildbuddy.io/invocation/e98dff2b-b76d-437a-a868-42625c8e38c2).
+- [GOL check with pinned formatting](https://app.buildbuddy.io/invocation/f3b26c57-11ad-410e-9392-0944c0c76acf) (submitted).
+- [Dashboard, Pengolo and pipeline E2E replay](https://app.buildbuddy.io/invocation/3722c04a-a9d7-4085-9f15-86fe0b7d40b1) (submitted).
+
+The checked-in FlatBuffers binding has been restored to the generator
+output. Its private module now expects only the two additional Clippy
+diagnostics emitted by that output: undocumented unsafe blocks and
+unchecked Option extraction. The existing wrapper, verified archive
+readers, tests and global lint configuration keep their strict checks.
+This supersedes the manual binding and reader edits above.
+
+- [Generated binding, strict consumers, and archive security tests](https://app.buildbuddy.io/invocation/fa9dd36c-1f2b-42e6-bbb3-189f5a795edc) (submitted).
+
+The authentication boundary tests now narrow YAML documents, mappings
+and lists before evaluating the existing Kubernetes secret and mesh
+policy assertions. No deployment configuration or policy was changed.
+The baseline reported 12 strict typing diagnostics in this file. The
+targeted regression is submitted; the updated workspace strict typing
+result is still required.
+
+- [Kubernetes authentication boundary tests](https://app.buildbuddy.io/invocation/b89892c3-c895-4dd3-8c31-66860821e160) (passed).
+
+The focused Compose, Vision flusher, Vision coverage and Utils deployment
+targets passed together. The Kubernetes authentication boundary tests also
+passed. Neither result replaces the workspace coverage or strict typing
+gate.
+
+The database extension suite now handles both Docker exec output shapes
+declared by the client and checks the PostgreSQL diagnostic report shape
+before using its counters and wait events. The SQL, plan checks and
+tenant isolation assertions are unchanged.
+
+- [Database extension integration tests](https://app.buildbuddy.io/invocation/e728d7b2-3d1f-4f01-9099-91f289cfc91f) (passed).
+
+The generated-module treatment passed the strict GOL build, and the
+archive test passed. The same BuildBuddy submission exposed two
+failures in the separate remote security suite: a previously
+authorized title could not be read, and export after SpiceDB shutdown
+did not produce the expected unavailable result. The tests now report
+lease liveness and the exact outcome category without logging exported
+data. Their assertions are unchanged. A replay uses the release profile
+and disables test result reuse to confirm whether the failures
+reproduce under presubmit conditions.
+
+- [GOL strict build](https://app.buildbuddy.io/invocation/43d025e7-2ceb-42c2-856f-fff1f1e2bb30) (passed).
+- [Archive and remote security results](https://app.buildbuddy.io/invocation/de9f8b94-2a4f-4460-8cb6-3c6011196a81) (archive passed; remote security failed two of six cases).
+- [Remote GOL security release replay](https://app.buildbuddy.io/invocation/afdc7bad-904e-474d-b990-78094935723b) (submitted).
+
+The remote export outage test expected the generic unavailable variant,
+but the export contract distinguishes an unavailable relationship
+authority from an unavailable archive. The test now requires
+`AuthorizationUnavailable` after SpiceDB stops. Export behavior and the
+fail-closed assertion are unchanged. The remote title read remains
+under investigation independently.
+
+- [Release replay with the precise export outage assertion](https://app.buildbuddy.io/invocation/f8d12313-9c90-4d6b-8cf4-bf82eafb9ad9) (passed).
+
+Baseline strict Python diagnostics cluster around dynamic values and
+third-party boundaries. The categorized sample includes 1,809
+`reportAny` findings and 344 `reportUnknownVariableType` findings.
+The Amarth router returned an untyped result dictionary despite
+having a fixed structure. Its public result now defines the existing
+fields and effect type, and Vision consumes that contract directly
+without a local cast. Return values and analysis algorithms are
+unchanged. Third-party graph and dataframe typing remains open.
+
+- [Amarth and Vision causal contract tests](https://app.buildbuddy.io/invocation/01f20ab4-b1dc-4495-9fab-3559c5925569) (passed).
+
+The completed workspace Python run confirmed that all 541 files were
+formatted. It still reported 29 Ruff findings and 7,269 strict typing
+errors, including 374 in Vision. All 29 Ruff findings were in the
+HippoRAG test reference and Vision's vector test. The changes preserve
+zip truncation and restore the missing query-to-passage fallback using
+the same instruction as the pinned upstream code. Local Ruff fixed
+the remaining safe lint issues. The workspace gate is running again
+with the locked tools. Strict typing of the reference remains open.
+
+- [Workspace Python report after formatting](https://app.buildbuddy.io/invocation/7a353501-0cbc-43bd-89b3-d39ede5a3071) (format passed, lint and typing failed).
+- [HippoRAG reference and Vision vector tests](https://app.buildbuddy.io/invocation/56b741a4-fb6a-4ed3-b79c-46015ef82f05) (submitted).
+- [Workspace Python gate after lint corrections](https://app.buildbuddy.io/invocation/56d51884-42f5-497a-a5f4-b0b7bb173535) (submitted).
+
+The Amarth router and Vision causal runner tests passed. The dashboard
+replay found that the newly declared coverage fixture was private to
+the front package. It now has the same E2E-only Bazel visibility as
+the two existing browser fixtures. The focused Dashboard replay
+supersedes the browser portion of the earlier combined run.
+
+- [Dashboard E2E after the visibility fix](https://app.buildbuddy.io/invocation/4049203a-69c1-4431-809c-4dd673087729) (passed).
+- [Workspace Rustfmt, Clippy and Rustc](https://app.buildbuddy.io/invocation/0337d678-e84b-4dfa-b5e8-a132af949620) (passed).
+- [Workspace Rustdoc](https://app.buildbuddy.io/invocation/f4cbcebb-0019-4bb3-b76c-77dae158c764) (passed).
+- [Workspace architecture and suppression checks](https://app.buildbuddy.io/invocation/45b20bd5-f718-43ec-bc8e-c0ef89436a12) (passed).
+
+The workspace architecture and suppression checks passed. The release
+replay also passed the full remote GOL security target with the precise
+outage assertion. The earlier unoptimized title read failure did not
+reproduce in the CI profile. Neither result verifies all required
+checks on the final integration revision.
+
+The full coverage and CRAP workflow has been submitted using the
+repository collector, unchanged target query and existing threshold.
+It runs both gates and retains the available report artifacts even
+when a gate returns a failing status.
+
+- [Remote GOL security release replay, Bazel child](https://app.buildbuddy.io/invocation/347a1169-eee7-49cb-96db-3b253ae373ad) (passed).
+- [Workspace coverage and CRAP gates](https://app.buildbuddy.io/invocation/011b94ce-c7ab-4e1f-b43b-2857eeae51bc) (submitted).
+
+The second workspace Python report confirms Ruff formatting and lint
+both passed. BasedPyright still reports 7,237 errors on that snapshot.
+One confirmed defect was a potentially unbound response after the SSO
+private-request retry loop. The fixture now tracks the last output and
+uses one decoder for both Docker exec output shapes. GraphQL and
+SpiceDB responses are narrowed before inspecting their fields. The
+retry limit and security assertions are unchanged.
+
+- [Workspace Python report with Ruff passing](https://app.buildbuddy.io/invocation/56d51884-42f5-497a-a5f4-b0b7bb173535) (typing failed).
+- [SSO release integration tests](https://app.buildbuddy.io/invocation/71e2b186-d3f2-4917-96f7-3b0be59dad56) (passed).
+
+The workspace-wide Rustfmt, Clippy, Rustc and Rustdoc checks passed
+on the recorded worktree snapshot. The full presubmit test command
+and negative Rust gate fixtures are now running. The Dashboard and
+Pengolo child logs showed active remote test actions. No terminal
+result from those scenarios is recorded yet.
+
+- [Full Bazel presubmit tests](https://app.buildbuddy.io/invocation/96b84dda-b377-4729-aef2-d14b91689cbe) (submitted).
+- [Intentional Rust gate failure fixtures](https://app.buildbuddy.io/invocation/91bbe55e-44d6-4484-906d-b573e587cc60) (passed).
+
+The database extension integration target, release SSO integration,
+and negative Rust gate fixtures passed. Amarth's four logging modules
+now use the typed structlog standard-library factory already used in
+Vision. This addresses the repeated unknown logger and method types
+without changing event names or bound fields. Strict typing of the
+other Amarth library boundaries remains open.
+
+The database multiarchitecture image test was submitted using the
+release and ci-push configurations used by GitHub. This is the image
+validation test, with no image publication command.
+
+- [Amarth tests](https://app.buildbuddy.io/invocation/2519b3eb-eea7-4aa9-9a6b-0f15952fb8db) (passed).
+- [Multiarchitecture image validation](https://app.buildbuddy.io/invocation/3821b5d4-5ee9-40fb-a2b6-679a6461ae48) (passed).
+
+The coverage test found that lint edits to the HippoRAG reference
+changed its pinned AST fingerprints. The reference now retains only
+formatting changes, and every method and function fingerprint matches
+the original provenance manifest. The test and manifest are unchanged.
+The reference-specific Ruff and strict typing diagnostics are open
+again. The previous all-green Ruff result applied to the superseded
+snapshot.
+
+The coverage run also recorded a Nuxt consumer failure resolving
+trace-mapping through a staged pnpm dependency. The coverage replay
+tests whether the standard Bazel filesystem patch was interfering
+with the staging links by using the same native resolver mode as the
+neighboring frontend checks. No test or coverage target was removed.
+
+- [Nuxt coverage and upstream reference replay](https://app.buildbuddy.io/invocation/52088070-2d6e-4c9b-adbc-03bda4a3bc1f) (submitted).
+
+Disabling the Bazel Node filesystem patch did not resolve the Nuxt
+coverage failure and has been reverted. The next BuildBuddy probe
+compares the trace-mapping link and package manifest in the pnpm
+output tree and test runfiles. The HippoRAG provenance test is now
+running independently of Nuxt so a frontend failure cannot prevent
+its execution.
+
+- [Nuxt coverage reproduction](https://app.buildbuddy.io/invocation/52088070-2d6e-4c9b-adbc-03bda4a3bc1f) (same module-resolution failure).
+- [Nuxt dependency tree probe](https://app.buildbuddy.io/invocation/a1fd69db-ac43-4bf2-b723-cf28acd73013) (submitted).
+- [HippoRAG provenance and retrieval replay](https://app.buildbuddy.io/invocation/f9eeedae-e325-41de-8b26-0ad13055eb18) (passed).
+
+The separate HippoRAG provenance and retrieval replay passed. The first
+Nuxt probe built the target but stopped when `bazel info` tried to resolve
+the injected runner toolchain outside the build invocation. The updated
+probe uses the build-created `bazel-bin` link. A second run reproduces
+the production test under coverage with all Bazel outputs downloaded.
+This tests whether the minimal download policy leaves native Node
+resolution with incomplete dependency directories. No persistent
+Bazel setting was changed for the probe.
+
+- [Nuxt runfiles inspection](https://app.buildbuddy.io/invocation/0fee42e3-e655-46ab-ad74-883f72d39092) (passed).
+- [Nuxt coverage with complete output download](https://app.buildbuddy.io/invocation/c8aa9f48-60f5-4f58-aa94-bb4c253c3fe2) (passed).
+
+The Nuxt production coverage test passed when BuildBuddy downloaded all
+outputs. Coverage CI now requests materialization of frontend
+`node_modules` outputs while retaining minimal remote downloads for
+the rest of the workspace. The focused replay uses the same
+instrumentation filter and test instrumentation as the full collector
+to check whether that narrower policy suffices.
+
+- [Nuxt coverage with complete output download, Bazel child](https://app.buildbuddy.io/invocation/3d7afe15-0df8-46a0-9c13-30a7bf884b6f) (passed).
+- [Nuxt coverage with frontend-only output download](https://app.buildbuddy.io/invocation/7e4f4eab-5d44-4035-821c-ad98cb629803) (passed).
+
+The Utils mail-store authorization boundary now validates stored grants
+as arrays of known rights before resolving access. Invalid stored
+values fail closed; valid grants retain the existing implicit view
+rule. The regression places a malformed grant in SQLite and verifies
+that it cannot authorize an operation. The transaction context manager
+also now declares a generator return type as required by the Python
+toolchain. The rest of the SQLite row typing remains open.
+
+- [Utils authorization, workflows and history](https://app.buildbuddy.io/invocation/b07b276a-3685-42cc-8d40-bc5d4e4476f2) (passed).
+
+The Dashboard E2E, the Nuxt coverage target with targeted downloads,
+and the Utils security, workflow and history tests passed. The first
+global coverage run returned test exit 3 and CRAP exit 1. Its receipt,
+CRAP JSON and LCOV digests were verified. The report contains 8,349
+function rows, with 523 scores above 30 and 542 missing measurements.
+These are raw workspace counts, including tests and coverage gaps from
+failing targets. They do not establish the number of production
+violations on a successful collection. The global gates were resubmitted
+after the independently verified Nuxt and HippoRAG corrections.
+
+- [First global coverage and CRAP evidence](https://app.buildbuddy.io/invocation/011b94ce-c7ab-4e1f-b43b-2857eeae51bc) (both gates failed).
+- [Updated global coverage and CRAP](https://app.buildbuddy.io/invocation/d91d5db4-b324-4181-aeaf-27ebfb80ce2e) (submitted).
+
+The failed workspace coverage receipt flags 73 missing rows under the
+document compiler service. Of these, 45 are in the application, worker
+and gRPC files. The global query excludes the Docker-tagged transport
+suite, while the included queue tests compile a narrower module set.
+A targeted compiler coverage run now measures the transport,
+supervisor and worker-engine targets together to determine which gaps
+these existing tests can cover. The global coverage query remains
+unchanged. Vision's outbox also shows that a scoped score can differ
+from a failed workspace snapshot, so the earlier outbox score is
+retained as scoped evidence only.
+
+- [Compiler transport and worker coverage probe](https://app.buildbuddy.io/invocation/854ac3db-1b69-4ef4-b0ea-9ab6b13d6ffa) (submitted).
+
+The baseline scored Vision's modality inference at CRAP 48. A single
+extension-to-modality table now replaces the repeated suffix tests.
+The metadata, raw payload and suffix precedence is preserved, including
+fallbacks for absent and blank inputs. The tests now pin those precedence
+cases explicitly. The first submission named a nonexistent adapter
+target and was superseded by a run with the actual routing target.
+
+- [Vision modality helpers, tasks and routing coverage](https://app.buildbuddy.io/invocation/c164cfb8-70b3-4b1d-ae43-d6b18768e28c) (passed).
+
+The second global collection reported 18 failing frontend tests.
+Their coverage merger attempted to import `front/testing/node-profile.ts`
+without that file in the test runfiles. The rules_js patch now includes
+the adapter target's direct files as well as its dependency runfiles.
+No fallback or evidence check was removed. The replay covers three of
+the failing frontend targets under the workspace instrumentation mode.
+
+The targeted compiler transport and worker collection completed and its
+LCOV, report and receipt digests were verified. It measured 147 compiler
+rows, with 34 missing and 10 above 30, versus 73 missing in the earlier
+global snapshot. These scopes differ. The result supports including
+transport evidence in a future global collection, while leaving
+individual missing paths and blocking scores to resolve.
+
+- [Frontend coverage runfiles replay](https://app.buildbuddy.io/invocation/96648537-066c-4c7e-8514-9a478e16b2c1) (passed).
+
+All three regressions for the Node coverage merger passed, as did
+the database multiarchitecture image validation. The attested Vision
+probe scored `infer_raw_modality` at 12.19 with 78.57% coverage, down
+from 48 on the earlier workspace snapshot. These scopes differ.
+The targeted result is below the blocking threshold and above the
+stretch target.
+
+The combined E2E replay reached the remote runner's 30-minute cap
+while the pipeline lifecycle test was active. That timeout does not
+establish a pipeline assertion failure. The longer full presubmit
+remains active. The global coverage and CRAP gates were resubmitted
+after the independently verified Node runfiles fix.
+
+- [Global coverage and CRAP after the Node runfiles fix](https://app.buildbuddy.io/invocation/e363ce68-01fa-47ca-8532-984de94d3890) (submitted).
+
+Inference model, storage, and plugin loggers now use the typed structlog
+factory already verified in Amarth. This removes a shared source of
+unknown method types without changing event names, payloads, or logging
+configuration. The consumer tests and workspace strict type report
+have been resubmitted. The previous presubmit still includes the
+superseded HippoRAG snapshot and is tracked separately.
+
+- [Inference and plugin logger consumers](https://app.buildbuddy.io/invocation/c96c68ab-9539-46f1-a3d0-235634b2e88e) (passed).
+- [Updated workspace Python diagnostics](https://app.buildbuddy.io/invocation/e308895e-0ce2-4166-8023-360c54b7c58e) (submitted).
+
+The inference and plugin logger consumer tests passed. Seven additional
+Scribe, sandbox controller and Ontology runtime modules now use the
+same typed factory. The changes preserve the existing emitted event
+names and fields. Their runtime, sandbox, extensions, routing and
+ontology tests are running separately.
+
+- [Scribe and Ontology logger consumers](https://app.buildbuddy.io/invocation/23de9c6e-8478-4e0c-acf9-2ca37b26c2c0) (passed).
+
+The document compiler transport target is now included in the global
+coverage query alongside the existing Gateway integration target.
+The attested compiler probe measured application, gRPC and object-store
+paths that had missing records in the global snapshot. The query
+retains every previously selected target and preserves its thresholds.
+The active global run predates this query change. Its results will
+remain useful as a comparison but cannot validate the expanded query.
+
+- [Expanded coverage target selection](https://app.buildbuddy.io/invocation/472891e2-36df-4cd9-b5e6-9af3c9187edb) (passed).
+
+The Scribe and Ontology consumer tests passed. The coverage target
+query passed and selects both Gateway and document compiler transport.
+The latest workspace Python report recorded 7,119 typing errors, 28
+Ruff lint findings on the preserved HippoRAG reference and one
+formatting finding. The formatting finding in the Utils pipeline was
+corrected. Eru now uses the same typed logger factory as the other
+verified components, preserving its logging calls and runtime
+configuration. The Eru tests and its inference consumer are running.
+
+- [Workspace Python diagnostic snapshot](https://app.buildbuddy.io/invocation/e308895e-0ce2-4166-8023-360c54b7c58e) (failed).
+- [Eru, inference consumer and Utils pipeline tests](https://app.buildbuddy.io/invocation/bf92030f-a462-465f-a95c-0af8ffa79412) (passed).
+
+The pinned HippoRAG reference now binds its missing
+`get_query_instruction` dependency at module scope using the exact
+query-to-passage entry from the vendored upstream prompts. All function
+and method AST fingerprints still match the original provenance
+manifest. This corrects the undefined-name diagnostic without changing
+the pinned methods. The remaining vendor lint and typing diagnostics
+are still open.
+
+- [HippoRAG provenance and retrieval after prompt binding](https://app.buildbuddy.io/invocation/4b190860-2ec4-4dd7-9f4f-47f7f612e34b) (passed).
+
+The Eru and HippoRAG test lots passed. The Python quality target now
+includes the official pandas 3.1 type stubs in the engineering group
+only. The lockfile adds pandas-stubs 3.1.0.261029 and preserves all
+other locked versions. The dependency is scoped to the analyzer
+target and does not change application imports. The strict replay
+will verify Bazel lockfile compatibility and reveal which dataframe
+diagnostics remain with the public pandas types available.
+
+- [Workspace Python gate with pandas stubs](https://app.buildbuddy.io/invocation/1ceabd31-aa55-4fe0-a77d-3667e60bbf9f) (submitted).
+
+### Automated Python typing batches
+
+The strict Bazel Python command now exports BasedPyright JSON and its source
+manifest. `typing_batch` audits snapshots, normalizes portable annotations,
+checks candidate patches with Ruff and uses Git to apply all accepted hunks
+together. It reports inferred and observed candidates separately from
+contracts established by the original implementation. Existing annotations
+remain intact. Observed runtime types produce an audit only.
+
+The first matched BuildBuddy snapshots each analyzed 540 files. The LibCST
+logger migration changed nine files across Eru, Scribe and Amarth. Pyrefly
+inferred three string parameters for Whisper's local download function.
+Together these changes reduced strict diagnostics from 6,477 to 6,445.
+The comparison found 22 fewer `reportAny`, three fewer
+`reportMissingParameterType`, four fewer `reportUnknownArgumentType`, three
+fewer `reportUnknownParameterType` and no introduced diagnostic signature.
+All 540 files passed Ruff. Eighteen targeted Bazel targets passed, including
+HippoRAG provenance and retrieval, with the lockfile in `error` mode.
+
+- [Strict JSON before the pilot](https://app.buildbuddy.io/invocation/9e7ee3c6-6cb9-4f58-85c4-c803b0fb12a1)
+- [Strict JSON after the pilot](https://app.buildbuddy.io/invocation/4f589d03-7958-4f01-bcc0-331d02210903)
+- [Ruff and strict Python gate after the pilot](https://app.buildbuddy.io/invocation/95c46877-d92a-43e5-9bc8-6a800ef2c557)
+- [Targeted test suite, architecture and scoped Gazelle](https://app.buildbuddy.io/invocation/43da92ae-def2-4a6f-aa45-426cc8fed0a9)
+
+The next sweep passed 532 proprietary implementation and test files and eight
+first-party typing files to Pyrefly in a disposable copy. It generated
+14 annotations. The audit parked eleven returns without a qualifying strict
+finding and three parameters needing a semantic contract. A deterministic
+rule independently identified nine ignored parameters in local callbacks in
+`machine-learning/eru/tests/llm/test_outlines_base.py` and
+`plugins/tests/test_utils_api.py`. `object` preserves the range of accepted
+values for arguments the callback never reads. The patch was applied, and the Eru, Utils, HippoRAG and typing tool tests
+passed on BuildBuddy. The resulting 542-file strict report dropped from
+6,445 to 6,427 errors. The comparison found nine fewer
+`reportMissingParameterType` and nine fewer `reportUnknownParameterType`
+without any newly introduced signature. Ruff passed on all 542 files.
+
+- [Source manifest and inference-policy tests](https://app.buildbuddy.io/invocation/a97ce8f7-0313-4a54-80f6-d13041e922b0)
+- [Contract batch and architecture](https://app.buildbuddy.io/invocation/e6872bbe-e0a3-4206-ad76-b8379a1fea87)
+- [Strict JSON after the contract batch](https://app.buildbuddy.io/invocation/711a6b53-aced-4ed3-a5d9-624bcc4d2ca2)
+- [Ruff and Python gate after the contract batch](https://app.buildbuddy.io/invocation/a4a68827-1ab4-4827-9149-083e8e16f1a9)
+
+HippoRAG 2.0.0a5 is vendored at `d5c8329422e0a0b834a15874545cb6a74b4f9b26`.
+All 63 shipped upstream file hashes match the manifest, including three
+documented downstream patches. The graph reference matches its original
+checkout and the provenance and replay tests pass. Ruff and direct Python
+analysis exclude this vendor directory. First-party consumers and their
+external API contracts remain checked.
+
+The workspace Python gate is still red. Most remaining findings involve
+external dependency types, dynamic data and mismatched contracts. Static
+annotation inference has very low yield for those families. The separate
+[workspace Bazel run](https://app.buildbuddy.io/invocation/7e0cb1fa-8526-4654-aad6-e3aa79dc51f0)
+reported that the Kubernetes ambient test could not reach a Docker daemon
+on its runner.
+
+### BasedPyright diagnostic clusters
+
+The 6,427-error baseline contained 1,963 production diagnostics, 4,129 test
+findings, and 335 tooling or example findings. Production was dominated by
+`reportAny` (852), `reportUnknownMemberType` (290) and
+`reportUnknownVariableType` (207). The most affected files were Grounded SAM
+(187), Prithvi and the Amarth router (137 each), and the Utils store (114).
+Test diagnostics were dominated by `reportAny` (1,205), `reportArgumentType`
+(855) and `reportUnknownMemberType` (401). The largest test clusters were
+Utils history (285), SSO (251), the Envoy contract tests (189), and the
+plugin deployment and MCP workspace tests (176 each). The audit also grouped
+reports by file, rule and first-line message to identify common causes.
+
+The first LibCST lot wrapped 47 literal secret parameters in Scribe and
+Utils OAuth fixtures. It also replaced 21 deprecated `AsyncIterator`
+annotations on `@asynccontextmanager` generators with `AsyncGenerator`,
+including 15 production annotations. No fixture validation or async
+lifecycle behavior changed. BasedPyright recorded 6,359 errors, 68 fewer
+than the baseline with zero introduced diagnostic signatures. The targeted
+BuildBuddy tests and architecture check passed.
+
+- [After the secret and context-manager batch](https://app.buildbuddy.io/invocation/f76e7601-e42a-4e9d-85b5-e10991b6594c)
+- [Secret and context-manager consumer tests](https://app.buildbuddy.io/invocation/9d7f26df-09f1-4ade-bfac-73c027ff544b)
+
+The JSON diagnostics included 111 receiver ranges with repeated errors on
+scalar members of Pydantic's `JsonValue`. LibCST used those ranges to rewrite
+64 literal test paths in nine plugin files. The shared `json_at` test helper
+checks objects and arrays at each step and preserves the asserted values.
+The initial patch resolved 694 findings and surfaced 18 new diagnostics
+where a consumer required a scalar or container instead of a generic JSON
+value. The final patch checks those expected types at their point of use.
+The JSON batch resolved 735 findings with no introduced signature. All nine
+original plugin targets and scoped Gazelle passed. The consolidated replay
+ran 12 test targets and the architecture check successfully.
+
+- [Plugin JSON test batch and scoped Gazelle](https://app.buildbuddy.io/invocation/9ccec6fd-78f9-4278-942d-34185a85f518)
+- [Final plugin, quality, provenance and architecture replay](https://app.buildbuddy.io/invocation/b1940b3c-92d8-4c60-82fc-2012b0bde1a4)
+
+The SSO and authentication fixtures validate the Docker port binding at the
+point where it enters the test. The SSO origin is assembled from a verified
+string, preventing an unknown SDK type from propagating into request helpers.
+This resolved 138 findings across the SSO, authentication and dashboard tests.
+Both targeted authentication suites passed in the release configuration.
+
+- [SSO and authentication release integration tests](https://app.buildbuddy.io/invocation/58e5554b-b943-49d0-99db-efa34ebff504)
+
+The final strict report analyzed 543 files and recorded 5,486 errors.
+Production went from 1,963 to 1,948 and tests from 4,129 to 3,203. Tooling
+and examples remained at 335. The final comparison by file, rule and
+message found 941 removed diagnostic signatures and zero introduced ones.
+Ruff format and lint passed on all 543 files. Bazel used `--lockfile_mode=error`
+for the reports and tests. The strict Python lane remains red.
+
+- [Final structured BasedPyright report](https://app.buildbuddy.io/invocation/88040fb5-2720-4998-8978-a390de66dd7a)
+- [Final Ruff and Python gate](https://app.buildbuddy.io/invocation/3a67f379-deef-4aa5-a2d5-def333e9a84c)
+
+### Inference schema and loader contracts
+
+The inference model interface now returns `ModelSchema` for input and output
+schemas. LibCST aligned the concrete models, offline test doubles and E2E
+fixture with that contract. Literal schemas retained their existing values.
+The three Pydantic-generated schemas validate against the same recursive
+JSON type before publication. Six example artifact loaders now accept the
+`model_name` keyword defined by `ArtifactLoader`.
+
+The contract test failed on the missing validator before the implementation.
+The strict report on the corrected snapshot analyzed 543 files and moved
+from 5,486 to 5,452 errors. The comparison by file, rule and message found
+22 fewer `reportExplicitAny`, 12 fewer `reportIncompatibleMethodOverride`,
+and zero introduced signatures. Ruff format and lint passed on all 543 files.
+
+- [Behavioral test before implementation](https://app.buildbuddy.io/invocation/5d7661ab-8cda-477f-b532-60eb14c52c61)
+- [Strict JSON for the inference contract batch](https://app.buildbuddy.io/invocation/5e9b7f41-4b1f-428e-bd11-75431f0b7ac0)
+- [Ruff and Python gate for the inference contract batch](https://app.buildbuddy.io/invocation/96faaaa0-4ed5-4a85-80ac-ebef95cb8f71)
+
+The engine suite passed all 14 cases in the BuildBuddy runner's Linux sandbox.
+Architecture, scoped Gazelle and the Ambient scheduling analysis test passed
+independently. The Ambient integration target remains host-scheduled because
+it requires Docker and kernel facilities unavailable on the shared runner.
+
+- [Engine suite in the BuildBuddy runner sandbox](https://app.buildbuddy.io/invocation/f08c0d7b-a01e-4dd5-a4dd-3107e7cb4797)
+- [Architecture, Gazelle and Ambient scheduling](https://app.buildbuddy.io/invocation/19b4a3fe-e1bb-4e0a-bc5a-cd75b078b226)
+
+The nine inference targets also passed in the BuildBuddy runner's Linux
+sandbox with `--lockfile_mode=error`. The ordinary RBE replay was still
+pending at this checkpoint.
+
+- [Nine inference targets in the BuildBuddy runner sandbox](https://app.buildbuddy.io/invocation/42bc58a6-a6a9-4e49-a101-ad0dc7ba43f1)
+- [Ordinary RBE replay](https://app.buildbuddy.io/invocation/0ac320df-fad5-4cb8-adaa-4b6d906db71d)
+
+### Temporary CI typing exception
+
+The Python CI lane runs BasedPyright with the existing strict configuration
+and emits the complete JSON report. Rule-based findings from a completed
+analysis are advisory during integration. Analyzer execution or configuration
+failures, incomplete reports, and Ruff findings still fail the lane. The
+`python` and `python-diagnostics` commands retain their strict exit status.
+Return the workflow to `python` once strict typing is ready to gate integration.
+
+Before the exception, the combined ONNX, Envoy, Amarth and MCP snapshot
+reduced strict findings from 5,452 to 4,757 across 543 files. All 16 targeted
+test targets passed and Ruff lint and formatting passed. The report contained
+701 removed and six new diagnostic signatures. Follow-up fixes were submitted
+with the SSO, plugin and GOL batches.
+
+- [Strict JSON comparison](https://app.buildbuddy.io/invocation/405fa18d-6df7-4539-821d-09887da59b76)
+- [Targeted test results](https://app.buildbuddy.io/invocation/c9584f0f-80ca-4b60-be81-2af4133c343e)
+- [Follow-up strict report](https://app.buildbuddy.io/invocation/c4b2cb91-1b36-43ef-89ae-8e974d651c67)

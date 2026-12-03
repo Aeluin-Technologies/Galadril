@@ -360,6 +360,35 @@ mod tests {
                 .bind(tenant).bind(deadline).execute(&mut *tx).await?;
             tx.commit().await?;
         }
+        for (tenant, deadline, lease_expiry, attempts) in [
+            ("tenant_deferred", i64::MAX, 0_i64, 0_i32),
+            ("tenant_leased", 0, i64::MAX, 1),
+            ("tenant_exhausted", 0, 0, 8),
+        ] {
+            let mut tx = database.tenant(tenant).await?;
+            sqlx::query(
+                "INSERT INTO pengolo_records
+                 (tenant_id, kind, id, owner_id, revision, updated_at, data)
+                 VALUES ($1, 'file', repeat('b', 32), 'owner', 1, 0, '{}')",
+            )
+            .bind(tenant)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO retrieval_jobs
+                 (tenant_id, source_id, source_checksum, next_attempt, lease_expires, attempts, lease)
+                 VALUES ($1, repeat('b', 32), 'checksum', $2, $3, $4, $5)",
+            )
+            .bind(tenant)
+            .bind(deadline)
+            .bind(lease_expiry)
+            .bind(attempts)
+            .bind((lease_expiry != 0).then_some("active"))
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        }
+
         let expected = ["tenant_b", "tenant_c", "tenant_a"];
         assert_eq!(database.document_index_tenants().await?, expected);
         assert_eq!(database.pengolo_cleanup_tenants().await?, expected);
@@ -627,7 +656,9 @@ mod tests {
     async fn concurrent_administrator_suspensions_preserve_an_active_caller()
     -> Result<()> {
         use crate::adapters::outbound::database::iam::PgIamStore;
-        use crate::application::ports::iam_store::IamStore;
+        use crate::application::ports::iam_store::{
+            IamStore, UserMutationDenied,
+        };
 
         let container = Postgres::default()
             .with_init_sql(ROLE_SQL.as_bytes().to_vec())
@@ -665,14 +696,18 @@ mod tests {
                     "tenant_a", "admin_a", "admin_a", false, upsert
                 )
                 .await
-                .is_err()
+                .err()
+                .and_then(|error| error.downcast::<UserMutationDenied>().ok()) ==
+                    Some(UserMutationDenied::OwnAccount)
             );
             anyhow::ensure!(
                 iam.set_user_guarded(
                     "tenant_b", "admin_a", "outsider", false, upsert
                 )
                 .await
-                .is_err()
+                .err()
+                .and_then(|error| error.downcast::<UserMutationDenied>().ok()) ==
+                    Some(UserMutationDenied::InactiveAdministrator)
             );
         }
         Ok(())
@@ -834,6 +869,39 @@ mod tests {
                 .await?;
         anyhow::ensure!(actors == ["user_a"]);
         transaction.commit().await?;
+
+        let mut tie = database.tenant("tenant_a").await?;
+        sqlx::query(
+            "INSERT INTO audit_events
+             (tenant_id, audit_id, operation_id, actor_type, actor_id, action,
+              resource_type, resource_id, outcome, request_id, occurred_at)
+             SELECT 'tenant_a', id, id, 'user', 'user_a', 'tied_action',
+                    'user', 'user_a', 'succeeded', id, to_timestamp(1)
+             FROM (VALUES (repeat('c',32)), (repeat('d',32))) AS fixture(id)",
+        )
+        .execute(&mut *tie)
+        .await?;
+        tie.commit().await?;
+
+        let tied_filter = AuditFilter {
+            action: Some("tied_action".into()),
+            ..Default::default()
+        };
+        let later_id = "d".repeat(32);
+        let earlier_id = "c".repeat(32);
+        let first = audit.list("tenant_a", &tied_filter, 1).await?;
+        assert!(
+            first
+                .iter()
+                .map(|event| event.audit_id.as_str())
+                .eq([later_id.as_str()])
+        );
+        let pair = audit.list("tenant_a", &tied_filter, 2).await?;
+        assert!(
+            pair.iter()
+                .map(|event| event.audit_id.as_str())
+                .eq([later_id.as_str(), earlier_id.as_str()])
+        );
 
         let mut transaction = database.tenant("tenant_a").await?;
         let forged = sqlx::query(

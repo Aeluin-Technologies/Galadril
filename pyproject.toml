@@ -133,6 +133,8 @@ engineering = [
     "basedpyright==1.40.2",
     "botocore-stubs>=1.40.61,<1.41",
     "flask-cors>=6,<7",
+    "libcst==1.7.0",
+    "pandas-stubs==3.1.0.261029",
     "ruff==0.17.3",
     "tree-sitter==0.26.0",
     "tree-sitter-python==0.25.0",
@@ -154,9 +156,9 @@ dev = [
 [tool.ruff]
 target-version = "py312"
 line-length = 80
+force-exclude = true
 extend-exclude = [
-    "third_party/hipporag/upstream",
-    "third_party/hipporag/graph_reference.py",
+    "third_party/hipporag",
     "platform/registry/python/galadril_registry_api/registry_pb2.py",
     "platform/registry/python/galadril_registry_api/registry_pb2.pyi",
 ]
@@ -170,12 +172,14 @@ quote-style = "double"
 indent-style = "space"
 
 [tool.mypy]
+exclude = ["^third_party/hipporag/"]
 plugins = ["pydantic.mypy"]
 python_version = "3.13"
 strict = true
 ignore_missing_imports = true
 
 [tool.basedpyright]
+exclude = ["third_party/hipporag"]
 pythonVersion = "3.13"
 typeCheckingMode = "strict"
 reportAny = "error"

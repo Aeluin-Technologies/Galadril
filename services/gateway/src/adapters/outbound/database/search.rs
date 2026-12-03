@@ -377,6 +377,19 @@ mod evidence_tests {
         assert!(
             matches!(second.as_slice(), [row] if row.entity_id == "older")
         );
+        let text_first = store
+            .search_embeddings_top_k("tenant_a", Some("text"), &embedding, 1)
+            .await?;
+        let text_next = store
+            .search_embeddings_page("tenant_a", Some("text"), &embedding, 1, 1)
+            .await?;
+        assert!(
+            matches!(text_first.as_slice(), [row] if row.entity_id == "near")
+        );
+        assert!(
+            matches!(text_next.as_slice(), [row] if row.entity_id == "older")
+        );
+
         let images = store
             .search_embeddings_top_k("tenant_a", Some("image"), &embedding, 10)
             .await?;
@@ -392,40 +405,39 @@ mod evidence_tests {
                 USING hnsw (embedding vector_cosine_ops);
             ANALYZE entity_embeddings;
         "#).execute(&mut *transaction).await?;
-        let previous_plan: Value = sqlx::query_scalar(
-            r#"
-            EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-            SELECT id, entity_id, modality, created_at, metadata,
-                   (embedding <-> $1::real[]::vector) AS score
-            FROM entity_embeddings WHERE tenant_id = $2
-            ORDER BY embedding <-> $1::real[]::vector ASC, id
-            LIMIT $3 OFFSET $4
-        "#,
-        )
-        .bind(embedding.as_slice())
-        .bind("tenant_a")
-        .bind(10_i64)
-        .bind(3_i64)
-        .fetch_one(&mut *transaction)
-        .await?;
-        let current_plan: Value = sqlx::query_scalar(
-            r#"
-            EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-            SELECT id, entity_id, modality, created_at, metadata,
-                   (embedding <-> $1::real[]::vector) AS score
-            FROM entity_embeddings WHERE tenant_id = $2
-            ORDER BY embedding <-> $1::real[]::vector ASC, id, created_at DESC
-            LIMIT $3 OFFSET $4
-        "#,
-        )
-        .bind(embedding.as_slice())
-        .bind("tenant_a")
-        .bind(10_i64)
-        .bind(3_i64)
-        .fetch_one(&mut *transaction)
-        .await?;
-        eprintln!("pgvector previous order: {previous_plan}");
-        eprintln!("pgvector total order: {current_plan}");
+        // Exercise both production predicates against the same indexed
+        // fixture.
+        for (label, modality_filter, pagination) in [
+            ("all", "", "LIMIT $3 OFFSET $4"),
+            ("text", "AND modality = $3", "LIMIT $4 OFFSET $5"),
+        ] {
+            for (order, tie_breaker) in
+                [("previous", ""), ("total", ", created_at DESC")]
+            {
+                let explain = format!(
+                    "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+                     SELECT id, entity_id, modality, created_at, metadata,
+                            (embedding <-> $1::real[]::vector) AS score
+                     FROM entity_embeddings WHERE tenant_id = $2 {modality_filter}
+                     ORDER BY embedding <-> $1::real[]::vector ASC, id{tie_breaker}
+                     {pagination}"
+                );
+                let mut query = sqlx::query_scalar::<_, Value>(
+                    sqlx::AssertSqlSafe(explain),
+                )
+                .bind(embedding.as_slice())
+                .bind("tenant_a");
+                if !modality_filter.is_empty() {
+                    query = query.bind("text");
+                }
+                let plan = query
+                    .bind(10_i64)
+                    .bind(3_i64)
+                    .fetch_one(&mut *transaction)
+                    .await?;
+                eprintln!("pgvector {label} {order} order: {plan}");
+            }
+        }
 
         sqlx::query("ALTER TABLE entity_embeddings ALTER COLUMN id TYPE integer USING id::integer")
             .execute(&mut *transaction)

@@ -1,46 +1,20 @@
 """Verifiable multi-window intelligence scenario with a regime shift."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import TypedDict, cast
 
 import networkx as nx
 import numpy as np
 import pandas as pd
-import structlog
-from amarth.estimation.dowhy import CausalEstimateResult
-from amarth.observations import CausalLink
-from amarth.router import AmarthRouter
+from amarth.router import AmarthRouter, AnalysisResult
+from structlog.stdlib import get_logger
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 SECONDS_PER_DAY = 86_400.0
 EXPECTED_PATROL_ATE = -3.0
 PATROL_ATE_TOLERANCE = 0.75
-
-
-class InferredParameters(TypedDict):
-    """Defines the dynamic parameters validated by this example."""
-
-    window_size: str | None
-    stability: float
-
-
-class AnalysisMetadata(TypedDict):
-    """Defines router metadata required for verification."""
-
-    is_temporal: bool
-    used_embeddings: bool
-    counterfactual_ready: bool
-    inferred_params: InferredParameters
-
-
-class AnalysisResults(TypedDict):
-    """Defines the typed subset of router output used by this example."""
-
-    consensus_dag: nx.DiGraph
-    causal_links: list[CausalLink]
-    causal_effects: list[CausalEstimateResult]
-    metadata: AnalysisMetadata
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,9 +93,9 @@ def generate_intelligence_scenario(days: int = 600) -> pd.DataFrame:
     )
 
 
-def build_prior_graph() -> nx.DiGraph:
+def build_prior_graph() -> nx.DiGraph[str]:
     """Builds ontology evidence independently of the generated observations."""
-    prior = nx.DiGraph()
+    prior: nx.DiGraph[str] = nx.DiGraph()
     for expected in EXPECTED_RELATIONS:
         prior.add_edge(
             expected.source, expected.target, source="analyst_ontology"
@@ -129,7 +103,7 @@ def build_prior_graph() -> nx.DiGraph:
     return prior
 
 
-def assert_expected_relations(results: AnalysisResults) -> None:
+def assert_expected_relations(results: AnalysisResult) -> None:
     """Validates stable graph edges and persistable causal-link metadata."""
     dag = results["consensus_dag"]
     links = results["causal_links"]
@@ -165,20 +139,17 @@ def assert_expected_relations(results: AnalysisResults) -> None:
 
 def run_intelligence_pipeline() -> None:
     """Runs multi-window inference and checks discovery and effect expectations."""
-    results = cast(
-        AnalysisResults,
-        AmarthRouter(
-            strict_dag=True,
-            max_pcmci_variables=16,
-            max_analysis_windows=4,
-        ).analyze(
-            df=generate_intelligence_scenario(),
-            target_outcome="incident_rate",
-            time_col="timestamp",
-            embedding_col="intel_embedding",
-            prior_graph=build_prior_graph(),
-            window_size="200D",
-        ),
+    results = AmarthRouter(
+        strict_dag=True,
+        max_pcmci_variables=16,
+        max_analysis_windows=4,
+    ).analyze(
+        df=generate_intelligence_scenario(),
+        target_outcome="incident_rate",
+        time_col="timestamp",
+        embedding_col="intel_embedding",
+        prior_graph=build_prior_graph(),
+        window_size="200D",
     )
 
     metadata = results["metadata"]

@@ -3,10 +3,10 @@
 import asyncio
 from typing import TypeVar
 
-import structlog
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ValidationError
+from structlog.stdlib import get_logger
 
 from galadril_scribe.retrieval_contracts import (
     EmbedTexts,
@@ -73,7 +73,7 @@ def install_documents(app: FastAPI, runtime: DocumentRuntime) -> None:
                 result.model_dump_json(), media_type="application/json"
             )
         except Exception as error:
-            structlog.get_logger().warning(
+            get_logger().warning(
                 "documents.operation.failed",
                 operation=operation,
                 error_type=type(error).__name__,

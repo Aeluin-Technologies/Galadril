@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import structlog
+from structlog.stdlib import get_logger
 
 from eru.common.types import CanonicalEntity, RelationCandidate
 from eru.schema import GraphSchema
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class DefaultRelationCandidateGenerator:

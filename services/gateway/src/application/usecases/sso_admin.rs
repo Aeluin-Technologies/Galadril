@@ -6,9 +6,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::application::ports::federation::{
-    FederationConfig, FederationStore,
-};
+use crate::application::ports::federation::FederationStore;
 use crate::application::ports::sso::{Organization, SsoBroker, SsoStore};
 use crate::application::usecases::audit::{
     AuditAction, AuditOperation, AuditService, AuditTarget,
@@ -19,6 +17,7 @@ use crate::application::usecases::authorization::{
 use crate::application::usecases::iam_admin::{
     DataDomainGrant, DataDomainGrantRequest, IamAdminService,
 };
+use crate::domain::federation::FederationConfig;
 use crate::domain::sso::{
     ConnectionInput, PermissionManifest, PermissionOperation, ProviderPreview,
     SsoSettings, validate_domain,
@@ -772,7 +771,7 @@ mod tests {
                     vec![crate::domain::sso::ConnectionView {
                         connection_id: "connection".into(),
                         domain: "acme.example".into(),
-                        protocol: "oidc".into(),
+                        protocol: crate::domain::sso::SsoProtocol::Oidc,
                         enabled: true,
                         jit_provision: false,
                     }]
@@ -989,14 +988,14 @@ mod tests {
         async fn configurations(
             &self,
             _: &str,
-        ) -> Result<Vec<crate::authentication::FederationConfig>> {
+        ) -> Result<Vec<FederationConfig>> {
             Ok(Vec::new())
         }
 
         async fn configure_approved_roles(
             &self,
             _: &str,
-            _: &crate::authentication::FederationConfig,
+            _: &FederationConfig,
         ) -> Result<()> {
             self.writes.fetch_add(1, Ordering::SeqCst);
             Ok(())

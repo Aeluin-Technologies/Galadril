@@ -235,6 +235,7 @@ manifest:
     key_value: py_key_value_aio
     kiwisolver: kiwisolver
     lazy_loader: lazy_loader
+    libcst: libcst
     librosa: librosa
     lightgbm: lightgbm
     lightning: lightning
@@ -471,4 +472,4 @@ manifest:
     yarl: yarl
   pip_repository:
     name: pip
-integrity: 087026bd60cad4296d6f52a22740d655e0156ff409ca8f68892b77a9fb3923d7
+integrity: 9ca4aef83cef7f52563c9d3c2dce10281038a682711947064ddba29887341d0e

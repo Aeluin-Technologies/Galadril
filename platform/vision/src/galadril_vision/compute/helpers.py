@@ -117,21 +117,23 @@ _METADATA_KEYS = frozenset(
 _MODEL_ARTIFACT_EXTENSIONS = frozenset(
     ("bin", "joblib", "model", "onnx", "pkl", "pt", "pth", "safetensors")
 )
-_IMAGE_EXTENSIONS = frozenset(
-    ("bmp", "jpeg", "jpg", "png", "tif", "tiff", "webp")
-)
-_AUDIO_EXTENSIONS = frozenset(
-    ("aac", "flac", "m4a", "mp3", "ogg", "opus", "wav")
-)
-_VIDEO_EXTENSIONS = frozenset(
-    ("avi", "m4v", "mkv", "mov", "mp4", "mpeg", "webm")
-)
-_TEXT_EXTENSIONS = frozenset(
-    ("csv", "json", "jsonl", "log", "md", "txt", "xml", "yaml", "yml")
-)
-_DOCUMENT_EXTENSIONS = frozenset(
-    ("doc", "docx", "html", "pdf", "ppt", "pptx", "rtf", "xls", "xlsx")
-)
+_MODALITY_BY_EXTENSION = {
+    extension: modality
+    for modality, extensions in (
+        ("image", ("bmp", "jpeg", "jpg", "png", "tif", "tiff", "webp")),
+        ("audio", ("aac", "flac", "m4a", "mp3", "ogg", "opus", "wav")),
+        ("video", ("avi", "m4v", "mkv", "mov", "mp4", "mpeg", "webm")),
+        (
+            "text",
+            ("csv", "json", "jsonl", "log", "md", "txt", "xml", "yaml", "yml"),
+        ),
+        (
+            "document",
+            ("doc", "docx", "html", "pdf", "ppt", "pptx", "rtf", "xls", "xlsx"),
+        ),
+    )
+    for extension in extensions
+}
 _TEXT_PAYLOAD_KEYS = (
     "content",
     "text",
@@ -243,16 +245,7 @@ def infer_raw_modality(
 
     if isinstance(storage_path, str) and storage_path:
         suffix = PurePosixPath(storage_path).suffix.lower().lstrip(".")
-        if suffix in _IMAGE_EXTENSIONS:
-            return "image"
-        if suffix in _AUDIO_EXTENSIONS:
-            return "audio"
-        if suffix in _VIDEO_EXTENSIONS:
-            return "video"
-        if suffix in _TEXT_EXTENSIONS:
-            return "text"
-        if suffix in _DOCUMENT_EXTENSIONS:
-            return "document"
+        return _MODALITY_BY_EXTENSION.get(suffix, default)
 
     return default
 

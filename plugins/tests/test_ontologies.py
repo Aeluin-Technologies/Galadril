@@ -10,6 +10,8 @@ from galadril_plugins.ontologies import (
 )
 from pydantic import ValidationError
 
+from plugins.tests.json_assertions import json_at
+
 
 class Packages(unittest.TestCase):
     def test_catalog_ships_sources_instead_of_a_second_ontology_model(
@@ -37,17 +39,19 @@ class Packages(unittest.TestCase):
             if package["id"] == "communication.mail"
         )
         self.assertEqual(
-            mail["contracts"]["utils.input.email"]["targets"],
+            json_at(mail["contracts"], "utils.input.email", "targets"),
             ["communication.mail::Message"],
         )
         self.assertIn("communication.mail::MessageBcc", mail["bindings"])
         self.assertEqual(
-            mail["bindings"]["communication.mail::MessageBcc"]["visibility"],
+            json_at(
+                mail["bindings"], "communication.mail::MessageBcc", "visibility"
+            ),
             "mailbox_owner",
         )
         self.assertIn(
             'import type gal.time::Instant version "1.0.0";',
-            mail["files"][0]["text"],
+            json_at(mail["files"], 0, "text", expected=str),
         )
 
     def test_law_contracts_preserve_restricted_fields_and_dependency_imports(
@@ -55,17 +59,28 @@ class Packages(unittest.TestCase):
     ) -> None:
         packages = PluginRegistry.discover().ontology_packages()
         socle = next(item for item in packages if item["id"] == "law.socle")
-        self.assertIn("classification: Restricted;", socle["files"][0]["text"])
-        self.assertIn("compartments: [Legal];", socle["files"][0]["text"])
+        self.assertIn(
+            "classification: Restricted;",
+            json_at(socle["files"], 0, "text", expected=str),
+        )
+        self.assertIn(
+            "compartments: [Legal];",
+            json_at(socle["files"], 0, "text", expected=str),
+        )
         admin = next(
             item for item in packages if item["id"] == "law.administratif"
         )
-        self.assertIn("@label(LegalData)", admin["files"][0]["text"])
+        self.assertIn(
+            "@label(LegalData)",
+            json_at(admin["files"], 0, "text", expected=str),
+        )
         self.assertIn(
             'import law.contentieux version "0.5.0" as LawContentieux;',
-            admin["files"][0]["text"],
+            json_at(admin["files"], 0, "text", expected=str),
         )
-        self.assertNotIn("extends", admin["files"][0]["text"])
+        self.assertNotIn(
+            "extends", json_at(admin["files"], 0, "text", expected=str)
+        )
 
     def test_catalog_is_deterministic(self) -> None:
         registry = PluginRegistry.discover()

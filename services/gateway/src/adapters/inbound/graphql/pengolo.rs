@@ -99,7 +99,7 @@ mod long_scalar {
 
 macro_rules! choice {
     ($name:ident, $($variant:ident => $wire:literal),+ $(,)?) => {
-        #[derive(Debug, Clone, Copy, Serialize, Deserialize, GraphQLEnum)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, GraphQLEnum)]
         pub enum $name { $(#[serde(rename = $wire)] #[graphql(name = $wire)] $variant),+ }
     };
 }

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -34,7 +34,7 @@ async def test_eskg_structural_contract_on_age(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     @asynccontextmanager
-    async def admitted_effect(**kwargs: object) -> AsyncIterator[str]:
+    async def admitted_effect(**kwargs: object) -> AsyncGenerator[str, None]:
         yield "fixture-receipt"
 
     # This integration test exercises AGE storage, with a trusted test permit

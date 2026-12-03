@@ -1,11 +1,13 @@
 //! Ephemeral least-authority delegation to existing authorized data services.
 
 use std::collections::HashMap;
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Timelike as _;
+use galadril_document_compiler::tools::JobOperation;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -13,6 +15,8 @@ use uuid::Uuid;
 use crate::application::ports::conversation_store::{
     ConversationStore, EvidenceSource,
 };
+use crate::application::ports::email::EmailAuthority;
+use crate::application::ports::pengolo_store::Collection;
 use crate::application::ports::relations_store::{GraphNode, GraphNodeKind};
 use crate::application::usecases::audit::{
     AuditAction, AuditService, AuditTarget,
@@ -23,11 +27,16 @@ use crate::application::usecases::authorization::{
 use crate::application::usecases::causal::{CausalService, EVIDENCE_TYPE};
 use crate::application::usecases::explore::ExploreService;
 use crate::application::usecases::identity::IdentityService;
+use crate::application::usecases::pengolo::{
+    CompiledArtifact, PengoloService, Principal,
+};
 use crate::application::usecases::search::{
     GlobalSearchHit, SearchService, StructuredSearchQuery,
 };
+use crate::domain::pengolo::Record;
 
 const MAX_CAPABILITIES: usize = 256;
+const MAX_TOOL_OUTPUT_BYTES: usize = 262_144;
 
 #[path = "workspace_tools.rs"]
 mod workspace;
@@ -66,7 +75,7 @@ impl CapabilityLease {
     /// until HTTP returns.
     pub fn retain_until_expiry(mut self) -> String {
         self.revoke = false;
-        self.token.clone()
+        std::mem::take(&mut self.token)
     }
 }
 
@@ -115,16 +124,21 @@ impl Capabilities {
             .scopes
             .lock()
             .map_err(|_| anyhow::anyhow!("Capability registry unavailable"))?;
-        scopes.retain(|_, scope| scope.expires > Instant::now());
+        let now = Instant::now();
+        ensure!(scope.expires > now, "Invalid chat capability");
+        scopes.retain(|_, scope| scope.expires > now);
+
         if scope.workspace.is_some() &&
             let Some((token, _)) = scopes.iter().find(|(_, current)| {
                 current.workspace == scope.workspace &&
                     current.tenant_id == scope.tenant_id &&
                     current.user_id == scope.user_id &&
+                    current.conversation_id == scope.conversation_id &&
                     current.generation_id == scope.generation_id &&
+                    current.pengolo == scope.pengolo &&
+                    current.temporary == scope.temporary &&
                     current.context == scope.context &&
-                    current.expires >
-                        Instant::now() + Duration::from_secs(5) &&
+                    current.expires > now + Duration::from_secs(5) &&
                     current.expires <= scope.expires
             })
         {
@@ -188,7 +202,7 @@ pub enum ToolRequest {
         request: galadril_document_compiler::tools::CompileInput,
     },
     DocumentJob {
-        request: galadril_document_compiler::tools::JobOperation,
+        request: JobOperation,
     },
     Email {
         request: Value,
@@ -282,14 +296,29 @@ impl ChatTools {
             .map_err(|_| anyhow::anyhow!("Pengolo already initialized"))
     }
 
-    fn pengolo_service(
-        &self,
-    ) -> Result<Arc<crate::application::usecases::pengolo::PengoloService>>
-    {
+    fn pengolo_service(&self) -> Result<Arc<PengoloService>> {
         self.pengolo
             .get()
             .and_then(Weak::upgrade)
             .context("Pengolo unavailable")
+    }
+
+    /// Reads the exact generation bound to the capability's tenant and
+    /// storage.
+    async fn load_tool_generation(
+        service: &PengoloService,
+        scope: &Scope,
+    ) -> Result<Record> {
+        service
+            .store
+            .get(
+                &scope.tenant_id,
+                Collection::Generation,
+                &scope.generation_id,
+                scope.temporary,
+            )
+            .await?
+            .context("Generation unavailable")
     }
 
     async fn record_sources(
@@ -353,6 +382,147 @@ impl ChatTools {
             .map_err(|_| anyhow::anyhow!("Email service already configured"))
     }
 
+    /// Rechecks the parent generation before exposing delegated MCP scopes.
+    async fn authorize_mcp_delegation(
+        &self,
+        token: &str,
+        capability_id: &str,
+        resource: &str,
+    ) -> Result<Value> {
+        let grant = self.mcp.resolve(token, capability_id, resource)?;
+        if self.authorize_conversation_mcp(&grant).await? {
+            return mcp_authorization_response(
+                &grant,
+                ["workspace:use".into()],
+                Instant::now(),
+            );
+        }
+        let service = self.pengolo_service()?;
+        let (generation, context) =
+            Self::load_mcp_generation(&service, &grant).await?;
+        let actor = Principal {
+            tenant: &grant.tenant,
+            user: &grant.user,
+            context: &context,
+        };
+        self.identity
+            .verify_user(&grant.tenant, &grant.user)
+            .await?;
+        let scopes = service
+            .authorize_mcp(
+                &actor,
+                &generation,
+                grant.temporary,
+                capability_id,
+                resource,
+            )
+            .await?;
+        let response =
+            mcp_authorization_response(&grant, scopes, Instant::now())?;
+        tracing::info!(event.name="mcp.delegation.authorized", mcp_id=%capability_id, generation_id=%grant.generation);
+        Ok(response)
+    }
+
+    /// Reauthorizes a persisted Pengolo capability before reconstructing its
+    /// scope.
+    async fn resolve_persisted_tool_scope(
+        &self,
+        token: &str,
+    ) -> Result<Scope> {
+        let service = self.pengolo_service()?;
+        let (tenant, generation, temporary) =
+            service.store.resolve_capability(token).await?;
+        let context: QueryContext = generation
+            .data
+            .get("authorization")
+            .map(QueryContext::deserialize)
+            .transpose()?
+            .unwrap_or_default();
+        let actor = Principal {
+            tenant: &tenant,
+            user: &generation.owner_id,
+            context: &context,
+        };
+        service
+            .authorize_generation(&actor, &generation, temporary)
+            .await?;
+        Ok(Scope {
+            tenant_id: tenant,
+            user_id: generation.owner_id,
+            conversation_id: generation
+                .data
+                .get("chatId")
+                .and_then(Value::as_str)
+                .context("Invalid generation chat")?
+                .into(),
+            generation_id: generation.id,
+            context,
+            expires: Instant::now() + Duration::from_secs(30),
+            pengolo: true,
+            temporary,
+            workspace: None,
+        })
+    }
+
+    /// Handles compiler job actions after the caller's live identity check.
+    async fn execute_document_job(
+        &self,
+        token: &str,
+        scope: &Scope,
+        context: &QueryContext,
+        request: JobOperation,
+    ) -> Result<Value> {
+        ensure!(scope.pengolo, "Compilation requires a Pengolo generation");
+        let compiler = self
+            .compiler
+            .get()
+            .context("Document compiler unavailable")?;
+
+        match request {
+            JobOperation::Status { job_id } => {
+                compiler.job(token, &job_id, false).await
+            },
+            JobOperation::Cancel { job_id } => {
+                compiler.job(token, &job_id, true).await
+            },
+            JobOperation::SaveBatch { job_ids, name } => {
+                self.pengolo_service()?
+                    .save_compiled_batch(
+                        token,
+                        compiler.as_ref(),
+                        &job_ids,
+                        &name,
+                    )
+                    .await
+            },
+            JobOperation::Save { job_id, name } => {
+                let pdf = compiler.pdf(token, &job_id).await?;
+                let service = self.pengolo_service()?;
+                let generation =
+                    Self::load_tool_generation(&service, scope).await?;
+                let actor = Principal {
+                    tenant: &scope.tenant_id,
+                    user: &scope.user_id,
+                    context,
+                };
+
+                service
+                    .save_compiled_artifact(
+                        &actor,
+                        &generation,
+                        token,
+                        CompiledArtifact {
+                            id: &job_id,
+                            name: &name,
+                            mime: "application/pdf",
+                            bytes: pdf,
+                        },
+                    )
+                    .await
+            },
+        }
+    }
+
     /// Rechecks live access for every call, including concurrent framework
     /// tools.
     pub async fn execute(
@@ -365,89 +535,27 @@ impl ChatTools {
             resource,
         } = &request
         {
-            let grant = self.mcp.resolve(token, capability_id, resource)?;
-            if self.authorize_conversation_mcp(&grant).await? {
-                return Ok(
-                    json!({"active":true,"subject":grant.user,"tenant":grant.tenant,"generation":grant.generation,"resource":resource,"scopes":["workspace:use"],"expires_in":grant.expires.saturating_duration_since(Instant::now()).as_secs()}),
-                );
-            }
-            let service = self.pengolo_service()?;
-            let generation = service.store.get(&grant.tenant, crate::application::ports::pengolo_store::Collection::Generation, &grant.generation, grant.temporary).await?.context("MCP generation unavailable")?;
-            let mut context: QueryContext = serde_json::from_value(
-                generation
-                    .data
-                    .get("authorization")
-                    .cloned()
-                    .context("Missing MCP authority")?,
-            )?;
-            context.hour_utc = i64::from(chrono::Utc::now().hour());
-            let actor = crate::application::usecases::pengolo::Principal {
-                tenant: &grant.tenant,
-                user: &grant.user,
-                context: &context,
-            };
-            self.identity
-                .verify_user(&grant.tenant, &grant.user)
-                .await?;
-            let scopes = service
-                .authorize_mcp(
-                    &actor,
-                    &generation,
-                    grant.temporary,
-                    capability_id,
-                    resource,
-                )
-                .await?;
-            tracing::info!(event.name="mcp.delegation.authorized", mcp_id=%capability_id, generation_id=%grant.generation);
-            return Ok(
-                json!({"active":true,"subject":grant.user,"tenant":grant.tenant,"generation":grant.generation,"resource":resource,"scopes":scopes,"expires_in":grant.expires.saturating_duration_since(Instant::now()).as_secs()}),
-            );
+            return self
+                .authorize_mcp_delegation(token, capability_id, resource)
+                .await;
         }
         let output_limit =
             if matches!(&request, ToolRequest::AgentState { .. }) {
                 crate::domain::pengolo::MAX_AGENT_STATE_BYTES
             } else {
-                262144
+                MAX_TOOL_OUTPUT_BYTES
             };
-        let scope = match self.capabilities.resolve(token) {
-            Ok(scope) => scope,
+        let cached_scope = self.capabilities.resolve(token);
+        let persisted_scope;
+        let scope = match &cached_scope {
+            Ok(scope) => scope.as_ref(),
             Err(_) => {
-                let service = self.pengolo_service()?;
-                let (tenant, generation, temporary) =
-                    service.store.resolve_capability(token).await?;
-                let context: QueryContext = generation
-                    .data
-                    .get("authorization")
-                    .cloned()
-                    .map(serde_json::from_value)
-                    .transpose()?
-                    .unwrap_or_default();
-                let actor = crate::application::usecases::pengolo::Principal {
-                    tenant: &tenant,
-                    user: &generation.owner_id,
-                    context: &context,
-                };
-                service
-                    .authorize_generation(&actor, &generation, temporary)
-                    .await?;
-                Arc::new(Scope {
-                    tenant_id: tenant,
-                    user_id: generation.owner_id.clone(),
-                    conversation_id: generation
-                        .data
-                        .get("chatId")
-                        .and_then(Value::as_str)
-                        .context("Invalid generation chat")?
-                        .into(),
-                    generation_id: generation.id,
-                    context,
-                    expires: Instant::now() + Duration::from_secs(30),
-                    pengolo: true,
-                    temporary,
-                    workspace: None,
-                })
+                persisted_scope =
+                    self.resolve_persisted_tool_scope(token).await?;
+                &persisted_scope
             },
         };
+
         let mut context = scope.context.clone();
         context.hour_utc = i64::from(chrono::Utc::now().hour());
         let operation = self
@@ -472,7 +580,7 @@ impl ChatTools {
                     if scope.pengolo {
                         let service = self.pengolo_service()?;
                         let generation = service.store.get(&scope.tenant_id, crate::application::ports::pengolo_store::Collection::Generation, &scope.generation_id, scope.temporary).await?.context("MCP generation unavailable")?;
-                        let actor = crate::application::usecases::pengolo::Principal {tenant:&scope.tenant_id,user:&scope.user_id,context:&context};
+                        let actor = Principal {tenant:&scope.tenant_id,user:&scope.user_id,context:&context};
                         service.authorize_mcp(&actor,&generation,scope.temporary,&capability_id,&resource).await?;
                     } else {
                         ensure!(scope.workspace.is_none() && capability_id == crate::domain::mcp_workspace::CAPABILITY && resource == crate::domain::mcp_workspace::resource(), "MCP delegation denied");
@@ -484,22 +592,22 @@ impl ChatTools {
                 ToolRequest::ConversationMemory { id } => {
                     ensure!(scope.pengolo && !scope.temporary, "Conversation memory unavailable");
                     let service = self.pengolo_service()?;
-                    let generation = service.store.get(&scope.tenant_id, crate::application::ports::pengolo_store::Collection::Generation, &scope.generation_id, false).await?.context("Generation unavailable")?;
-                    let actor = crate::application::usecases::pengolo::Principal { tenant: &scope.tenant_id, user: &scope.user_id, context: &context };
+                    let generation = Self::load_tool_generation(&service, scope).await?;
+                    let actor = Principal { tenant: &scope.tenant_id, user: &scope.user_id, context: &context };
                     service.conversation_memory(&actor, &generation, id.as_deref()).await
                 },
                 ToolRequest::AgentState { key, value } => {
                     ensure!(scope.pengolo, "State requires a Pengolo generation");
                     let service = self.pengolo_service()?;
-                    let generation = service.store.get(&scope.tenant_id, crate::application::ports::pengolo_store::Collection::Generation, &scope.generation_id, scope.temporary).await?.context("Generation unavailable")?;
-                    let actor = crate::application::usecases::pengolo::Principal { tenant: &scope.tenant_id, user: &scope.user_id, context: &context };
+                    let generation = Self::load_tool_generation(&service, scope).await?;
+                    let actor = Principal { tenant: &scope.tenant_id, user: &scope.user_id, context: &context };
                     service.agent_state(&actor, &generation, &key, value).await
                 },
                 ToolRequest::RedactDocument { file_id, rules, request_id } => {
                     ensure!(scope.pengolo, "Redaction requires a Pengolo generation");
                     let service = self.pengolo_service()?;
-                    let generation = service.store.get(&scope.tenant_id, crate::application::ports::pengolo_store::Collection::Generation, &scope.generation_id, scope.temporary).await?.context("Generation unavailable")?;
-                    let actor = crate::application::usecases::pengolo::Principal { tenant: &scope.tenant_id, user: &scope.user_id, context: &context };
+                    let generation = Self::load_tool_generation(&service, scope).await?;
+                    let actor = Principal { tenant: &scope.tenant_id, user: &scope.user_id, context: &context };
                     service.redact_attached_document(&actor, &generation, &file_id, rules, &request_id).await
                 },
                 ToolRequest::DocumentTemplates { request } => {
@@ -512,32 +620,17 @@ impl ChatTools {
                     self.compiler.get().context("Document compiler unavailable")?.compile(token, request).await
                 },
                 ToolRequest::DocumentJob { request } => {
-                    ensure!(scope.pengolo, "Compilation requires a Pengolo generation");
-                    let compiler = self.compiler.get().context("Document compiler unavailable")?;
-                    match request {
-                        galadril_document_compiler::tools::JobOperation::SaveBatch { job_ids, name } => {
-                            self.pengolo_service()?.save_compiled_batch(token, compiler.as_ref(), &job_ids, &name).await
-                        },
-                        galadril_document_compiler::tools::JobOperation::Status { job_id } => compiler.job(token, &job_id, false).await,
-                        galadril_document_compiler::tools::JobOperation::Cancel { job_id } => compiler.job(token, &job_id, true).await,
-                        galadril_document_compiler::tools::JobOperation::Save { job_id, name } => {
-                            let pdf = compiler.pdf(token, &job_id).await?;
-                            let service = self.pengolo_service()?;
-                            let generation = service.store.get(&scope.tenant_id, crate::application::ports::pengolo_store::Collection::Generation, &scope.generation_id, scope.temporary).await?.context("Generation unavailable")?;
-                            let actor = crate::application::usecases::pengolo::Principal { tenant: &scope.tenant_id, user: &scope.user_id, context: &context };
-                            service.save_compiled_artifact(&actor, &generation, token, crate::application::usecases::pengolo::CompiledArtifact { id: &job_id, name: &name, mime: "application/pdf", bytes: pdf }).await
-                        },
-                    }
+                    self.execute_document_job(token, scope, &context, request).await
                 },
                 ToolRequest::Email { request } => {
                     ensure!(self.auth.is_authorized(&scope.user_id, &scope.tenant_id, Permission::View, "tenant", &scope.tenant_id, Some(&context)).await?, "Email permission denied");
                     let service = self.email.get().context("Email tools unavailable")?;
-                    service.operation(&scope.tenant_id, &scope.user_id, &request, true).await
+                    service.operation(&scope.tenant_id, &scope.user_id, &request, EmailAuthority::Delegated).await
                 },
                 ToolRequest::Context {kind,id}=> {
                     ensure!(scope.pengolo,"Graph context requires a Pengolo generation");
-                    let service=self.pengolo_service()?;
-                    let generation=service.store.get(&scope.tenant_id,crate::application::ports::pengolo_store::Collection::Generation,&scope.generation_id,scope.temporary).await?.context("Generation unavailable")?;
+                    let service = self.pengolo_service()?;
+                    let generation = Self::load_tool_generation(&service, scope).await?;
                     ensure!(generation.data.get("input").and_then(|input|input.get("graphContext"))==Some(&json!({"kind":kind,"id":id})),"Graph context changed");
                     let resource=match kind.as_str() {"entity"=>"entity_state","event"=>"event","relation"=>"relation",_=>bail!("Invalid graph context")};
                     let root=if resource=="relation" {self.explore.relation_context_root(&scope.tenant_id,&scope.user_id,&context,&id).await?} else {
@@ -545,35 +638,35 @@ impl ChatTools {
                     };
                     let graph=self.explore.entity_relations_filtered(&scope.tenant_id,&scope.user_id,&context,&root,2,50).await?;
                     let sources=graph.nodes.iter().map(graph_source).collect::<Result<Vec<_>>>()?;
-                    self.record_sources(&scope,&sources).await?;
+                    self.record_sources(scope,&sources).await?;
                     Ok(json!({"root":root,"neighborhood":graph_evidence(graph)}))
                 },
                 ToolRequest::DocumentSearch {query,mode}=> {
                     ensure!(scope.pengolo,"Document search requires a Pengolo generation");
-                    let service=self.pengolo_service()?;
-                    let generation=service.store.get(&scope.tenant_id,crate::application::ports::pengolo_store::Collection::Generation,&scope.generation_id,scope.temporary).await?.context("Generation unavailable")?;
-                    let actor=crate::application::usecases::pengolo::Principal{tenant:&scope.tenant_id,user:&scope.user_id,context:&context};
+                    let service = self.pengolo_service()?;
+                    let generation = Self::load_tool_generation(&service, scope).await?;
+                    let actor=Principal{tenant:&scope.tenant_id,user:&scope.user_id,context:&context};
                     service.document_search_tool(&actor,&generation,&query,mode).await
                 },
                 ToolRequest::ReadFile {file_id}=> {
                     ensure!(scope.pengolo,"File reading requires a Pengolo generation");
-                    let service=self.pengolo_service()?;
-                    let generation=service.store.get(&scope.tenant_id,crate::application::ports::pengolo_store::Collection::Generation,&scope.generation_id,scope.temporary).await?.context("Generation unavailable")?;
-                    let actor=crate::application::usecases::pengolo::Principal {tenant:&scope.tenant_id,user:&scope.user_id,context:&context};
+                    let service = self.pengolo_service()?;
+                    let generation = Self::load_tool_generation(&service, scope).await?;
+                    let actor=Principal {tenant:&scope.tenant_id,user:&scope.user_id,context:&context};
                     service.read_file_tool(&actor,&generation,&file_id).await
                 },
                 ToolRequest::Web {query}=> {
                     ensure!(scope.pengolo,"Web search requires a Pengolo generation");
-                    let service=self.pengolo_service()?;
-                    let generation=service.store.get(&scope.tenant_id,crate::application::ports::pengolo_store::Collection::Generation,&scope.generation_id,scope.temporary).await?.context("Generation unavailable")?;
-                    let input: crate::domain::pengolo::SendInput = serde_json::from_value(generation.data.get("input").cloned().context("Missing generation input")?)?;
+                    let service = self.pengolo_service()?;
+                    let generation = Self::load_tool_generation(&service, scope).await?;
+                    let input: crate::domain::pengolo::SendInput = crate::domain::pengolo::SendInput::deserialize(generation.data.get("input").context("Missing generation input")?)?;
                     ensure!(input.web_search || input.web_query.as_deref()==Some(query.as_str()),"Web search is disabled");
                     service.web_search(&query).await
                 },
                 ToolRequest::Evidence { filter,query,after } => {
                     let page=self.search.evidence(&scope.tenant_id, &scope.user_id, &context, crate::application::usecases::evidence::EvidenceRequest { filter, query: query.as_deref(), limit: 3, after: after.as_deref() }).await?;
                     let sources=page.items.iter().map(|row| source("event",&row.event_id,None,None,None)).collect::<Vec<_>>();
-                    self.record_sources(&scope,&sources).await?;
+                    self.record_sources(scope,&sources).await?;
                     Ok(serde_json::to_value(page)?)
                 },
                 ToolRequest::Search { question, entity_id, limit } => {
@@ -594,21 +687,21 @@ impl ChatTools {
                             },
                         }
                     }
-                    self.record_sources(&scope, &sources).await?;
+                    self.record_sources(scope, &sources).await?;
                     Ok(json!({"evidence": hits.into_iter().map(evidence).collect::<Vec<_>>() }))
                 },
                 ToolRequest::Graph { entity_id, depth } => {
                     ensure!(!entity_id.is_empty() && entity_id.len() <= 256 && (1..=2).contains(&depth), "Invalid graph bounds");
                     let graph = self.explore.entity_relations_filtered(&scope.tenant_id, &scope.user_id, &context, &entity_id, depth, 50).await?;
                     let sources = graph.nodes.iter().map(graph_source).collect::<Result<Vec<_>>>()?;
-                    self.record_sources(&scope, &sources).await?;
+                    self.record_sources(scope, &sources).await?;
                     Ok(graph_evidence(graph))
                 },
                 ToolRequest::Causal { entity_id } => {
                     ensure!(!entity_id.trim().is_empty() && entity_id.len() <= 256, "Invalid causal target");
                     let analysis = self.causal.latest(&scope.tenant_id, &scope.user_id, &context, &entity_id).await?;
                     if let Some(analysis) = &analysis {
-                        self.record_sources(&scope,
+                        self.record_sources(scope,
                             &[source(EVIDENCE_TYPE, &analysis.evidence_id(), Some(&entity_id), None, None)]).await?;
                     }
                     Ok(json!({"analyses": analysis.into_iter().collect::<Vec<_>>() }))
@@ -617,7 +710,7 @@ impl ChatTools {
         }.await;
         match result {
             Ok(value) => {
-                if serde_json::to_vec(&value)?.len() > output_limit {
+                if !tool_output_fits(&value, output_limit)? {
                     operation.failed("tool_output_limit").await?;
                     bail!("Tool output exceeds limit");
                 }
@@ -632,7 +725,56 @@ impl ChatTools {
     }
 }
 
-/// Graph properties can encode private dependencies absent from node grants.
+/// Checks the compact JSON wire size without allocating a second response.
+fn tool_output_fits(value: &Value, limit: usize) -> Result<bool> {
+    struct Budget(Option<usize>);
+
+    impl Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .and_then(|remaining| remaining.checked_sub(bytes.len()));
+            if self.0.is_none() {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut budget = Budget(Some(limit));
+    let result = serde_json::to_writer(&mut budget, value);
+    if budget.0.is_none() {
+        return Ok(false);
+    }
+    result?;
+    Ok(true)
+}
+
+/// Rechecks expiry after live authorization, which can outlast the grant.
+fn mcp_authorization_response(
+    grant: &super::mcp_delegation::McpContext,
+    scopes: impl IntoIterator<Item = String>,
+    now: Instant,
+) -> Result<Value> {
+    let remaining = grant.remaining_at(now)?;
+    let scopes = Value::Array(scopes.into_iter().map(Value::String).collect());
+    Ok(json!({
+        "active": true,
+        "subject": grant.user,
+        "tenant": grant.tenant,
+        "generation": grant.generation,
+        "resource": grant.resource,
+        "scopes": scopes,
+        "expires_in": remaining.as_secs(),
+    }))
+}
+
+/// Omits graph properties that can encode dependencies absent from node
+/// grants.
 fn graph_evidence(
     graph: crate::application::ports::relations_store::GraphSubgraph,
 ) -> Value {
@@ -704,6 +846,42 @@ mod tests {
     use anyhow::{Result, ensure};
 
     use super::*;
+
+    #[test]
+    fn tool_output_budget_counts_utf8_and_json_escaping() -> Result<()> {
+        let response = json!({"value": "é\n\""});
+        let exact = serde_json::to_vec(&response)?.len();
+
+        assert!(tool_output_fits(&response, exact)?);
+        assert!(tool_output_fits(&response, exact + 1)?);
+        assert!(!tool_output_fits(&response, exact - 1)?);
+        assert!(!tool_output_fits(&response, 0)?);
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_authorization_checks_expiry_at_release() -> Result<()> {
+        let now = Instant::now();
+        let grant = super::super::mcp_delegation::McpContext {
+            tenant: "tenant".into(),
+            user: "actor".into(),
+            generation: "run".into(),
+            temporary: false,
+            capability: "fixture".into(),
+            resource: "resource".into(),
+            expires: now + Duration::from_secs(2),
+            parent: "private".into(),
+        };
+        let response =
+            mcp_authorization_response(&grant, ["workspace:use".into()], now)?;
+        assert_eq!(response.get("expires_in"), Some(&json!(2)));
+        assert_eq!(response.get("resource"), Some(&json!("resource")));
+        assert!(response.get("parent").is_none());
+        assert!(
+            mcp_authorization_response(&grant, [], grant.expires).is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn chatbot_graph_excludes_unattributed_properties_for_every_actor() {
@@ -800,6 +978,15 @@ mod tests {
         let mut other = make();
         other.context.role = Some("changed_role".into());
         assert_ne!(registry.issue(other)?.retain_until_expiry(), token);
+        let mut other = make();
+        other.conversation_id = "another_conversation".into();
+        assert_ne!(registry.issue(other)?.retain_until_expiry(), token);
+        let mut other = make();
+        other.temporary = true;
+        assert_ne!(registry.issue(other)?.retain_until_expiry(), token);
+        let mut other = make();
+        other.pengolo = true;
+        assert_ne!(registry.issue(other)?.retain_until_expiry(), token);
         Ok(())
     }
 
@@ -823,8 +1010,14 @@ mod tests {
         let registry = Arc::new(Capabilities::default());
         let mut expired = scope();
         expired.expires = Instant::now() - Duration::from_secs(1);
-        let lease = registry.issue(expired)?;
-        ensure!(registry.resolve(lease.token()).is_err());
+        ensure!(registry.issue(expired).is_err());
+        ensure!(
+            registry
+                .scopes
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Fixture lock poisoned"))?
+                .is_empty()
+        );
         Ok(())
     }
 

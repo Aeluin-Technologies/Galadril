@@ -9,11 +9,11 @@ import signal
 from collections.abc import Mapping
 from typing import Protocol, cast
 
-import structlog
+from structlog.stdlib import get_logger
 
 from galadril_plugins import PluginRegistry
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class PluginService(Protocol):

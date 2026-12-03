@@ -20,11 +20,11 @@ EARTH_RADIUS_KM = 6371.0
 
 
 class LocalArtifactLoader(ArtifactLoader):
-    async def resolve(self, name: str, version: str) -> str:
+    async def resolve(self, model_name: str, version: str) -> str:
         return str(EXAMPLES_DIR / "artifacts")
 
-    async def exists(self, name: str, version: str) -> bool:
-        return name == "geoclip"
+    async def exists(self, model_name: str, version: str) -> bool:
+        return model_name == "geoclip"
 
     async def upload(
         self, model_name: str, version: str, local_path: str

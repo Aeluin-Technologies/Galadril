@@ -37,7 +37,11 @@ class AuthenticationTest(SsoIntegrationTest):
         asyncio.run(self.exercise())
 
     async def exercise(self) -> None:
-        port = self.database.ports["5432/tcp"][0]["HostPort"]
+        match self.database.ports["5432/tcp"]:
+            case [{"HostPort": str(port)}, *_]:
+                pass
+            case _:
+                raise AssertionError("Expected a published Docker host port")
         initialize_authentication(
             self.private_api,
             self.origin,

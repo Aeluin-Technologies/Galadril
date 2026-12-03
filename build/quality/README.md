@@ -36,6 +36,80 @@ and contract checks. The intentionally invalid fixtures are checked by the
 negative tests. An exclusion or diagnostic exception requires specific evidence
 and review, with the original behavior and gate coverage preserved.
 
+## Python typing batches
+
+Use the strict analyzer's JSON from a BuildBuddy job as the input for a batch.
+The report command shares the Python gate's configuration, interpreter, and
+source selection. It returns BasedPyright's exit status and retains the JSON
+when existing diagnostics fail the gate.
+
+```sh
+bazel run --config=ci --config=ci-test --lockfile_mode=error \
+  //build/quality:python_check -- python-diagnostics --output /tmp/python-before.json
+bazel run --config=ci --config=ci-test --lockfile_mode=error \
+  //build/quality:typing_batch -- classify /tmp/python-before.json \
+  --report-root /home/buildbuddy/workspace/repo-root
+```
+
+Run Pyrefly 1.5.2 against selected files in a disposable checkout. Start with
+`pyrefly infer --dry-run --containers=false --imports=false PATH` and review
+arguments against callers and declared dependency contracts. For unresolved
+runtime contracts, run RightTyper 0.2.0 against a representative exercise driver
+with `--no-output-files`. Inspect the branches exercised and reject overly
+specific runtime types. MonkeyType 23.3.0 can cross-check call traces by emitting
+`monkeytype stub MODULE` for review in a disposable checkout.
+
+Use `python-sources` on `//build/quality:python_check` to emit the exact
+first-party manifest. Copy those files to a snapshot directory and to an
+inference directory. Run Pyrefly on the inference copy, with the project
+import roots supplied as search paths. Never run annotation inference in the
+original checkout. The audit reads both copies and only repairs source files
+that still match the snapshot.
+
+```sh
+bazel run --config=ci --config=ci-test --lockfile_mode=error \
+  //build/quality:typing_batch -- inference /tmp/python-before.json \
+  --report-root /home/buildbuddy/workspace/repo-root \
+  --snapshot /tmp/python-original --candidates /tmp/python-inferred \
+  --stats /tmp/python-proposals.json > /tmp/typing.patch
+```
+
+| Inferred type | Contractual spelling | Evidence required |
+| --- | --- | --- |
+| `pathlib.PosixPath` or `pathlib.WindowsPath` | `pathlib.Path` | The parameter is used as a path. |
+| `list[T]` | `collections.abc.Sequence[T]` | The parameter is read by index. |
+| `dict[K, V]` | `collections.abc.Mapping[K, V]` | The parameter is read by key or through the mapping API. |
+| A supported scalar | The same scalar | The function and its callers are local to an enclosing function. |
+| An ignored callback argument | `object` | The nested callback never reads the argument. |
+
+The audit records raw and normalized types, acceptance or rejection reasons,
+and file locations. A normalized type becomes a proposed contract only when
+the existing operations support it and BasedPyright identifies a missing
+annotation. Existing annotations stay intact. Use `--origin observed` to audit
+runtime annotations without applying them. Such observations can inform a
+semantic review of domain classes, callables and protocols.
+
+For the deterministic structlog batch, LibCST updates simple imports whose
+only use is the logger factory. Ruff runs on the proposed text before anything
+is written. The command emits a patch by default. Review it and repeat with
+`--apply` to write the same patch. Use repository-relative file paths and the
+checkout root recorded in the source report.
+
+```sh
+bazel run --config=ci --config=ci-test --lockfile_mode=error \
+  //build/quality:typing_batch -- structlog /tmp/python-before.json \
+  --report-root /home/buildbuddy/workspace/repo-root \
+  --path machine-learning/eru/src/eru/documents.py > /tmp/typing.patch
+```
+
+Capture a second strict JSON report on BuildBuddy after applying the batch.
+Pass `--after /tmp/python-after.json` to `classify` to retain both sets of
+counts by rule, file and area. Use `--after-root` if the checkout roots differ.
+Use the resolved and introduced counts to identify possible regressions, then
+replay consumer tests.
+HippoRAG remains pinned outside Ruff and Python typing discovery. Its
+provenance and benchmark consumers still run in the test suite.
+
 ## Coverage and CRAP
 
 Run the CI coverage lane from the repository root:
@@ -51,9 +125,10 @@ Bazel's combined report with a receipt containing the invocation ID, Bazel
 version, exit code and source and report digests. Crapper verifies both
 digests. A report produced with failing tests is partial and keeps the gate
 red. Retrieve the LCOV and receipt together when auditing a BuildBuddy run.
-The coverage query includes the fast suite and the Gateway integration test
-on its Docker-capable executor. Bazel runs both in one invocation and writes
-one combined report.
+The coverage query includes the fast suite and the Gateway and document
+compiler transport integration tests on Docker-capable executors. The
+transport test exercises the compiler's gRPC and application paths against
+the real queue and object store. Bazel writes one combined report.
 
 Playwright collects the Chromium V8 profile for locally built test servers.
 The [AST mapper used by Vitest](https://vitest.dev/guide/coverage.html) remaps

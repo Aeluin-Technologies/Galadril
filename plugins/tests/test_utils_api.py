@@ -21,6 +21,8 @@ from galadril_plugins.utils.store import MailError, MailStore
 from galadril_plugins.utils.transport import MailTransport
 from pydantic import SecretStr
 
+from plugins.tests.json_assertions import json_at
+
 
 class ServiceSecurity(unittest.TestCase):
     def test_directory_lookup_requires_read_access_and_hides_sender_accounts(
@@ -400,7 +402,9 @@ class ServiceSecurity(unittest.TestCase):
                 ) as client:
                     service._http = client
                     draft = await service.generate(editor, identifier, message)
-                self.assertEqual(draft["content"]["body"], "Reply")
+                self.assertEqual(
+                    json_at(draft["content"], "body", expected=str), "Reply"
+                )
                 self.assertEqual(
                     store.messages(owner, identifier)[0]["label"], "support"
                 )
@@ -452,13 +456,13 @@ class ServiceSecurity(unittest.TestCase):
                 transport = MagicMock(spec=MailTransport)
 
                 def collect(
-                    config,
-                    credentials,
-                    cursor,
+                    config: object,
+                    credentials: object,
+                    cursor: object,
                     consume,
-                    advance,
+                    advance: object,
                     *,
-                    history_boundary,
+                    history_boundary: object,
                 ):
                     consume(
                         "INBOX",
@@ -901,8 +905,14 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
                 first = await service.pipeline_compose(request)
                 second = await service.pipeline_compose(request)
                 self.assertEqual(first["id"], second["id"])
-                self.assertIn("alice@example.org", first["content"]["body"])
-                self.assertIn("Invoice 42", first["content"]["body"])
+                self.assertIn(
+                    "alice@example.org",
+                    json_at(first["content"], "body", expected=str),
+                )
+                self.assertIn(
+                    "Invoice 42",
+                    json_at(first["content"], "body", expected=str),
+                )
                 result = await service.pipeline_reply(
                     PipelineMail(
                         tenant="tenant",

@@ -10,12 +10,12 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, Protocol
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from galadril_plugins.utils.models import (
@@ -32,11 +32,80 @@ from galadril_plugins.utils.models import (
     contains_contact_address,
 )
 from galadril_plugins.utils.search import MailSearch
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter, ValidationError
+
+_GRANTED_RIGHTS: TypeAdapter[tuple[Right, ...]] = TypeAdapter(tuple[Right, ...])
 
 
 class MailError(RuntimeError):
     """Public errors contain neither provider responses nor connection secrets."""
+
+
+class _RowCursor(Protocol):
+    """Exposes a driver result before the configured row factory is checked."""
+
+    def fetchone(self) -> object: ...
+
+
+class _RowColumns(Protocol):
+    """Exposes SQLite values for projection-specific validation."""
+
+    def __getitem__(self, column: str | int, /) -> object: ...
+
+
+def _read_row(row: object) -> sqlite3.Row:
+    if not isinstance(row, sqlite3.Row):
+        raise MailError("Stored mail record unavailable")
+    return row
+
+
+def _fetch_row(cursor: _RowCursor) -> sqlite3.Row | None:
+    row = cursor.fetchone()
+    return None if row is None else _read_row(row)
+
+
+def _query_row(
+    db: sqlite3.Connection, query: str, parameters: tuple[object, ...] = ()
+) -> sqlite3.Row | None:
+    return _fetch_row(db.execute(query, parameters))
+
+
+def _query_rows(
+    db: sqlite3.Connection, query: str, parameters: tuple[object, ...] = ()
+) -> Iterator[sqlite3.Row]:
+    return map(_read_row, db.execute(query, parameters))
+
+
+def _column[Value](
+    row: _RowColumns, column: str | int, expected: type[Value]
+) -> Value:
+    """Checks a column's runtime type before using it as domain data."""
+    value = row[column]
+    if not isinstance(value, expected):
+        raise MailError("Stored mail record unavailable")
+    return value
+
+
+def _nullable_column[Value](
+    row: _RowColumns, column: str, expected: type[Value]
+) -> Value | None:
+    """Preserves SQL NULL while checking the type of non-null values."""
+    value = row[column]
+    if value is not None and not isinstance(value, expected):
+        raise MailError("Stored mail record unavailable")
+    return value
+
+
+def _required_row(row: sqlite3.Row | None) -> sqlite3.Row:
+    if row is None:
+        raise MailError("Stored mail record unavailable")
+    return row
+
+
+def _query_number(
+    db: sqlite3.Connection, query: str, parameters: tuple[object, ...]
+) -> int:
+    return _column(_required_row(_query_row(db, query, parameters)), 0, int)
 
 
 def _message_time(date: str) -> float:
@@ -124,20 +193,22 @@ class MailStore:
                 CREATE INDEX IF NOT EXISTS pending_ingestion ON messages(tenant,account,ingested,sequence);
             """)
             if "sending_status" not in {
-                row["name"] for row in db.execute("PRAGMA table_info(accounts)")
+                _column(row, "name", str)
+                for row in _query_rows(db, "PRAGMA table_info(accounts)")
             }:
                 db.execute(
                     "ALTER TABLE accounts ADD COLUMN sending_status TEXT NOT NULL DEFAULT 'not_checked'"
                 )
             if "historical" not in {
-                row["name"] for row in db.execute("PRAGMA table_info(messages)")
+                _column(row, "name", str)
+                for row in _query_rows(db, "PRAGMA table_info(messages)")
             }:
                 db.execute(
                     "ALTER TABLE messages ADD COLUMN historical INTEGER NOT NULL DEFAULT 0"
                 )
 
     @contextmanager
-    def database(self) -> Iterator[sqlite3.Connection]:
+    def database(self) -> Generator[sqlite3.Connection, None, None]:
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
@@ -200,16 +271,23 @@ class MailStore:
     def _rights(
         db: sqlite3.Connection, actor: Principal, account: sqlite3.Row
     ) -> tuple[Right, ...]:
-        if account["owner"] == actor.user:
+        if _column(account, "owner", str) == actor.user:
             return RIGHTS
-        row = db.execute(
+        row = _query_row(
+            db,
             "SELECT rights FROM grants WHERE tenant=? AND account=? AND user=?",
-            (actor.tenant, account["id"], actor.user),
-        ).fetchone()
+            (actor.tenant, _column(account, "id", str), actor.user),
+        )
         if row is None:
             return ()
-        granted = json.loads(row["rights"])
-        rights = tuple(right for right in RIGHTS if right in granted)
+
+        try:
+            granted = _GRANTED_RIGHTS.validate_json(_column(row, "rights", str))
+        except (MailError, ValidationError):
+            return ()
+        rights: tuple[Right, ...] = tuple(
+            right for right in RIGHTS if right in granted
+        )
         return ("view", *rights) if rights and "view" not in rights else rights
 
     def _account(
@@ -219,13 +297,14 @@ class MailStore:
         identifier: str,
         right: Right,
     ) -> sqlite3.Row:
-        row = db.execute(
+        row = _query_row(
+            db,
             "SELECT * FROM accounts WHERE tenant=? AND id=?",
             (actor.tenant, identifier),
-        ).fetchone()
+        )
         if row is None or right not in self._rights(db, actor, row):
             raise MailError("FORBIDDEN")
-        return cast(sqlite3.Row, row)
+        return row
 
     @staticmethod
     def _audit(
@@ -240,15 +319,15 @@ class MailStore:
         self, db: sqlite3.Connection, actor: Principal, row: sqlite3.Row
     ) -> dict[str, JsonValue]:
         return {
-            "id": row["id"],
-            "revision": row["revision"],
-            "config": json.loads(row["config"]),
+            "id": _column(row, "id", str),
+            "revision": _column(row, "revision", int),
+            "config": json.loads(_column(row, "config", str)),
             "rights": list(self._rights(db, actor, row)),
-            "last_sync": row["last_sync"],
-            "sync_status": row["sync_status"],
-            "sending_status": row["sending_status"],
+            "last_sync": _column(row, "last_sync", int),
+            "sync_status": _column(row, "sync_status", str),
+            "sending_status": _column(row, "sending_status", str),
             "has_credentials": True,
-            "can_manage_access": row["owner"] == actor.user,
+            "can_manage_access": _column(row, "owner", str) == actor.user,
         }
 
     def create(
@@ -256,9 +335,11 @@ class MailStore:
     ) -> dict[str, JsonValue]:
         identifier = uuid.uuid4().hex
         with self.database() as db:
-            count = db.execute(
-                "SELECT count(*) FROM accounts WHERE tenant=?", (actor.tenant,)
-            ).fetchone()[0]
+            count = _query_number(
+                db,
+                "SELECT count(*) FROM accounts WHERE tenant=?",
+                (actor.tenant,),
+            )
             if count >= 100:
                 raise MailError("Connection limit reached")
             db.execute(
@@ -279,10 +360,13 @@ class MailStore:
 
     def accounts(self, actor: Principal) -> list[dict[str, JsonValue]]:
         with self.database() as db:
-            rows = db.execute(
-                "SELECT * FROM accounts WHERE tenant=? ORDER BY id LIMIT 100",
-                (actor.tenant,),
-            ).fetchall()
+            rows = list(
+                _query_rows(
+                    db,
+                    "SELECT * FROM accounts WHERE tenant=? ORDER BY id LIMIT 100",
+                    (actor.tenant,),
+                )
+            )
             return [
                 self._public(db, actor, row)
                 for row in rows
@@ -295,10 +379,13 @@ class MailStore:
         with self.database() as db:
             row = self._account(db, actor, identifier, right)
             return ConnectionInput.model_validate_json(
-                row["config"]
+                _column(row, "config", str)
             ), Credentials.model_validate_json(
                 self.decrypt(
-                    actor.tenant, identifier, "credentials", row["secrets"]
+                    actor.tenant,
+                    identifier,
+                    "credentials",
+                    _column(row, "secrets", str),
                 )
             )
 
@@ -308,7 +395,10 @@ class MailStore:
             self._audit(db, actor, identifier, "credentials_revealed")
             return Credentials.model_validate_json(
                 self.decrypt(
-                    actor.tenant, identifier, "credentials", row["secrets"]
+                    actor.tenant,
+                    identifier,
+                    "credentials",
+                    _column(row, "secrets", str),
                 )
             )
 
@@ -322,9 +412,11 @@ class MailStore:
     ) -> dict[str, JsonValue]:
         with self.database() as db:
             row = self._account(db, actor, identifier, "edit")
-            if row["revision"] != revision:
+            if _column(row, "revision", int) != revision:
                 raise MailError("CONFLICT")
-            old = ConnectionInput.model_validate_json(row["config"])
+            old = ConnectionInput.model_validate_json(
+                _column(row, "config", str)
+            )
             if old.initial_sync == "new" and value.initial_sync == "all":
                 db.execute(
                     "DELETE FROM cursors WHERE tenant=? AND account=?",
@@ -345,7 +437,10 @@ class MailStore:
                     )
                 stored = Credentials.model_validate_json(
                     self.decrypt(
-                        actor.tenant, identifier, "credentials", row["secrets"]
+                        actor.tenant,
+                        identifier,
+                        "credentials",
+                        _column(row, "secrets", str),
                     )
                 )
                 if stored.auth != "password":
@@ -367,7 +462,7 @@ class MailStore:
             secrets = (
                 self._credentials(actor, identifier, credentials)
                 if credentials
-                else row["secrets"]
+                else _column(row, "secrets", str)
             )
             db.execute(
                 "UPDATE accounts SET config=?,secrets=?,revision=revision+1,updated=?,sync_status='pending',sending_status='not_checked' WHERE tenant=? AND id=?",
@@ -391,7 +486,7 @@ class MailStore:
     def delete(self, actor: Principal, identifier: str, revision: int) -> None:
         with self.database() as db:
             row = self._account(db, actor, identifier, "delete")
-            if row["revision"] != revision:
+            if _column(row, "revision", int) != revision:
                 raise MailError("CONFLICT")
             self._audit(db, actor, identifier, "deleted")
             db.execute(
@@ -414,7 +509,7 @@ class MailStore:
         with self.database() as db:
             row = self._account(db, actor, identifier, "share")
             # Only the owner can delegate authority; sharing does not imply secret access.
-            if row["owner"] != actor.user:
+            if _column(row, "owner", str) != actor.user:
                 raise MailError("FORBIDDEN")
             db.execute(
                 "INSERT INTO grants VALUES(?,?,?,?) ON CONFLICT(tenant,account,user) DO UPDATE SET rights=excluded.rights",
@@ -428,8 +523,12 @@ class MailStore:
         with self.database() as db:
             self._account(db, actor, identifier, "share")
             return [
-                {"user": row["user"], "rights": json.loads(row["rights"])}
-                for row in db.execute(
+                {
+                    "user": _column(row, "user", str),
+                    "rights": json.loads(_column(row, "rights", str)),
+                }
+                for row in _query_rows(
+                    db,
                     "SELECT user,rights FROM grants WHERE tenant=? AND account=?",
                     (actor.tenant, identifier),
                 )
@@ -440,11 +539,16 @@ class MailStore:
     ) -> tuple[int | None, int]:
         with self.database() as db:
             self._account(db, actor, identifier, "use")
-            row = db.execute(
+            row = _query_row(
+                db,
                 "SELECT validity,uid FROM cursors WHERE tenant=? AND account=? AND folder=?",
                 (actor.tenant, identifier, folder),
-            ).fetchone()
-            return (row["validity"], row["uid"]) if row else (None, 0)
+            )
+            return (
+                (_column(row, "validity", int), _column(row, "uid", int))
+                if row
+                else (None, 0)
+            )
 
     def history_boundary(
         self,
@@ -457,19 +561,22 @@ class MailStore:
         """Persists the first observed high-water mark so later batches cannot become live mail."""
         with self.database() as db:
             self._account(db, actor, identifier, "use")
-            row = db.execute(
+            row = _query_row(
+                db,
                 "SELECT uid FROM history_boundaries WHERE tenant=? AND account=? AND folder=? AND validity=?",
                 (actor.tenant, identifier, folder, validity),
-            ).fetchone()
+            )
             if row is not None:
-                return int(row["uid"])
-            cursor = db.execute(
+                return int(_column(row, "uid", int))
+            cursor = _query_row(
+                db,
                 "SELECT validity FROM cursors WHERE tenant=? AND account=? AND folder=?",
                 (actor.tenant, identifier, folder),
-            ).fetchone()
+            )
             cutoff = (
                 max(0, next_uid - 1)
-                if cursor is None or cursor["validity"] != validity
+                if cursor is None
+                or _column(cursor, "validity", int) != validity
                 else 0
             )
             db.execute(
@@ -500,20 +607,21 @@ class MailStore:
     ) -> dict[str, JsonValue]:
         """Reserves numbers atomically; Message-ID never grants access or delivery authority."""
         message_key = self._thread_key(actor, identifier, message_id)
-        row = db.execute(
+        row = _query_row(
+            db,
             "SELECT * FROM thread_entries WHERE tenant=? AND account=? AND message_key=?",
             (actor.tenant, identifier, message_key),
-        ).fetchone()
+        )
         if row:
             summary = ThreadSummary.model_validate_json(
                 self.decrypt(
                     actor.tenant,
                     identifier,
                     "thread:" + message_key,
-                    row["summary"],
+                    _column(row, "summary", str),
                 )
             )
-            number = row["number"]
+            number = _column(row, "number", int)
             if kind == "draft" and summary.subject != subject:
                 summary = summary.model_copy(update={"subject": subject})
                 db.execute(
@@ -538,28 +646,30 @@ class MailStore:
                 else f"<{self._thread_key(actor, identifier, root)}@galadril.local>"
             )
             if parent:
-                previous = db.execute(
+                previous = _query_row(
+                    db,
                     "SELECT summary,message_key FROM thread_entries WHERE tenant=? AND account=? AND message_key=?",
                     (
                         actor.tenant,
                         identifier,
                         self._thread_key(actor, identifier, parent),
                     ),
-                ).fetchone()
+                )
                 if previous:
                     root = ThreadSummary.model_validate_json(
                         self.decrypt(
                             actor.tenant,
                             identifier,
-                            "thread:" + previous["message_key"],
-                            previous["summary"],
+                            "thread:" + _column(previous, "message_key", str),
+                            _column(previous, "summary", str),
                         )
                     ).root
             root_key = self._thread_key(actor, identifier, root)
-            number = db.execute(
+            number = _query_number(
+                db,
                 "SELECT COALESCE(MAX(number),0)+1 FROM thread_entries WHERE tenant=? AND account=? AND root_key=?",
                 (actor.tenant, identifier, root_key),
-            ).fetchone()[0]
+            )
             summary = ThreadSummary(
                 root=root,
                 message_id=message_id,
@@ -619,28 +729,33 @@ class MailStore:
         ).hex
         with self.database() as db:
             self._account(db, actor, identifier, "use")
-            previous_message = db.execute(
+            previous_message = _query_row(
+                db,
                 "SELECT * FROM messages WHERE tenant=? AND account=? AND id=?",
                 (actor.tenant, identifier, key),
-            ).fetchone()
+            )
             if previous_message:
                 message = self._mail(actor, identifier, previous_message)
             reference = "GDR-" + key.upper()
             if message.reference:
-                sent = db.execute(
+                sent = _query_row(
+                    db,
                     "SELECT id,content FROM drafts WHERE tenant=? AND account=? AND delivery_id=? AND status='sent' LIMIT 1",
                     (actor.tenant, identifier, message.message_id),
-                ).fetchone()
+                )
                 if sent:
                     original = DraftInput.model_validate_json(
                         self.decrypt(
                             actor.tenant,
                             identifier,
-                            "draft:" + sent["id"],
-                            sent["content"],
+                            "draft:" + _column(sent, "id", str),
+                            _column(sent, "content", str),
                         )
                     )
-                    expected = original.reference or "GDR-" + sent["id"].upper()
+                    expected = (
+                        original.reference
+                        or "GDR-" + _column(sent, "id", str).upper()
+                    )
                     if message.reference == expected:
                         reference = expected
             parents = re.findall(
@@ -707,12 +822,16 @@ class MailStore:
     ) -> MailMessage:
         message = MailMessage.model_validate_json(
             self.decrypt(
-                actor.tenant, identifier, "message:" + row["id"], row["content"]
+                actor.tenant,
+                identifier,
+                "message:" + _column(row, "id", str),
+                _column(row, "content", str),
             )
         )
         return message.model_copy(
             update={
-                "reference": message.reference or "GDR-" + row["id"].upper()
+                "reference": message.reference
+                or "GDR-" + _column(row, "id", str).upper()
             }
         )
 
@@ -729,7 +848,8 @@ class MailStore:
         matcher = MailSearch(query) if query.strip() else None
         with self.database() as db:
             self._account(db, actor, identifier, "use" if pending else "read")
-            rows = db.execute(
+            rows = _query_rows(
+                db,
                 "SELECT * FROM messages WHERE tenant=? AND account=? AND (?=0 OR sequence<?) AND (?=0 OR ingested=0) AND (?=1 OR historical=0) ORDER BY sequence DESC LIMIT 25",
                 (
                     actor.tenant,
@@ -744,7 +864,7 @@ class MailStore:
             count, last = 0, 0
             for row in rows:
                 count += 1
-                last = row["sequence"]
+                last = _column(row, "sequence", int)
                 message = self._mail(actor, identifier, row)
                 if matcher is not None and not matcher.matches(
                     message.subject
@@ -766,11 +886,11 @@ class MailStore:
                     continue
                 output.append(
                     {
-                        "id": row["id"],
-                        "sequence": row["sequence"],
-                        "folder": row["folder"],
-                        "label": row["label"],
-                        "ingested": bool(row["ingested"]),
+                        "id": _column(row, "id", str),
+                        "sequence": _column(row, "sequence", int),
+                        "folder": _column(row, "folder", str),
+                        "label": _column(row, "label", str),
+                        "ingested": bool(_column(row, "ingested", int)),
                         "message": message.model_copy(
                             update={
                                 "body": message.body[:4096],
@@ -833,10 +953,11 @@ class MailStore:
     ) -> MailMessage:
         with self.database() as db:
             self._account(db, actor, identifier, right)
-            row = db.execute(
+            row = _query_row(
+                db,
                 "SELECT * FROM messages WHERE tenant=? AND account=? AND id=?",
                 (actor.tenant, identifier, message_id),
-            ).fetchone()
+            )
             if row is None:
                 raise MailError("Message unavailable")
             return self._mail(actor, identifier, row)
@@ -871,10 +992,11 @@ class MailStore:
         model: str = "",
         analysis: str = "",
     ) -> None:
-        row = db.execute(
+        row = _query_row(
+            db,
             "SELECT * FROM messages WHERE tenant=? AND account=? AND id=?",
             (actor.tenant, identifier, message_id),
-        ).fetchone()
+        )
         if row is None:
             raise MailError("Message unavailable")
         message = self._mail(actor, identifier, row)
@@ -890,13 +1012,17 @@ class MailStore:
             message.date,
         )
         key = self._thread_key(actor, identifier, message.message_id)
-        entry = db.execute(
+        entry = _query_row(
+            db,
             "SELECT summary FROM thread_entries WHERE tenant=? AND account=? AND message_key=?",
             (actor.tenant, identifier, key),
-        ).fetchone()
+        )
         summary = ThreadSummary.model_validate_json(
             self.decrypt(
-                actor.tenant, identifier, "thread:" + key, entry["summary"]
+                actor.tenant,
+                identifier,
+                "thread:" + key,
+                _column(_required_row(entry), "summary", str),
             )
         )
         updates = {
@@ -971,10 +1097,11 @@ class MailStore:
     ) -> dict[str, JsonValue] | None:
         with self.database() as db:
             self._account(db, actor, account, "read")
-            row = db.execute(
+            row = _query_row(
+                db,
                 "SELECT id,content FROM reply_decisions WHERE tenant=? AND account=? AND pipeline=? AND revision=? AND message=?",
                 (actor.tenant, account, pipeline, revision, message),
-            ).fetchone()
+            )
             if row is None:
                 return None
             from pydantic import TypeAdapter
@@ -983,8 +1110,8 @@ class MailStore:
                 self.decrypt(
                     actor.tenant,
                     account,
-                    "decision:" + row["id"],
-                    row["content"],
+                    "decision:" + _column(row, "id", str),
+                    _column(row, "content", str),
                 )
             )
 
@@ -1049,10 +1176,11 @@ class MailStore:
             if value.reply_source is not None:
                 source = value.reply_source
                 self._account(db, actor, source.account, "read")
-                source_row = db.execute(
+                source_row = _query_row(
+                    db,
                     "SELECT * FROM messages WHERE tenant=? AND account=? AND id=?",
                     (actor.tenant, source.account, source.message),
-                ).fetchone()
+                )
                 if source_row is None:
                     raise MailError("Message unavailable")
                 original_message = self._mail(actor, source.account, source_row)
@@ -1063,15 +1191,17 @@ class MailStore:
                         "references": original_message.references,
                     }
                 )
-            if db.execute(
+            if _query_row(
+                db,
                 "SELECT 1 FROM drafts WHERE tenant=? AND id=? AND account<>? LIMIT 1",
                 (actor.tenant, draft_id, identifier),
-            ).fetchone():
+            ):
                 raise MailError("CONFLICT")
-            row = db.execute(
+            row = _query_row(
+                db,
                 "SELECT * FROM drafts WHERE tenant=? AND account=? AND id=?",
                 (actor.tenant, identifier, draft_id),
-            ).fetchone()
+            )
             reference = "GDR-" + draft_id.upper()
             if row:
                 previous = DraftInput.model_validate_json(
@@ -1079,7 +1209,7 @@ class MailStore:
                         actor.tenant,
                         identifier,
                         "draft:" + draft_id,
-                        row["content"],
+                        _column(row, "content", str),
                     )
                 )
                 reference = previous.reference or reference
@@ -1088,18 +1218,19 @@ class MailStore:
                     raise MailError("Invalid source reference")
                 reference = source_reference
             elif value.reference and value.reply_to_message_id:
-                source = db.execute(
+                source = _query_row(
+                    db,
                     "SELECT * FROM messages WHERE tenant=? AND account=? AND id=?",
                     (actor.tenant, identifier, value.reference[4:].lower()),
-                ).fetchone()
+                )
                 if (
                     source
                     and self._mail(actor, identifier, source).message_id
                     == value.reply_to_message_id
                 ):
-                    reference = "GDR-" + source["id"].upper()
+                    reference = "GDR-" + _column(source, "id", str).upper()
             delivery_id = (
-                row["delivery_id"]
+                _column(row, "delivery_id", str)
                 if row
                 else f"<{uuid.uuid4().hex}@galadril.local>"
             )
@@ -1123,7 +1254,9 @@ class MailStore:
                 value.model_dump_json().encode(),
             )
             if row:
-                if row["revision"] != revision or row["status"] in {
+                if _column(row, "revision", int) != revision or _column(
+                    row, "status", str
+                ) in {
                     "sending",
                     "sent",
                     "uncertain",
@@ -1150,25 +1283,27 @@ class MailStore:
                     ),
                 )
             self._audit(db, actor, identifier, "draft_saved")
-            row = db.execute(
+            row = _query_row(
+                db,
                 "SELECT * FROM drafts WHERE tenant=? AND account=? AND id=?",
                 (actor.tenant, identifier, draft_id),
-            ).fetchone()
-            return self._draft(actor, identifier, row)
+            )
+            return self._draft(actor, identifier, _required_row(row))
 
     def proposal_status(
         self, actor: Principal, draft_id: str
     ) -> dict[str, JsonValue]:
         """Restore delivery state without returning the selected account or its credentials."""
         with self.database() as db:
-            row = db.execute(
+            row = _query_row(
+                db,
                 "SELECT account,status FROM drafts WHERE tenant=? AND id=? LIMIT 1",
                 (actor.tenant, draft_id),
-            ).fetchone()
+            )
             if row is None:
                 return {"status": "new"}
-            self._account(db, actor, row["account"], "read")
-            return {"status": row["status"]}
+            self._account(db, actor, _column(row, "account", str), "read")
+            return {"status": _column(row, "status", str)}
 
     def _draft(
         self,
@@ -1180,12 +1315,15 @@ class MailStore:
     ) -> dict[str, JsonValue]:
         content = DraftInput.model_validate_json(
             self.decrypt(
-                actor.tenant, identifier, "draft:" + row["id"], row["content"]
+                actor.tenant,
+                identifier,
+                "draft:" + _column(row, "id", str),
+                _column(row, "content", str),
             )
         )
         if not content.reference:
             content = content.model_copy(
-                update={"reference": "GDR-" + row["id"].upper()}
+                update={"reference": "GDR-" + _column(row, "id", str).upper()}
             )
         if preview:
             content = content.model_copy(
@@ -1198,12 +1336,12 @@ class MailStore:
                 }
             )
         return {
-            "id": row["id"],
-            "revision": row["revision"],
-            "status": row["status"],
-            "delivery_id": row["delivery_id"],
-            "automatic": bool(row["automatic"]),
-            "source_id": row["source_id"],
+            "id": _column(row, "id", str),
+            "revision": _column(row, "revision", int),
+            "status": _column(row, "status", str),
+            "delivery_id": _column(row, "delivery_id", str),
+            "automatic": bool(_column(row, "automatic", int)),
+            "source_id": _nullable_column(row, "source_id", str),
             "content": content.model_dump(mode="json"),
         }
 
@@ -1212,10 +1350,13 @@ class MailStore:
     ) -> bool:
         """Backfills bounded batches without changing approved or delivered payloads."""
         for kind, table in (("message", "messages"), ("draft", "drafts")):
-            pending = db.execute(
-                f"SELECT r.* FROM {table} r LEFT JOIN thread_records t ON t.tenant=r.tenant AND t.account=r.account AND t.kind=? AND t.record_id=r.id WHERE r.tenant=? AND r.account=? AND t.record_id IS NULL ORDER BY r.sequence LIMIT 25",
-                (kind, actor.tenant, identifier),
-            ).fetchall()
+            pending = list(
+                _query_rows(
+                    db,
+                    f"SELECT r.* FROM {table} r LEFT JOIN thread_records t ON t.tenant=r.tenant AND t.account=r.account AND t.kind=? AND t.record_id=r.id WHERE r.tenant=? AND r.account=? AND t.record_id IS NULL ORDER BY r.sequence LIMIT 25",
+                    (kind, actor.tenant, identifier),
+                )
+            )
             for row in pending:
                 if kind == "message":
                     message = self._mail(actor, identifier, row)
@@ -1226,7 +1367,7 @@ class MailStore:
                         db,
                         actor,
                         identifier,
-                        row["id"],
+                        _column(row, "id", str),
                         kind,
                         message.message_id,
                         message.thread_id or message.message_id,
@@ -1245,12 +1386,12 @@ class MailStore:
                             self.encrypt(
                                 actor.tenant,
                                 identifier,
-                                "message:" + row["id"],
+                                "message:" + _column(row, "id", str),
                                 content,
                             ),
                             actor.tenant,
                             identifier,
-                            row["id"],
+                            _column(row, "id", str),
                         ),
                     )
                 else:
@@ -1258,8 +1399,8 @@ class MailStore:
                         self.decrypt(
                             actor.tenant,
                             identifier,
-                            "draft:" + row["id"],
-                            row["content"],
+                            "draft:" + _column(row, "id", str),
+                            _column(row, "content", str),
                         )
                     )
                     roots = re.findall(r"<[^<>\s]+>", draft.references)
@@ -1267,12 +1408,13 @@ class MailStore:
                         db,
                         actor,
                         identifier,
-                        row["id"],
+                        _column(row, "id", str),
                         kind,
-                        row["delivery_id"],
+                        _column(row, "delivery_id", str),
                         roots[0]
                         if roots
-                        else draft.reply_to_message_id or row["delivery_id"],
+                        else draft.reply_to_message_id
+                        or _column(row, "delivery_id", str),
                         draft.subject,
                         parent=draft.reply_to_message_id,
                     )
@@ -1285,10 +1427,11 @@ class MailStore:
     ) -> dict[str, JsonValue]:
         with self.database() as db:
             self._account(db, actor, identifier, "read")
-            selected = db.execute(
+            selected = _query_row(
+                db,
                 "SELECT * FROM messages WHERE tenant=? AND account=? AND id=?",
                 (actor.tenant, identifier, message_id),
-            ).fetchone()
+            )
             if selected is None:
                 raise MailError("Message unavailable")
             complete = self._index_threads(db, actor, identifier)
@@ -1309,41 +1452,60 @@ class MailStore:
                 parents[-1] if parents else "",
             )
             key = self._thread_key(actor, identifier, message.message_id)
-            root = db.execute(
-                "SELECT root_key,summary FROM thread_entries WHERE tenant=? AND account=? AND message_key=?",
-                (actor.tenant, identifier, key),
-            ).fetchone()
-            root_summary = ThreadSummary.model_validate_json(
-                self.decrypt(
-                    actor.tenant, identifier, "thread:" + key, root["summary"]
+            root = _required_row(
+                _query_row(
+                    db,
+                    "SELECT root_key,summary FROM thread_entries WHERE tenant=? AND account=? AND message_key=?",
+                    (actor.tenant, identifier, key),
                 )
             )
-            rows = db.execute(
-                "SELECT e.*,m.ingested,d.status AS delivery_status FROM thread_entries e LEFT JOIN messages m ON m.tenant=e.tenant AND m.account=e.account AND m.id=e.message_record LEFT JOIN drafts d ON d.tenant=e.tenant AND d.account=e.account AND d.id=e.draft_record WHERE e.tenant=? AND e.account=? AND e.root_key=? ORDER BY e.number LIMIT 129",
-                (actor.tenant, identifier, root["root_key"]),
-            ).fetchall()
+            root_summary = ThreadSummary.model_validate_json(
+                self.decrypt(
+                    actor.tenant,
+                    identifier,
+                    "thread:" + key,
+                    _column(root, "summary", str),
+                )
+            )
+            rows = list(
+                _query_rows(
+                    db,
+                    "SELECT e.*,m.ingested,d.status AS delivery_status FROM thread_entries e LEFT JOIN messages m ON m.tenant=e.tenant AND m.account=e.account AND m.id=e.message_record LEFT JOIN drafts d ON d.tenant=e.tenant AND d.account=e.account AND d.id=e.draft_record WHERE e.tenant=? AND e.account=? AND e.root_key=? ORDER BY e.number LIMIT 129",
+                    (actor.tenant, identifier, _column(root, "root_key", str)),
+                )
+            )
             output: list[tuple[float, int, JsonValue]] = []
             for row in rows[:128]:
                 summary = ThreadSummary.model_validate_json(
                     self.decrypt(
                         actor.tenant,
                         identifier,
-                        "thread:" + row["message_key"],
-                        row["summary"],
+                        "thread:" + _column(row, "message_key", str),
+                        _column(row, "summary", str),
                     )
                 )
+                number = _column(row, "number", int)
                 output.append(
                     (
                         _message_time(summary.date),
-                        row["number"],
+                        number,
                         {
                             **summary.model_dump(mode="json"),
-                            "number": row["number"],
-                            "reference": f"{summary.root}/{row['number']}",
-                            "received_id": row["message_record"],
-                            "draft_id": row["draft_record"],
-                            "ingested": bool(row["ingested"]),
-                            "status": row["delivery_status"] or "received",
+                            "number": number,
+                            "reference": f"{summary.root}/{number}",
+                            "received_id": _nullable_column(
+                                row, "message_record", str
+                            ),
+                            "draft_id": _nullable_column(
+                                row, "draft_record", str
+                            ),
+                            "ingested": bool(
+                                _nullable_column(row, "ingested", int)
+                            ),
+                            "status": _nullable_column(
+                                row, "delivery_status", str
+                            )
+                            or "received",
                         },
                     )
                 )
@@ -1360,10 +1522,13 @@ class MailStore:
     ) -> dict[str, JsonValue]:
         with self.database() as db:
             self._account(db, actor, identifier, "read")
-            rows = db.execute(
-                "SELECT * FROM drafts WHERE tenant=? AND account=? AND (?=0 OR sequence<?) ORDER BY sequence DESC LIMIT 25",
-                (actor.tenant, identifier, before, before),
-            ).fetchall()
+            rows = list(
+                _query_rows(
+                    db,
+                    "SELECT * FROM drafts WHERE tenant=? AND account=? AND (?=0 OR sequence<?) ORDER BY sequence DESC LIMIT 25",
+                    (actor.tenant, identifier, before, before),
+                )
+            )
             return {
                 "items": [
                     self._draft(actor, identifier, row, preview=True)
@@ -1379,7 +1544,8 @@ class MailStore:
             self._account(db, actor, identifier, "read")
             return [
                 self._draft(actor, identifier, row, preview=True)
-                for row in db.execute(
+                for row in _query_rows(
+                    db,
                     "SELECT * FROM drafts WHERE tenant=? AND account=? ORDER BY sequence DESC LIMIT 25",
                     (actor.tenant, identifier),
                 )
@@ -1394,10 +1560,11 @@ class MailStore:
     ) -> dict[str, JsonValue]:
         with self.database() as db:
             self._account(db, actor, identifier, right)
-            row = db.execute(
+            row = _query_row(
+                db,
                 "SELECT * FROM drafts WHERE tenant=? AND account=? AND id=?",
                 (actor.tenant, identifier, draft_id),
-            ).fetchone()
+            )
             if row is None:
                 raise MailError("Draft unavailable")
             return self._draft(actor, identifier, row)
@@ -1421,13 +1588,14 @@ class MailStore:
         with self.database() as db:
             account = self._account(db, actor, identifier, "send")
             if not ConnectionInput.model_validate_json(
-                account["config"]
+                _column(account, "config", str)
             ).enabled:
                 raise MailError("Connection is disabled")
-            row = db.execute(
+            row = _query_row(
+                db,
                 "SELECT * FROM drafts WHERE tenant=? AND account=? AND id=? AND revision=? AND approved=revision AND status='approved'",
                 (actor.tenant, identifier, draft_id, revision),
-            ).fetchone()
+            )
             if row is None:
                 raise MailError(
                     "Draft requires approval or delivery reconciliation"
@@ -1437,20 +1605,21 @@ class MailStore:
                     actor.tenant,
                     identifier,
                     "draft:" + draft_id,
-                    row["content"],
+                    _column(row, "content", str),
                 )
             )
             if content.reply_source is not None:
                 self._account(db, actor, content.reply_source.account, "read")
                 if (
-                    db.execute(
+                    _query_row(
+                        db,
                         "SELECT 1 FROM messages WHERE tenant=? AND account=? AND id=?",
                         (
                             actor.tenant,
                             content.reply_source.account,
                             content.reply_source.message,
                         ),
-                    ).fetchone()
+                    )
                     is None
                 ):
                     raise MailError("Message unavailable")
@@ -1504,15 +1673,18 @@ class MailStore:
     ) -> ResponseProfile | None:
         with self.database() as db:
             row = self._account(db, actor, identifier, "use")
-            return (
-                ResponseProfile.model_validate_json(
-                    self.decrypt(
-                        actor.tenant, identifier, "profile", row["profile"]
-                    )
-                )
-                if row["profile"]
-                else None
-            )
+            return self._read_profile(actor, identifier, row)
+
+    def _read_profile(
+        self, actor: Principal, identifier: str, account: sqlite3.Row
+    ) -> ResponseProfile | None:
+        """Decodes an account's policy inside its existing tenant scope."""
+        encoded = _nullable_column(account, "profile", str)
+        if not encoded:
+            return None
+        return ResponseProfile.model_validate_json(
+            self.decrypt(actor.tenant, identifier, "profile", encoded)
+        )
 
     def pipeline_actor(
         self,
@@ -1526,28 +1698,24 @@ class MailStore:
     ) -> Principal:
         """A pipeline obtains only the owner's explicitly bound, already ingested message."""
         with self.database() as db:
-            row = db.execute(
+            row = _query_row(
+                db,
                 "SELECT owner FROM accounts WHERE tenant=? AND id=?",
                 (tenant, identifier),
-            ).fetchone()
+            )
             if row is None:
                 raise MailError("Pipeline email binding unavailable")
-            actor = Principal(tenant=tenant, user=row["owner"])
+            actor = Principal(tenant=tenant, user=_column(row, "owner", str))
             account = self._account(db, actor, identifier, "use")
-            config = ConnectionInput.model_validate_json(account["config"])
-            profile = (
-                ResponseProfile.model_validate_json(
-                    self.decrypt(
-                        actor.tenant, identifier, "profile", account["profile"]
-                    )
-                )
-                if account["profile"]
-                else None
+            config = ConnectionInput.model_validate_json(
+                _column(account, "config", str)
             )
-            message = db.execute(
+            profile = self._read_profile(actor, identifier, account)
+            message = _query_row(
+                db,
                 "SELECT ingested FROM messages WHERE tenant=? AND account=? AND id=?",
                 (tenant, identifier, message_id),
-            ).fetchone()
+            )
             if (
                 not config.enabled
                 or message is None
@@ -1558,7 +1726,7 @@ class MailStore:
                         or profile.pipeline is None
                         or profile.pipeline.pipeline_id != pipeline
                         or profile.pipeline.revision_id != revision
-                        or message["ingested"] != 1
+                        or _column(message, "ingested", int) != 1
                     )
                 )
             ):
@@ -1572,7 +1740,9 @@ class MailStore:
             self._account(db, actor, identifier, "edit")
             if (
                 value.pipeline is not None
-                and self._account(db, actor, identifier, "use")["owner"]
+                and _column(
+                    self._account(db, actor, identifier, "use"), "owner", str
+                )
                 != actor.user
             ):
                 raise MailError("Only the account owner can bind a pipeline")
@@ -1601,12 +1771,18 @@ class MailStore:
         with self.database() as db:
             return [
                 (
-                    Principal(tenant=row["tenant"], user=row["owner"]),
-                    row["id"],
-                    ConnectionInput.model_validate_json(row["config"]),
+                    Principal(
+                        tenant=_column(row, "tenant", str),
+                        user=_column(row, "owner", str),
+                    ),
+                    _column(row, "id", str),
+                    ConnectionInput.model_validate_json(
+                        _column(row, "config", str)
+                    ),
                 )
-                for row in db.execute(
-                    "SELECT tenant,id,owner,config FROM accounts WHERE COALESCE(json_extract(config,'$.imap_host'),'') != '' ORDER BY last_sync LIMIT 1000"
+                for row in _query_rows(
+                    db,
+                    "SELECT tenant,id,owner,config FROM accounts WHERE COALESCE(json_extract(config,'$.imap_host'),'') != '' ORDER BY last_sync LIMIT 1000",
                 )
             ]
 
@@ -1640,8 +1816,9 @@ class MailStore:
         with self.database() as db:
             self._account(db, actor, identifier, "use")
             return [
-                (row["id"], self._mail(actor, identifier, row))
-                for row in db.execute(
+                (_column(row, "id", str), self._mail(actor, identifier, row))
+                for row in _query_rows(
+                    db,
                     "SELECT * FROM messages WHERE tenant=? AND account=? AND processed=0 ORDER BY sequence LIMIT 25",
                     (actor.tenant, identifier),
                 )
@@ -1669,19 +1846,16 @@ class MailStore:
     ) -> None:
         with self.database() as db:
             row = self._account(db, actor, identifier, "automate")
-            if row["owner"] != actor.user or (
-                policy is None and not row["profile"]
-            ):
+            if _column(row, "owner", str) != actor.user:
                 raise MailError("FORBIDDEN")
-            profile = policy or ResponseProfile.model_validate_json(
-                self.decrypt(
-                    actor.tenant, identifier, "profile", row["profile"]
-                )
-            )
-            draft = db.execute(
+            profile = policy or self._read_profile(actor, identifier, row)
+            if profile is None:
+                raise MailError("FORBIDDEN")
+            draft = _query_row(
+                db,
                 "SELECT * FROM drafts WHERE tenant=? AND account=? AND id=? AND status='draft' AND automatic=1",
                 (actor.tenant, identifier, draft_id),
-            ).fetchone()
+            )
             if draft is None:
                 raise MailError("Automatic reply unavailable")
             content = DraftInput.model_validate_json(
@@ -1689,14 +1863,20 @@ class MailStore:
                     actor.tenant,
                     identifier,
                     "draft:" + draft_id,
-                    draft["content"],
+                    _column(draft, "content", str),
                 )
             )
-            config = ConnectionInput.model_validate_json(row["config"])
+            config = ConnectionInput.model_validate_json(
+                _column(row, "config", str)
+            )
             incoming = config
             if source_account is not None:
                 incoming = ConnectionInput.model_validate_json(
-                    self._account(db, actor, source_account, "use")["config"]
+                    _column(
+                        self._account(db, actor, source_account, "use"),
+                        "config",
+                        str,
+                    )
                 )
             if (
                 profile.mode != "automatic"
@@ -1713,10 +1893,11 @@ class MailStore:
                 or content.reply_to_message_id != source.message_id
             ):
                 raise MailError("Automatic reply requires human approval")
-            used = db.execute(
+            used = _query_number(
+                db,
                 "SELECT count(*) FROM drafts WHERE tenant=? AND account=? AND automatic=1 AND status IN ('approved','sending','sent','uncertain') AND created>=?",
                 (actor.tenant, identifier, int(time.time()) - 86400),
-            ).fetchone()[0]
+            )
             if used >= profile.daily_limit:
                 raise MailError("Automatic reply daily limit reached")
             thread = hashlib.sha256(
@@ -1728,7 +1909,8 @@ class MailStore:
                 (identifier + "\0" + source.sender.casefold()).encode()
             ).hexdigest()
             if profile.sender_daily_limit is not None:
-                count = db.execute(
+                count = _query_number(
+                    db,
                     "SELECT count(*) FROM auto_actions a JOIN drafts d ON d.tenant=a.tenant AND d.account=a.account AND d.id=a.draft WHERE a.tenant=? AND a.account=? AND a.sender=? AND a.created>=? AND d.status IN ('approved','sending','sent','uncertain')",
                     (
                         actor.tenant,
@@ -1736,15 +1918,13 @@ class MailStore:
                         sender,
                         int(time.time()) - 86400,
                     ),
-                ).fetchone()[0]
+                )
                 if count >= profile.sender_daily_limit:
                     raise MailError("Configured sender reply limit reached")
-            if (
-                profile.one_reply_per_thread
-                and db.execute(
-                    "SELECT 1 FROM auto_actions a JOIN drafts d ON d.tenant=a.tenant AND d.account=a.account AND d.id=a.draft WHERE a.tenant=? AND a.account=? AND a.thread=? AND d.status IN ('approved','sending','sent','uncertain') LIMIT 1",
-                    (actor.tenant, identifier, thread),
-                ).fetchone()
+            if profile.one_reply_per_thread and _query_row(
+                db,
+                "SELECT 1 FROM auto_actions a JOIN drafts d ON d.tenant=a.tenant AND d.account=a.account AND d.id=a.draft WHERE a.tenant=? AND a.account=? AND a.thread=? AND d.status IN ('approved','sending','sent','uncertain') LIMIT 1",
+                (actor.tenant, identifier, thread),
             ):
                 raise MailError(
                     "This conversation already has an automatic acknowledgment"
@@ -1772,10 +1952,11 @@ class MailStore:
         """Retries reuse one source-bound draft instead of regenerating or resending it."""
         with self.database() as db:
             self._account(db, actor, identifier, "use")
-            row = db.execute(
+            row = _query_row(
+                db,
                 "SELECT * FROM drafts WHERE tenant=? AND account=? AND source_id=?",
                 (actor.tenant, identifier, source_id),
-            ).fetchone()
+            )
             return (
                 self._draft(actor, identifier, row) if row is not None else None
             )
@@ -1786,10 +1967,11 @@ class MailStore:
         with self.database() as db:
             self._account(db, actor, identifier, "use")
             return (
-                db.execute(
+                _query_row(
+                    db,
                     "SELECT 1 FROM drafts WHERE tenant=? AND account=? AND source_id=?",
                     (actor.tenant, identifier, source_id),
-                ).fetchone()
+                )
                 is not None
             )
 
@@ -1799,8 +1981,13 @@ class MailStore:
         with self.database() as db:
             self._account(db, actor, identifier, "share")
             return [
-                dict(row)
-                for row in db.execute(
+                {
+                    "actor": _column(row, "actor", str),
+                    "action": _column(row, "action", str),
+                    "created": _column(row, "created", int),
+                }
+                for row in _query_rows(
+                    db,
                     "SELECT actor,action,created FROM audit WHERE tenant=? AND account=? ORDER BY sequence DESC LIMIT 100",
                     (actor.tenant, identifier),
                 )

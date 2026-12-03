@@ -1,16 +1,19 @@
 """Verifiable temporal discovery and heterogeneous-effect example."""
 
+from __future__ import annotations
+
+from collections.abc import Hashable
 from dataclasses import dataclass
 
 import networkx as nx
 import numpy as np
 import pandas as pd
-import structlog
 from amarth.discovery import DiscoveryMethod, discover_graph
 from amarth.estimation.dowhy import DowhyEstimator
 from amarth.estimation.heterogeneous import EmbeddingConfounderEstimator
+from structlog.stdlib import get_logger
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +74,7 @@ def generate_synthetic_data(
     )
 
 
-def assert_expected_relations(dag: nx.DiGraph) -> None:
+def assert_expected_relations(dag: nx.DiGraph[Hashable]) -> None:
     """Validates direction, lag, confidence, and corrected significance."""
     for expected in EXPECTED_RELATIONS:
         assert dag.has_edge(expected.source, expected.target), (
@@ -120,7 +123,7 @@ def run_pipeline() -> None:
             "embedding": frame["embedding"].iloc[:-lag].to_list(),
         }
     )
-    effect_dag = nx.DiGraph()
+    effect_dag: nx.DiGraph[str] = nx.DiGraph()
     effect_dag.add_edge("feature_X", "outcome_Y", **direct_edge)
 
     classic = DowhyEstimator(strict_dag=True).estimate_effect(

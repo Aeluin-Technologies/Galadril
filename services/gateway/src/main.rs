@@ -372,24 +372,13 @@ async fn main() -> Result<()> {
             pipeline_store, Arc::clone(&identity), Arc::clone(&authorization), Arc::clone(&audit),
         ).with_runtime_catalog(pipeline_runtime));
         let documents=Arc::new(crate::application::usecases::documents::DocumentRetrieval::new(document_index,Arc::clone(&scribe),s3.clone(),Arc::clone(&authorization)));
-        if config.scribe.enabled {
-            let worker=Arc::clone(&documents);
-            std::mem::drop(tokio::spawn(async move {
-                let mut interval=tokio::time::interval(std::time::Duration::from_secs(5));
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop { interval.tick().await; if worker.tick().await.is_err() {tracing::warn!(event.name="document.index.worker_deferred");} }
-            }));
-        }
+        let indexing = config.scribe.enabled.then(|| Arc::clone(&documents));
         let pengolo = Arc::new(crate::application::usecases::pengolo::PengoloService::new(
             pengolo_store, Arc::clone(&scribe), s3.clone(), Arc::clone(&identity), Arc::clone(&authorization), Arc::clone(&iam_store_dyn), access_store,
         ).with_documents(documents).with_chatgpt(chatgpt_callback.as_ref().map(|callback| callback.redirect_url())).with_causal_evidence(Arc::clone(&causal)));
         chat_tools.set_pengolo(Arc::downgrade(&pengolo))?;
         if let Some(compiler) = crate::adapters::outbound::document_compiler::CompilerClient::from_environment()? { chat_tools.set_document_compiler(Arc::new(compiler))?; }
-        let maintenance=Arc::clone(&pengolo);
-        std::mem::drop(tokio::spawn(async move {
-            let mut interval=tokio::time::interval(std::time::Duration::from_secs(60));
-            loop {interval.tick().await;if maintenance.cleanup().await.is_err() {tracing::warn!(event.name="pengolo.cleanup.deferred");}}
-        }));
+        let maintenance = Arc::clone(&pengolo);
         let conversations = Arc::new(ConversationService::new(
             conversation_store,
             scribe,
@@ -444,15 +433,60 @@ async fn main() -> Result<()> {
             .await
             .context("Failed to bind TCP listener")?;
 
-        if let Some(callback) = chatgpt_callback {
-            let oauth_listener = TcpListener::bind(callback.bind_address()).await.context("Failed to bind the personal ChatGPT callback")?;
-            let callback_app = crate::adapters::inbound::pengolo::chatgpt_callback_router(callback_service);
-            tokio::try_join!(
-                async { axum::serve(listener, app).await },
-                async { axum::serve(oauth_listener, callback_app).await },
-            ).context("Server encountered a fatal error")?;
+        let oauth = if let Some(callback) = chatgpt_callback {
+            let listener = TcpListener::bind(callback.bind_address())
+                .await
+                .context("Failed to bind the personal ChatGPT callback")?;
+            let router =
+                adapters::inbound::pengolo::chatgpt_callback_router(callback_service);
+            Some((listener, router))
         } else {
-            axum::serve(listener, app).await.context("Server encountered a fatal error")?;
+            None
+        };
+
+        let server = async {
+            if let Some((oauth_listener, callback_app)) = oauth {
+                tokio::try_join!(
+                    async { axum::serve(listener, app).await },
+                    async { axum::serve(oauth_listener, callback_app).await },
+                )
+                .map(|_| ())
+            } else {
+                axum::serve(listener, app).await
+            }
+            .context("Server encountered a fatal error")
+        };
+        let workers = async {
+            let indexing = async {
+                if let Some(indexing) = indexing {
+                    let mut interval = tokio::time::interval(Duration::from_secs(5));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        interval.tick().await;
+                        if indexing.tick().await.is_err() {
+                            tracing::warn!(event.name = "document.index.worker_deferred");
+                        }
+                    }
+                }
+            };
+            let cleanup = async {
+                let mut interval = tokio::time::interval(Duration::from_secs(60));
+                loop {
+                    interval.tick().await;
+                    if maintenance.cleanup().await.is_err() {
+                        tracing::warn!(event.name = "pengolo.cleanup.deferred");
+                    }
+                }
+            };
+
+            tokio::join!(indexing, cleanup);
+        };
+
+        // Bind worker lifetime to the listeners so shutdown drops in-flight work
+        // before telemetry is flushed. Durable indexing leases can then expire.
+        tokio::select! {
+            result = server => result?,
+            () = workers => anyhow::bail!("Gateway maintenance stopped"),
         }
 
         Ok(())

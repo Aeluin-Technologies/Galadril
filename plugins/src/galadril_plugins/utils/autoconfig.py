@@ -11,14 +11,14 @@ from collections.abc import Callable
 from typing import Literal
 from urllib.parse import quote
 
-import structlog
 from galadril_plugins.utils.models import Contract
 from galadril_plugins.utils.store import MailError
 from galadril_plugins.utils.transport import resolve_host
 from opentelemetry import trace
+from structlog.stdlib import get_logger
 
 MAX_CONFIG_BYTES = 65536
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class PublishedConfig(Contract):

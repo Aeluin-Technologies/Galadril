@@ -29,10 +29,10 @@ from pathlib import Path
 from typing import Any, Final
 
 import numpy as np
-import structlog
 import torch
 import torch.nn.functional as functional
 from numpy.typing import NDArray
+from structlog.stdlib import get_logger
 from torch import Tensor, nn
 
 from galadril_inference.common.exceptions import (
@@ -41,12 +41,13 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
 from galadril_inference.models.base import BaseModel
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _MODEL_NAME: Final = "prithvi_eo_2_600m"
 _MODEL_VERSION: Final = "2.0.0"
@@ -695,7 +696,7 @@ class PrithviEOModel(BaseModel):
             torch.mps.empty_cache()
         logger.info("model_cleaned_up", model_name=_MODEL_NAME)
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> ModelSchema:
         """Return the request schema for every supported native operation."""
         return {
             "type": "object",
@@ -755,7 +756,7 @@ class PrithviEOModel(BaseModel):
             },
         }
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> ModelSchema:
         """Return the union schema for reconstruction and feature outputs."""
         return {
             "type": "object",

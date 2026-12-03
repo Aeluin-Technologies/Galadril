@@ -19,6 +19,13 @@ use crate::application::ports::relations_store::{
 };
 
 const HARD_LIMIT: usize = 50;
+const RELATION_ENDPOINT_QUERY: &str = r#"
+    MATCH (source)-[relation]->(target)
+    WHERE relation.id = $id AND relation.tenant_id = $tenant_id
+      AND source.tenant_id = $tenant_id AND target.tenant_id = $tenant_id
+    RETURN [source, target] AS path_nodes, [relation] AS path_edges,
+           [id(source), id(relation), id(target)] AS path_key
+"#;
 const HARD_K_MAX: u8 = 3;
 
 /// Encodes a raw AGE parameter with its extension-owned PostgreSQL type.
@@ -132,6 +139,12 @@ impl PgAgeRelationsStore {
             let mut edges = Vec::with_capacity(usize::from(depth));
             nodes.push(String::from("n0"));
 
+            // Native vertex and edge IDs distinguish direction and parallel
+            // edges without comparing whole property payloads at
+            // the path cutoff.
+            let mut path_ids = Vec::with_capacity(2 * usize::from(depth) + 1);
+            path_ids.push(String::from("id(n0)"));
+
             for index in 0..depth {
                 let next = index + 1;
                 pattern.push_str(&format!("-[r{index}]-(n{next})"));
@@ -143,13 +156,16 @@ impl PgAgeRelationsStore {
                 predicates.push(format!("({signatures})"));
                 nodes.push(format!("n{next}"));
                 edges.push(format!("r{index}"));
+                path_ids.push(format!("id(r{index})"));
+                path_ids.push(format!("id(n{next})"));
             }
 
             alternatives.push(format!(
-                "MATCH {pattern}\nWHERE {}\nRETURN [{}] AS path_nodes, [{}] AS path_edges",
+                "MATCH {pattern}\nWHERE {}\nRETURN [{}] AS path_nodes, [{}] AS path_edges, [{}] AS path_key",
                 predicates.join(" AND "),
                 nodes.join(", "),
                 edges.join(", "),
+                path_ids.join(", "),
             ));
         }
         alternatives.join("\nUNION\n")
@@ -164,7 +180,8 @@ impl PgAgeRelationsStore {
               agtype_to_jsonb(path_edges) AS path_edges
             FROM cypher('{graph_name}', $$
               {cypher}
-            $$, $1) AS (path_nodes agtype, path_edges agtype)
+            $$, $1) AS (path_nodes agtype, path_edges agtype, path_key agtype)
+            ORDER BY agtype_to_jsonb(path_key)
             LIMIT $2
             "#
         )
@@ -294,10 +311,7 @@ impl RelationsStore for PgAgeRelationsStore {
         let graph_name = validate_graph_name(graph_name)?;
         let mut tx = self.database.tenant(tenant_id).await?;
         Self::set_age_search_path(&mut tx, tenant_id).await?;
-        let query = Self::traversal_sql(
-            graph_name,
-            "MATCH (a)-[r]->(b) WHERE r.id=$id AND r.tenant_id=$tenant_id AND a.tenant_id=$tenant_id AND b.tenant_id=$tenant_id RETURN [a,b] AS path_nodes, [r] AS path_edges",
-        );
+        let query = Self::traversal_sql(graph_name, RELATION_ENDPOINT_QUERY);
         let params =
             serde_json::json!({"id":relation_id,"tenant_id":tenant_id});
         let row = sqlx::query(AssertSqlSafe(query))
@@ -649,7 +663,9 @@ mod tests {
               CREATE
                 (source:Entity {tenant_id: 'tenant-a', id: 'source'}),
                 (target:Event {tenant_id: 'tenant-a', id: 'target'}),
-                (source)-[:DERIVED_FROM {tenant_id: 'tenant-a'}]->(target)
+                (other:Event {tenant_id: 'tenant-a', id: 'other'}),
+                (source)-[:DERIVED_FROM {tenant_id: 'tenant-a', id: 'target-relation'}]->(target),
+                (source)-[:DERIVED_FROM {tenant_id: 'tenant-a'}]->(other)
               RETURN source
             $$) AS (source agtype)
             "#,
@@ -670,7 +686,59 @@ mod tests {
             .await
             .context("AGE graph traversal failed")?;
 
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), 2);
+
+        let endpoints = sqlx::query(AssertSqlSafe(PgAgeRelationsStore::traversal_sql(
+            "age_parameter_test",
+            RELATION_ENDPOINT_QUERY,
+        )))
+        .bind(AgeParameter::from_json(
+            &serde_json::json!({"tenant_id": "tenant-a", "id": "target-relation"}),
+        ))
+        .bind(1_i64)
+        .fetch_one(&mut *connection)
+        .await
+        .context("AGE relation endpoint lookup failed")?;
+        let endpoints: Value = endpoints.try_get("path_nodes")?;
+        assert_eq!(
+            endpoints
+                .pointer("/1/properties/id")
+                .and_then(Value::as_str),
+            Some("target")
+        );
+
+        let query = PgAgeRelationsStore::traversal_sql(
+            "age_parameter_test",
+            PgAgeRelationsStore::cypher_query(2),
+        );
+        let parameters =
+            serde_json::json!({"tenant_id": "tenant-a", "id": "source"});
+        let first_path: Value = sqlx::query(AssertSqlSafe(query.clone()))
+            .bind(AgeParameter::from_json(&parameters))
+            .bind(1_i64)
+            .fetch_one(&mut *connection)
+            .await?
+            .try_get("path_nodes")?;
+        assert_eq!(
+            first_path
+                .pointer("/1/properties/id")
+                .and_then(Value::as_str),
+            Some("target")
+        );
+
+        let unordered =
+            query.replace("ORDER BY agtype_to_jsonb(path_key)", "");
+        for (name, statement) in [("unordered", unordered), ("ordered", query)]
+        {
+            let explain =
+                format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {statement}");
+            let plan: Value = sqlx::query_scalar(AssertSqlSafe(explain))
+                .bind(AgeParameter::from_json(&parameters))
+                .bind(1_i64)
+                .fetch_one(&mut *connection)
+                .await?;
+            println!("AGE {name} plan: {plan}");
+        }
         Ok(())
     }
 }

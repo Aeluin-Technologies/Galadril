@@ -630,7 +630,7 @@ impl GolService {
     ) -> Result<Option<WorkerMetadata>> {
         let backend = self.backend()?;
         let target = resolve(archive, key)?;
-        let access = backend.metadata_access(&actor.tenant, target.clone())?;
+        let access = backend.metadata_access(&actor.tenant, target)?;
         let prepared =
             snapshot::Snapshot::prepare(snapshot::SnapshotRequest {
                 archive,
@@ -670,25 +670,11 @@ impl GolService {
                 return Err(error.into());
             },
         };
-        let mut fields = BTreeSet::new();
-        let mut properties = BTreeMap::new();
-        for property in &description.properties {
-            fields.insert(property.name.clone());
-            let ty = match &property.kind {
-                galadril_ontology::FieldKind::Key(ty) |
-                galadril_ontology::FieldKind::Value(ty) => ty.clone(),
-                galadril_ontology::FieldKind::OwnedAttribute {
-                    attribute,
-                    ..
-                } => galadril_ontology::TypeRef::Named(attribute.clone()),
-                _ => anyhow::bail!("GOL property unavailable"),
-            };
-            let ty = super::type_name(&ty, &mut BTreeSet::new())?;
-            properties.insert(
-                property.name.to_string(),
-                serde_json::json!({"type": ty}),
-            );
-        }
+        let fields: BTreeSet<_> = description
+            .properties
+            .iter()
+            .map(|property| property.name.clone())
+            .collect();
         let roles = description
             .roles
             .iter()
@@ -701,15 +687,24 @@ impl GolService {
                 )
             })
             .collect();
-        let version = owner(&target)?.version().to_string();
+        let target = &projection.root.access.route.target;
+        let version = owner(target)?.version().to_string();
         let mut described = symbol(description)?;
+        let properties = described
+            .properties
+            .into_iter()
+            .map(|property| {
+                (
+                    property.name,
+                    serde_json::json!({"type": property.type_name}),
+                )
+            })
+            .collect();
         if matches!(target, Reference::Field(_)) {
             described.kind = "field".into();
         }
-        let projection = prepared.projection(
-            backend.metadata_access(&actor.tenant, target)?,
-            fields.clone(),
-        )?;
+        let projection =
+            prepared.projection(projection.root.access, fields)?;
         let options = worker_json_options();
         let mappings = galadril_registry::gol::registered_json_mappings()?;
         let schema = archive
@@ -744,7 +739,7 @@ impl GolService {
                 roles,
             },
             schema,
-            fields,
+            fields: projection.root.fields,
         }))
     }
 
@@ -1314,11 +1309,7 @@ impl GolService {
         request: BeginEffects,
         phase: &mut &'static str,
     ) -> Result<EffectResponse> {
-        ensure!(
-            !request.effects.is_empty() && request.effects.len() <= 64,
-            "GOL effect budget exceeded"
-        );
-        request.validate_read_selection()?;
+        request.validate()?;
         let worker = self.worker(
             &request.admission,
             &request.tenant_id,
@@ -1526,6 +1517,7 @@ impl GolService {
         };
         let mut checked = Vec::with_capacity(effects.len());
         let mut root_indices = Vec::with_capacity(effects.len());
+        let mut source_digest = None;
         let mut outcome = worker.admission.context.current_label()?;
         for effect in effects {
             *phase = "provenance";
@@ -1546,11 +1538,19 @@ impl GolService {
                         &effect.destination,
                         &effect.purpose,
                     ))?;
+                    let source_digest =
+                        source_digest.get_or_insert_with(|| {
+                            Sha256::digest(
+                                worker
+                                    .admission
+                                    .input
+                                    .source_object_id
+                                    .as_bytes(),
+                            )
+                        });
                     format!(
                         "gol:{:x}:{:x}",
-                        Sha256::digest(
-                            worker.admission.input.source_object_id.as_bytes()
-                        ),
+                        source_digest,
                         Sha256::digest(&local)
                     )
                     .into_boxed_str()
@@ -1597,7 +1597,7 @@ impl GolService {
                 },
                 _ => anyhow::bail!("GOL value provenance required"),
             };
-            if let Some(receipt) = &receipt {
+            let receipt_flow = if let Some(receipt) = receipt {
                 ensure!(
                     receipt.target == target,
                     "GOL provenance target mismatch"
@@ -1641,9 +1641,12 @@ impl GolService {
                     .dependencies
                     .lock()
                     .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
-                    .extend(receipt.dependencies.iter().cloned());
+                    .extend(receipt.dependencies);
                 *phase = "provenance";
-            }
+                Some(receipt.flow)
+            } else {
+                None
+            };
             if source_transfer {
                 backend
                     .provider
@@ -1662,7 +1665,7 @@ impl GolService {
                 // require authenticated provenance, then the ordinary live
                 // policy and IFC gates below still decide its disclosure.
                 ensure!(
-                    operation == Operation::Write || receipt.is_some(),
+                    operation == Operation::Write || receipt_flow.is_some(),
                     "GOL identity provenance unavailable"
                 );
             }
@@ -1670,7 +1673,7 @@ impl GolService {
                 (!matches!(target, Reference::Symbol(_)) ||
                     (operation != Operation::Write &&
                         !(operation == Operation::Read &&
-                            receipt.is_some())))
+                            receipt_flow.is_some())))
             {
                 worker
                     .admission
@@ -1690,7 +1693,7 @@ impl GolService {
                 },
                 snapshot::DataSnapshotEvidence::new(
                     &worker.admission.input.revision,
-                    receipt.as_ref().map(|receipt| &receipt.flow),
+                    receipt_flow.as_ref(),
                 )?,
             )
             .await?;
@@ -1711,7 +1714,7 @@ impl GolService {
                     .join(descriptor.flow());
             }
             if operation == Operation::Read &&
-                receipt.is_some() &&
+                receipt_flow.is_some() &&
                 matches!(target, Reference::Symbol(_))
             {
                 // Root access does not confer access to the consumed fields.
@@ -1720,19 +1723,17 @@ impl GolService {
                     None => effect.read_fields()?,
                 };
                 for name in fields {
-                    let mut field_access =
-                        access_clone(&access, Operation::Read);
-                    field_access.route.target =
-                        galadril_ontology::FieldRef::new(
-                            owner(&target)?.clone(),
-                            name.parse()?,
-                        )
-                        .into();
+                    let field_target = galadril_ontology::FieldRef::new(
+                        access.instance.owner.clone(),
+                        name.parse()?,
+                    );
+                    let field_access = access_on_route(
+                        &access,
+                        Route::new(field_target, Operation::Read),
+                    );
+                    let key = reference_key(&field_access.route.target);
                     for archive in [pinned, current] {
-                        let field = resolve(
-                            archive,
-                            &reference_key(&field_access.route.target),
-                        )?;
+                        let field = resolve(archive, &key)?;
                         for descriptor in archive
                             .requirements(&Route::new(field, Operation::Read))
                             .await?
@@ -1839,14 +1840,14 @@ impl GolService {
                         );
                     })?;
                 for field in fields {
-                    let mut field_access =
-                        access_clone(&access, Operation::Write);
-                    field_access.route.target =
-                        galadril_ontology::FieldRef::new(
-                            owner(&target)?.clone(),
-                            field,
-                        )
-                        .into();
+                    let field_target = galadril_ontology::FieldRef::new(
+                        access.instance.owner.clone(),
+                        field,
+                    );
+                    let field_access = access_on_route(
+                        &access,
+                        Route::new(field_target, Operation::Write),
+                    );
                     for descriptor in pinned
                         .requirements(&field_access.route)
                         .await?
@@ -1887,7 +1888,12 @@ impl GolService {
         let observations = checked
             .iter()
             .filter(|access| access.route.operation == Operation::Write)
-            .map(|access| access_clone(access, Operation::Read))
+            .map(|access| {
+                access_on_route(
+                    access,
+                    Route::new(access.route.target.clone(), Operation::Read),
+                )
+            })
             .collect::<Vec<_>>();
         for access in &observations {
             for descriptor in
@@ -1955,10 +1961,17 @@ impl GolService {
             *phase = "active_snapshot";
             let current_target =
                 resolve(current, &reference_key(&access.route.target))?;
-            let mut current_access =
-                access_clone(access, access.route.operation);
-            current_access.route.target = current_target.clone();
-            current_access.instance.owner = owner(&current_target)?.clone();
+            let current_owner = owner(&current_target)?.clone();
+            let current_access = Access {
+                route: Route::new(current_target, access.route.operation),
+                instance: Instance {
+                    tenant: access.instance.tenant.clone(),
+                    owner: current_owner,
+                    id: access.instance.id.clone(),
+                },
+                destination: access.destination.clone(),
+                purpose: access.purpose.clone(),
+            };
             let current_snapshot = snapshot::Snapshot::prepare_data(
                 snapshot::SnapshotRequest {
                     archive: current,
@@ -2036,31 +2049,30 @@ impl GolService {
             anyhow::bail!("GOL provenance budget exceeded");
         }
         *phase = "sign_receipts";
-        let lineage = if effects.iter().any(|effect| {
+        if !effects.iter().any(|effect| {
             Operation::from(effect.operation) == Operation::Write ||
                 effect.handoff.is_some()
         }) {
-            Some(LineageOrigin {
-                issuer: actor.issuer.to_string(),
-                subject_id: actor.subject_id.to_string(),
-                source_object_id: worker
-                    .admission
-                    .input
-                    .source_object_id
-                    .to_string(),
-                source_revision: worker.admission.input.revision.to_string(),
-                source_marker: worker.source_marker,
-                pipeline_id: lease.pipeline.clone(),
-                pipeline_revision_id: lease.revision.clone(),
-                pins: worker
-                    .pins
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
-                    .clone(),
-                handoff: None,
-            })
-        } else {
-            None
+            return Ok(vec![None; effects.len()]);
+        }
+        let lineage = LineageOrigin {
+            issuer: actor.issuer.to_string(),
+            subject_id: actor.subject_id.to_string(),
+            source_object_id: worker
+                .admission
+                .input
+                .source_object_id
+                .to_string(),
+            source_revision: worker.admission.input.revision.to_string(),
+            source_marker: worker.source_marker,
+            pipeline_id: lease.pipeline.clone(),
+            pipeline_revision_id: lease.revision.clone(),
+            pins: worker
+                .pins
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
+                .clone(),
+            handoff: None,
         };
         let generation = pinned.generation().to_string();
         effects
@@ -2072,8 +2084,7 @@ impl GolService {
                     .context("GOL checked root unavailable")?;
                 let mut handoff_lineage;
                 let (value, lineage) = if let Some(handoff) = &effect.handoff {
-                    handoff_lineage =
-                        lineage.clone().context("GOL lineage unavailable")?;
+                    handoff_lineage = lineage.clone();
                     handoff_lineage.handoff = Some(handoff.clone());
                     (&serde_json::Value::Null, Some(&handoff_lineage))
                 } else if access.route.operation == Operation::Write {
@@ -2082,7 +2093,7 @@ impl GolService {
                             .proposal
                             .as_ref()
                             .context("GOL proposal required")?,
-                        lineage.as_ref(),
+                        Some(&lineage),
                     )
                 } else {
                     return Ok(None);
@@ -2129,9 +2140,9 @@ impl GolService {
     }
 }
 
-fn access_clone(access: &Access, operation: Operation) -> Access {
+fn access_on_route(access: &Access, route: Route) -> Access {
     Access {
-        route: Route::new(access.route.target.clone(), operation),
+        route,
         instance: access.instance.clone(),
         destination: access.destination.clone(),
         purpose: access.purpose.clone(),

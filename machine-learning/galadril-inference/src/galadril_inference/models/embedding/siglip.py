@@ -18,11 +18,16 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
 from galadril_inference.models.base import BaseModel
-from galadril_inference.models.runtime import create_session
+from galadril_inference.models.runtime import (
+    OnnxSession,
+    create_session,
+    run_tensors,
+)
 
 logger = get_logger(__name__)
 
@@ -48,11 +53,6 @@ class SigLIPAction(StrEnum):
     EMBED_TEXT = "embed_text"
 
 
-class _TensorName(Protocol):
-    @property
-    def name(self) -> str: ...
-
-
 class _SessionFactory(Protocol):
     def __call__(self, model_path: Path, /, *, device: str) -> object: ...
 
@@ -61,21 +61,6 @@ class _ProcessorFactory(Protocol):
     def from_pretrained(
         self, path: str, /, *, local_files_only: bool
     ) -> object: ...
-
-
-@runtime_checkable
-class _Encoder(Protocol):
-    def get_inputs(self) -> Sequence[_TensorName]: ...
-
-    def get_outputs(self) -> Sequence[_TensorName]: ...
-
-    def get_providers(self) -> Sequence[str]: ...
-
-    def run(
-        self,
-        output_names: Sequence[str] | None,
-        input_feed: Mapping[str, NDArray[np.generic]],
-    ) -> Sequence[NDArray[np.generic]]: ...
 
 
 @runtime_checkable
@@ -94,8 +79,8 @@ class _Processor(Protocol):
 class _LoadedEncoders:
     """Publish one compatible processor and encoder pair as a unit."""
 
-    image: _Encoder
-    text: _Encoder
+    image: OnnxSession
+    text: OnnxSession
     processor: _Processor
 
 
@@ -119,7 +104,7 @@ def _open_encoders(
     text = session_factory(text_path, device=device)
     if not isinstance(processor, _Processor):
         raise TypeError("SigLIP preprocessing requires a callable.")
-    if not isinstance(image, _Encoder) or not isinstance(text, _Encoder):
+    if not isinstance(image, OnnxSession) or not isinstance(text, OnnxSession):
         raise TypeError("SigLIP requires two ONNX encoder sessions.")
 
     return _LoadedEncoders(image, text, processor)
@@ -283,7 +268,7 @@ class SigLIPModel(BaseModel):
         except Exception as exc:
             raise RuntimeError(f"SigLIP text inference failed: {exc}") from exc
 
-    def input_schema(self) -> dict[str, object]:
+    def input_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "required": ["action"],
@@ -303,7 +288,7 @@ class SigLIPModel(BaseModel):
             },
         }
 
-    def output_schema(self) -> dict[str, object]:
+    def output_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "properties": {
@@ -346,7 +331,7 @@ class SigLIPModel(BaseModel):
 
     @staticmethod
     def _run_encoder(
-        session: _Encoder,
+        session: OnnxSession,
         values: Mapping[str, NDArray[np.generic]],
         *,
         preferred_outputs: tuple[str, ...],
@@ -359,7 +344,7 @@ class SigLIPModel(BaseModel):
             if key in input_names
         }
         output_meta = session.get_outputs()
-        outputs = session.run(None, feeds)
+        outputs = run_tensors(session, feeds)
         by_name = {
             meta.name: value
             for meta, value in zip(output_meta, outputs, strict=True)

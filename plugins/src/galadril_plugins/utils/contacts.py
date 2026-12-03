@@ -10,7 +10,6 @@ from collections.abc import Mapping
 from email.utils import parseaddr
 from typing import Literal
 
-import structlog
 from galadril_plugins.utils.autoconfig import NoDocumentTypes, PinnedHTTPS
 from galadril_plugins.utils.discovery import normalize_domain
 from galadril_plugins.utils.models import (
@@ -23,13 +22,14 @@ from galadril_plugins.utils.transport import resolve_host
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from pydantic import Field, TypeAdapter, ValidationError, field_validator
+from structlog.stdlib import get_logger
 
 MAX_BYTES = 512 * 1024
 SOAP = "http://www.w3.org/2003/05/soap-envelope"
 ACCOUNT = "urn:zimbraAccount"
 MAIL = "urn:zimbraMail"
 CONTEXT = "urn:zimbra"
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _OFFICIAL = {
     "univ-lorraine.fr": "mail.univ-lorraine.fr",
     "etu.univ-lorraine.fr": "mail.etu.univ-lorraine.fr",

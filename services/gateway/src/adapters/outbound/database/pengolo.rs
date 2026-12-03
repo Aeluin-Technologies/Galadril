@@ -1007,22 +1007,17 @@ impl PengoloStore for PgPengoloStore {
             tx.commit().await?;
             return Ok(());
         }
-        let allocated;
-        let event = if event.sequence < 0 {
+        let event_sequence = if event.sequence < 0 {
             ensure!(
                 matches!(event.kind.as_str(), "failed" | "cancelled"),
                 "Invalid terminal command"
             );
-            allocated = OutputEvent {
-                sequence: i32::try_from(sequence + 1)?,
-                ..event.clone()
-            };
-            &allocated
+            i32::try_from(sequence + 1)?
         } else {
-            event
+            event.sequence
         };
-        if event.sequence > 0 && i64::from(event.sequence) <= sequence {
-            let stored: Option<(String,String)> = sqlx::query_as(AssertSqlSafe(format!("SELECT kind,content FROM {} WHERE tenant_id=$1 AND generation_id=$2 AND sequence=$3", output_table(temporary)))).bind(tenant).bind(id).bind(event.sequence).fetch_optional(&mut *tx).await?;
+        if event_sequence > 0 && i64::from(event_sequence) <= sequence {
+            let stored: Option<(String,String)> = sqlx::query_as(AssertSqlSafe(format!("SELECT kind,content FROM {} WHERE tenant_id=$1 AND generation_id=$2 AND sequence=$3", output_table(temporary)))).bind(tenant).bind(id).bind(event_sequence).fetch_optional(&mut *tx).await?;
             ensure!(
                 stored
                     .as_ref()
@@ -1049,7 +1044,7 @@ impl PengoloStore for PgPengoloStore {
         data.insert("leaseExpires".into(), json!(now() + 45000));
         if event.kind != "heartbeat" {
             ensure!(
-                i64::from(event.sequence) == sequence + 1,
+                i64::from(event_sequence) == sequence + 1,
                 "Output cursor gap"
             );
             ensure!(
@@ -1064,7 +1059,7 @@ impl PengoloStore for PgPengoloStore {
                 ),
                 "Invalid output event"
             );
-            data.insert("sequence".into(), json!(event.sequence));
+            data.insert("sequence".into(), json!(event_sequence));
             if event.kind == "tool" {
                 event.validate_tool_progress()?;
                 let offset = data
@@ -1089,11 +1084,13 @@ impl PengoloStore for PgPengoloStore {
                     crate::domain::agent_activity::AgentActivity::parse(
                         &event.content,
                     )?;
+                use crate::domain::agent_activity::AgentActivity;
+
                 let kind = match activity {
-                    crate::domain::agent_activity::AgentActivity::WebResearch { .. } => Some("web_research"),
-                    crate::domain::agent_activity::AgentActivity::Warning { .. } => Some("warning"),
-                    crate::domain::agent_activity::AgentActivity::Python { .. } => Some("python"),
-                    crate::domain::agent_activity::AgentActivity::Question { .. } => Some("question"),
+                    AgentActivity::WebResearch { .. } => Some("web_research"),
+                    AgentActivity::Warning { .. } => Some("warning"),
+                    AgentActivity::Python { .. } => Some("python"),
+                    AgentActivity::Question { .. } => Some("question"),
                     _ => None,
                 };
                 if let Some(kind) = kind {
@@ -1107,39 +1104,30 @@ impl PengoloStore for PgPengoloStore {
                         kinds.push(json!(kind));
                     }
                 }
-            }
-            if event.kind == "activity" &&
-                matches!(
-                    crate::domain::agent_activity::AgentActivity::parse(
-                        &event.content
-                    )?,
-                    crate::domain::agent_activity::AgentActivity::EmailDraft { .. }
-                )
-            {
-                let drafts = data
-                    .entry("emailDrafts")
-                    .or_insert_with(|| json!([]))
-                    .as_array_mut()
-                    .context("Invalid email drafts")?;
-                ensure!(drafts.len() < 8, "Too many email proposals");
-                drafts.push(json!(event.content));
+                if matches!(activity, AgentActivity::EmailDraft { .. }) {
+                    let drafts = data
+                        .entry("emailDrafts")
+                        .or_insert_with(|| json!([]))
+                        .as_array_mut()
+                        .context("Invalid email drafts")?;
+                    ensure!(drafts.len() < 8, "Too many email proposals");
+                    drafts.push(json!(event.content));
+                }
             }
             if event.kind == "content" {
                 let response = data
                     .get_mut("response")
                     .context("Missing generation output")?;
-                let mut text = response
-                    .as_str()
-                    .context("Invalid generation output")?
-                    .to_owned();
+                let Value::String(text) = response else {
+                    anyhow::bail!("Invalid generation output");
+                };
                 ensure!(
                     text.len() + event.content.len() <= 1048576,
                     "Output exceeds limit"
                 );
                 text.push_str(&event.content);
-                *response = json!(text);
             }
-            sqlx::query(AssertSqlSafe(format!("INSERT INTO {}(tenant_id,generation_id,sequence,kind,content) VALUES($1,$2,$3,$4,$5)", output_table(temporary)))).bind(tenant).bind(id).bind(event.sequence).bind(&event.kind).bind(&event.content).execute(&mut *tx).await?;
+            sqlx::query(AssertSqlSafe(format!("INSERT INTO {}(tenant_id,generation_id,sequence,kind,content) VALUES($1,$2,$3,$4,$5)", output_table(temporary)))).bind(tenant).bind(id).bind(event_sequence).bind(&event.kind).bind(&event.content).execute(&mut *tx).await?;
         }
         let terminal = matches!(
             event.kind.as_str(),
@@ -1213,7 +1201,22 @@ impl PengoloStore for PgPengoloStore {
         after: i32,
     ) -> Result<Vec<OutputEvent>> {
         let mut tx = self.database.tenant(tenant).await?;
-        let rows: Vec<(i32,String,String)> = sqlx::query_as(AssertSqlSafe(format!("SELECT sequence,kind,content FROM {} WHERE tenant_id=$1 AND generation_id=$2 AND sequence>$3 ORDER BY sequence LIMIT 64", output_table(temporary)))).bind(tenant).bind(generation).bind(after.max(0)).fetch_all(&mut *tx).await?;
+        let table = output_table(temporary);
+        let rows: Vec<(i32, String, String)> = sqlx::query_as(AssertSqlSafe(
+            format!(
+                "SELECT sequence,kind,content FROM {table}
+             WHERE tenant_id=$1 AND generation_id=$2 AND sequence>$3
+             ORDER BY sequence LIMIT $4"
+            ),
+        ))
+        .bind(tenant)
+        .bind(generation)
+        .bind(after.max(0))
+        .bind(i64::from(
+            crate::application::ports::pengolo_store::OUTPUT_REPLAY_PAGE_SIZE,
+        ))
+        .fetch_all(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(rows
             .into_iter()
@@ -2561,10 +2564,26 @@ mod tests {
             assert!(replay.first().is_some_and(|event| {
                 event.kind == "activity" && event.content == progress.content
             }));
+            let page_size = i32::from(
+                crate::application::ports::pengolo_store::OUTPUT_REPLAY_PAGE_SIZE,
+            );
+            for sequence in 2..page_size {
+                store
+                    .append(
+                        "tenant_a",
+                        &generation.generation.id,
+                        temporary,
+                        &OutputEvent {
+                            sequence,
+                            ..progress.clone()
+                        },
+                    )
+                    .await?;
+            }
             for (sequence, kind, content) in [
-                (2, "content", "🔎 Base"),
-                (3, "tool", "date_interval"),
-                (4, "completed", ""),
+                (page_size, "content", "🔎 Base"),
+                (page_size + 1, "tool", "date_interval"),
+                (page_size + 2, "completed", ""),
             ] {
                 store
                     .append(
@@ -2579,6 +2598,47 @@ mod tests {
                     )
                     .await?;
             }
+            let first_page = store
+                .events("tenant_a", &generation.generation.id, temporary, 0)
+                .await?;
+            assert!(
+                first_page
+                    .iter()
+                    .map(|event| event.sequence)
+                    .eq(1..=page_size)
+            );
+            let last_sequence =
+                first_page.last().context("Missing first page")?.sequence;
+
+            let second_page = store
+                .events(
+                    "tenant_a",
+                    &generation.generation.id,
+                    temporary,
+                    last_sequence,
+                )
+                .await?;
+            assert!(
+                second_page
+                    .iter()
+                    .map(|event| (event.sequence, event.kind.as_str()))
+                    .eq([
+                        (page_size + 1, "tool"),
+                        (page_size + 2, "completed")
+                    ])
+            );
+            assert!(
+                store
+                    .events(
+                        "tenant_b",
+                        &generation.generation.id,
+                        temporary,
+                        last_sequence
+                    )
+                    .await?
+                    .is_empty()
+            );
+
             let persisted = store
                 .get(
                     "tenant_a",

@@ -154,7 +154,7 @@ class AuthzOutboxFlusher:
                     tuples_json=tuples_json,
                     tenant_id=tenant_id,
                 )
-                out_append(
+                out.append(
                     OutboxRow(
                         id=row_id,
                         tenant_id=tenant_id,

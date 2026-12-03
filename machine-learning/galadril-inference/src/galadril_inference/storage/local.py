@@ -7,12 +7,12 @@ import os
 import shutil
 from pathlib import Path
 
-import structlog
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import ArtifactResolutionError
 from galadril_inference.loading.loader import ArtifactLoader
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class LocalLoader(ArtifactLoader):

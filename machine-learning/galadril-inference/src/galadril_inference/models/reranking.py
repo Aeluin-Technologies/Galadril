@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import threading
-from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Protocol, cast
+from typing import TYPE_CHECKING, Annotated
 
 import numpy as np
 from pydantic import BaseModel as Payload
@@ -18,11 +17,16 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
-from galadril_inference.models.base import BaseModel
-from galadril_inference.models.runtime import create_session
+from galadril_inference.models.base import BaseModel, validate_model_schema
+from galadril_inference.models.runtime import (
+    OnnxSession,
+    create_session,
+    run_tensors,
+)
 
 if TYPE_CHECKING:
     from tokenizers import Tokenizer
@@ -39,24 +43,11 @@ class Features(Payload):
     ] = Field(min_length=1, max_length=32)
 
 
-class Input(Protocol):
-    name: str
-
-
-class Session(Protocol):
-    def get_inputs(self) -> Sequence[Input]: ...
-    def run(
-        self,
-        outputs: None,
-        inputs: dict[str, np.ndarray[tuple[int, ...], np.dtype[np.int64]]],
-    ) -> Sequence[object]: ...
-
-
 class BgeRerankerModel(BaseModel):
     __slots__ = ("_session", "_tokenizer", "_lock", "profile_id")
 
     def __init__(self) -> None:
-        self._session: Session | None = None
+        self._session: OnnxSession | None = None
         self._tokenizer: Tokenizer | None = None
         self._lock = threading.Lock()
         self.profile_id = "unloaded"
@@ -107,11 +98,8 @@ class BgeRerankerModel(BaseModel):
             self.profile_id = hashlib.sha256(
                 f"bge-reranker-v2-m3:int8:{weights}:{vocabulary}:1024:only-second:sigmoid".encode()
             ).hexdigest()
-            self._session = cast(
-                Session,
-                create_session(
-                    root / "onnx/model_quantized.onnx", device=device
-                ),
+            self._session = create_session(
+                root / "onnx/model_quantized.onnx", device=device
             )
             self._tokenizer = tokenizer
 
@@ -160,7 +148,7 @@ class BgeRerankerModel(BaseModel):
                     )
                     if name in names
                 }
-                outputs = self._session.run(None, inputs)
+                outputs = run_tensors(self._session, inputs)
                 if not outputs:
                     raise ValueError("Missing reranking output")
                 scores = self.normalize_logits(
@@ -178,10 +166,10 @@ class BgeRerankerModel(BaseModel):
             confidence=1.0,
         )
 
-    def input_schema(self) -> dict[str, object]:
-        return Features.model_json_schema()
+    def input_schema(self) -> ModelSchema:
+        return validate_model_schema(Features.model_json_schema())
 
-    def output_schema(self) -> dict[str, object]:
+    def output_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "properties": {

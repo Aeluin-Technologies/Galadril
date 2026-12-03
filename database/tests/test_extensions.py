@@ -6,8 +6,10 @@ import json
 import subprocess
 import time
 import unittest
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import cast
 
 from testcontainers.core.container import DockerContainer
 
@@ -25,6 +27,18 @@ EXTENSIONS = {
     "pg_trgm",
     "pg_textsearch",
 }
+
+
+def _output_text(output: bytes | Iterator[bytes]) -> str:
+    data = output if isinstance(output, bytes) else b"".join(output)
+    return data.decode(errors="replace")
+
+
+def _json_object(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise AssertionError("Expected a PostgreSQL JSON object")
+    fields = cast(dict[object, object], value)
+    return {key: item for key, item in fields.items() if isinstance(key, str)}
 
 
 class DatabaseExtensionsTest(unittest.TestCase):
@@ -90,7 +104,7 @@ class DatabaseExtensionsTest(unittest.TestCase):
                 statement,
             ]
         )
-        text = output.decode(errors="replace").strip()
+        text = _output_text(output).strip()
         self.assertEqual(code, 0, text)
         return text
 
@@ -161,8 +175,6 @@ class DatabaseExtensionsTest(unittest.TestCase):
         )
 
     def test_document_profiles_use_typed_partial_diskann_columns(self) -> None:
-        import json
-
         self.sql(
             "CREATE TABLE retrieval_plan_proof(id integer, profile text, embedding real[], dimensions integer GENERATED ALWAYS AS(cardinality(embedding)) STORED)"
         )
@@ -173,7 +185,7 @@ class DatabaseExtensionsTest(unittest.TestCase):
                     f"INSERT INTO retrieval_plan_proof(id,profile,embedding) SELECT n,'qwen-proof',ARRAY(SELECT CASE WHEN d=n THEN 1::real ELSE .01::real END FROM generate_series(1,{dimension}) d) FROM generate_series(1,64) n; ALTER TABLE retrieval_plan_proof ADD COLUMN ann_{dimension} vector({dimension}) GENERATED ALWAYS AS(CASE WHEN cardinality(embedding)={dimension} THEN embedding::vector({dimension}) END) STORED; CREATE INDEX {index} ON retrieval_plan_proof USING diskann(ann_{dimension} vector_cosine_ops) WHERE dimensions={dimension}; ANALYZE retrieval_plan_proof"
                 )
                 distance = f"ann_{dimension} <=> (array_fill(.01::real,ARRAY[{dimension}])::vector({dimension}))"
-                plan = json.loads(
+                plan: object = json.loads(
                     self.sql(
                         f"SET enable_seqscan=off; EXPLAIN(ANALYZE,BUFFERS,FORMAT JSON) SELECT id,1-({distance}) AS similarity FROM retrieval_plan_proof WHERE dimensions={dimension} AND profile='qwen-proof' ORDER BY {distance} ASC LIMIT 5"
                     ).removeprefix("SET\n")
@@ -252,14 +264,30 @@ class DatabaseExtensionsTest(unittest.TestCase):
                 time.sleep(0.1)
             waiter = sessions.submit(self.sql, scoped + lock + " COMMIT")
             while True:
-                report = json.loads(self.sql(snapshot))
-                if report["blocked_sessions"] > 0:
+                report = _json_object(
+                    cast(object, json.loads(self.sql(snapshot)))
+                )
+                blocked = report["blocked_sessions"]
+                if not isinstance(blocked, int):
+                    raise AssertionError(
+                        "Expected an integer blocked session count"
+                    )
+                if blocked > 0:
                     break
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.1)
             blocker.result(timeout=10)
             waiter.result(timeout=10)
-        self.assertIn("Lock", {entry["wait_type"] for entry in report["waits"]})
+        waits = report["waits"]
+        if not isinstance(waits, list):
+            raise AssertionError("Expected a PostgreSQL wait event list")
+        self.assertIn(
+            "Lock",
+            {
+                _json_object(entry)["wait_type"]
+                for entry in cast(list[object], waits)
+            },
+        )
         self.assertNotIn("diagnostics_fixture", json.dumps(report))
 
     def test_pg_wait_sampling_collects_wait_events(self) -> None:
@@ -285,7 +313,7 @@ class DatabaseExtensionsTest(unittest.TestCase):
                 "--no-order",
             ]
         )
-        self.assertEqual(code, 0, output.decode(errors="replace"))
+        self.assertEqual(code, 0, _output_text(output))
         self.assertEqual(self.sql("SELECT count(*) FROM repack_test"), "100")
 
     def test_pg_trgm_compares_strings(self) -> None:

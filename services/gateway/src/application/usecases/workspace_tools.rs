@@ -6,6 +6,7 @@ use galadril_document_compiler::domain::validate_id;
 use galadril_document_compiler::tools::JobOperation;
 
 use super::*;
+use crate::application::ports::email::EmailAuthority;
 use crate::application::usecases::pengolo::{CompiledArtifact, Principal};
 use crate::domain::mcp_workspace::{
     EmailDelivery, WorkspaceRequest, email_delivery, execution_id,
@@ -67,6 +68,32 @@ impl ChatTools {
         Ok(true)
     }
 
+    /// Loads the persisted authority snapshot before live checks on a grant.
+    pub(super) async fn load_mcp_generation(
+        service: &super::super::pengolo::PengoloService,
+        grant: &super::super::mcp_delegation::McpContext,
+    ) -> Result<(crate::domain::pengolo::Record, QueryContext)> {
+        let generation = service
+            .store
+            .get(
+                &grant.tenant,
+                crate::application::ports::pengolo_store::Collection::Generation,
+                &grant.generation,
+                grant.temporary,
+            )
+            .await?
+            .context("MCP generation unavailable")?;
+        let mut context = QueryContext::deserialize(
+            generation
+                .data
+                .get("authorization")
+                .context("Missing MCP authority")?,
+        )?;
+        context.hour_utc = i64::from(chrono::Utc::now().hour());
+
+        Ok((generation, context))
+    }
+
     /// The MCP receives only an attenuated grant; parent authority stays
     /// inside Gateway.
     pub async fn invoke_workspace_grant(
@@ -83,66 +110,49 @@ impl ChatTools {
             crate::domain::mcp_workspace::CAPABILITY,
             &crate::domain::mcp_workspace::resource(),
         )?;
+        let operation = input
+            .request
+            .get("operation")
+            .and_then(Value::as_str)
+            .context("Missing operation")?;
         if self.authorize_conversation_mcp(&grant).await? {
-            let operation = input
-                .request
-                .get("operation")
-                .and_then(Value::as_str)
-                .context("Missing operation")?;
             ensure!(
                 crate::domain::mcp_workspace::generation_operation_allowed(
                     operation, false, false
                 ),
                 "MCP tool outside conversation scope"
             );
-            return self
-                .execute(&grant.parent, serde_json::from_value(input.request)?)
-                .await;
+        } else {
+            let service = self.pengolo_service()?;
+            let (generation, context) =
+                Self::load_mcp_generation(&service, &grant).await?;
+            let actor = Principal {
+                tenant: &grant.tenant,
+                user: &grant.user,
+                context: &context,
+            };
+            service
+                .authorize_mcp(
+                    &actor,
+                    &generation,
+                    grant.temporary,
+                    crate::domain::mcp_workspace::CAPABILITY,
+                    &grant.resource,
+                )
+                .await?;
+            service
+                .authorize_workspace_operation(
+                    &actor,
+                    &generation,
+                    grant.temporary,
+                    operation,
+                )
+                .await?;
         }
-        let service = self.pengolo_service()?;
-        let generation = service.store.get(
-            &grant.tenant,
-            crate::application::ports::pengolo_store::Collection::Generation,
-            &grant.generation,
-            grant.temporary,
-        ).await?.context("Generation unavailable")?;
-        let mut context: QueryContext = serde_json::from_value(
-            generation
-                .data
-                .get("authorization")
-                .cloned()
-                .context("Missing MCP authority")?,
-        )?;
-        context.hour_utc = i64::from(chrono::Utc::now().hour());
-        let actor = Principal {
-            tenant: &grant.tenant,
-            user: &grant.user,
-            context: &context,
-        };
-        service
-            .authorize_mcp(
-                &actor,
-                &generation,
-                grant.temporary,
-                crate::domain::mcp_workspace::CAPABILITY,
-                &grant.resource,
-            )
-            .await?;
-        let operation = input
-            .request
-            .get("operation")
-            .and_then(Value::as_str)
-            .context("Missing operation")?;
-        service
-            .authorize_workspace_operation(
-                &actor,
-                &generation,
-                grant.temporary,
-                operation,
-            )
-            .await?;
-        self.execute(&grant.parent, serde_json::from_value(input.request)?)
-            .await
+
+        let request = serde_json::from_value(input.request)?;
+        grant.remaining_at(Instant::now())?;
+        self.execute(&grant.parent, request).await
     }
 
     /// OAuth grants attenuate IAM and cannot supply tenant, actor or approval
@@ -202,7 +212,10 @@ impl ChatTools {
         let result = self.workspace_operation(&identity, input).await;
         match result {
             Ok(value) => {
-                if serde_json::to_vec(&value)?.len() > 262144 {
+                if !super::tool_output_fits(
+                    &value,
+                    super::MAX_TOOL_OUTPUT_BYTES,
+                )? {
                     audit.failed("tool_output_limit").await?;
                     bail!("MCP output exceeds limit");
                 }
@@ -267,7 +280,12 @@ impl ChatTools {
                 .email
                 .get()
                 .context("Email tools unavailable")?
-                .operation(actor.tenant, actor.user, &request, true)
+                .operation(
+                    actor.tenant,
+                    actor.user,
+                    &request,
+                    EmailAuthority::Delegated,
+                )
                 .await
                 .map(crate::domain::mcp_workspace::draft_projection),
             ToolRequest::Search {
@@ -474,7 +492,7 @@ impl ChatTools {
     pub async fn authorize_workspace_compiler(
         &self,
         token: &str,
-        request: AuthorizationRequest,
+        request: &AuthorizationRequest,
     ) -> Result<Option<Grant>> {
         let Ok(scope) = self.capabilities.resolve(token) else {
             return Ok(None);
@@ -534,7 +552,12 @@ impl ChatTools {
         let email = self.email.get().context("Email tools unavailable")?;
         let request = json!({"operation":"draft","account":review.account,"draft":review.draft});
         let draft = email
-            .operation(actor.tenant, actor.user, &request, true)
+            .operation(
+                actor.tenant,
+                actor.user,
+                &request,
+                EmailAuthority::Delegated,
+            )
             .await?;
         let require_review = self
             .pengolo_service()?
@@ -554,7 +577,7 @@ impl ChatTools {
                                 actor.tenant,
                                 actor.user,
                                 &request,
-                                false,
+                                EmailAuthority::UserAuthorized,
                             )
                             .await?;
                     }

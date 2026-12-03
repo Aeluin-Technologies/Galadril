@@ -1,10 +1,10 @@
 """Workspace MCP tools preserve caller authority and explicit publication links."""
 
 import hashlib
-import json
 import os
 import tempfile
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -15,7 +15,46 @@ from galadril_mcp_core.auth import MCPAuth
 from galadril_mcp_core.client import delegated_call
 from galadril_mcp_service.server import create_server
 from mcp.server.auth.provider import AccessToken
+from pydantic import JsonValue, TypeAdapter
+from starlette.requests import HTTPConnection
 from starlette.types import Receive, Scope, Send
+
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+
+
+def _json_at(value: JsonValue, *path: str | int) -> JsonValue:
+    """Follow object keys and array indices in a decoded wire payload."""
+
+    for step in path:
+        if isinstance(step, str) and isinstance(value, dict):
+            value = value[step]
+        elif isinstance(step, int) and isinstance(value, list):
+            value = value[step]
+        else:
+            raise AssertionError(f"Invalid JSON container at {path!r}")
+
+    return value
+
+
+def _json_object_at(value: JsonValue, *path: str | int) -> dict[str, JsonValue]:
+    value = _json_at(value, *path)
+    if not isinstance(value, dict):
+        raise AssertionError(f"Expected a JSON object at {path!r}")
+    return value
+
+
+def _json_array_at(value: JsonValue, *path: str | int) -> list[JsonValue]:
+    value = _json_at(value, *path)
+    if not isinstance(value, list):
+        raise AssertionError(f"Expected a JSON array at {path!r}")
+    return value
+
+
+def _json_text_at(value: JsonValue, *path: str | int) -> str:
+    value = _json_at(value, *path)
+    if not isinstance(value, str):
+        raise AssertionError(f"Expected a JSON string at {path!r}")
+    return value
 
 
 class Verifier:
@@ -50,20 +89,29 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             package_plugin(archive)
             with ZipFile(archive) as plugin:
                 app = next(
-                    iter(json.loads(plugin.read(".app.json"))["apps"].values())
+                    iter(
+                        _json_object_at(
+                            _JSON_OBJECT.validate_json(
+                                plugin.read(".app.json")
+                            ),
+                            "apps",
+                        ).values()
+                    )
                 )
                 self.assertEqual(
-                    app["id"], "asdk_app_6af5f40dc3208191b60534eb3ea28b75"
+                    _json_at(app, "id"),
+                    "asdk_app_6af5f40dc3208191b60534eb3ea28b75",
                 )
                 for name in ("plugin.json", ".codex-plugin/plugin.json"):
-                    manifest = json.loads(plugin.read(name))
-                    interface = (
+                    manifest = _JSON_OBJECT.validate_json(plugin.read(name))
+                    plugin_metadata = (
                         manifest
                         if name.startswith(".")
-                        else manifest["extensions"]["com.openai"]
-                    )["interface"]
+                        else _json_at(manifest, "extensions", "com.openai")
+                    )
+                    interface = _json_at(plugin_metadata, "interface")
                     self.assertEqual(
-                        interface["shortDescription"],
+                        _json_at(interface, "shortDescription"),
                         "Legal research, email and LaTeX documents",
                     )
 
@@ -76,25 +124,35 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             package_plugin(archive, chatgpt_app_id=f"plugin_asdk_app_{suffix}")
             with ZipFile(archive) as plugin:
                 self.assertEqual(
-                    json.loads(plugin.read(".app.json")),
+                    _JSON_OBJECT.validate_json(plugin.read(".app.json")),
                     {"apps": {f"dev-{suffix}": {"id": f"asdk_app_{suffix}"}}},
                 )
-                portable = json.loads(plugin.read("plugin.json"))
-                native = json.loads(plugin.read(".codex-plugin/plugin.json"))
+                portable = _JSON_OBJECT.validate_json(
+                    plugin.read("plugin.json")
+                )
+                native = _JSON_OBJECT.validate_json(
+                    plugin.read(".codex-plugin/plugin.json")
+                )
                 self.assertEqual(
-                    portable["extensions"]["com.openai"]["apps"], "./.app.json"
+                    _json_at(portable, "extensions", "com.openai", "apps"),
+                    "./.app.json",
                 )
                 self.assertEqual(native["apps"], "./.app.json")
                 self.assertEqual(native["mcpServers"], "./.mcp.json")
-                servers = json.loads(plugin.read("mcp.json"))["mcpServers"]
+                servers = _json_object_at(
+                    _JSON_OBJECT.validate_json(plugin.read("mcp.json")),
+                    "mcpServers",
+                )
                 self.assertEqual(
-                    json.loads(plugin.read(".mcp.json")),
+                    _JSON_OBJECT.validate_json(plugin.read(".mcp.json")),
                     {"mcpServers": servers},
                 )
                 server = servers["galadril"]
                 self.assertEqual(
-                    server["extensions"]["com.openai"]["auth"]["resource"],
-                    server["url"],
+                    _json_at(
+                        server, "extensions", "com.openai", "auth", "resource"
+                    ),
+                    _json_at(server, "url"),
                 )
 
     def test_portable_plugin_bundles_both_legal_procedures(self) -> None:
@@ -106,13 +164,22 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             with ZipFile(archive) as plugin:
                 self.assertIsNone(plugin.testzip())
                 self.assertEqual(
-                    json.loads(plugin.read("plugin.json"))["name"], "galadril"
+                    _json_at(
+                        _JSON_OBJECT.validate_json(plugin.read("plugin.json")),
+                        "name",
+                    ),
+                    "galadril",
                 )
-                config = json.loads(plugin.read("mcp.json"))["mcpServers"][
-                    "galadril"
-                ]
+                config = _json_at(
+                    _JSON_OBJECT.validate_json(plugin.read("mcp.json")),
+                    "mcpServers",
+                    "galadril",
+                )
                 self.assertEqual(
-                    config["extensions"]["com.openai"]["auth"]["type"], "oauth"
+                    _json_at(
+                        config, "extensions", "com.openai", "auth", "type"
+                    ),
+                    "oauth",
                 )
                 for name, reference in (
                     ("recherche-jurisprudence", "procedures.md"),
@@ -150,36 +217,45 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         discovery = await self.request(
             "server/discover", {}, verifier=verifier, modern=True
         )
-        extensions = discovery["result"]["capabilities"]["extensions"]
+        extensions = _json_object_at(
+            discovery, "result", "capabilities", "extensions"
+        )
         self.assertIn("io.modelcontextprotocol/skills", extensions)
         self.assertIn("io.modelcontextprotocol/ui", extensions)
         result = await self.request(
             "skills/list", {}, verifier=verifier, modern=True
         )
         skills = {
-            skill["frontmatter"]["name"]: skill
-            for skill in result["result"]["skills"]
+            _json_text_at(skill, "frontmatter", "name"): skill
+            for skill in _json_array_at(result, "result", "skills")
         }
         jurisprudence = skills["galadril-legal-research"]
         self.assertIn(
             "skill://galadril/galadril-legal-research/references/recherche-jurisprudence/procedure.md",
-            {file["uri"] for file in jurisprudence["resources"]},
+            {
+                _json_text_at(file, "uri")
+                for file in _json_array_at(jurisprudence, "resources")
+            },
         )
         detail = await self.request(
             "skills/get",
-            {"uri": jurisprudence["uri"]},
+            {"uri": _json_text_at(jurisprudence, "uri")},
             verifier=verifier,
             modern=True,
         )
-        self.assertEqual(detail["result"]["skill"], jurisprudence)
-        for reference in jurisprudence["resources"]:
+        self.assertEqual(_json_at(detail, "result", "skill"), jurisprudence)
+        for reference in _json_array_at(jurisprudence, "resources"):
             result = await self.request(
-                "resources/read", {"uri": reference["uri"]}, verifier=verifier
+                "resources/read",
+                {"uri": _json_text_at(reference, "uri")},
+                verifier=verifier,
             )
-            content = result["result"]["contents"][0]["text"].encode()
-            self.assertEqual(reference["size"], len(content))
+            content = _json_text_at(
+                result, "result", "contents", 0, "text"
+            ).encode()
+            self.assertEqual(_json_at(reference, "size"), len(content))
             self.assertEqual(
-                reference["digest"],
+                _json_at(reference, "digest"),
                 "sha256:" + hashlib.sha256(content).hexdigest(),
             )
 
@@ -189,23 +265,31 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         catalog = await self.request("tools/list", {})
         tool = next(
             tool
-            for tool in catalog["result"]["tools"]
-            if tool["name"] == "document_job_status"
+            for tool in _json_array_at(catalog, "result", "tools")
+            if _json_text_at(tool, "name") == "document_job_status"
         )
-        uri = tool["_meta"]["ui"]["resourceUri"]
+        uri = _json_text_at(tool, "_meta", "ui", "resourceUri")
         view = await self.request("resources/read", {"uri": uri})
-        content = view["result"]["contents"][0]
-        self.assertEqual(content["mimeType"], "text/html;profile=mcp-app")
-        self.assertIn("ui/notifications/tool-result", content["text"])
-        self.assertIn("textContent", content["text"])
+        content = _json_object_at(view, "result", "contents", 0)
+        self.assertEqual(
+            _json_at(content, "mimeType"), "text/html;profile=mcp-app"
+        )
+        self.assertIn(
+            "ui/notifications/tool-result", _json_text_at(content, "text")
+        )
+        self.assertIn("textContent", _json_text_at(content, "text"))
         self.assertEqual(self.calls, [])
         self.response = {"status": "running"}
         result = await self.request(
             "tools/call",
             {"name": "document_job_status", "arguments": {"job_id": "a" * 64}},
         )
-        self.assertEqual(result["result"]["structuredContent"], self.response)
-        self.assertEqual(result["result"]["content"][0]["type"], "text")
+        self.assertEqual(
+            _json_at(result, "result", "structuredContent"), self.response
+        )
+        self.assertEqual(
+            _json_at(result, "result", "content", 0, "type"), "text"
+        )
 
     async def test_root_advertises_workflows_before_any_tool_call(self) -> None:
         verifier = Verifier()
@@ -219,7 +303,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             },
             verifier=verifier,
         )
-        instructions = result["result"]["instructions"]
+        instructions = _json_text_at(result, "result", "instructions")
         for name in (
             "document.source",
             "document_job",
@@ -233,11 +317,14 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         verifier = Verifier()
         verifier.resource = "https://mcp.example/"
         result = await self.request("resources/list", {}, verifier=verifier)
+        resource_uris = (
+            _json_text_at(item, "uri")
+            for item in _json_array_at(result, "result", "resources")
+        )
         uris = {
-            item["uri"]
-            for item in result["result"]["resources"]
-            if item["uri"].startswith("skill://")
-            and item["uri"].endswith(".md")
+            uri
+            for uri in resource_uris
+            if uri.startswith("skill://") and uri.endswith(".md")
         }
         self.assertTrue(
             {
@@ -255,7 +342,9 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 "resources/read", {"uri": uri}, verifier=verifier
             )
             expected = "description:" if uri.endswith("/SKILL.md") else "# "
-            self.assertIn(expected, result["result"]["contents"][0]["text"])
+            self.assertIn(
+                expected, _json_text_at(result, "result", "contents", 0, "text")
+            )
         self.assertEqual(self.calls, [])
 
     async def test_template_read_exposes_the_discovered_source_target(
@@ -280,8 +369,12 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 },
             },
         )
-        self.assertFalse(result["result"].get("isError", False))
-        self.assertEqual(result["result"]["structuredContent"], self.response)
+        self.assertFalse(
+            _json_object_at(result, "result").get("isError", False)
+        )
+        self.assertEqual(
+            _json_at(result, "result", "structuredContent"), self.response
+        )
 
     async def test_invalid_compile_arguments_are_recoverable_tool_errors(
         self,
@@ -301,8 +394,11 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             },
             modern=True,
         )
-        self.assertTrue(result["result"]["isError"])
-        self.assertIn("idempotency_key", result["result"]["content"][0]["text"])
+        self.assertTrue(_json_at(result, "result", "isError"))
+        self.assertIn(
+            "idempotency_key",
+            _json_text_at(result, "result", "content", 0, "text"),
+        )
         self.assertEqual(self.calls, [])
 
     async def test_workspace_propagates_trace_context_without_baggage(
@@ -333,18 +429,25 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         verifier.resource = "https://mcp.example/"
         verifier.scopes = ["workspace:use", "email:read"]
         result = await self.request("tools/list", {}, verifier=verifier)
-        tools = {tool["name"]: tool for tool in result["result"]["tools"]}
+        tools = {
+            _json_text_at(tool, "name"): tool
+            for tool in _json_array_at(result, "result", "tools")
+        }
         self.assertIn("read_email", tools)
         self.assertIn("verify_citation", tools)
         for name in ("document_case_status", "document_job_status"):
-            self.assertTrue(tools[name]["annotations"]["readOnlyHint"])
+            self.assertTrue(
+                _json_at(tools[name], "annotations", "readOnlyHint")
+            )
         self.assertFalse(
-            tools["compile_document"]["annotations"]["openWorldHint"]
+            _json_at(tools["compile_document"], "annotations", "openWorldHint")
         )
         self.assertNotIn("invoke_tool", tools)
         self.assertIn(
             "email:read",
-            tools["read_email"]["_meta"]["securitySchemes"][0]["scopes"],
+            _json_array_at(
+                tools["read_email"], "_meta", "securitySchemes", 0, "scopes"
+            ),
         )
         read = await self.request(
             "tools/call",
@@ -354,7 +457,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             },
             verifier=verifier,
         )
-        self.assertFalse(read["result"].get("isError", False))
+        self.assertFalse(_json_object_at(read, "result").get("isError", False))
         legal = await self.request(
             "tools/call",
             {
@@ -363,8 +466,11 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             },
             verifier=verifier,
         )
-        self.assertTrue(legal["result"]["isError"])
-        [challenge] = legal["result"]["_meta"]["mcp/www_authenticate"]
+        self.assertTrue(_json_at(legal, "result", "isError"))
+        [challenge] = _json_array_at(
+            legal, "result", "_meta", "mcp/www_authenticate"
+        )
+        challenge = _json_text_at(challenge)
         self.assertIn('error="insufficient_scope"', challenge)
         self.assertIn('scope="workspace:use legal:read"', challenge)
         self.assertIn(
@@ -383,10 +489,10 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             },
             verifier=verifier,
         )
-        self.assertTrue(send["result"]["isError"])
+        self.assertTrue(_json_at(send, "result", "isError"))
         self.assertIn(
             'scope="workspace:use email:write"',
-            send["result"]["_meta"]["mcp/www_authenticate"][0],
+            _json_text_at(send, "result", "_meta", "mcp/www_authenticate", 0),
         )
         self.assertEqual(len(self.calls), 1)
 
@@ -401,8 +507,12 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             "arguments": {"file_id": file_id},
         }
         result = await self.request("tools/call", request)
-        self.assertFalse(result["result"].get("isError", False))
-        self.assertEqual(result["result"]["structuredContent"], self.response)
+        self.assertFalse(
+            _json_object_at(result, "result").get("isError", False)
+        )
+        self.assertEqual(
+            _json_at(result, "result", "structuredContent"), self.response
+        )
         self.assertEqual(
             self.calls,
             [
@@ -418,7 +528,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         verifier = Verifier()
         verifier.scopes = ["workspace:use"]
         denied = await self.request("tools/call", request, verifier=verifier)
-        self.assertTrue(denied["result"]["isError"])
+        self.assertTrue(_json_at(denied, "result", "isError"))
         self.assertEqual(len(self.calls), 1)
 
     async def test_document_preflight_and_poll_use_read_actions_only(
@@ -454,7 +564,9 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                         "arguments": {**args, "project_id": project},
                     },
                 )
-                self.assertFalse(result["result"].get("isError", False))
+                self.assertFalse(
+                    _json_object_at(result, "result").get("isError", False)
+                )
                 self.assertEqual(
                     self.calls[-1], {"project_id": project, "request": expected}
                 )
@@ -491,7 +603,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 request.headers["authorization"], "Bearer " + child
             )
             self.assertEqual(
-                json.loads(request.content),
+                _JSON_OBJECT.validate_json(request.content),
                 {
                     "project_id": None,
                     "request": {"operation": "search", "question": "fixture"},
@@ -519,19 +631,23 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             async def observe(
                 scope: Scope, receive: Receive, send: Send
             ) -> None:
-                headers = dict(scope["headers"])
-                if method := headers.get(b"mcp-method"):
-                    methods.append(method.decode())
+                if method := HTTPConnection(scope).headers.get("mcp-method"):
+                    methods.append(method)
                 await app(scope, receive, send)
 
             mcp_client = httpx2.AsyncClient
 
-            def transport(**kwargs: object) -> httpx2.AsyncClient:
+            def transport(
+                *, headers: Mapping[str, str], timeout: float, trust_env: bool
+            ) -> httpx2.AsyncClient:
                 return mcp_client(
-                    transport=httpx2.ASGITransport(observe), **kwargs
+                    transport=httpx2.ASGITransport(observe),
+                    headers=headers,
+                    timeout=timeout,
+                    trust_env=trust_env,
                 )
 
-            async with server.session_manager.run():
+            async with app.router.lifespan_context(app):
                 with (
                     patch.dict(
                         os.environ,
@@ -566,11 +682,11 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
     async def request(
         self,
         method: str,
-        params: dict[str, object],
+        params: Mapping[str, object],
         *,
         verifier: Verifier | None = None,
         modern: bool = False,
-    ) -> dict:
+    ) -> dict[str, JsonValue]:
         verifier = verifier or Verifier()
         root = verifier.resource.endswith("/")
 
@@ -580,7 +696,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 request.headers["authorization"], "Bearer fixture-token"
             )
             self.gateway_headers.append(request.headers)
-            payload = json.loads(request.content)
+            payload = _JSON_OBJECT.validate_json(request.content, strict=True)
             self.calls.append(payload)
             self.assertNotIn("user", payload)
             self.assertNotIn("tenant", payload)
@@ -638,44 +754,61 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                     self.assertEqual(result.status_code, 200)
-                    return result.json()
+                    return _JSON_OBJECT.validate_json(
+                        result.content, strict=True
+                    )
 
     async def asyncSetUp(self) -> None:
-        self.calls: list[dict] = []
+        self.calls: list[dict[str, JsonValue]] = []
         self.gateway_headers: list[httpx.Headers] = []
-        self.response: dict = {"items": []}
-        self.environment = patch.dict(
-            os.environ,
-            {
-                "MCP_WORKSPACE_GATEWAY_URL": "http://gateway/internal/mcp/tools",
-                "MCP_DOWNLOAD_ORIGIN": "https://galadril.example",
-            },
+        self.response: dict[str, JsonValue] = {"items": []}
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "MCP_WORKSPACE_GATEWAY_URL": "http://gateway/internal/mcp/tools",
+                    "MCP_DOWNLOAD_ORIGIN": "https://galadril.example",
+                },
+            )
         )
-        self.environment.start()
-        self.addCleanup(self.environment.stop)
 
     async def test_discovery_is_side_effect_free_and_declares_write_semantics(
         self,
     ) -> None:
         result = await self.request("tools/list", {})
-        tools = {item["name"]: item for item in result["result"]["tools"]}
+        tools = {
+            _json_text_at(item, "name"): item
+            for item in _json_array_at(result, "result", "tools")
+        }
         self.assertIn("compile_document", tools)
         self.assertIn("search_data", tools)
         self.assertNotIn("invoke_tool", tools)
-        self.assertTrue(tools["read_email"]["annotations"]["readOnlyHint"])
-        self.assertFalse(tools["send_email"]["annotations"]["readOnlyHint"])
-        self.assertTrue(tools["send_email"]["annotations"]["destructiveHint"])
+        self.assertTrue(
+            _json_at(tools["read_email"], "annotations", "readOnlyHint")
+        )
+        self.assertFalse(
+            _json_at(tools["send_email"], "annotations", "readOnlyHint")
+        )
+        self.assertTrue(
+            _json_at(tools["send_email"], "annotations", "destructiveHint")
+        )
         self.assertEqual(
-            tools["send_email"]["_meta"]["securitySchemes"],
+            _json_at(tools["send_email"], "_meta", "securitySchemes"),
             [{"type": "oauth2", "scopes": ["workspace:use", "mail:send"]}],
         )
         self.assertTrue(
-            tools["document_templates"]["annotations"]["readOnlyHint"]
+            _json_at(tools["document_templates"], "annotations", "readOnlyHint")
         )
         self.assertFalse(
-            tools["manage_document_templates"]["annotations"]["readOnlyHint"]
+            _json_at(
+                tools["manage_document_templates"],
+                "annotations",
+                "readOnlyHint",
+            )
         )
-        self.assertIn("$defs", tools["compile_document"]["inputSchema"])
+        self.assertIn(
+            "$defs", _json_object_at(tools["compile_document"], "inputSchema")
+        )
         self.assertFalse(self.calls)
 
     async def test_calls_forward_only_the_authenticated_transport_identity(
@@ -688,7 +821,9 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 "arguments": {"request": {"operation": "accounts"}},
             },
         )
-        self.assertFalse(result["result"].get("isError", False))
+        self.assertFalse(
+            _json_object_at(result, "result").get("isError", False)
+        )
         self.assertEqual(
             self.calls,
             [
@@ -711,7 +846,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                     "arguments": {"request": {"operation": operation}},
                 },
             )
-            self.assertTrue(result["result"]["isError"])
+            self.assertTrue(_json_at(result, "result", "isError"))
         self.assertFalse(self.calls)
 
     async def test_sending_requests_review_without_approving_or_sending(
@@ -733,7 +868,8 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.assertEqual(
-            result["result"]["structuredContent"]["status"], "approval_required"
+            _json_at(result, "result", "structuredContent", "status"),
+            "approval_required",
         )
         self.assertEqual(
             self.calls,
@@ -771,15 +907,20 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 },
             },
         )
-        self.assertFalse(result["result"].get("isError", False))
-        self.assertEqual(
-            self.calls[0]["request"]["operation"], "email_save_draft"
+        self.assertFalse(
+            _json_object_at(result, "result").get("isError", False)
         )
         self.assertEqual(
-            self.calls[0]["request"]["file_ids"], ["c" * 32, "d" * 32]
+            _json_at(self.calls[0], "request", "operation"), "email_save_draft"
         )
         self.assertEqual(
-            self.calls[0]["request"]["request"]["content"]["attachments"], []
+            _json_at(self.calls[0], "request", "file_ids"), ["c" * 32, "d" * 32]
+        )
+        self.assertEqual(
+            _json_at(
+                self.calls[0], "request", "request", "content", "attachments"
+            ),
+            [],
         )
 
     async def test_published_pdf_has_resource_link_and_text_without_storage_keys(
@@ -805,17 +946,19 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 },
             },
         )
-        content = result["result"]["content"]
+        content = _json_array_at(result, "result", "content")
         url = "https://galadril.example/pengolo/files/" + "a" * 32
         self.assertTrue(
             any(
-                item["type"] == "resource_link" and item["uri"] == url
+                _json_at(item, "type") == "resource_link"
+                and _json_text_at(item, "uri") == url
                 for item in content
             )
         )
         self.assertTrue(
             any(
-                item["type"] == "text" and url in item["text"]
+                _json_at(item, "type") == "text"
+                and url in _json_text_at(item, "text")
                 for item in content
             )
         )

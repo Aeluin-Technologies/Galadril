@@ -6,6 +6,10 @@ use anyhow::{Result, ensure};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 
+use crate::application::ports::email::{
+    EmailAuthority, EmailRejection, EmailService,
+};
+
 pub struct UtilsClient {
     client: reqwest::Client,
     endpoint: String,
@@ -37,19 +41,6 @@ pub fn validate_tool_operation(request: &Value) -> Result<()> {
 }
 
 impl UtilsClient {
-    pub fn authenticates(&self, supplied: &str) -> bool {
-        let expected = self.key.expose_secret().as_bytes();
-        supplied.len() == expected.len() &&
-            supplied
-                .as_bytes()
-                .iter()
-                .zip(expected)
-                .fold(0_u8, |difference, (left, right)| {
-                    difference | (left ^ right)
-                }) ==
-                0
-    }
-
     pub fn new(endpoint: &str, key: SecretString) -> Result<Self> {
         let url = reqwest::Url::parse(endpoint)?;
         ensure!(
@@ -87,15 +78,32 @@ impl UtilsClient {
             SecretString::from(key.trim().to_owned()),
         )?))
     }
+}
+
+#[async_trait::async_trait]
+impl EmailService for UtilsClient {
+    fn authenticates(&self, supplied: &str) -> bool {
+        let expected = self.key.expose_secret().as_bytes();
+        supplied.len() == expected.len() &&
+            supplied
+                .as_bytes()
+                .iter()
+                .zip(expected)
+                .fold(0_u8, |difference, (left, right)| {
+                    difference | (left ^ right)
+                }) ==
+                0
+    }
 
     #[tracing::instrument(skip_all, name = "utils.email.bridge")]
-    pub async fn operation(
+    async fn operation(
         &self,
         tenant: &str,
         user: &str,
         request: &Value,
-        delegated: bool,
+        authority: EmailAuthority,
     ) -> Result<Value> {
+        let delegated = authority == EmailAuthority::Delegated;
         if delegated {
             validate_tool_operation(request)?;
         }
@@ -120,7 +128,7 @@ impl UtilsClient {
             .await
             .map_err(|_| anyhow::anyhow!("Email service unavailable"))?;
         if response.status() == reqwest::StatusCode::FORBIDDEN {
-            anyhow::bail!("FORBIDDEN");
+            return Err(EmailRejection::Forbidden.into());
         }
         let success = response.status().is_success();
         let mut output = Vec::new();
@@ -138,35 +146,20 @@ impl UtilsClient {
         if !success {
             let payload: Value =
                 serde_json::from_slice(&output).unwrap_or(Value::Null);
-            match payload.get("detail").and_then(Value::as_str) {
+            let rejection = match payload.get("detail").and_then(Value::as_str)
+            {
                 Some("AUTHENTICATION_FAILED") => {
-                    anyhow::bail!("AUTHENTICATION_FAILED")
+                    EmailRejection::AuthenticationFailed
                 },
-                Some("TLS_FAILED") => anyhow::bail!("TLS_FAILED"),
+                Some("TLS_FAILED") => EmailRejection::TlsFailed,
                 Some("CONNECTION_UNAVAILABLE") => {
-                    anyhow::bail!("CONNECTION_UNAVAILABLE")
+                    EmailRejection::ConnectionUnavailable
                 },
                 _ => anyhow::bail!("Email operation rejected"),
-            }
+            };
+            return Err(rejection.into());
         }
         serde_json::from_slice(&output)
             .map_err(|_| anyhow::anyhow!("Invalid email service response"))
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::application::ports::email::EmailService for UtilsClient {
-    fn authenticates(&self, supplied: &str) -> bool {
-        Self::authenticates(self, supplied)
-    }
-
-    async fn operation(
-        &self,
-        tenant: &str,
-        user: &str,
-        request: &Value,
-        delegated: bool,
-    ) -> Result<Value> {
-        Self::operation(self, tenant, user, request, delegated).await
     }
 }

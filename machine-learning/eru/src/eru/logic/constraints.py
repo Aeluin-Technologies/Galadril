@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections import deque
 
-import structlog
+from structlog.stdlib import get_logger
 
 from eru.schema import RelationConstraint
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class ConstraintIndex:

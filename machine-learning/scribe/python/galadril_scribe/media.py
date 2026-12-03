@@ -5,7 +5,6 @@ from collections.abc import Sequence
 from typing import Literal
 
 import httpx
-import structlog
 from pydantic_ai._ssrf import build_url_with_ip, validate_and_resolve_url
 from pydantic_ai.messages import (
     AudioUrl,
@@ -14,10 +13,11 @@ from pydantic_ai.messages import (
     ImageUrl,
     UserContent,
 )
+from structlog.stdlib import get_logger
 
 from galadril_scribe.contracts import Attachment
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 UNAVAILABLE_ATTACHMENT = (
     "Attachment unavailable: its contents have not been read. Use other verified "
     "evidence or ask the user to upload it again. Do not infer or quote its contents, "

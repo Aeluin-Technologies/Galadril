@@ -7,7 +7,7 @@ from amarth.router import AmarthRouter
 
 def test_causal_link_contains_lag_confidence_and_eskg_provenance() -> None:
     """Converts a discovered lag into the required first-class graph contract."""
-    graph = nx.DiGraph()
+    graph: nx.DiGraph[str] = nx.DiGraph()
     graph.add_edge(
         "FacialExpressionShift.confidence",
         "TextSentimentChange.sentiment",

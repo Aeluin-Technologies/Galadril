@@ -43,12 +43,18 @@ pub(super) fn worker_metadata_targets<'a>(
     binding: &'a BTreeSet<String>,
     requested: Option<&str>,
 ) -> Result<impl Iterator<Item = &'a String> + use<'a>> {
-    let target = requested
-        .map(|key| binding.get(key).context("GOL metadata target unavailable"))
-        .transpose()?;
-    Ok(binding
-        .iter()
-        .filter(move |key| target.is_none_or(|target| target == *key)))
+    let (target, all) = match requested {
+        Some(key) => (
+            Some(
+                binding
+                    .get(key)
+                    .context("GOL metadata target unavailable")?,
+            ),
+            None,
+        ),
+        None => (None, Some(binding.iter())),
+    };
+    Ok(target.into_iter().chain(all.into_iter().flatten()))
 }
 
 #[derive(Deserialize)]
@@ -175,12 +181,14 @@ impl RequestedEffect {
                     self.operation == EffectOperation::Read &&
                         self.receipt.is_some() &&
                         !fields.is_empty() &&
-                        fields.len() <= 128 &&
-                        fields.iter().collect::<BTreeSet<_>>().len() ==
-                            fields.len() &&
-                        fields
-                            .iter()
-                            .all(|field| value.contains_key(field)),
+                        fields.len() <= 128,
+                    "GOL read projection unavailable"
+                );
+                let mut unique =
+                    std::collections::HashSet::with_capacity(fields.len());
+                ensure!(
+                    fields.iter().all(|field| value.contains_key(field) &&
+                        unique.insert(field.as_str())),
                     "GOL read projection unavailable"
                 );
                 (None, Some(fields.iter()))
@@ -211,8 +219,12 @@ pub(crate) struct BeginEffects {
 }
 
 impl BeginEffects {
-    /// Selective admission is defined only for signed, concrete reads.
-    pub(super) fn validate_read_selection(&self) -> Result<()> {
+    /// Bounds effect admission before any lease or authorization work.
+    pub(super) fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=64).contains(&self.effects.len()),
+            "GOL effect budget exceeded"
+        );
         ensure!(
             !self.select_readable ||
                 self.effects.iter().all(|effect| {
@@ -299,6 +311,9 @@ mod tests {
     -> Result<()> {
         let declared =
             BTreeSet::from(["mail::Message".into(), "mail::Thread".into()]);
+        let selection =
+            worker_metadata_targets(&declared, Some("mail::Message"))?;
+        assert_eq!(selection.size_hint().0, 1);
         assert_eq!(
             worker_metadata_targets(&declared, Some("mail::Message"))?
                 .map(String::as_str)
@@ -453,16 +468,34 @@ mod tests {
                 "receipt": "signed-prototype"
             }]
         });
+        let mut empty = wire.clone();
+        *empty.get_mut("effects").context("Missing effects")? = json!([]);
+        assert!(
+            serde_json::from_value::<BeginEffects>(empty)?
+                .validate()
+                .is_err()
+        );
+
+        let mut oversized = wire.clone();
+        let effect = wire.pointer("/effects/0").context("Missing effect")?;
+        *oversized.get_mut("effects").context("Missing effects")? =
+            json!(vec![effect.clone(); 65]);
+        assert!(
+            serde_json::from_value::<BeginEffects>(oversized)?
+                .validate()
+                .is_err()
+        );
+
         let mut batch: BeginEffects = serde_json::from_value(wire)?;
         assert!(batch.select_readable);
-        batch.validate_read_selection()?;
+        batch.validate()?;
         let effect = batch.effects.first_mut().context("missing effect")?;
         effect.operation = EffectOperation::Write;
-        assert!(batch.validate_read_selection().is_err());
+        assert!(batch.validate().is_err());
         let effect = batch.effects.first_mut().context("missing effect")?;
         effect.operation = EffectOperation::Read;
         effect.receipt = None;
-        assert!(batch.validate_read_selection().is_err());
+        assert!(batch.validate().is_err());
         Ok(())
     }
 

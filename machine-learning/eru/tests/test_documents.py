@@ -184,11 +184,11 @@ def test_registry_ontology_restricts_predicates_and_endpoint_types() -> None:
     from galadril_ontology import AuthorizedSymbol, GolProjection, GolSymbolKind
 
     ontology = GolProjection(
-        tenant_id="tenant-a",
-        ontology_id="core",
-        ontology_version="1.0.0",
-        source_revision="source",
-        generation_id="published-v1",
+        tenantId="tenant-a",
+        ontologyId="core",
+        ontologyVersion="1.0.0",
+        sourceRevision="source",
+        generationId="published-v1",
         symbols=(
             AuthorizedSymbol(
                 key="core::Person",
@@ -263,11 +263,11 @@ def test_empty_registry_ontology_never_becomes_unrestricted() -> None:
 
     policy = ExtractionPolicy.from_gol(
         GolProjection(
-            tenant_id="tenant-a",
-            ontology_id="core",
-            ontology_version="1.0.0",
-            source_revision="s",
-            generation_id="empty",
+            tenantId="tenant-a",
+            ontologyId="core",
+            ontologyVersion="1.0.0",
+            sourceRevision="s",
+            generationId="empty",
         )
     )
     proposed = OpenFacts.model_validate(
@@ -302,23 +302,23 @@ def test_pipeline_consumes_bound_gol_projection_without_semantic_resolution() ->
     class Gateway:
         async def open(self, request: GolRequest, admission: str) -> GolLease:
             return GolLease(
-                tenant_id=request.tenant_id,
-                ontology_id="core",
-                ontology_version="1.0.0",
-                source_revision="source",
-                generation_id="generation",
-                context_id="context",
+                tenantId=request.tenant_id,
+                ontologyId="core",
+                ontologyVersion="1.0.0",
+                sourceRevision="source",
+                generationId="generation",
+                contextId="context",
             )
 
     backend = Backend()
 
     async def extract() -> None:
         request = GolRequest(
-            source_object_id="raw:tenant-a/source/object",
-            tenant_id="tenant-a",
-            pipeline_id="pipeline",
-            pipeline_revision_id="revision",
-            block_id="extract",
+            sourceObjectId="raw:tenant-a/source/object",
+            tenantId="tenant-a",
+            pipelineId="pipeline",
+            pipelineRevisionId="revision",
+            blockId="extract",
         )
         async with GolRuntimeManager(Gateway()).bind(
             request, admission="opaque"

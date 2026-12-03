@@ -58,9 +58,16 @@ impl SsoStore for PgSsoStore {
 
     async fn settings(&self, tenant: &str) -> Result<SsoSettings> {
         let mut tx = self.database.tenant(tenant).await?;
-        let organization_name: String = sqlx::query_scalar("SELECT COALESCE((SELECT organization_name FROM sso_tenant_settings WHERE tenant_id=$1),'')").bind(tenant).fetch_one(&mut *tx).await?;
-        let enabled: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM sso_tenant_settings WHERE tenant_id=$1 AND permission_import)").bind(tenant).fetch_one(&mut *tx).await?;
-        let passkey_mfa: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM sso_tenant_settings WHERE tenant_id=$1 AND passkey_mfa)").bind(tenant).fetch_one(&mut *tx).await?;
+        let (organization_name, permission_import, passkey_mfa) =
+            sqlx::query_as::<_, (String, bool, bool)>(
+                "SELECT COALESCE(organization_name, ''), permission_import, passkey_mfa
+                 FROM sso_tenant_settings WHERE tenant_id=$1",
+            )
+            .bind(tenant)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or_default();
+
         let rows = sqlx::query(
             r#"
             SELECT connection_id,domain,protocol,enabled,jit_provision
@@ -77,7 +84,7 @@ impl SsoStore for PgSsoStore {
                 Ok(ConnectionView {
                     connection_id: row.try_get("connection_id")?,
                     domain: row.try_get("domain")?,
-                    protocol: row.try_get("protocol")?,
+                    protocol: row.try_get::<&str, _>("protocol")?.parse()?,
                     enabled: row.try_get("enabled")?,
                     jit_provision: row.try_get("jit_provision")?,
                 })
@@ -86,7 +93,7 @@ impl SsoStore for PgSsoStore {
         tx.commit().await?;
         Ok(SsoSettings {
             organization_name,
-            permission_import: enabled,
+            permission_import,
             passkey_mfa,
             connections,
         })
@@ -188,6 +195,7 @@ impl SsoStore for PgSsoStore {
         input: &ConnectionInput,
         connection_id: &str,
     ) -> Result<()> {
+        let protocol = input.protocol()?;
         let mut tx = self.database.tenant(tenant).await?;
         let updated = sqlx::query(r#"
             INSERT INTO sso_connections(domain,tenant_id,connection_id,enabled,jit_provision,protocol)
@@ -198,7 +206,7 @@ impl SsoStore for PgSsoStore {
             WHERE sso_connections.tenant_id=EXCLUDED.tenant_id
             AND sso_connections.connection_id=EXCLUDED.connection_id
             "#)
-            .bind(&input.domain).bind(tenant).bind(connection_id).bind(input.jit_provision).bind(if input.oidc_issuer.is_some() {"oidc"} else {"saml"}).execute(&mut *tx).await?;
+            .bind(&input.domain).bind(tenant).bind(connection_id).bind(input.jit_provision).bind(protocol.as_str()).execute(&mut *tx).await?;
         ensure!(
             updated.rows_affected() == 1,
             "Domain or identity binding already belongs to another connection"
@@ -433,7 +441,17 @@ mod tests {
                 .as_deref(),
             Some("connection")
         );
-        assert!(store.settings("other").await?.connections.is_empty());
+        let absent = store.settings("other").await?;
+        assert!(absent.connections.is_empty());
+        assert!(absent.organization_name.is_empty());
+        assert!(!absent.permission_import);
+        assert!(!absent.passkey_mfa);
+
+        store.organization_name(&first.tenant_id, "Acme").await?;
+        store.passkey_setting(&first.tenant_id, true).await?;
+        let configured = store.settings(&first.tenant_id).await?;
+        assert_eq!(configured.organization_name, "Acme");
+        assert!(configured.passkey_mfa);
         assert!(!store.settings(&first.tenant_id).await?.permission_import);
         store.import_setting(&first.tenant_id, true).await?;
         assert!(store.settings(&first.tenant_id).await?.permission_import);
@@ -465,6 +483,8 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(store.settings(&first.tenant_id).await?.passkey_mfa);
+        store.passkey_setting(&first.tenant_id, false).await?;
         assert!(!store.settings(&first.tenant_id).await?.passkey_mfa);
         store.organization_name(&first.tenant_id, "Acme").await?;
         assert_eq!(
@@ -584,6 +604,31 @@ mod tests {
                 .await
                 .is_err()
         );
+
+        let mut tx = database.tenant(&first.tenant_id).await?;
+        sqlx::query(
+            "INSERT INTO sso_connections (domain, tenant_id, connection_id, protocol)
+             SELECT 'fixture-' || lpad(i::text, 3, '0') || '.example', $1,
+                    'connection-' || i, 'oidc'
+             FROM generate_series(1, 65) i
+             ORDER BY i DESC",
+        )
+        .bind(&first.tenant_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let inventory = store.settings(&first.tenant_id).await?;
+        let expected = std::iter::once("acme.example".to_owned())
+            .chain((1..=63).map(|i| format!("fixture-{i:03}.example")));
+        assert!(
+            inventory
+                .connections
+                .into_iter()
+                .map(|connection| connection.domain)
+                .eq(expected)
+        );
+        assert!(store.settings("other").await?.connections.is_empty());
         Ok(())
     }
 }

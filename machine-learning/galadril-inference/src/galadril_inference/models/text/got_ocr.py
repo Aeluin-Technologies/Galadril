@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import structlog
 from numpy.typing import NDArray
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
     ModelLoadError,
@@ -16,12 +16,13 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
 from galadril_inference.models.base import BaseModel
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _MODEL_NAME = "got_ocr"
 _MODEL_VERSION = "2.0.0"
@@ -237,7 +238,7 @@ class GotOcrModel(BaseModel):
         except Exception as exc:
             raise RuntimeError(f"GOT-OCR generation failed: {exc}") from exc
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> ModelSchema:
         """Return the JSON schema for inputs."""
         return {
             "type": "object",
@@ -260,7 +261,7 @@ class GotOcrModel(BaseModel):
             },
         }
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> ModelSchema:
         """Return the JSON schema for outputs."""
         return {
             "type": "object",

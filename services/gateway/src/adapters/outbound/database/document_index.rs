@@ -421,10 +421,46 @@ impl DocumentIndex for PgDocumentIndex {
             "Invalid indexing failure"
         );
         let mut tx = self.database.tenant(tenant).await?;
-        sqlx::query("UPDATE retrieval_jobs SET lease=NULL,lease_expires=0,next_attempt=$4+least(3600000,(1000*power(2,attempts))::bigint) WHERE tenant_id=$1 AND source_id=$2 AND lease=$3").bind(tenant).bind(&job.source_id).bind(&job.lease).bind(now()).execute(&mut *tx).await?;
-        sqlx::query("UPDATE pengolo_records r SET data=jsonb_set(r.data,'{retrieval}',jsonb_build_object('status','failed','warnings',jsonb_build_array($3::text))),revision=revision+1 FROM retrieval_jobs j WHERE r.tenant_id=$1 AND r.kind='file' AND r.id=$2 AND j.tenant_id=r.tenant_id AND j.source_id=r.id AND j.attempts>=8 AND r.data#>>'{retrieval,status}' IS DISTINCT FROM 'ready'").bind(tenant).bind(&job.source_id).bind(code).execute(&mut *tx).await?;
+        // Only the attempt that releases the lease may publish a terminal
+        // failure.
+        let attempts: Option<i32> = sqlx::query_scalar(
+            "UPDATE retrieval_jobs
+             SET lease=NULL,lease_expires=0,
+                 next_attempt=$4+least(3600000,(1000*power(2,attempts))::bigint)
+             WHERE tenant_id=$1 AND source_id=$2 AND lease=$3
+             RETURNING attempts",
+        )
+        .bind(tenant)
+        .bind(&job.source_id)
+        .bind(&job.lease)
+        .bind(now())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if attempts == Some(8) {
+            sqlx::query(
+                "UPDATE pengolo_records
+                 SET data=jsonb_set(data,'{retrieval}',jsonb_build_object(
+                     'status','failed','warnings',jsonb_build_array($3::text))),
+                     revision=revision+1
+                 WHERE tenant_id=$1 AND kind='file' AND id=$2
+                   AND data->>'checksum'=$4
+                   AND data#>>'{retrieval,status}' IS DISTINCT FROM 'ready'",
+            )
+            .bind(tenant)
+            .bind(&job.source_id)
+            .bind(code)
+            .bind(&job.checksum)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
-        tracing::warn!(event.name = "document.index.deferred", failure = code);
+
+        if attempts.is_some() {
+            tracing::warn!(
+                event.name = "document.index.deferred",
+                failure = code
+            );
+        }
         Ok(())
     }
 
@@ -502,20 +538,21 @@ impl DocumentIndex for PgDocumentIndex {
         let parameters = scope.input.parameters();
         let mut tx = self.database.tenant(scope.tenant).await?;
         let (bm25,diskann): (bool,bool) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='pg_textsearch'), EXISTS(SELECT 1 FROM pg_extension WHERE extname='vectorscale')").fetch_one(&mut *tx).await?;
-        let lexical_score = if bm25 {
-            "u.text <@> to_bm25query($9,'retrieval_units_bm25')"
-        } else {
-            "ts_rank_cd(to_tsvector('french',u.text),websearch_to_tsquery('french',$9))::float8"
-        };
-        let sql = format!(
-            "SELECT jsonb_build_object({HIT},'similarity',NULL,'rankScore',({lexical_score})) {SCOPE} ORDER BY ({lexical_score}) {}, u.id, u.revision LIMIT 64",
-            if bm25 { "ASC" } else { "DESC" }
-        );
         let mut hits = Vec::<SearchHit>::new();
         let mut lexical = Vec::new();
         let mut dense = Vec::new();
         let mut facts = Vec::<FactHit>::new();
         if parameters.mode != SearchMode::Semantic {
+            let lexical_score = if bm25 {
+                "u.text <@> to_bm25query($9,'retrieval_units_bm25')"
+            } else {
+                "ts_rank_cd(to_tsvector('french',u.text),websearch_to_tsquery('french',$9))::float8"
+            };
+            let sql = format!(
+                "SELECT jsonb_build_object({HIT},'similarity',NULL,'rankScore',({lexical_score})) {SCOPE} ORDER BY ({lexical_score}) {}, u.id, u.revision LIMIT 64",
+                if bm25 { "ASC" } else { "DESC" }
+            );
+
             let rows = scoped(&sql, scope).fetch_all(&mut *tx).await?;
             for value in rows {
                 let hit: SearchHit = serde_json::from_value(value)?;
@@ -546,7 +583,7 @@ impl DocumentIndex for PgDocumentIndex {
             };
             let similarity = format!("1-({distance})");
             let condition = format!(
-                " AND f.tenant_id=u.tenant_id AND f.unit_id=u.id AND f.revision=u.revision AND f.profile_id=$10 AND f.dimensions=cardinality($11::real[]){}",
+                " AND f.profile_id=$10 AND f.dimensions=cardinality($11::real[]){}",
                 if use_ann {
                     format!(" AND f.dimensions={}", vector.len())
                 } else {
@@ -624,6 +661,136 @@ mod tests {
     use crate::domain::pengolo::Record;
 
     #[tokio::test]
+    async fn document_candidate_plans_compare_indexed_tie_breakers()
+    -> Result<()> {
+        use testcontainers_modules::testcontainers::GenericImage;
+        use testcontainers_modules::testcontainers::core::{
+            IntoContainerPort, WaitFor,
+        };
+
+        let container = GenericImage::new(
+            "ghcr.io/aeluin-technologies/galadril-database",
+            "latest",
+        )
+        .with_exposed_port(5432.tcp())
+        .with_wait_for(WaitFor::message_on_stderr(
+            "database system is ready to accept connections",
+        ))
+        .with_wait_for(WaitFor::message_on_stderr(
+            "database system is ready to accept connections",
+        ))
+        .with_env_var("POSTGRES_PASSWORD", "postgres")
+        .start()
+        .await?;
+        let database = Database::connect(&format!(
+            "postgres://galadril_app:galadril_app@{}:{}/postgres",
+            container.get_host().await?,
+            container.get_host_port_ipv4(5432).await?,
+        ))
+        .await?;
+        let mut tx = database.tenant("tenant_a").await?;
+        let extensions: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_extension WHERE extname IN ('pg_textsearch', 'vectorscale')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(
+            extensions, 2,
+            "Both extension-backed paths must be exercised"
+        );
+
+        sqlx::raw_sql(r#"
+            INSERT INTO pengolo_records
+                (tenant_id, kind, id, owner_id, expires_at, revision, updated_at, data)
+            VALUES ('tenant_a', 'file', repeat('a',32), 'alice', 9223372036854775807,
+                    1, 0, jsonb_build_object('status','ready','checksum','fixture',
+                        'retrieval',jsonb_build_object('revision',repeat('b',32))));
+            INSERT INTO retrieval_units
+                (tenant_id, source_id, source_checksum, revision, id, ordinal, text, location, facts)
+            SELECT 'tenant_a', repeat('a',32), 'fixture', repeat('b',32),
+                   lpad(to_hex(i),64,'0'), i,
+                   CASE WHEN i % 4 = 0 THEN 'charte de procédure' ELSE 'contrat' END,
+                   '{}', '[{"subject":"charte","predicate":"décrit","object":"procédure"},{"subject":"contrat","predicate":"fixe","object":"conditions"}]'::jsonb
+            FROM generate_series(1,1024) i;
+            INSERT INTO retrieval_features
+                (tenant_id, unit_id, revision, ordinal, profile_id, embedding)
+            SELECT 'tenant_a', lpad(to_hex(i),64,'0'), repeat('b',32), ordinal, repeat('c',64),
+                   ARRAY[(i % 16 + 1)::real] || array_fill(1::real,ARRAY[1023])
+            FROM generate_series(1,1024) i
+            CROSS JOIN generate_series(-1,1) ordinal;
+            ANALYZE pengolo_records;
+            ANALYZE retrieval_units;
+            ANALYZE retrieval_features;
+        "#)
+        .execute(&mut *tx)
+        .await?;
+
+        let input = SearchInput::parse(json!({"query":"charte"}))?;
+        let scope = || IndexScope {
+            tenant: "tenant_a",
+            owner: "alice",
+            input: &input,
+        };
+        let score = "u.text <@> to_bm25query($9,'retrieval_units_bm25')";
+        let distance = "f.ann_1024 <=> ($11::real[]::vector(1024))";
+        let vector_scope = SCOPE.replacen(
+            "FROM retrieval_units u",
+            "FROM retrieval_units u JOIN retrieval_features f ON f.tenant_id=u.tenant_id AND f.unit_id=u.id AND f.revision=u.revision",
+            1,
+        );
+        let profile = "c".repeat(64);
+        let embedding = [1_f32; 1024];
+
+        for (order, tie_breaker) in
+            [("previous", ""), ("total", ", u.id, u.revision")]
+        {
+            let lexical = format!(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+                 SELECT jsonb_build_object({HIT},'similarity',NULL,'rankScore',({score}))
+                 {SCOPE} ORDER BY ({score}) ASC{tie_breaker} LIMIT 64"
+            );
+            let plan = scoped(&lexical, scope()).fetch_one(&mut *tx).await?;
+            eprintln!("document bm25 {order} order: {plan}");
+
+            let semantic = format!(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+                 SELECT jsonb_build_object({HIT},'similarity',1-({distance}),'rankScore',0.)
+                 {vector_scope} AND f.profile_id=$10 AND f.dimensions=cardinality($11::real[])
+                 AND f.dimensions=1024 AND f.ordinal=-1
+                 ORDER BY ({distance}) ASC{tie_breaker} LIMIT 64"
+            );
+            let plan = scoped(&semantic, scope())
+                .bind(&profile)
+                .bind(embedding.as_slice())
+                .fetch_one(&mut *tx)
+                .await?;
+            eprintln!("document diskann {order} order: {plan}");
+
+            let fact_tie_breaker = if tie_breaker.is_empty() {
+                ""
+            } else {
+                ", f.ordinal"
+            };
+            let facts = format!(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+                 SELECT jsonb_build_object('passage_id',u.id,'ordinal',f.ordinal,
+                     'fact',u.facts->f.ordinal,'similarity',1-({distance}))
+                 {vector_scope} AND f.profile_id=$10 AND f.dimensions=cardinality($11::real[])
+                 AND f.dimensions=1024 AND f.ordinal>=0
+                 ORDER BY ({distance}) ASC{tie_breaker}{fact_tie_breaker} LIMIT 64"
+            );
+            let plan = scoped(&facts, scope())
+                .bind(&profile)
+                .bind(embedding.as_slice())
+                .fetch_one(&mut *tx)
+                .await?;
+            eprintln!("document diskann-facts {order} order: {plan}");
+        }
+        tx.rollback().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn document_index_is_tenant_scoped_published_and_bound_to_live_source_content()
     -> Result<()> {
         let container = Postgres::default().with_init_sql(b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app; CREATE EXTENSION pg_trgm;".to_vec()).with_tag("18.6-alpine").start().await?;
@@ -667,17 +834,36 @@ mod tests {
             index.claim("tenant_b").await?.is_some(),
             "An explicit retry must restart an exhausted indexing job"
         );
-        let job = index
-            .claim("tenant_a")
-            .await?
-            .context("Missing indexing job")?;
-        assert!(index.claim("tenant_a").await?.is_none());
+        let (left, right) = tokio::try_join!(
+            index.claim("tenant_a"),
+            index.claim("tenant_a"),
+        )?;
+        let job = match (left, right) {
+            (Some(job), None) | (None, Some(job)) => job,
+            _ => anyhow::bail!("Expected exactly one lease for the document"),
+        };
         index.enqueue("tenant_a", &file.id).await?;
         assert!(index.claim("tenant_a").await?.is_none());
         index.renew("tenant_a", &job).await?;
         let mut stale = job.clone();
         stale.lease = "f".repeat(32);
         assert!(index.renew("tenant_a", &stale).await.is_err());
+        let mut final_attempt = index.database.tenant("tenant_a").await?;
+        sqlx::query("UPDATE retrieval_jobs SET attempts=8 WHERE tenant_id=$1 AND source_id=$2")
+            .bind("tenant_a").bind(&job.source_id).execute(&mut *final_attempt).await?;
+        final_attempt.commit().await?;
+
+        index.fail("tenant_a", &stale, "unavailable").await?;
+        let mut current_attempt = index.database.tenant("tenant_a").await?;
+        let stale_failure_published: bool = sqlx::query_scalar(
+            "SELECT COALESCE(data#>>'{retrieval,status}'='failed', false)
+             FROM pengolo_records WHERE tenant_id=$1 AND kind='file' AND id=$2",
+        )
+        .bind("tenant_a").bind(&job.source_id).fetch_one(&mut *current_attempt).await?;
+        assert!(!stale_failure_published);
+        sqlx::query("UPDATE retrieval_jobs SET attempts=1 WHERE tenant_id=$1 AND source_id=$2")
+            .bind("tenant_a").bind(&job.source_id).execute(&mut *current_attempt).await?;
+        current_attempt.commit().await?;
         index
             .progress(
                 "tenant_a",

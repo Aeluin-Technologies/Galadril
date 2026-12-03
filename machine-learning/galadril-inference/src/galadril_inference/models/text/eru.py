@@ -28,6 +28,7 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
@@ -270,7 +271,7 @@ class EruExtractorModel(GaladrilBaseModel):
             confidence=1.0,
         )
 
-    def input_schema(self) -> dict[str, object]:
+    def input_schema(self) -> ModelSchema:
         """Returns the JSON input schema for extraction requests."""
         return {
             "type": "object",
@@ -308,7 +309,7 @@ class EruExtractorModel(GaladrilBaseModel):
             },
         }
 
-    def output_schema(self) -> dict[str, object]:
+    def output_schema(self) -> ModelSchema:
         """Returns the JSON output schema for extraction responses."""
         return {
             "type": "object",

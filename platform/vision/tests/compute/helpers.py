@@ -98,6 +98,17 @@ class TestHelpersModule:
         """Tests deduction mappings based on file suffix types or payload details."""
         meta = {"modality": "video"}
         assert infer_raw_modality("", {}, meta) == "video"
+        assert (
+            infer_raw_modality("file.png", {"modality": "audio"}, meta)
+            == "video"
+        )
+        assert (
+            infer_raw_modality("file.png", {"input_type": "audio"}, None)
+            == "audio"
+        )
+        assert (
+            infer_raw_modality("file.PNG", None, {"modality": " "}) == "image"
+        )
 
         meta_mime = {"mime_type": "image/jpeg"}
         assert infer_raw_modality("", {}, meta_mime) == "image"

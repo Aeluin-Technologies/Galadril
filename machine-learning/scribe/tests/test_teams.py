@@ -13,7 +13,7 @@ from galadril_scribe.contracts import RunRequest, Settings
 from galadril_scribe.extensions import ToolExtension
 from galadril_scribe.runtime import Runtime, create_app
 from galadril_scribe.teams import AgentDefinition, TeamDefinition, WorkflowSkill
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
@@ -280,14 +280,16 @@ def test_delegated_team_cannot_select_trusted_implementations() -> None:
     payload["id"] = "user.team.watch"
     payload["agents"][0]["implementation_id"] = "law.agent.privileged"
     with pytest.raises(ValidationError):
-        RunRequest(prompt="Watch", capability="a" * 64, team=payload)
+        RunRequest(prompt="Watch", capability=SecretStr("a" * 64), team=payload)
     payload["agents"][0]["implementation_id"] = None
-    request = RunRequest(prompt="Watch", capability="a" * 64, team=payload)
+    request = RunRequest(
+        prompt="Watch", capability=SecretStr("a" * 64), team=payload
+    )
     assert request.team is not None
     with pytest.raises(ValidationError):
         RunRequest(
             prompt="Watch",
-            capability="a" * 64,
+            capability=SecretStr("a" * 64),
             team=payload,
             team_id="test.team.watch",
         )
@@ -314,7 +316,11 @@ async def test_specialist_skill_can_require_a_shared_native_tool() -> None:
             settings(), client, model=TestModel(), skills=(selected,)
         )
         runtime.select_model(
-            RunRequest(prompt="Research", capability="a" * 64, team=delegated)
+            RunRequest(
+                prompt="Research",
+                capability=SecretStr("a" * 64),
+                team=delegated,
+            )
         )
 
 
@@ -339,7 +345,7 @@ async def test_delegated_team_uses_registered_plugin_skills_without_registration
             settings(), client, model=TestModel(), skills=(selected,)
         )
         request = RunRequest(
-            prompt="Watch", capability="a" * 64, team=configured
+            prompt="Watch", capability=SecretStr("a" * 64), team=configured
         )
         runtime.select_model(request)
         assert runtime.teams.catalog.teams == ()
@@ -605,7 +611,9 @@ async def test_normal_chat_writes_sections_around_a_calendar_calculation() -> (
         output = [
             (chunk.kind, chunk.content)
             async for chunk in runtime.stream(
-                RunRequest(prompt="Compare dates", capability="a" * 64)
+                RunRequest(
+                    prompt="Compare dates", capability=SecretStr("a" * 64)
+                )
             )
             if chunk.kind != "activity"
         ]
@@ -667,7 +675,7 @@ async def test_eight_specialists_overlap_before_synthesis() -> None:
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="Watch",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     team_id=parallel_team.id,
                 )
             )
@@ -750,7 +758,7 @@ async def test_workers_share_authorized_tools_and_only_orchestrator_publishes() 
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="Watch developments",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     team_id=team().id,
                     tool_ids=(descriptor.id,),
                     history=[
@@ -841,7 +849,9 @@ async def test_each_agent_only_receives_its_own_deferred_workflow() -> None:
             chunk
             async for chunk in runtime.stream(
                 RunRequest(
-                    prompt="Watch", capability="a" * 64, team_id=configured.id
+                    prompt="Watch",
+                    capability=SecretStr("a" * 64),
+                    team_id=configured.id,
                 )
             )
         ]
@@ -991,7 +1001,7 @@ async def test_normal_chat_reads_mail_and_proposes_a_reply_without_tool_quota() 
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="Find Alex's message and prepare a reply.",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                 )
             )
         ]
@@ -1050,7 +1060,7 @@ async def test_team_has_no_tool_quota_while_model_requests_remain_bounded() -> (
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="Watch",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     team_id=team().id,
                     tool_ids=(descriptor.id,),
                 )
@@ -1144,7 +1154,7 @@ async def test_plugin_native_agent_preserves_structured_output_and_validators() 
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="Analyze email",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     team_id=configured.id,
                 )
             )
@@ -1190,7 +1200,7 @@ async def test_team_spans_report_usage_without_recording_content(
                 async for chunk in runtime.stream(
                     RunRequest(
                         prompt="PRIVATE_REQUEST",
-                        capability="a" * 64,
+                        capability=SecretStr("a" * 64),
                         team_id=team().id,
                     )
                 )
@@ -1252,7 +1262,9 @@ async def test_global_deadline_cancels_worker_and_stops_the_team() -> None:
             chunk
             async for chunk in runtime.stream(
                 RunRequest(
-                    prompt="Watch", capability="a" * 64, team_id=team().id
+                    prompt="Watch",
+                    capability=SecretStr("a" * 64),
+                    team_id=team().id,
                 )
             )
         ]
@@ -1280,7 +1292,9 @@ async def test_oversized_agent_reports_never_reach_the_orchestrator() -> None:
             chunk
             async for chunk in runtime.stream(
                 RunRequest(
-                    prompt="Watch", capability="a" * 64, team_id=team().id
+                    prompt="Watch",
+                    capability=SecretStr("a" * 64),
+                    team_id=team().id,
                 )
             )
         ]
@@ -1462,7 +1476,9 @@ async def test_parallel_specialists_reserve_their_share_of_the_cost_budget(
             chunk
             async for chunk in runtime.stream(
                 RunRequest(
-                    prompt="Review", capability="a" * 64, team_id=team().id
+                    prompt="Review",
+                    capability=SecretStr("a" * 64),
+                    team_id=team().id,
                 )
             )
         ]

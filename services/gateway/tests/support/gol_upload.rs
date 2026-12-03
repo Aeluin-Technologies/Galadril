@@ -260,23 +260,31 @@ async fn invalid_staging_capability_cannot_mint_ingress_or_probe_storage()
         audit,
         admission.clone(),
     );
-    let staging = format!("tenant_a/other/default/{}", "3".repeat(32));
-    assert!(
-        service
-            .complete_upload(
-                "tenant_a",
-                "user_a",
-                "https://issuer.invalid",
-                &subject_context(),
-                UploadDestination {
-                    staging_key: &staging,
-                    target_name: "file.txt",
-                    group_id: None
-                }
-            )
-            .await
-            .is_err()
-    );
+    let nonce = "3".repeat(32);
+    for staging in [
+        format!("tenant_a/other/default/{nonce}"),
+        format!("tenant_b/user_a/default/{nonce}"),
+        format!("tenant_a/user_a/other/{nonce}"),
+        format!("tenant_a/user_a/default/{nonce}/extra"),
+        format!("tenant_a/user_a/default/{}", "z".repeat(32)),
+    ] {
+        assert!(
+            service
+                .complete_upload(
+                    "tenant_a",
+                    "user_a",
+                    "https://issuer.invalid",
+                    &subject_context(),
+                    UploadDestination {
+                        staging_key: &staging,
+                        target_name: "file.txt",
+                        group_id: None
+                    }
+                )
+                .await
+                .is_err()
+        );
+    }
     assert_eq!(admission.calls.load(Ordering::SeqCst), 0);
     assert_eq!(storage.heads.load(Ordering::SeqCst), 0);
     assert!(

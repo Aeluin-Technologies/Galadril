@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import numpy as np
-import structlog
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
     ModelLoadError,
@@ -14,13 +13,18 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
 from galadril_inference.models.base import BaseModel
-from galadril_inference.models.runtime import create_session
+from galadril_inference.models.runtime import (
+    OnnxSession,
+    create_session,
+    run_tensors,
+)
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _MODEL_NAME = "timesfm_forecast"
 _MODEL_VERSION = "2.5.0"
@@ -30,7 +34,7 @@ class TimesFMModel(BaseModel):
     """Google TimesFM 2.5 200m model for time series forecasting."""
 
     def __init__(self) -> None:
-        self._session: Any | None = None
+        self._session: OnnxSession | None = None
 
     def meta(self) -> ModelMeta:
         return ModelMeta(
@@ -119,15 +123,20 @@ class TimesFMModel(BaseModel):
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
         """Run forecasting inference."""
-        self._ensure_loaded()
+        session = self._ensure_loaded()
 
         history = self._extract_history(request)
         horizon = self._extract_horizon(request)
 
         try:
-            inp = self._session.get_inputs()[0]
+            inp = session.get_inputs()[0]
             inp_name = inp.name
             expected_shape = inp.shape
+            if expected_shape is None or len(expected_shape) < 2:
+                raise ValueError(
+                    "TimesFM input must declare batch and context axes."
+                )
+
             past_values = np.asarray([history], dtype=np.float32)
             expected_context = expected_shape[1]
 
@@ -145,18 +154,15 @@ class TimesFMModel(BaseModel):
             if isinstance(expected_batch, int) and expected_batch > 1:
                 past_values = np.repeat(past_values, expected_batch, axis=0)
 
-            _, mean_predictions, full_predictions = self._session.run(
-                None, {inp_name: past_values}
+            _, mean_predictions, full_predictions = run_tensors(
+                session, {inp_name: past_values}
             )
 
-            mean_pred = mean_predictions[0]
-            full_pred = full_predictions[0]
-            horizon_out = min(horizon, mean_pred.shape[0])
-
-            prediction_payload: dict[str, Any] = {
+            horizon_out = min(horizon, mean_predictions.shape[1])
+            prediction_payload: dict[str, object] = {
                 "horizon": horizon_out,
-                "point_forecast": mean_pred[:horizon_out].tolist(),
-                "quantiles": full_pred[:horizon_out].tolist(),
+                "point_forecast": mean_predictions[0, :horizon_out].tolist(),
+                "quantiles": full_predictions[0, :horizon_out].tolist(),
             }
 
             return PredictionResult(
@@ -171,7 +177,7 @@ class TimesFMModel(BaseModel):
         except Exception as exc:
             raise RuntimeError(f"TimesFM ONNX inference failed: {exc}") from exc
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "required": ["history"],
@@ -189,7 +195,7 @@ class TimesFMModel(BaseModel):
             },
         }
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "properties": {
@@ -206,12 +212,14 @@ class TimesFMModel(BaseModel):
             },
         }
 
-    def _ensure_loaded(self) -> None:
-        if self._session is None:
+    def _ensure_loaded(self) -> OnnxSession:
+        session = self._session
+        if session is None:
             raise ModelLoadError(
                 _MODEL_NAME,
                 "Model is not loaded. Call load() before predict().",
             )
+        return session
 
     @staticmethod
     def _extract_horizon(request: PredictionRequest) -> int:

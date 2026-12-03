@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import structlog
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
     ModelLoadError,
@@ -15,13 +15,14 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
 from galadril_inference.models.base import BaseModel
-from galadril_inference.models.runtime import create_session
+from galadril_inference.models.runtime import OnnxSession, create_session
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _MODEL_NAME = "whisper"
 _MODEL_VERSION = "1.1.0"
@@ -33,7 +34,7 @@ class WhisperModel(BaseModel):
     def __init__(self) -> None:
         """Initialize the Whisper model wrapper."""
         self._pipe: Any | None = None
-        self._segmentation_session: Any | None = None
+        self._segmentation_session: OnnxSession | None = None
         self._embedding_inference: Any | None = None
 
     def meta(self) -> ModelMeta:
@@ -92,7 +93,7 @@ class WhisperModel(BaseModel):
             diarization_dir = os.path.join(artifact_path, "diarization")
             os.makedirs(diarization_dir, exist_ok=True)
 
-            def safe_download(repo, target_file, fallback_file):
+            def safe_download(repo: str, target_file: str, fallback_file: str):
                 """Download model."""
                 try:
                     return hf_hub_download(
@@ -430,7 +431,7 @@ class WhisperModel(BaseModel):
 
         return aligned_chunks
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "required": ["audio"],
@@ -450,7 +451,7 @@ class WhisperModel(BaseModel):
             },
         }
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "properties": {

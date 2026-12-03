@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import structlog
 from numpy.typing import NDArray
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
     ModelLoadError,
@@ -18,13 +18,14 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
 from galadril_inference.models.base import BaseModel
 from galadril_inference.models.runtime import resolve_providers
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _MODEL_NAME = "face_recognition"
 _MODEL_VERSION = "1.0.0"
@@ -218,7 +219,7 @@ class FaceRecognitionModel(BaseModel):
             confidence=round(avg_conf, 6),
         )
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "required": ["action", "image"],
@@ -235,7 +236,7 @@ class FaceRecognitionModel(BaseModel):
             },
         }
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "properties": {

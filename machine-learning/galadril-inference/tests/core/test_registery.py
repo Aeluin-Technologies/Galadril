@@ -13,6 +13,7 @@ import structlog
 from galadril_inference.common.exceptions import ModelNotFoundError
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     ModelStatus,
     PredictionRequest,
     PredictionResult,
@@ -43,10 +44,10 @@ class DummyTestModel(BaseModel):
             confidence=1.0,
         )
 
-    def input_schema(self) -> dict[str, object]:
+    def input_schema(self) -> ModelSchema:
         return {}
 
-    def output_schema(self) -> dict[str, object]:
+    def output_schema(self) -> ModelSchema:
         return {}
 
     def cleanup(self) -> None:

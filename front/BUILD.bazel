@@ -24,6 +24,7 @@ npm_link_all_packages(name = "node_modules")
 exports_files([
     "testing/browser-profile.ts",
     "testing/browser-test.ts",
+    "testing/coverage-report.ts",
 ], visibility = ["//tests/e2e:__pkg__"])
 
 filegroup(

@@ -1,4 +1,5 @@
 //! Mesh policies admit only the compiler workload to this private callback.
+
 use std::sync::Arc;
 
 use axum::Json;
@@ -37,14 +38,14 @@ pub async fn authorize(
         return Err((StatusCode::FORBIDDEN, "Compiler unavailable"));
     }
     if let Some(grant) = tools
-        .authorize_workspace_compiler(token, request.clone())
+        .authorize_workspace_compiler(token, &request)
         .await
         .map_err(|_| (StatusCode::FORBIDDEN, "Delegation denied"))?
     {
         return Ok(Json(grant));
     }
     service
-        .authorize_compiler(token, request)
+        .authorize_compiler(token, &request)
         .await
         .map(Json)
         .map_err(|_| (StatusCode::FORBIDDEN, "Delegation denied"))

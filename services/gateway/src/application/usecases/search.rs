@@ -736,7 +736,7 @@ impl SearchService {
         Ok(())
     }
 
-    /// Searches embeddings while enforcing per-entity visibility.
+    /// Returns visible embeddings with private worker provenance removed.
     pub async fn search_embeddings_explicit(
         &self,
         tenant_id: &str,
@@ -758,10 +758,10 @@ impl SearchService {
             .await?;
 
         let mut out = Vec::with_capacity(rows.len());
-        for r in rows {
+        for mut row in rows {
             let ctx = QueryContext {
-                entity_id: Some(r.entity_id.clone()),
-                modality: Some(r.modality.clone()),
+                entity_id: Some(row.entity_id.clone()),
+                modality: Some(row.modality.clone()),
                 state_type: None,
                 gis_zone: None,
                 ..policy_context.clone()
@@ -771,19 +771,20 @@ impl SearchService {
                     tenant_id,
                     user_id,
                     &ctx,
-                    &r.entity_id,
-                    &r.metadata,
+                    &row.entity_id,
+                    &row.metadata,
                 )
                 .await?;
             if ok {
-                out.push(r);
+                row.metadata = redact_worker_provenance(row.metadata);
+                out.push(row);
             }
         }
 
         Ok(out)
     }
 
-    /// Searches events while enforcing per-event visibility.
+    /// Returns visible events with private worker provenance removed.
     pub async fn search_events_explicit(
         &self,
         tenant_id: &str,
@@ -798,7 +799,7 @@ impl SearchService {
             .search_events(tenant_id, event_type, text, limit)
             .await?;
         let mut authorized = Vec::with_capacity(rows.len());
-        for row in rows {
+        for mut row in rows {
             if self
                 .auth
                 .is_authorized(
@@ -811,6 +812,7 @@ impl SearchService {
                 )
                 .await?
             {
+                row.properties = redact_worker_provenance(row.properties);
                 authorized.push(row);
             }
         }
@@ -992,7 +994,7 @@ mod tests {
                 event_id: "event-1".to_owned(),
                 event_type: "changed".to_owned(),
                 event_time_ms: 2,
-                properties: serde_json::json!({"value": 2}),
+                properties: serde_json::json!({"value": 2, "gol_receipt": "private"}),
             }])
         }
 
@@ -1009,7 +1011,7 @@ mod tests {
                 entity_id: "embedding-entity-1".to_owned(),
                 modality: "text".to_owned(),
                 created_at_ms: 3,
-                metadata: serde_json::json!({"source": "verified", "event_id": "event-1"}),
+                metadata: serde_json::json!({"source": "verified", "event_id": "event-1", "gol_state_value": "private"}),
                 score: 0.25,
             }])
         }
@@ -1318,34 +1320,31 @@ mod tests {
             )
             .await?;
         ensure!(hits.len() == 3);
-        ensure!(
-            allowed
-                .search_embeddings_explicit(
-                    "tenant_a",
-                    "user_a",
-                    &context,
-                    "alpha",
-                    Some("text"),
-                    10,
-                )
-                .await?
-                .len() ==
-                1
-        );
-        ensure!(
-            allowed
-                .search_events_explicit(
-                    "tenant_a",
-                    "user_a",
-                    &context,
-                    Some("changed"),
-                    None,
-                    10,
-                )
-                .await?
-                .len() ==
-                1
-        );
+        let embeddings = allowed
+            .search_embeddings_explicit(
+                "tenant_a",
+                "user_a",
+                &context,
+                "alpha",
+                Some("text"),
+                10,
+            )
+            .await?;
+        ensure!(matches!(embeddings.as_slice(), [embedding]
+                if embedding.metadata == serde_json::json!({"source": "verified", "event_id": "event-1"})));
+
+        let events = allowed
+            .search_events_explicit(
+                "tenant_a",
+                "user_a",
+                &context,
+                Some("changed"),
+                None,
+                10,
+            )
+            .await?;
+        ensure!(matches!(events.as_slice(), [event]
+                if event.properties == serde_json::json!({"value": 2})));
 
         let denied = service(AuthorizationDecision::Deny);
         ensure!(

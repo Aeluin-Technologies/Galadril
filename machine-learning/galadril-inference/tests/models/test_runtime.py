@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import sys
 import types
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+import numpy as np
 import pytest
-from galadril_inference.models.runtime import create_session, resolve_providers
+from galadril_inference.models.runtime import (
+    create_session,
+    resolve_providers,
+    run_tensors,
+)
+from numpy.typing import NDArray
 
 
 def test_resolve_providers_prefers_accelerator_with_cpu_fallback(
@@ -92,21 +99,36 @@ def test_create_session_applies_optimized_options(
         intra_op_num_threads = -1
         inter_op_num_threads = -1
 
-    class FakeInferenceSession:
+    class FakeInferenceSession(_TensorSession):
         def __init__(self, path: str, **kwargs: object) -> None:
+            super().__init__([])
             captured["path"] = path
             captured.update(kwargs)
 
-    fake_ort.SessionOptions = FakeSessionOptions
-    fake_ort.InferenceSession = FakeInferenceSession
-    fake_ort.GraphOptimizationLevel = types.SimpleNamespace(
-        ORT_ENABLE_ALL="all"
+    monkeypatch.setattr(
+        fake_ort, "SessionOptions", FakeSessionOptions, raising=False
     )
-    fake_ort.ExecutionMode = types.SimpleNamespace(ORT_SEQUENTIAL="sequential")
-    fake_ort.get_available_providers = lambda: [
-        "CUDAExecutionProvider",
-        "CPUExecutionProvider",
-    ]
+    monkeypatch.setattr(
+        fake_ort, "InferenceSession", FakeInferenceSession, raising=False
+    )
+    monkeypatch.setattr(
+        fake_ort,
+        "GraphOptimizationLevel",
+        types.SimpleNamespace(ORT_ENABLE_ALL="all"),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        fake_ort,
+        "ExecutionMode",
+        types.SimpleNamespace(ORT_SEQUENTIAL="sequential"),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        fake_ort,
+        "get_available_providers",
+        lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+        raising=False,
+    )
     monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
     monkeypatch.setenv("GALADRIL_ONNX_INTRA_OP_THREADS", "2")
     monkeypatch.setenv("GALADRIL_ONNX_INTER_OP_THREADS", "1")
@@ -127,6 +149,50 @@ def test_create_session_applies_optimized_options(
     assert options.enable_mem_pattern is True
     assert options.intra_op_num_threads == 2
     assert options.inter_op_num_threads == 1
+
+    monkeypatch.setattr(fake_ort, "InferenceSession", _invalid_session)
+    with pytest.raises(TypeError, match="inference session"):
+        create_session(Path("model.onnx"))
+
+
+def _invalid_session(_path: str, **_kwargs: object) -> object:
+    return object()
+
+
+class _TensorSession:
+    def __init__(self, outputs: Sequence[object]) -> None:
+        self.outputs = outputs
+
+    def get_inputs(self) -> tuple[()]:
+        return ()
+
+    def get_outputs(self) -> tuple[()]:
+        return ()
+
+    def get_providers(self) -> tuple[str]:
+        return ("CPUExecutionProvider",)
+
+    def run(
+        self,
+        _output_names: Sequence[str] | None,
+        _input_feed: Mapping[str, NDArray[np.generic]],
+        /,
+    ) -> Sequence[object]:
+        return self.outputs
+
+
+def test_run_tensors_preserves_the_native_output_buffers() -> None:
+    tensor = np.array([3.0], dtype=np.float32)
+    outputs = [tensor]
+    result = run_tensors(_TensorSession(outputs), {})
+
+    assert result is outputs
+    assert result[0] is tensor
+
+
+def test_run_tensors_rejects_non_tensor_outputs() -> None:
+    with pytest.raises(TypeError, match="expected.*NumPy tensor"):
+        run_tensors(_TensorSession([{"class": 1}]), {})
 
 
 if __name__ == "__main__":

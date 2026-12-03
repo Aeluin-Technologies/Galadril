@@ -417,6 +417,37 @@ impl ConversationStore for PgConversationStore {
         Ok(())
     }
 
+    async fn generation_evidence(
+        &self,
+        tenant_id: &str,
+        conversation_id: &str,
+        generation_id: &str,
+        actor_id: &str,
+    ) -> Result<Option<Vec<EvidenceSource>>> {
+        let mut transaction = self.database.tenant(tenant_id).await?;
+        let evidence =
+            sqlx::query_scalar::<_, sqlx::types::Json<Vec<EvidenceSource>>>(
+                "SELECT message.evidence_sources
+             FROM conversation_messages message
+             JOIN conversations conversation USING (tenant_id, conversation_id)
+             WHERE message.tenant_id=$1 AND message.conversation_id=$2
+               AND message.message_id=$3 AND message.created_by=$4
+               AND message.role='user' AND message.deleted_at IS NULL
+               AND conversation.deleted_at IS NULL
+               AND message.evidence_sources IS NOT NULL",
+            )
+            .bind(tenant_id)
+            .bind(conversation_id)
+            .bind(generation_id)
+            .bind(actor_id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .context("Failed to load generation evidence")?;
+        transaction.commit().await?;
+        Ok(evidence.map(|evidence| evidence.0))
+    }
+
+    /// Replays an exclusive cursor on the generation's immutable event key.
     async fn generation_events(
         &self,
         tenant_id: &str,
@@ -430,8 +461,24 @@ impl ConversationStore for PgConversationStore {
             "Invalid replay bounds"
         );
         let mut transaction = self.database.tenant(tenant_id).await?;
-        let events = sqlx::query_as::<_, GenerationEventRow>("SELECT sequence, kind, content FROM conversation_generation_events WHERE tenant_id = $1 AND conversation_id = $2 AND generation_id = $3 AND sequence > $4 ORDER BY sequence LIMIT $5")
-            .bind(tenant_id).bind(conversation_id).bind(generation_id).bind(after).bind(i64::try_from(limit)?).fetch_all(&mut *transaction).await?;
+        let events = sqlx::query_as::<_, GenerationEventRow>(
+            r#"
+            SELECT sequence, kind, content
+            FROM conversation_generation_events
+            WHERE tenant_id = $1 AND conversation_id = $2 AND generation_id = $3
+              AND sequence > $4
+            ORDER BY sequence
+            LIMIT $5
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(generation_id)
+        .bind(after)
+        .bind(i64::try_from(limit)?)
+        .fetch_all(&mut *transaction)
+        .await
+        .context("Failed to replay conversation generation events")?;
         transaction.commit().await?;
         Ok(events
             .into_iter()
@@ -1142,6 +1189,47 @@ mod tests {
             )
             .await?;
         store
+            .record_generation_evidence(
+                "tenant_a",
+                conversation_id,
+                generation_id,
+                &[],
+            )
+            .await?;
+        assert!(
+            store
+                .generation_evidence(
+                    "tenant_a",
+                    conversation_id,
+                    generation_id,
+                    "user_a"
+                )
+                .await?
+                .is_some()
+        );
+        assert!(
+            store
+                .generation_evidence(
+                    "tenant_a",
+                    conversation_id,
+                    generation_id,
+                    "user_b"
+                )
+                .await?
+                .is_none()
+        );
+        assert!(
+            store
+                .generation_evidence(
+                    "tenant_b",
+                    conversation_id,
+                    generation_id,
+                    "user_a"
+                )
+                .await?
+                .is_none()
+        );
+        store
             .append_generation_content(
                 "tenant_a",
                 conversation_id,
@@ -1177,35 +1265,42 @@ mod tests {
                 },
             )
             .await?;
-        let events = store
+        let first_page = store
             .generation_events(
                 "tenant_a",
                 conversation_id,
                 generation_id,
                 0,
-                64,
+                1,
             )
             .await?;
-        anyhow::ensure!(events.len() == 2);
-        anyhow::ensure!(events.first().is_some_and(|event| event.sequence ==
-            1 &&
-            event.content == "answer"));
-        anyhow::ensure!(events.last().is_some_and(|event| event.sequence ==
-            2 &&
-            event.kind == "completed"));
         anyhow::ensure!(
-            store
-                .generation_events(
-                    "tenant_a",
-                    conversation_id,
-                    generation_id,
-                    1,
-                    64
-                )
-                .await?
-                .len() ==
-                1
+            matches!(first_page.as_slice(), [event] if event.sequence == 1 && event.content == "answer")
         );
+
+        let second_page = store
+            .generation_events(
+                "tenant_a",
+                conversation_id,
+                generation_id,
+                1,
+                1,
+            )
+            .await?;
+        anyhow::ensure!(
+            matches!(second_page.as_slice(), [event] if event.sequence == 2 && event.kind == "completed")
+        );
+
+        let end = store
+            .generation_events(
+                "tenant_a",
+                conversation_id,
+                generation_id,
+                2,
+                1,
+            )
+            .await?;
+        anyhow::ensure!(end.is_empty());
         anyhow::ensure!(
             store
                 .append_generation_content(

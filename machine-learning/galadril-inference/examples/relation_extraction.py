@@ -41,8 +41,8 @@ TEXT = (
 
 
 class EruLoader(ArtifactLoader):
-    async def resolve(self, name: str, version: str) -> str:
-        if name != "eru":
+    async def resolve(self, model_name: str, version: str) -> str:
+        if model_name != "eru":
             return ""
 
         base_dir = (
@@ -73,8 +73,8 @@ class EruLoader(ArtifactLoader):
 
         return str(base_dir)
 
-    async def exists(self, name: str, version: str) -> bool:
-        return name == "eru"
+    async def exists(self, model_name: str, version: str) -> bool:
+        return model_name == "eru"
 
     async def upload(
         self, model_name: str, version: str, local_path: str

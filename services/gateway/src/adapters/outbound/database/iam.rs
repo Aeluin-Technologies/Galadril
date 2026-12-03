@@ -10,6 +10,7 @@ use crate::adapters::outbound::database::connection::Database;
 use crate::application::ports::access_store::{AccessStore, AccessTuple};
 use crate::application::ports::iam_store::{
     CedarPolicy, IamRole, IamStore, IamUser, RoleAssignment,
+    UserMutationDenied,
 };
 
 #[cfg(test)]
@@ -619,7 +620,7 @@ impl IamStore for PgIamStore {
         upsert: bool,
     ) -> Result<()> {
         if !is_active && actor_id == user_id {
-            bail!("You cannot suspend or delete your own account");
+            return Err(UserMutationDenied::OwnAccount.into());
         }
         let mut tx = self.database.tenant(tenant_id).await?;
         // Manage permission requires tenant#administrator. Serializing state
@@ -636,7 +637,7 @@ impl IamStore for PgIamStore {
             "SELECT EXISTS(SELECT 1 FROM iam_users WHERE tenant_id = $1 AND user_id = $2 AND is_active AND deleted_at IS NULL)"
         ).bind(tenant_id).bind(actor_id).fetch_one(&mut *tx).await?;
         if !active {
-            bail!("An active administrator must perform this operation");
+            return Err(UserMutationDenied::InactiveAdministrator.into());
         }
         let statement = if upsert {
             "INSERT INTO iam_users (tenant_id, user_id, is_active) VALUES ($1, $2, $3) ON CONFLICT (tenant_id, user_id) DO UPDATE SET is_active = EXCLUDED.is_active, updated_at = NOW() WHERE iam_users.deleted_at IS NULL"

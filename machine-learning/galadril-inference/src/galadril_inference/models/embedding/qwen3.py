@@ -26,10 +26,11 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
-from galadril_inference.models.base import BaseModel
+from galadril_inference.models.base import BaseModel, validate_model_schema
 
 logger = get_logger(__name__)
 _MODEL_NAME = "qwen_embedding"
@@ -417,10 +418,10 @@ class Qwen3EmbeddingModel(BaseModel):
         vector /= norm
         return vector
 
-    def input_schema(self) -> dict[str, object]:
-        return Features.model_json_schema()
+    def input_schema(self) -> ModelSchema:
+        return validate_model_schema(Features.model_json_schema())
 
-    def output_schema(self) -> dict[str, object]:
+    def output_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "properties": {

@@ -6,8 +6,8 @@ import os
 import sys
 from pathlib import Path
 
-import structlog
 from opentelemetry import metrics, trace
+from structlog.stdlib import get_logger
 
 from galadril_scribe.redaction_contracts import (
     MAX_WIRE_BYTES,
@@ -189,7 +189,7 @@ class RedactionRuntime:
             raise
         except Exception as error:
             _OUTCOMES.add(1, {"outcome": "refused"})
-            structlog.get_logger().warning(
+            get_logger().warning(
                 "redaction.refused", error_type=type(error).__name__
             )
             raise RedactionFailure("Document redaction refused") from None

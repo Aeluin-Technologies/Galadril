@@ -8,8 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::context::AppContext;
 use crate::application::ports::iam_store::CedarPolicy;
 use crate::application::usecases::sso_admin::{DomainChallenge, ImportResult};
-use crate::authentication::FederationConfig;
-use crate::authentication::federation::FederationMapping;
+use crate::domain::federation::{FederationConfig, FederationMapping};
 use crate::domain::sso::{
     ConnectionInput, PermissionManifest, PermissionOperation,
     ProviderDiscovery, ProviderPreview, RelationObject, SsoSettings,
@@ -46,7 +45,7 @@ impl From<SsoSettings> for Settings {
                 .map(|connection| Connection {
                     connection_id: connection.connection_id,
                     domain: connection.domain,
-                    protocol: connection.protocol,
+                    protocol: connection.protocol.as_str().into(),
                     enabled: connection.enabled,
                     jit_provision: connection.jit_provision,
                 })

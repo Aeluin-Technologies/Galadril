@@ -9,7 +9,6 @@ import hashlib
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Literal, Protocol
 
-import structlog
 from eru.documents import (
     Entity,
     ExtractionPolicy,
@@ -22,6 +21,7 @@ from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
+from structlog.stdlib import get_logger
 
 from galadril_scribe.model_residency import ModelResidency
 from galadril_scribe.private_context import PrivateContextProcessor
@@ -44,7 +44,7 @@ from galadril_scribe.retrieval_contracts import (
     TextUnit,
 )
 
-_log = structlog.get_logger()
+_log = get_logger()
 _tracer = trace.get_tracer("galadril.scribe.documents")
 _ENTITY_PROPOSAL_TIMEOUT = 5.0
 

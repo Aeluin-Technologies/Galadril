@@ -111,7 +111,7 @@ impl<'a> Snapshot<'a> {
             context_flow,
         } = request;
         let requirements = archive.requirements(&access.route).await?;
-        let mut resources = BTreeMap::<SymbolRef, EntityUid>::new();
+        let mut resources = BTreeMap::<&SymbolRef, EntityUid>::new();
         for (route, descriptor) in &requirements {
             ensure!(
                 descriptor.fields().is_empty(),
@@ -131,7 +131,7 @@ impl<'a> Snapshot<'a> {
             let id =
                 instance.object_id().context("GOL resource unavailable")?;
             resources.insert(
-                owner.clone(),
+                owner,
                 EntityUid::from_type_name_and_id(
                     descriptor.cedar_resource_type().clone(),
                     EntityId::new(id),
@@ -236,12 +236,18 @@ impl<'a> Snapshot<'a> {
         fields: BTreeSet<Name>,
     ) -> Result<Projection> {
         let mut projection = Projection::new(Selection::new(access, fields)?);
-        let owners = self
-            .requirements
-            .keys()
-            .map(|route| super::owner(&route.target).cloned())
-            .collect::<Result<BTreeSet<_>>>()?;
-        for owner in owners {
+        let mut members_by_owner =
+            BTreeMap::<&SymbolRef, BTreeSet<Name>>::new();
+        for route in self.requirements.keys() {
+            let members = members_by_owner
+                .entry(super::owner(&route.target)?)
+                .or_default();
+            if let Reference::Field(field) = &route.target {
+                members.insert(field.name.clone());
+            }
+        }
+
+        for (owner, members) in members_by_owner {
             let access = Access {
                 route: Route::new(
                     owner.clone(),
@@ -255,19 +261,9 @@ impl<'a> Snapshot<'a> {
                 destination: self.destination.clone(),
                 purpose: self.purpose.clone(),
             };
-            let members = self
-                .requirements
-                .keys()
-                .filter_map(|route| match &route.target {
-                    Reference::Field(field) if field.owner == owner => {
-                        Some(field.name.clone())
-                    },
-                    _ => None,
-                })
-                .collect::<BTreeSet<_>>();
             projection
                 .definitions
-                .insert(owner, Selection::new(access, members)?);
+                .insert(owner.clone(), Selection::new(access, members)?);
         }
         Ok(projection)
     }

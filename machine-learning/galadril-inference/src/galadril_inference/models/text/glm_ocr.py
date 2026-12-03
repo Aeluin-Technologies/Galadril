@@ -12,8 +12,8 @@ from threading import RLock
 from typing import Any, Final
 
 import numpy as np
-import structlog
 from numpy.typing import NDArray
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
     ModelLoadError,
@@ -21,12 +21,13 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
 from galadril_inference.models.base import BaseModel
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _MODEL_NAME: Final = "glm_ocr"
 _MODEL_VERSION: Final = "1.0.0"
@@ -300,7 +301,7 @@ class GlmOcrModel(BaseModel):
 
         raise AssertionError(f"Unhandled action: {action}")
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> ModelSchema:
         """Return the request feature schema."""
         return {
             "type": "object",
@@ -354,7 +355,7 @@ class GlmOcrModel(BaseModel):
             },
         }
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> ModelSchema:
         """Return the prediction payload schema."""
         return {
             "type": "object",

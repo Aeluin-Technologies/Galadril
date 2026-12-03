@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from threading import Condition
 from time import monotonic
 
-import structlog
+from structlog.stdlib import get_logger
 
 
 @dataclass(slots=True, eq=False)
@@ -108,7 +108,7 @@ class ModelResidency:
                 self._owner = owner
                 self._release = release
                 self._burst = 0
-                structlog.get_logger(__name__).info(
+                get_logger(__name__).info(
                     "models.residency.changed", model=type(owner).__name__
                 )
             self._burst += 1

@@ -11,11 +11,12 @@ import tarfile
 import tempfile
 import time
 import unittest
+from collections.abc import Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
-from typing import Literal, cast
+from typing import Literal, Protocol, TypedDict, Unpack
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
@@ -24,7 +25,7 @@ import httpx
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from docker.models.containers import Container, ExecResult
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from infrastructure.auth.tests.webauthn import VirtualAuthenticator
 from infrastructure.envoy.testing import identity_files
@@ -37,6 +38,27 @@ NODE = "gcr.io/distroless/nodejs26-debian13@sha256:c85d869757a6a10f68079a87b3ec4
 KRATOS = "oryd/kratos:v26.2.0@sha256:2a13bb8d362c7a7ae33bd7c0f5168aee46921f15c916a06346db91c06dc76643"
 ECHO = "traefik/whoami:v1.12.0@sha256:c4717a8d1f0134a7444e24f881160e033991f23027c6c5a9a3f8fd22e70d1d44"
 SPICEDB = "authzed/spicedb:v1.56.2@sha256:aa96009a0477f8a759149823407d47ad16d1a74390bae3102b3b0b7143502764"
+_JSON_OBJECT = TypeAdapter(dict[str, object])
+_JSON_OBJECTS = TypeAdapter(list[dict[str, object]])
+_STRING = TypeAdapter(str)
+
+
+class ContainerOptions(TypedDict, total=False):
+    """Docker options used by the SSO and Dashboard fixtures."""
+
+    command: list[str]
+    entrypoint: list[str]
+    environment: dict[str, str]
+    extra_hosts: dict[str, str]
+    network_mode: str
+    ports: Mapping[str, tuple[str, int]]
+    shm_size: str | int
+
+
+class ArchiveTarget(Protocol):
+    """Docker accepts TAR payloads as bytes when copying into a container."""
+
+    def put_archive(self, path: str, data: bytes, /) -> bool: ...
 
 
 class NativeSessionFailure(BaseModel):
@@ -55,9 +77,23 @@ class NativeSessionFailure(BaseModel):
 
 
 def mapping(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise TypeError("Expected mapping")
-    return cast(dict[str, object], value)
+    """Require a configuration or JSON mapping with string keys."""
+    return _JSON_OBJECT.validate_python(value, strict=True)
+
+
+def json_object(payload: str | bytes) -> dict[str, object]:
+    """Decode the JSON object returned by a fixture service."""
+    return _JSON_OBJECT.validate_json(payload, strict=True)
+
+
+def load_archive(container: ArchiveTarget, path: str, data: bytes) -> bool:
+    """Copy a TAR payload through the Docker client's byte-oriented API."""
+    return container.put_archive(path, data)
+
+
+def docker_output(output: bytes | Iterator[bytes]) -> str:
+    data = output if isinstance(output, bytes) else b"".join(output)
+    return data.decode(errors="replace")
 
 
 def encoded(value: bytes) -> str:
@@ -110,7 +146,7 @@ class SsoIntegrationTest(unittest.TestCase):
         cls.database = cls.start(
             "postgres:17.6",
             environment={"POSTGRES_PASSWORD": "test-password"},
-            ports={"5432/tcp": ("127.0.0.1", None)},
+            ports={"5432/tcp": ("127.0.0.1", 0)},
         )
         cls.wait_database()
         cls.sql("CREATE DATABASE hydra;")
@@ -160,9 +196,15 @@ class SsoIntegrationTest(unittest.TestCase):
             "demo": VirtualAuthenticator(),
         }
         cls.database.reload()
-        database_ip = cls.database.attrs["NetworkSettings"]["Networks"][
-            "bridge"
-        ]["IPAddress"]
+        match cls.database.attrs:
+            case {
+                "NetworkSettings": {
+                    "Networks": {"bridge": {"IPAddress": str(database_ip)}}
+                }
+            }:
+                pass
+            case _:
+                raise AssertionError("Expected a Docker bridge IP address")
         cls.proxy = cls.create(
             ENVOY,
             command=[
@@ -173,7 +215,7 @@ class SsoIntegrationTest(unittest.TestCase):
                 "--concurrency",
                 "2",
             ],
-            ports={"8080/tcp": ("127.0.0.1", None)},
+            ports={"8080/tcp": ("127.0.0.1", 0)},
             extra_hosts={"host.docker.internal": "host-gateway"},
         )
         files = {
@@ -188,13 +230,14 @@ class SsoIntegrationTest(unittest.TestCase):
             files[f"identity/{name}"] = cls.files[f"identity/registry/{name}"]
         for name in ("cert.pem", "key.pem"):
             files[f"public/{name}"] = cls.files[f"identity/gateway/{name}"]
-        cls.proxy.put_archive("/etc/envoy", archive(files))
+        load_archive(cls.proxy, "/etc/envoy", archive(files))
         cls.proxy.start()
         cls.proxy.reload()
-        cls.origin = (
-            f"https://{cls.origin_host}:"
-            + cls.proxy.ports["8080/tcp"][0]["HostPort"]
-        )
+        match cls.proxy.ports["8080/tcp"]:
+            case [{"HostPort": str(port)}, *_]:
+                cls.origin = f"https://{cls.origin_host}:{port}"
+            case _:
+                raise AssertionError("Expected a published Docker host port")
         namespace = f"container:{cls.proxy.id}"
         cls.start(ECHO, command=["--port", "8081"], network_mode=namespace)
         kratos_env = {
@@ -227,7 +270,8 @@ class SsoIntegrationTest(unittest.TestCase):
             environment=kratos_env,
             network_mode=namespace,
         )
-        kratos.put_archive(
+        load_archive(
+            kratos,
             "/etc",
             archive(
                 {
@@ -264,7 +308,8 @@ class SsoIntegrationTest(unittest.TestCase):
             environment=hydra_env,
             network_mode=namespace,
         )
-        hydra.put_archive(
+        load_archive(
+            hydra,
             "/etc",
             archive(
                 {
@@ -296,8 +341,10 @@ class SsoIntegrationTest(unittest.TestCase):
             },
             network_mode=namespace,
         )
-        polis.put_archive(
-            "/tmp", archive({"test-ca.pem": cls.files["identity/hydra/ca.pem"]})
+        load_archive(
+            polis,
+            "/tmp",
+            archive({"test-ca.pem": cls.files["identity/hydra/ca.pem"]}),
         )
         polis.start()
         cls.polis = polis
@@ -324,8 +371,10 @@ class SsoIntegrationTest(unittest.TestCase):
                 "AUTH_SPICEDB_ENDPOINT": "http://127.0.0.1:50051",
             },
         )
-        persistence.put_archive(
-            "/", (ROOT / "services/gateway/auth_fixture_layer.tar").read_bytes()
+        load_archive(
+            persistence,
+            "/",
+            (ROOT / "services/gateway/auth_fixture_layer.tar").read_bytes(),
         )
         persistence.start()
         studio = cls.create(
@@ -354,11 +403,13 @@ class SsoIntegrationTest(unittest.TestCase):
             },
             network_mode=namespace,
         )
-        studio.put_archive(
-            "/", (ROOT / "front/dashboard/image_layer.tar").read_bytes()
+        load_archive(
+            studio, "/", (ROOT / "front/dashboard/image_layer.tar").read_bytes()
         )
-        studio.put_archive(
-            "/tmp", archive({"test-ca.pem": cls.files["identity/hydra/ca.pem"]})
+        load_archive(
+            studio,
+            "/tmp",
+            archive({"test-ca.pem": cls.files["identity/hydra/ca.pem"]}),
         )
         studio.start()
         cls.studio = studio
@@ -389,20 +440,22 @@ class SsoIntegrationTest(unittest.TestCase):
             container.remove(force=True)
 
     @classmethod
-    def create(cls, image: str, **kwargs: object) -> Container:
+    def create(
+        cls, image: str, **kwargs: Unpack[ContainerOptions]
+    ) -> Container:
         container = cls.docker.containers.create(image, **kwargs)
         cls.containers.append(container)
         return container
 
     @classmethod
-    def start(cls, image: str, **kwargs: object) -> Container:
+    def start(cls, image: str, **kwargs: Unpack[ContainerOptions]) -> Container:
         container = cls.create(image, **kwargs)
         container.start()
         return container
 
     @classmethod
     def sql(cls, sql: str, database: str = "postgres") -> str:
-        cls.database.put_archive("/tmp", archive({"query.sql": sql.encode()}))
+        load_archive(cls.database, "/tmp", archive({"query.sql": sql.encode()}))
         result = cls.database.exec_run(
             [
                 "psql",
@@ -418,8 +471,8 @@ class SsoIntegrationTest(unittest.TestCase):
             ]
         )
         if result.exit_code:
-            raise AssertionError(result.output.decode())
-        return result.output.decode().strip()
+            raise AssertionError(docker_output(result.output))
+        return docker_output(result.output).strip()
 
     @classmethod
     def wait_database(cls) -> None:
@@ -457,6 +510,7 @@ class SsoIntegrationTest(unittest.TestCase):
         cls, url: str, body: dict[str, object], method: str = "POST"
     ) -> dict[str, object]:
         script = "fetch(process.argv[1],{method:process.argv[3],headers:{'Content-Type':'application/json','Authorization':'Api-Key integration-api-key','x-polis-return-connection':'true'},body:process.argv[2]}).then(async r=>{console.log(await r.text());process.exit(r.ok?0:1)})"
+        last_output = "No private request attempt completed"
         for _attempt in range(60):
             result = cls.studio.exec_run(
                 [
@@ -468,10 +522,11 @@ class SsoIntegrationTest(unittest.TestCase):
                     method,
                 ]
             )
+            last_output = docker_output(result.output)
             if result.exit_code == 0:
-                return mapping(json.loads(result.output))
+                return json_object(last_output)
             time.sleep(1)
-        raise AssertionError(result.output.decode())
+        raise AssertionError(last_output)
 
     def identity_session_status(self, identity_cookie: str) -> int:
         """Check native revocation separately from browser cookie deletion."""
@@ -496,11 +551,10 @@ class SsoIntegrationTest(unittest.TestCase):
                 "__Host-galadril-identity=" + identity_cookie,
             ]
         )
+        output = docker_output(response.output)
         if response.exit_code != 0:
             try:
-                failure = NativeSessionFailure.model_validate_json(
-                    response.output
-                )
+                failure = NativeSessionFailure.model_validate_json(output)
             except ValidationError:
                 raise AssertionError(
                     "Native identity session request failed (unknown transport error)"
@@ -508,9 +562,10 @@ class SsoIntegrationTest(unittest.TestCase):
             self.fail(
                 f"Native identity session request failed ({failure.error}, code={failure.code})"
             )
-        status = response.output.strip()
+        status = output.strip()
         if (
             len(status) != 3
+            or not status.isascii()
             or not status.isdigit()
             or not 100 <= int(status) <= 599
         ):
@@ -692,7 +747,7 @@ class SsoIntegrationTest(unittest.TestCase):
                 step = client.get(self.origin + "/auth/mfa/options")
                 self.assertEqual(step.status_code, 200, step.text)
                 proof = self.authenticators["acme"].respond(
-                    step.json(), self.origin
+                    json_object(step.content), self.origin
                 )
                 response = client.post(
                     self.origin + "/auth/mfa/verify",
@@ -740,15 +795,20 @@ class SsoIntegrationTest(unittest.TestCase):
         result = self.studio.exec_run(
             ["/nodejs/bin/node", "-e", script, json.dumps(requests)]
         )
-        self.assertEqual(result.exit_code, 0, result.output.decode())
-        responses = json.loads(result.output)
+        output = docker_output(result.output)
+        self.assertEqual(result.exit_code, 0, output)
+        responses = _JSON_OBJECTS.validate_json(output, strict=True)
         self.assertEqual(
             [response["status"] for response in responses], [401, 401, 200]
         )
-        provider = json.loads(
-            json.loads(responses[2]["body"])["data"]["loginProvider"]
-        )
-        self.assertEqual(provider, {"kind": "local"})
+        body = responses[2]["body"]
+        if not isinstance(body, str):
+            raise AssertionError("Expected a JSON response body")
+        data = mapping(json_object(body)["data"])
+        login_provider = data["loginProvider"]
+        if not isinstance(login_provider, str):
+            raise AssertionError("Expected a JSON login provider")
+        self.assertEqual(json_object(login_provider), {"kind": "local"})
 
     def test_02_verified_provider_groups_reconcile_only_approved_role_memberships(
         self,
@@ -777,7 +837,9 @@ class SsoIntegrationTest(unittest.TestCase):
                 verify=self.context, timeout=15, follow_redirects=False
             ) as client:
                 self.assertEqual(self.login(client).status_code, 200)
-                first = client.get(self.origin + "/auth/session").json()
+                first = json_object(
+                    client.get(self.origin + "/auth/session").content
+                )
                 user = str(first["subject"]).replace("'", "''")
                 self.assertEqual(
                     self.sql(
@@ -789,7 +851,9 @@ class SsoIntegrationTest(unittest.TestCase):
                 self.__class__.idp_groups = []
                 self.assertEqual(self.login(client).status_code, 200)
                 self.assertEqual(
-                    client.get(self.origin + "/auth/session").json()["subject"],
+                    json_object(
+                        client.get(self.origin + "/auth/session").content
+                    )["subject"],
                     first["subject"],
                 )
                 self.assertEqual(
@@ -813,9 +877,9 @@ class SsoIntegrationTest(unittest.TestCase):
         response = self.studio.exec_run(
             ["/nodejs/bin/node", "-e", script, user, role]
         )
-        self.assertEqual(response.exit_code, 0, response.output.decode())
+        self.assertEqual(response.exit_code, 0, docker_output(response.output))
         return (
-            mapping(json.loads(response.output)).get("permissionship")
+            json_object(docker_output(response.output)).get("permissionship")
             == "PERMISSIONSHIP_HAS_PERMISSION"
         )
 
@@ -863,8 +927,8 @@ class SsoIntegrationTest(unittest.TestCase):
                 self.idp_origin + "/.well-known/openid-configuration",
             ]
         )
-        self.assertEqual(result.exit_code, 0, result.output.decode())
-        self.assertEqual(result.output.decode().strip(), self.idp_origin)
+        self.assertEqual(result.exit_code, 0, docker_output(result.output))
+        self.assertEqual(docker_output(result.output).strip(), self.idp_origin)
 
     def test_native_session_probe_releases_the_response_body(self) -> None:
         """A status-only probe must not leave an Undici body pending at process exit."""
@@ -921,8 +985,12 @@ class SsoIntegrationTest(unittest.TestCase):
                 data={"email": "tester@demo.invalid"},
             )
             self.assertEqual(response.status_code, 200)
-            self.assertTrue(response.json()["local"])
-            response = client.get(response.json()["redirect"])
+            login_start = json_object(response.content)
+            self.assertTrue(login_start["local"])
+            redirect = _STRING.validate_python(
+                login_start["redirect"], strict=True
+            )
+            response = client.get(redirect)
             for _step in range(25):
                 self.assertIn(
                     response.status_code,
@@ -941,21 +1009,27 @@ class SsoIntegrationTest(unittest.TestCase):
                     self.assertEqual(
                         ui_response.status_code, 200, ui_response.text
                     )
-                    ui = ui_response.json()
-                    fields = {
-                        node["attributes"]["name"]: node["attributes"].get(
-                            "value", ""
-                        )
-                        for node in ui["nodes"]
-                        if node["attributes"].get("type") == "hidden"
-                    }
+                    ui = json_object(ui_response.content)
+                    action = _STRING.validate_python(ui["action"], strict=True)
+                    nodes = _JSON_OBJECTS.validate_python(
+                        ui["nodes"], strict=True
+                    )
+                    fields: dict[str, object] = {}
+                    for node in nodes:
+                        attributes = mapping(node["attributes"])
+                        if attributes.get("type") == "hidden":
+                            name = _STRING.validate_python(
+                                attributes["name"], strict=True
+                            )
+                            fields[name] = attributes.get("value", "")
+
                     fields.update(
                         identifier="tester@demo.invalid",
                         password="wrong-password",
                         method="password",
                     )
                     rejected = client.post(
-                        ui["action"],
+                        action,
                         data=fields,
                         headers={
                             "Origin": self.origin,
@@ -968,7 +1042,7 @@ class SsoIntegrationTest(unittest.TestCase):
                     )
                     fields["password"] = "OnlyForThisIntegrationTest-9347!"
                     response = client.post(
-                        ui["action"],
+                        action,
                         data=fields,
                         headers={"Origin": self.origin},
                     )
@@ -982,7 +1056,7 @@ class SsoIntegrationTest(unittest.TestCase):
                         self.origin + "/auth/mfa/verify",
                         headers={"Origin": self.origin},
                         json=self.authenticators["demo"].respond(
-                            step.json(), self.origin
+                            json_object(step.content), self.origin
                         ),
                     )
                 elif target == "/":
@@ -993,8 +1067,9 @@ class SsoIntegrationTest(unittest.TestCase):
                 self.fail("Local login did not terminate")
             session = client.get(self.origin + "/auth/session")
             self.assertEqual(session.status_code, 200, session.text)
-            self.assertEqual(session.json()["subject"], "tester")
-            self.assertEqual(session.json()["tenant"], "demo")
+            session_data = json_object(session.content)
+            self.assertEqual(session_data["subject"], "tester")
+            self.assertEqual(session_data["tenant"], "demo")
             forwarded = client.post(
                 self.origin + "/graphql", headers={"Origin": self.origin}
             )
@@ -1009,10 +1084,9 @@ class SsoIntegrationTest(unittest.TestCase):
                     client.get(self.origin + path).status_code, 404
                 )
             identity_cookie = client.cookies.get("__Host-galadril-identity")
-            self.assertIsInstance(identity_cookie, str)
-            self.assertEqual(
-                self.identity_session_status(cast(str, identity_cookie)), 200
-            )
+            if identity_cookie is None:
+                self.fail("Expected a native identity session cookie")
+            self.assertEqual(self.identity_session_status(identity_cookie), 200)
             logout = client.post(
                 self.origin + "/auth/logout",
                 headers={"Origin": self.origin, "Accept": "text/html"},
@@ -1041,9 +1115,7 @@ class SsoIntegrationTest(unittest.TestCase):
                 client.get(self.origin + "/auth/session").status_code, 401
             )
             self.assertIsNone(client.cookies.get("__Host-galadril-identity"))
-            self.assertEqual(
-                self.identity_session_status(cast(str, identity_cookie)), 401
-            )
+            self.assertEqual(self.identity_session_status(identity_cookie), 401)
 
     def test_01_sso_migrations_preserve_existing_identities(self) -> None:
         """Reapplying startup DDL must retain established identity ownership."""
@@ -1077,7 +1149,7 @@ class SsoIntegrationTest(unittest.TestCase):
         with httpx.Client(verify=self.context, timeout=10) as client:
             login_page = client.get(self.origin + "/login")
             self.assertEqual(login_page.status_code, 200)
-            permissions = login_page.headers.get("permissions-policy", "")
+            permissions = login_page.headers["permissions-policy"]
             self.assertIn("publickey-credentials-get=(self)", permissions)
             self.assertIn("publickey-credentials-create=(self)", permissions)
             self.assertEqual(client.get(self.origin + "/").status_code, 401)
@@ -1119,7 +1191,8 @@ class SsoIntegrationTest(unittest.TestCase):
             )
             session = client.get(self.origin + "/auth/session")
             self.assertEqual(session.status_code, 200, session.text)
-            self.assertEqual(session.json()["tenant"], "acme")
+            session_data = json_object(session.content)
+            self.assertEqual(session_data["tenant"], "acme")
             for page in ("/settings/sso", "/builder", "/pengolo"):
                 self.assertEqual(
                     client.get(self.origin + page).status_code, 200, page
@@ -1140,16 +1213,18 @@ class SsoIntegrationTest(unittest.TestCase):
                 if cookie.name == "__Host-galadril-token"
             ]
             self.assertTrue(cookies[0].secure)
-            self.assertIn("HttpOnly", cookies[0]._rest)
-            self.assertEqual(cookies[0]._rest["SameSite"].lower(), "lax")
+            self.assertTrue(cookies[0].has_nonstandard_attr("HttpOnly"))
+            same_site = cookies[0].get_nonstandard_attr("SameSite", "")
+            self.assertEqual(same_site.lower(), "lax")
             response = client.post(
                 self.origin + "/graphql", headers={"Origin": self.origin}
             )
             self.assertEqual(response.status_code, 200, response.text)
             self.assertIn("X-Galadril-Tenant: acme", response.text)
-            self.assertIn(
-                "X-Galadril-Sub: " + session.json()["subject"], response.text
+            subject = _STRING.validate_python(
+                session_data["subject"], strict=True
             )
+            self.assertIn("X-Galadril-Sub: " + subject, response.text)
             self.assertNotIn("Cookie:", response.text)
             self.assertEqual(
                 client.post(

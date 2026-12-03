@@ -9,3 +9,38 @@ pub mod pengolo;
 mod resource_policy;
 pub mod sso;
 pub mod utils;
+
+/// Returns one unambiguous callback credential borrowed from the request.
+fn callback_bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(axum::http::header::AUTHORIZATION).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+
+    value
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+        .filter(|token| !token.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn callback_bearer_requires_one_nonempty_credential() {
+        use axum::http::header::AUTHORIZATION;
+        use axum::http::{HeaderMap, HeaderValue};
+
+        let mut headers = HeaderMap::new();
+        assert_eq!(super::callback_bearer(&headers), None);
+        headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer "));
+        assert_eq!(super::callback_bearer(&headers), None);
+        headers
+            .insert(AUTHORIZATION, HeaderValue::from_static("Bearer fixture"));
+        assert_eq!(super::callback_bearer(&headers), Some("fixture"));
+        headers
+            .append(AUTHORIZATION, HeaderValue::from_static("Bearer fixture"));
+        assert_eq!(super::callback_bearer(&headers), None);
+    }
+}

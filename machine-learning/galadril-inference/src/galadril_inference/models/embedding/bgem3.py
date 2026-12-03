@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import structlog
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
     ModelLoadError,
@@ -16,13 +16,14 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
 from galadril_inference.models.base import BaseModel
 from galadril_inference.models.runtime import create_session
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _MODEL_NAME = "bge_m3"
 _MODEL_VERSION = "1.1.0"
@@ -67,7 +68,6 @@ class BgeM3Model(BaseModel):
         try:
             artifact_root = Path(artifact_path)
             tokenizer_dir = artifact_root / "tokenizer"
-            artifact_root / "onnx"
             tokenizer_path = tokenizer_dir / "tokenizer.json"
             if not tokenizer_path.is_file():
                 tokenizer_path = Path(
@@ -111,14 +111,15 @@ class BgeM3Model(BaseModel):
                     f"Failed to resolve ONNX model path for {compute_type}."
                 )
 
-            self._session = create_session(model_path, device=device)
+            session = create_session(model_path, device=device)
+            self._session = session
 
             logger.info(
                 "model_loaded",
                 model_name=_MODEL_NAME,
                 path=model_path,
                 compute_type=compute_type,
-                providers=self._session.get_providers(),
+                providers=session.get_providers(),
             )
         except Exception as exc:
             raise ModelLoadError(_MODEL_NAME, str(exc)) from exc
@@ -267,7 +268,7 @@ class BgeM3Model(BaseModel):
         """Calculate ColBERT max-sim score between query and document."""
         return float(np.sum(np.max(np.dot(q_vec, d_vec.T), axis=1)))
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "required": ["text"],
@@ -276,7 +277,7 @@ class BgeM3Model(BaseModel):
             },
         }
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "properties": {

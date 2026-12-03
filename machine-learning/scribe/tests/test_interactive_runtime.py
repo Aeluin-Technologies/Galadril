@@ -15,6 +15,7 @@ from galadril_scribe.contracts import (
     Settings,
 )
 from galadril_scribe.runtime import Runtime, create_app
+from pydantic import SecretStr
 from pydantic_ai.messages import ModelMessage, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
@@ -215,7 +216,7 @@ async def test_split_provider_secret_never_crosses_the_presentation_boundary() -
         chunks = [
             chunk
             async for chunk in runtime.stream(
-                RunRequest(prompt="Explain", capability="b" * 64)
+                RunRequest(prompt="Explain", capability=SecretStr("b" * 64))
             )
         ]
     assert chunks[-1].kind == "completed"
@@ -240,7 +241,7 @@ async def test_guarded_unicode_output_respects_gateway_event_bounds() -> None:
         chunks = [
             chunk
             async for chunk in runtime.stream(
-                RunRequest(prompt="Explain", capability="b" * 64)
+                RunRequest(prompt="Explain", capability=SecretStr("b" * 64))
             )
         ]
     assert chunks[-1].kind == "completed"
@@ -325,7 +326,7 @@ async def test_default_budget_allows_planning_alongside_research() -> None:
         chunks = [
             chunk
             async for chunk in runtime.stream(
-                RunRequest(prompt="Research", capability="b" * 64)
+                RunRequest(prompt="Research", capability=SecretStr("b" * 64))
             )
         ]
     assert chunks[-1].kind == "completed"
@@ -383,7 +384,7 @@ async def test_unavailable_optional_source_can_be_explained(tool: str) -> None:
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="Read the charter",
-                    capability="b" * 64,
+                    capability=SecretStr("b" * 64),
                     library_enabled=tool != "search_evidence",
                     web_search=tool == "web_search",
                 )
@@ -439,7 +440,7 @@ async def test_deleted_historical_object_does_not_abort_the_next_question() -> (
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="What does the charter say?",
-                    capability="b" * 64,
+                    capability=SecretStr("b" * 64),
                     attachments=[attachment],
                     history=[
                         HistoryMessage(
@@ -464,7 +465,7 @@ def test_personal_and_project_instructions_are_bounded_and_separate_from_evidenc
 
     request = RunRequest(
         prompt="Hello",
-        capability="a" * 64,
+        capability=SecretStr("a" * 64),
         user_instructions="Réponds en français.",
         project_instructions="Use a formal tone.",
     )
@@ -476,7 +477,9 @@ def test_personal_and_project_instructions_are_bounded_and_separate_from_evidenc
     for value in ["x" * 2001, "bad\x00"]:
         with pytest.raises(ValidationError):
             RunRequest(
-                prompt="Hello", capability="a" * 64, user_instructions=value
+                prompt="Hello",
+                capability=SecretStr("a" * 64),
+                user_instructions=value,
             )
 
 

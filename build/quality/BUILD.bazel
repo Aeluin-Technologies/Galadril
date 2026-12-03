@@ -37,7 +37,7 @@ py_binary(
 py_unittest_test(
     name = "check_test",
     size = "small",
-    srcs = ["check_test.py", "coverage_test.py"],
+    srcs = ["check_test.py", "coverage_test.py", "main.py"],
     data = ["typing_violation.py.txt", "//:pyproject.toml"],
     deps = [":policy", "@pip//basedpyright", "@pip//coverage", "@pip//ruff"],
 )
@@ -68,9 +68,31 @@ py_binary(
         "@pip//basedpyright",
         "@pip//botocore_stubs",
         "@pip//galadril",
+        "@pip//libcst",
+        "@pip//pandas_stubs",
         "@pip//pytest_asyncio",
         "@pip//ruff",
         "@pip//types_aiobotocore",
         "@pip//types_aiobotocore_s3",
     ],
+)
+
+py_library(
+    name = "typing_batch_library",
+    srcs = ["typing_batch.py", "typing_inference.py"],
+    deps = [":policy", "@pip//libcst", "@pip//pydantic"],
+)
+
+py_binary(
+    name = "typing_batch",
+    srcs = ["typing_batch.py", "typing_inference.py"],
+    main = "typing_batch.py",
+    deps = [":policy", "@pip//libcst", "@pip//pydantic", "@pip//ruff"],
+)
+
+py_unittest_test(
+    name = "typing_batch_test",
+    size = "small",
+    srcs = ["typing_batch_test.py", "typing_inference_test.py"],
+    deps = [":typing_batch_library", "@pip//coverage", "@pip//ruff"],
 )

@@ -14,6 +14,7 @@ from galadril_scribe.contracts import RunRequest, Settings
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.extensions import ToolExtension
 from galadril_scribe.runtime import Runtime
+from pydantic import SecretStr
 from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
@@ -117,7 +118,7 @@ class ToolResilienceTest(unittest.IsolatedAsyncioTestCase):
                     async for chunk in runtime.stream(
                         RunRequest(
                             prompt="Continue",
-                            capability="a" * 64,
+                            capability=SecretStr("a" * 64),
                             library_enabled=True,
                         )
                     )
@@ -210,7 +211,7 @@ class ToolResilienceTest(unittest.IsolatedAsyncioTestCase):
                     async for chunk in runtime.stream(
                         RunRequest(
                             prompt="Continue",
-                            capability="a" * 64,
+                            capability=SecretStr("a" * 64),
                             tool_ids=(descriptor().id,),
                         )
                     )
@@ -270,7 +271,7 @@ class ToolResilienceTest(unittest.IsolatedAsyncioTestCase):
                             async for chunk in runtime.stream(
                                 RunRequest(
                                     prompt="Compile a document",
-                                    capability="a" * 64,
+                                    capability=SecretStr("a" * 64),
                                     library_enabled=True,
                                 )
                             )
@@ -333,7 +334,7 @@ class ToolResilienceTest(unittest.IsolatedAsyncioTestCase):
                 async for chunk in runtime.stream(
                     RunRequest(
                         prompt="Compile",
-                        capability="a" * 64,
+                        capability=SecretStr("a" * 64),
                         library_enabled=True,
                     )
                 )
@@ -392,7 +393,7 @@ class ToolResilienceTest(unittest.IsolatedAsyncioTestCase):
                             async for chunk in runtime.stream(
                                 RunRequest(
                                     prompt="Explain",
-                                    capability="a" * 64,
+                                    capability=SecretStr("a" * 64),
                                     tool_ids=(descriptor().id,),
                                 )
                             )

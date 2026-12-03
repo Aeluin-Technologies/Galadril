@@ -14,6 +14,8 @@ from galadril_plugins.utils.models import (
 from galadril_plugins.utils.store import MailError, MailStore
 from pydantic import SecretStr
 
+from plugins.tests.json_assertions import json_at
+
 
 class MailWorkflows(unittest.TestCase):
     def test_imap_sync_does_not_clear_a_known_smtp_authentication_failure(
@@ -154,8 +156,12 @@ class MailWorkflows(unittest.TestCase):
             self.actor, self.account, "INBOX", 7, 1, message
         )
         listing = self.store.messages(self.actor, self.account)
-        self.assertLessEqual(len(listing[0]["message"]["body"]), 4096)
-        self.assertEqual(listing[0]["message"]["attachments"][0]["content"], "")
+        self.assertLessEqual(
+            len(json_at(listing[0]["message"], "body", expected=str)), 4096
+        )
+        self.assertEqual(
+            json_at(listing[0]["message"], "attachments", 0, "content"), ""
+        )
         self.assertEqual(
             self.store.message(self.actor, self.account, identifier)
             .attachments[0]
@@ -172,15 +178,22 @@ class MailWorkflows(unittest.TestCase):
             self.actor, self.account, None, None, value
         )
         self.assertEqual(
-            self.store.drafts(self.actor, self.account)[0]["content"][
-                "attachments"
-            ][0]["content"],
+            json_at(
+                self.store.drafts(self.actor, self.account)[0]["content"],
+                "attachments",
+                0,
+                "content",
+            ),
             "",
         )
         self.assertEqual(
-            self.store.draft(self.actor, self.account, draft["id"])["content"][
-                "body"
-            ],
+            json_at(
+                self.store.draft(self.actor, self.account, draft["id"])[
+                    "content"
+                ],
+                "body",
+                expected=str,
+            ),
             value.body,
         )
 

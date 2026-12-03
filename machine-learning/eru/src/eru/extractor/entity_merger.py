@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-import structlog
+from structlog.stdlib import get_logger
 
 from eru.common.types import (
     CanonicalEntity,
@@ -14,7 +14,7 @@ from eru.common.types import (
     SemanticNormalization,
 )
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class DefaultEntityMerger:

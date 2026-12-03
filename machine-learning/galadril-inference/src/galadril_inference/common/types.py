@@ -8,6 +8,10 @@ from datetime import UTC, datetime
 from enum import StrEnum, unique
 from uuid import uuid4
 
+from pydantic import JsonValue
+
+type ModelSchema = dict[str, JsonValue]
+
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)

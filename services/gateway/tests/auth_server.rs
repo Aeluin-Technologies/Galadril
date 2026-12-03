@@ -9,6 +9,11 @@ mod api;
     reason = "This fixture exercises login synchronization, while configuration uses the full Gateway."
 )]
 mod federation;
+#[path = "../src/domain/federation.rs"]
+pub(crate) mod federation_policy;
+mod domain {
+    pub(crate) use crate::federation_policy as federation;
+}
 #[path = "../src/authentication/store.rs"]
 mod store;
 

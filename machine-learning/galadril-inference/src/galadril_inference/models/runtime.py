@@ -5,8 +5,12 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
+from importlib import import_module
 from pathlib import Path
-from typing import Any, Final
+from typing import Final, Protocol, TypeIs, runtime_checkable
+
+import numpy as np
+from numpy.typing import NDArray
 
 _PROVIDER_PRIORITY: Final[tuple[str, ...]] = (
     "TensorrtExecutionProvider",
@@ -102,23 +106,114 @@ def _parse_device(raw: str) -> _Device:
         ) from None
 
 
+class TensorMetadata(Protocol):
+    """The node metadata needed to match buffers with ONNX tensor names."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def shape(self) -> Sequence[int | str | None] | None: ...
+
+
+@runtime_checkable
+class OnnxSession(Protocol):
+    """The ONNX operations used by native inference models."""
+
+    def get_inputs(self) -> Sequence[TensorMetadata]: ...
+
+    def get_outputs(self) -> Sequence[TensorMetadata]: ...
+
+    def get_providers(self) -> Sequence[str]: ...
+
+    def run(
+        self,
+        output_names: Sequence[str] | None,
+        input_feed: Mapping[str, NDArray[np.generic]],
+        /,
+    ) -> Sequence[object]: ...
+
+
+class _SessionOptions(Protocol):
+    graph_optimization_level: object
+    execution_mode: object
+    enable_cpu_mem_arena: bool
+    enable_mem_pattern: bool
+    intra_op_num_threads: int
+    inter_op_num_threads: int
+
+
+class _OptimizationLevel(Protocol):
+    ORT_ENABLE_ALL: object
+
+
+class _ExecutionMode(Protocol):
+    ORT_SEQUENTIAL: object
+
+
+@runtime_checkable
+class _OrtRuntime(Protocol):
+    GraphOptimizationLevel: _OptimizationLevel
+    ExecutionMode: _ExecutionMode
+
+    def SessionOptions(self) -> _SessionOptions: ...
+
+    def InferenceSession(
+        self,
+        path: str,
+        /,
+        *,
+        sess_options: _SessionOptions,
+        providers: list[str],
+        provider_options: list[Mapping[str, str]] | None = None,
+    ) -> object: ...
+
+    def get_available_providers(self) -> Sequence[str]: ...
+
+
+def _tensor_outputs(
+    outputs: Sequence[object],
+) -> TypeIs[Sequence[NDArray[np.generic]]]:
+    return all(isinstance(value, np.ndarray) for value in outputs)
+
+
+def run_tensors(
+    session: OnnxSession, feeds: Mapping[str, NDArray[np.generic]]
+) -> Sequence[NDArray[np.generic]]:
+    """Run a tensor-only model and return its native output buffers.
+
+    Raises:
+        TypeError: If ONNX returns a non-tensor value for this model.
+    """
+
+    outputs = session.run(None, feeds)
+    if not _tensor_outputs(outputs):
+        raise TypeError("ONNX inference expected NumPy tensor outputs.")
+    return outputs
+
+
 def create_session(
     model_path: str | Path,
     *,
     device: str | None = None,
     provider_options: Sequence[Mapping[str, str]] | None = None,
-) -> Any:
+) -> OnnxSession:
     """Create an optimized ONNX inference session for the current environment.
 
     Thread counts can be pinned with ``GALADRIL_ONNX_INTRA_OP_THREADS`` and
     ``GALADRIL_ONNX_INTER_OP_THREADS`` to prevent runtime oversubscription.
     """
     try:
-        import onnxruntime as ort
+        ort = import_module("onnxruntime")
     except ImportError as exc:
         raise RuntimeError(
             "ONNX Runtime is not installed. Install the 'cpu' or 'gpu' extra."
         ) from exc
+
+    if not isinstance(ort, _OrtRuntime):
+        raise TypeError(
+            "ONNX Runtime does not expose the expected session API."
+        )
 
     options = ort.SessionOptions()
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -133,17 +228,22 @@ def create_session(
     )
 
     providers = resolve_providers(ort.get_available_providers(), device)
-    kwargs: dict[str, Any] = {
-        "sess_options": options,
-        "providers": list(providers),
-    }
-    if provider_options is not None:
-        if len(provider_options) != len(providers):
-            raise ValueError(
-                "provider_options must contain one mapping per selected provider."
-            )
-        kwargs["provider_options"] = list(provider_options)
-    return ort.InferenceSession(str(model_path), **kwargs)
+    if provider_options is not None and len(provider_options) != len(providers):
+        raise ValueError(
+            "provider_options must contain one mapping per selected provider."
+        )
+
+    session = ort.InferenceSession(
+        str(model_path),
+        sess_options=options,
+        providers=list(providers),
+        provider_options=list(provider_options)
+        if provider_options is not None
+        else None,
+    )
+    if not isinstance(session, OnnxSession):
+        raise TypeError("ONNX Runtime did not create an inference session.")
+    return session
 
 
 def _positive_env_int(name: str) -> int:

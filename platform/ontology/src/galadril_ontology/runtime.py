@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -12,9 +12,9 @@ from typing import Protocol
 from uuid import UUID
 
 import orjson
-import structlog
 from opentelemetry import trace
 from pydantic import JsonValue
+from structlog.stdlib import get_logger
 
 from .contracts import (
     GolBlockContract,
@@ -26,7 +26,7 @@ from .contracts import (
 from .errors import GolDenied
 from .identity import normalize_tenant_id
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 
 
@@ -130,7 +130,7 @@ def make_gol_state_effect(
         destination=destination,
         purpose=purpose,
         proposal=proposal,
-        instance_id=instance_id,
+        instanceId=instance_id,
         receipt=receipt,
     )
 
@@ -140,7 +140,7 @@ async def protected_gol_effects(
     effects: Sequence[GolEffect],
     *,
     tenant_id: str | None = None,
-) -> AsyncIterator[tuple[str | None, ...]]:
+) -> AsyncGenerator[tuple[str | None, ...], None]:
     """All effects in a transaction share one host-retained exclusion boundary."""
     bound = _ACTIVE.get()
     if bound is None or (
@@ -155,7 +155,7 @@ async def protected_gol_effects(
 @asynccontextmanager
 async def authorized_gol_reads(
     effects: Sequence[GolEffect], *, tenant_id: str
-) -> AsyncIterator[tuple[bool, ...]]:
+) -> AsyncGenerator[tuple[bool, ...], None]:
     """Selects signed reads under one host-owned effect boundary."""
     bound = _ACTIVE.get()
     if (
@@ -178,7 +178,7 @@ async def protected_gol_effect(
     instance_id: str | None = None,
     receipt: str | None = None,
     tenant_id: str | None = None,
-) -> AsyncIterator[str | None]:
+) -> AsyncGenerator[str | None, None]:
     """The caller must place its actual I/O inside this scope."""
     effect = GolEffect(
         operation=operation,
@@ -186,7 +186,7 @@ async def protected_gol_effect(
         destination=destination,
         purpose=purpose,
         proposal=proposal,
-        instance_id=instance_id,
+        instanceId=instance_id,
         receipt=receipt,
     )
     async with protected_gol_effects(
@@ -206,7 +206,7 @@ async def protected_gol_state_effect(
     instance_id: str | None = None,
     receipt: str | None = None,
     derived: bool = False,
-) -> AsyncIterator[str | None]:
+) -> AsyncGenerator[str | None, None]:
     effect = make_gol_state_effect(
         operation=operation,
         tenant_id=tenant_id,
@@ -246,7 +246,7 @@ class GolRuntimeManager:
         contract: GolBlockContract | None = None,
         *,
         admission: str | None,
-    ) -> AsyncIterator[GolLease]:
+    ) -> AsyncGenerator[GolLease, None]:
         """Scopes transport handles without declaring a fresh IFC computation."""
         if not admission or _EFFECT_ACTIVE.get() is not None:
             raise GolDenied("GOL runtime unavailable")
@@ -291,7 +291,7 @@ class GolRuntimeManager:
     @asynccontextmanager
     async def authorized_reads(
         self, effects: Sequence[GolEffect]
-    ) -> AsyncIterator[tuple[bool, ...]]:
+    ) -> AsyncGenerator[tuple[bool, ...], None]:
         """A selective read scope cannot admit another effect during consumption."""
         bound = _ACTIVE.get()
         if (
@@ -325,7 +325,7 @@ class GolRuntimeManager:
     @asynccontextmanager
     async def protected(
         self, effects: Sequence[GolEffect]
-    ) -> AsyncIterator[tuple[str | None, ...]]:
+    ) -> AsyncGenerator[tuple[str | None, ...], None]:
         """A preflight cannot release the exclusion boundary before its actual I/O."""
         bound = _ACTIVE.get()
         if (

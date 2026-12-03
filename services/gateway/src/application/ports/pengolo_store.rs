@@ -6,6 +6,9 @@ use anyhow::Result;
 
 use crate::domain::pengolo::{OutputEvent, Record, SendInput};
 
+/// Maximum number of ordered events in a generation replay page.
+pub const OUTPUT_REPLAY_PAGE_SIZE: u16 = 64;
+
 /// An internal invalidation contains scope only, never document metadata.
 #[derive(Clone, serde::Deserialize)]
 pub struct LibraryScope {

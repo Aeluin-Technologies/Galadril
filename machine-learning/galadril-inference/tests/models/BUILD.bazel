@@ -1,9 +1,13 @@
 load("@rules_python//python:defs.bzl", "py_test")
 
-py_test(
+alias(
     name = "eru_contract_test",
+    actual = ":test_eru_contract",
+)
+
+py_test(
+    name = "test_eru_contract",
     srcs = ["test_eru_contract.py"],
-    main = "test_eru_contract.py",
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/models/text",
@@ -73,6 +77,7 @@ py_test(
     srcs = ["test_runtime.py"],
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/models",
+        "@pip//numpy",
         "@pip//pytest",
     ],
 )
@@ -118,11 +123,15 @@ py_test(
     ],
 )
 
-py_test(
+alias(
     name = "qwen_vl_embedding_test",
+    actual = ":test_qwen_vl_embedding",
+)
+
+py_test(
+    name = "test_qwen_vl_embedding",
     srcs = ["test_qwen_vl_embedding.py"],
-    main = "test_qwen_vl_embedding.py",
-    deps = [
+    deps = [  # keep: Use the CPU wheel for this offline model test.
         "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
         "//third_party/hipporag/cpu:torch_cpu",
         "@pip//pillow",
@@ -131,14 +140,32 @@ py_test(
     ],
 )
 
-py_test(
+alias(
     name = "qwen_vl_embedding_live_test",
-    srcs = ["test_qwen_vl_embedding_live.py"],
-    main = "test_qwen_vl_embedding_live.py",
+    actual = ":test_qwen_vl_embedding_live",
+)
+
+py_test(
+    name = "test_qwen_vl_embedding_live",
     size = "large",
     timeout = "long",
-    tags = ["manual", "requires-network"],
-    exec_properties = {"test.EstimatedMemory": "12GB", "test.EstimatedFreeDiskBytes": "10GB", "test.network": "external"},
-    data = ["//machine-learning/galadril-inference/examples:images/gazelle.png", "//machine-learning/galadril-inference/examples:images/military_camp.png"],
-    deps = ["//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl", "@pip//huggingface_hub", "@pip//pytest"],
+    srcs = ["test_qwen_vl_embedding_live.py"],
+    data = [
+        "//machine-learning/galadril-inference/examples:images/gazelle.png",
+        "//machine-learning/galadril-inference/examples:images/military_camp.png",
+    ],
+    exec_properties = {
+        "test.EstimatedMemory": "12GB",
+        "test.EstimatedFreeDiskBytes": "10GB",
+        "test.network": "external",
+    },
+    tags = [
+        "manual",
+        "requires-network",
+    ],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
+        "@pip//huggingface_hub",
+        "@pip//pytest",
+    ],
 )

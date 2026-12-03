@@ -1,7 +1,7 @@
 """Unit tests for deterministic cron command generation."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
@@ -114,7 +114,9 @@ async def test_due_timer_publishes_only_with_authority(
         return after
 
     @asynccontextmanager
-    async def permit(*_args: object, **_kwargs: object) -> AsyncIterator[None]:
+    async def permit(
+        *_args: object, **_kwargs: object
+    ) -> AsyncGenerator[None, None]:
         yield
 
     monkeypatch.setattr(

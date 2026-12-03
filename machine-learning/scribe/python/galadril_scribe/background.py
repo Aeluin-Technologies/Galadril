@@ -3,15 +3,15 @@
 import asyncio
 import hmac
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import TYPE_CHECKING
 
 import httpx
-import structlog
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from structlog.stdlib import get_logger
 
 from galadril_scribe.contracts import GenerationRequest
 from galadril_scribe.interactions import AnswerSubmission, InteractionFailure
@@ -19,7 +19,7 @@ from galadril_scribe.interactions import AnswerSubmission, InteractionFailure
 if TYPE_CHECKING:
     from galadril_scribe.runtime import Runtime
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _CONTENT_BATCH_BYTES = 3072
 _CONTENT_FRAGMENT_CHARS = _CONTENT_BATCH_BYTES // 6
 
@@ -28,7 +28,7 @@ def lifespan(
     runtime: "Runtime",
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
     @asynccontextmanager
-    async def context(app: FastAPI) -> AsyncIterator[None]:
+    async def context(app: FastAPI) -> AsyncGenerator[None, None]:
         yield
         tasks = [task for _, task in tuple(runtime.jobs.values())]
         for task in tasks:

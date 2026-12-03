@@ -175,3 +175,19 @@ fn deployment_urls_cannot_carry_credentials_or_change_request_path() {
         .is_ok()
     );
 }
+
+#[test]
+fn email_rejection_retains_its_client_error_code_through_context() {
+    use anyhow::Context as _;
+    use email_port::EmailRejection;
+
+    let result: anyhow::Result<()> = Err(EmailRejection::TlsFailed.into());
+    let error = result.context("Email request failed").err();
+    assert_eq!(
+        error
+            .as_ref()
+            .and_then(|error| error.downcast_ref::<EmailRejection>())
+            .map(|rejection| rejection.code()),
+        Some("TLS_FAILED")
+    );
+}

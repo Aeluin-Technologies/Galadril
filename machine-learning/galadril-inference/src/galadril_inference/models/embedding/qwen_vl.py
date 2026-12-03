@@ -7,7 +7,7 @@ import io
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Protocol, cast
 
-import structlog
+from structlog.stdlib import get_logger
 
 if TYPE_CHECKING:
     import torch
@@ -17,7 +17,7 @@ _REVISION = "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda"
 _INSTRUCTION = "Represent the user's input."
 _MAX_LENGTH = 8192
 _MAX_PIXELS = 262144
-_log = structlog.get_logger(__name__)
+_log = get_logger(__name__)
 
 
 class Encoded(Protocol):

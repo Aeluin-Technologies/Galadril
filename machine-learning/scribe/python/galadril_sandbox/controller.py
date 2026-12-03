@@ -11,14 +11,14 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
-import structlog
 from opentelemetry import metrics, trace
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from structlog.stdlib import get_logger
 
 from galadril_sandbox.contracts import ExecutionRequest, ExecutionResult
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _meter = metrics.get_meter("galadril.python-sandbox")
 _executions = _meter.create_counter("python.sandbox.executions")
 _duration = _meter.create_histogram("python.sandbox.duration", unit="s")

@@ -127,6 +127,7 @@ rust_binary(
     testonly = True,
     srcs = [
         "src/authentication.rs",
+        "src/domain/federation.rs",
         "tests/auth_server.rs",
     ] + glob(["src/authentication/*.rs"]),
     compile_data = ["//schemas/spicedb:spicedb_contract"],
@@ -204,8 +205,8 @@ rust_test(
 
 rust_test(
     name = "federation_policy_test",
-    srcs = ["src/authentication/federation.rs"],
-    crate_root = "src/authentication/federation.rs",
+    srcs = ["src/domain/federation.rs"],
+    crate_root = "src/domain/federation.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = all_crate_deps(normal = True),
 )

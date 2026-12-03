@@ -7,12 +7,25 @@ import unittest
 from pathlib import Path
 
 from check import architecture_violations
+from main import advisory_typing_succeeded
 from metrics import crap_violations
 from tools import tool_command
 
 
 class EngineeringGateTest(unittest.TestCase):
     """Use actual parsers and LCOV records to exercise rejection paths."""
+
+    def test_typing_advisory_requires_a_completed_diagnostic_report(
+        self,
+    ) -> None:
+        report = '{"summary":{"filesAnalyzed":1,"errorCount":1},"generalDiagnostics":[{"severity":"error","rule":"reportAny"}]}'
+        self.assertTrue(advisory_typing_succeeded(1, report))
+        self.assertFalse(advisory_typing_succeeded(2, report))
+        self.assertFalse(advisory_typing_succeeded(3, report))
+        self.assertFalse(advisory_typing_succeeded(1, "launcher failed"))
+        self.assertFalse(
+            advisory_typing_succeeded(1, report.replace('"reportAny"', "null"))
+        )
 
     def test_python_analyzers_reject_explicit_and_inferred_any(self) -> None:
         runfiles = Path(os.environ.get("TEST_SRCDIR", "."))

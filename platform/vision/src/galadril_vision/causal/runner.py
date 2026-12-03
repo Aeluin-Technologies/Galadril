@@ -7,7 +7,7 @@ import hashlib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Protocol, SupportsFloat, SupportsIndex, TypedDict, cast
+from typing import Protocol, SupportsFloat, SupportsIndex, cast
 
 import orjson
 from amarth.observations import (
@@ -58,27 +58,6 @@ class _CausalEffect(Protocol):
     outcome: str
     ate: float
     refutation_passed: bool
-
-
-class _AnalysisMetadata(TypedDict):
-    samples_processed: int
-    counterfactual_ready: bool
-
-
-class _AnalysisResult(TypedDict):
-    causal_links: Sequence[CausalLink]
-    causal_effects: Sequence[_CausalEffect]
-    metadata: _AnalysisMetadata
-
-
-class _AnalyzeWindow(Protocol):
-    def __call__(
-        self,
-        window: ObservationWindow,
-        target_outcome: str,
-        *,
-        analysis_window_size: str | None,
-    ) -> _AnalysisResult: ...
 
 
 class CausalJobError(GaladrilVisionError):
@@ -817,11 +796,9 @@ class AmarthCausalRunner:
             )
 
         router = AmarthRouter(strict_dag=True)
-        # Amarth returns this projection from its in-process result dictionary.
-        analyze = cast(_AnalyzeWindow, router.analyze_observation_window)
         try:
             result = await asyncio.to_thread(
-                analyze,
+                router.analyze_observation_window,
                 observation_window,
                 effective_outcome,
                 analysis_window_size=effective_window,

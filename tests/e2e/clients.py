@@ -6,7 +6,7 @@ import asyncio
 import json
 import ssl
 import time
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol, cast
@@ -1201,7 +1201,7 @@ async def read_tempo_trace(trace_id: str) -> dict[str, object] | None:
 
 
 @asynccontextmanager
-async def capture_tempo_failure(trace_id: str) -> AsyncIterator[None]:
+async def capture_tempo_failure(trace_id: str) -> AsyncGenerator[None, None]:
     """Adds bounded error spans while the test's collector is still running."""
     try:
         yield

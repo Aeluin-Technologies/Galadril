@@ -1,5 +1,6 @@
 """Unit tests for the PCMCI-only causal discovery facade."""
 
+from collections.abc import Hashable
 from inspect import signature
 from unittest.mock import patch
 
@@ -17,7 +18,7 @@ def frame() -> pd.DataFrame:
 
 def test_discover_graph_delegates_to_pcmci(frame: pd.DataFrame) -> None:
     """Configures the sole production discovery algorithm explicitly."""
-    expected = nx.DiGraph()
+    expected: nx.DiGraph[Hashable] = nx.DiGraph()
     with patch("amarth.discovery.PcmciDiscoverer") as discoverer_type:
         discoverer_type.return_value.fit.return_value = expected
 
@@ -57,11 +58,20 @@ def test_discover_graph_accepts_the_canonical_method_name(
     frame: pd.DataFrame,
 ) -> None:
     """Parse an external discovery method using the same enum as typed callers."""
-    expected = nx.DiGraph()
+    expected: nx.DiGraph[Hashable] = nx.DiGraph()
     with patch("amarth.discovery.PcmciDiscoverer") as discoverer_type:
         discoverer_type.return_value.fit.return_value = expected
 
         assert discover_graph(frame, method="pcmci") is expected
+
+
+def test_discover_graph_preserves_integer_column_labels() -> None:
+    """Keep dataframe labels addressable when discovery returns only nodes."""
+    frame = pd.DataFrame({1: [1.0], 2: [2.0]})
+
+    graph = discover_graph(frame)
+
+    assert tuple(graph.nodes) == (1, 2)
 
 
 if __name__ == "__main__":

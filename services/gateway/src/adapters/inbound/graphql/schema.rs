@@ -24,11 +24,15 @@ use crate::application::ports::conversation_agent::{
 use crate::application::ports::conversation_store::{
     AttachmentKind, Conversation, ConversationMessage, MessageAttachment,
 };
-use crate::application::ports::iam_store::{IamRole, IamUser, RoleAssignment};
+use crate::application::ports::email::{EmailAuthority, EmailRejection};
+use crate::application::ports::iam_store::{
+    IamRole, IamUser, RoleAssignment, UserMutationDenied,
+};
 use crate::application::ports::pipeline_store::PipelineDefinition;
 use crate::application::usecases::iam_admin::{
     DataDomainGrant, DataDomainGrantRequest,
 };
+use crate::application::usecases::identity::IdentityUnavailable;
 use crate::application::usecases::search::{
     GlobalSearchHit, StructuredSearchQuery,
 };
@@ -1386,161 +1390,204 @@ fn global_hit_to_gql(hit: GlobalSearchHit) -> GqlGlobalSearchHit {
     }
 }
 
+enum AdministrationMatch {
+    Contains(&'static [&'static str]),
+    UserUnavailable,
+    UserMutationDenied(UserMutationDenied),
+    DomainOwnership,
+}
+
+impl AdministrationMatch {
+    fn matches(&self, error: &anyhow::Error, messages: &[String]) -> bool {
+        let has =
+            |needle| messages.iter().any(|message| message.contains(needle));
+        match self {
+            Self::Contains(needles) => needles.iter().copied().any(has),
+            Self::UserUnavailable => {
+                error.downcast_ref::<IdentityUnavailable>().is_some()
+            },
+            Self::UserMutationDenied(denial) => {
+                error.downcast_ref() == Some(denial)
+            },
+            Self::DomainOwnership => {
+                has("domain") && (has("verified") || has("ownership"))
+            },
+        }
+    }
+}
+
+// Order preserves the public recovery code when several causes match.
+const ADMINISTRATION_ERRORS: &[(AdministrationMatch, &str, &str)] = &[
+    (
+        AdministrationMatch::UserMutationDenied(
+            UserMutationDenied::OwnAccount,
+        ),
+        "SELF_SUSPENSION",
+        "You cannot suspend or delete your own account. Ask another administrator to make this change.",
+    ),
+    (
+        AdministrationMatch::UserMutationDenied(
+            UserMutationDenied::InactiveAdministrator,
+        ),
+        "LAST_ADMINISTRATOR",
+        "An active administrator must remain in the organization.",
+    ),
+    (
+        AdministrationMatch::Contains(&[
+            "Authorization denied",
+            "not a tenant admin",
+            "access is denied",
+        ]),
+        "FORBIDDEN",
+        "You do not have permission to make this change in this organization.",
+    ),
+    (
+        AdministrationMatch::Contains(&[
+            "Permission import disabled",
+            "Permission import is disabled",
+        ]),
+        "PERMISSION_IMPORT_DISABLED",
+        "Enable automatic permission import before applying these rules.",
+    ),
+    (
+        AdministrationMatch::UserUnavailable,
+        "UNAUTHENTICATED",
+        "Your account is unavailable. Sign in again or contact an administrator.",
+    ),
+    (
+        AdministrationMatch::Contains(&["managed by your identity provider"]),
+        "MANAGED_BY_PROVIDER",
+        "This role is managed by your identity provider. Change its group mapping before removing it here.",
+    ),
+    (
+        AdministrationMatch::Contains(&["limit of 256 role names"]),
+        "LIMIT_EXCEEDED",
+        "This organization has reached its limit of 256 role names, including archived roles. Contact support to review its capacity.",
+    ),
+    (
+        AdministrationMatch::Contains(&["limit of 128 access policies"]),
+        "LIMIT_EXCEEDED",
+        "This organization has reached its limit of 128 access policies, including inactive policies. Update an existing policy instead.",
+    ),
+    (
+        AdministrationMatch::Contains(&[
+            "8192 bytes",
+            "policy content budget",
+        ]),
+        "LIMIT_EXCEEDED",
+        "Keep each access policy within 8 KB and the organization's combined active policies within 1 MB.",
+    ),
+    (
+        AdministrationMatch::Contains(&["at most 16 levels"]),
+        "LIMIT_EXCEEDED",
+        "Keep the role hierarchy within 16 levels so access checks remain fast and reliable.",
+    ),
+    (
+        AdministrationMatch::Contains(&[
+            "hierarchy connections before deleting",
+        ]),
+        "CONFLICT",
+        "Remove this role's parent and child connections before deleting it.",
+    ),
+    (
+        AdministrationMatch::DomainOwnership,
+        "DOMAIN_NOT_VERIFIED",
+        "Verify your company email domain before connecting your identity provider.",
+    ),
+    (
+        AdministrationMatch::Contains(&["cycle", "itself"]),
+        "INVALID_INPUT",
+        "This role hierarchy would contain a cycle. Choose a different parent role.",
+    ),
+    (
+        AdministrationMatch::Contains(&[
+            "Remove the current parent",
+            "Remove the existing parent",
+        ]),
+        "CONFLICT",
+        "Remove the current parent role before choosing another one.",
+    ),
+    (
+        AdministrationMatch::Contains(&["Invalid organization name"]),
+        "INVALID_INPUT",
+        "Enter an organization name between 1 and 128 characters, without control characters.",
+    ),
+    (
+        AdministrationMatch::Contains(&["Invalid local identifier"]),
+        "INVALID_INPUT",
+        "Use 1 to 64 letters, numbers, hyphens or underscores for this identifier.",
+    ),
+    (
+        AdministrationMatch::Contains(&["OIDC issuer requires HTTPS"]),
+        "INVALID_INPUT",
+        "Use the HTTPS issuer address provided by your identity provider.",
+    ),
+    (
+        AdministrationMatch::Contains(&[
+            "Supply both OIDC credentials",
+            "Invalid OIDC credentials",
+        ]),
+        "INVALID_INPUT",
+        "Enter both the client ID and client secret, or leave both empty to use discovery.",
+    ),
+    (
+        AdministrationMatch::Contains(&["Invalid SAML metadata"]),
+        "INVALID_INPUT",
+        "Enter the HTTPS metadata URL or valid SAML metadata XML from your identity provider.",
+    ),
+    (
+        AdministrationMatch::Contains(&[
+            "Invalid email domain",
+            "Invalid domain label",
+            "Domain must be canonical ASCII",
+            "IP address is not a domain",
+        ]),
+        "INVALID_INPUT",
+        "Enter a company email domain, such as example.com.",
+    ),
+    (
+        AdministrationMatch::Contains(&["Both roles must exist"]),
+        "INVALID_INPUT",
+        "Create both roles in this organization before connecting them.",
+    ),
+    (
+        AdministrationMatch::Contains(&["Invalid Cedar policy"]),
+        "INVALID_INPUT",
+        "The policy could not be parsed as Cedar. Check its syntax before saving.",
+    ),
+    (
+        AdministrationMatch::Contains(&[
+            "Invalid",
+            "invalid",
+            "must",
+            "Choose a",
+            "unsupported",
+            "exceeds",
+        ]),
+        "INVALID_INPUT",
+        "Check the values entered. One or more fields are invalid or exceed the allowed limits.",
+    ),
+    (
+        AdministrationMatch::Contains(&["unavailable", "could not"]),
+        "PROVIDER_UNAVAILABLE",
+        "The authentication or permissions service is temporarily unavailable. Try again shortly.",
+    ),
+];
+const ADMINISTRATION_FALLBACK: (&str, &str) = (
+    "INTERNAL_ERROR",
+    "The change could not be saved. Try again; contact support with the request identifier if it continues.",
+);
+
 /// Returns actionable public errors without exposing storage or provider
 /// details.
 fn administration_error(error: anyhow::Error) -> FieldError {
     let messages = error.chain().map(ToString::to_string).collect::<Vec<_>>();
-    let has =
-        |part: &str| messages.iter().any(|message| message.contains(part));
-    let (code, message) = if has("own account") {
-        (
-            "SELF_SUSPENSION",
-            "You cannot suspend or delete your own account. Ask another administrator to make this change.",
-        )
-    } else if has("active administrator must") {
-        (
-            "LAST_ADMINISTRATOR",
-            "An active administrator must remain in the organization.",
-        )
-    } else if has("Authorization denied") ||
-        has("not a tenant admin") ||
-        has("access is denied")
-    {
-        (
-            "FORBIDDEN",
-            "You do not have permission to make this change in this organization.",
-        )
-    } else if has("Permission import disabled") ||
-        has("Permission import is disabled")
-    {
-        (
-            "PERMISSION_IMPORT_DISABLED",
-            "Enable automatic permission import before applying these rules.",
-        )
-    } else if messages.iter().any(|message| {
-        message.starts_with("User '") &&
-            (message.ends_with("is disabled") ||
-                message.ends_with("not found"))
-    }) {
-        (
-            "UNAUTHENTICATED",
-            "Your account is unavailable. Sign in again or contact an administrator.",
-        )
-    } else if has("managed by your identity provider") {
-        (
-            "MANAGED_BY_PROVIDER",
-            "This role is managed by your identity provider. Change its group mapping before removing it here.",
-        )
-    } else if has("limit of 256 role names") {
-        (
-            "LIMIT_EXCEEDED",
-            "This organization has reached its limit of 256 role names, including archived roles. Contact support to review its capacity.",
-        )
-    } else if has("limit of 128 access policies") {
-        (
-            "LIMIT_EXCEEDED",
-            "This organization has reached its limit of 128 access policies, including inactive policies. Update an existing policy instead.",
-        )
-    } else if has("8192 bytes") || has("policy content budget") {
-        (
-            "LIMIT_EXCEEDED",
-            "Keep each access policy within 8 KB and the organization's combined active policies within 1 MB.",
-        )
-    } else if has("at most 16 levels") {
-        (
-            "LIMIT_EXCEEDED",
-            "Keep the role hierarchy within 16 levels so access checks remain fast and reliable.",
-        )
-    } else if has("hierarchy connections before deleting") {
-        (
-            "CONFLICT",
-            "Remove this role's parent and child connections before deleting it.",
-        )
-    } else if has("domain") && (has("verified") || has("ownership")) {
-        (
-            "DOMAIN_NOT_VERIFIED",
-            "Verify your company email domain before connecting your identity provider.",
-        )
-    } else if has("cycle") || has("itself") {
-        (
-            "INVALID_INPUT",
-            "This role hierarchy would contain a cycle. Choose a different parent role.",
-        )
-    } else if has("Remove the current parent") ||
-        has("Remove the existing parent")
-    {
-        (
-            "CONFLICT",
-            "Remove the current parent role before choosing another one.",
-        )
-    } else if has("Invalid organization name") {
-        (
-            "INVALID_INPUT",
-            "Enter an organization name between 1 and 128 characters, without control characters.",
-        )
-    } else if has("Invalid local identifier") {
-        (
-            "INVALID_INPUT",
-            "Use 1 to 64 letters, numbers, hyphens or underscores for this identifier.",
-        )
-    } else if has("OIDC issuer requires HTTPS") {
-        (
-            "INVALID_INPUT",
-            "Use the HTTPS issuer address provided by your identity provider.",
-        )
-    } else if has("Supply both OIDC credentials") ||
-        has("Invalid OIDC credentials")
-    {
-        (
-            "INVALID_INPUT",
-            "Enter both the client ID and client secret, or leave both empty to use discovery.",
-        )
-    } else if has("Invalid SAML metadata") {
-        (
-            "INVALID_INPUT",
-            "Enter the HTTPS metadata URL or valid SAML metadata XML from your identity provider.",
-        )
-    } else if has("Invalid email domain") ||
-        has("Invalid domain label") ||
-        has("Domain must be canonical ASCII") ||
-        has("IP address is not a domain")
-    {
-        (
-            "INVALID_INPUT",
-            "Enter a company email domain, such as example.com.",
-        )
-    } else if has("Both roles must exist") {
-        (
-            "INVALID_INPUT",
-            "Create both roles in this organization before connecting them.",
-        )
-    } else if has("Invalid Cedar policy") {
-        (
-            "INVALID_INPUT",
-            "The policy could not be parsed as Cedar. Check its syntax before saving.",
-        )
-    } else if has("Invalid") ||
-        has("invalid") ||
-        has("must") ||
-        has("Choose a") ||
-        has("unsupported") ||
-        has("exceeds")
-    {
-        (
-            "INVALID_INPUT",
-            "Check the values entered. One or more fields are invalid or exceed the allowed limits.",
-        )
-    } else if has("unavailable") || has("could not") {
-        (
-            "PROVIDER_UNAVAILABLE",
-            "The authentication or permissions service is temporarily unavailable. Try again shortly.",
-        )
-    } else {
-        (
-            "INTERNAL_ERROR",
-            "The change could not be saved. Try again; contact support with the request identifier if it continues.",
-        )
-    };
+    let (code, message) = ADMINISTRATION_ERRORS
+        .iter()
+        .find(|(condition, _, _)| condition.matches(&error, &messages))
+        .map_or(ADMINISTRATION_FALLBACK, |(_, code, message)| {
+            (*code, *message)
+        });
     tracing::warn!(
         event.name = "administration.operation.rejected",
         error.code = code,
@@ -2761,7 +2808,7 @@ impl AdministrationMutation {
                 "SSO management is unavailable"
             ))
         })?;
-        let input: crate::authentication::FederationConfig =
+        let input: crate::domain::federation::FederationConfig =
             configuration.into();
         service
             .configure_role_sync(
@@ -3320,18 +3367,24 @@ impl Mutation {
             .utils
             .as_ref()
             .ok_or_else(|| FieldError::from("Email service is unavailable"))?;
-        service.operation(&ctx.tenant_id, &ctx.user_id, &request.0, false).await
+        service
+            .operation(
+                &ctx.tenant_id,
+                &ctx.user_id,
+                &request.0,
+                EmailAuthority::UserAuthorized,
+            )
+            .await
             .map(DynamicJson)
-            .map_err(|error| FieldError::new(
-                "Email operation unavailable or denied",
-                juniper::graphql_value!({"code": match error.to_string().as_str() {
-                    "FORBIDDEN" => "FORBIDDEN",
-                    "AUTHENTICATION_FAILED" => "AUTHENTICATION_FAILED",
-                    "TLS_FAILED" => "TLS_FAILED",
-                    "CONNECTION_UNAVAILABLE" => "CONNECTION_UNAVAILABLE",
-                    _ => "EMAIL_FAILED",
-                }}),
-            ))
+            .map_err(|error| {
+                let code = error
+                    .downcast_ref::<EmailRejection>()
+                    .map_or("EMAIL_FAILED", |rejection| rejection.code());
+                FieldError::new(
+                    "Email operation unavailable or denied",
+                    juniper::graphql_value!({"code": code}),
+                )
+            })
     }
 
     /// Submit one administrative write per request because nested GraphQL
@@ -4115,26 +4168,49 @@ impl Subscription {
                 }
             };
             let actor = crate::application::usecases::pengolo::Principal { tenant: &tenant, user: &user, context: &context };
+            let recheck_period = std::time::Duration::from_secs(30);
+            let mut recheck = tokio::time::interval_at(
+                tokio::time::Instant::now() + recheck_period,
+                recheck_period,
+            );
+            recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut dirty = true;
+
             loop {
-                if usize::try_from(chrono::Utc::now().timestamp()).map_or(true, |now| now >= expires) {
-                    yield Err(FieldError::new("Authentication expired", juniper::graphql_value!({"code":"AUTHENTICATION_EXPIRED"})));
+                if usize::try_from(chrono::Utc::now().timestamp())
+                    .map_or(true, |now| now >= expires)
+                {
+                    yield Err(FieldError::new(
+                        "Authentication expired",
+                        juniper::graphql_value!({"code": "AUTHENTICATION_EXPIRED"}),
+                    ));
                     break;
                 }
                 if service.verify_library_access(&actor, project_id.as_deref()).await.is_err() {
-                    yield Err(FieldError::new("Library access unavailable", juniper::graphql_value!({"code":"FORBIDDEN"})));
+                    yield Err(FieldError::new(
+                        "Library access unavailable",
+                        juniper::graphql_value!({"code": "FORBIDDEN"}),
+                    ));
                     break;
                 }
-                if dirty { yield Ok(true); }
-                // Recheck revocation on quiet libraries without polling file records.
-                tokio::select! {
-                    change = changes.recv() => match change {
-                        Ok(change) => dirty = change.matches(&tenant, &user, project_id.as_deref()),
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => dirty = true,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    },
-                    () = tokio::time::sleep(std::time::Duration::from_secs(30)) => { dirty = false; }
+                if dirty {
+                    yield Ok(true);
                 }
+
+                // Unrelated changes cannot trigger permission I/O or postpone revocation checks.
+                dirty = loop {
+                    tokio::select! {
+                        biased;
+
+                        _ = recheck.tick() => break false,
+                        change = changes.recv() => match change {
+                            Ok(change) if change.matches(&tenant, &user, project_id.as_deref()) => break true,
+                            Ok(_) => {},
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break true,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        },
+                    }
+                };
             }
         })
     }
@@ -4159,20 +4235,66 @@ impl Subscription {
         let temporary = temporary.unwrap_or(false);
         Box::pin(async_stream::stream! {
             let mut changes = service.output_changes();
-            let actor=crate::application::usecases::pengolo::Principal {tenant:&tenant,user:&user,context:&context};let mut cursor=after;let mut status=String::new();
+            let actor = crate::application::usecases::pengolo::Principal {
+                tenant: &tenant,
+                user: &user,
+                context: &context,
+            };
+            let mut cursor = after;
+            let mut status = None;
             loop {
-                if usize::try_from(chrono::Utc::now().timestamp()).map_or(true,|now|now>=expires) {yield Err(FieldError::new("Authentication expired",juniper::graphql_value!({"code":"AUTHENTICATION_EXPIRED"})));break;}
-                match service.events(&actor,&generation_id,cursor,temporary).await {
-                    Ok(page)=> {
-                        let next=page.get("events").and_then(Value::as_array).and_then(|events|events.last()).and_then(|event|event.get("sequence")).and_then(Value::as_i64).and_then(|sequence|i32::try_from(sequence).ok()).unwrap_or(cursor);
-                        let next_status=page.get("status").and_then(Value::as_str).unwrap_or("failed").to_owned();let terminal=matches!(next_status.as_str(),"completed"|"failed"|"cancelled");
-                        if next>cursor || status!=next_status {cursor=next;status=next_status;yield pengolo_result(Ok(page));}
-                        if terminal {break;}
-                    },
-                    Err(_)=>{yield Err(FieldError::new("Generation access unavailable",juniper::graphql_value!({"code":"FORBIDDEN"})));break;}
+                if usize::try_from(chrono::Utc::now().timestamp())
+                    .map_or(true, |now| now >= expires)
+                {
+                    yield Err(FieldError::new(
+                        "Authentication expired",
+                        juniper::graphql_value!({"code": "AUTHENTICATION_EXPIRED"}),
+                    ));
+                    break;
                 }
-                // Subscribe before reading so a committed fragment cannot fall between replay and waiting.
-                crate::application::usecases::pengolo::wait_for_output(&mut changes, &generation_id).await;
+
+                let Ok(value) = service.events(&actor, &generation_id, cursor, temporary).await else {
+                    yield Err(FieldError::new(
+                        "Generation access unavailable",
+                        juniper::graphql_value!({"code": "FORBIDDEN"}),
+                    ));
+                    break;
+                };
+                let page: pengolo::Replay = match serde_json::from_value(value) {
+                    Ok(page) => page,
+                    Err(_) => {
+                        tracing::warn!(event.name = "pengolo.request.refused");
+                        yield Err(FieldError::new(
+                            "Pengolo resource unavailable or request rejected",
+                            juniper::graphql_value!({"code": "REQUEST_FAILED"}),
+                        ));
+                        break;
+                    },
+                };
+                let next = page.events.last().map_or(cursor, |event| event.sequence);
+                let next_status = page.status;
+                let full = page.events.len() >= usize::from(
+                    crate::application::ports::pengolo_store::OUTPUT_REPLAY_PAGE_SIZE,
+                );
+                let advanced = next > cursor;
+                if advanced || status != Some(next_status) {
+                    cursor = next;
+                    status = Some(next_status);
+                    yield Ok(page);
+                }
+                if matches!(
+                    next_status,
+                    pengolo::PengoloStatus::Completed |
+                        pengolo::PengoloStatus::Failed |
+                        pengolo::PengoloStatus::Cancelled
+                ) {
+                    break;
+                }
+
+                // A full page can have a durable successor without a fresh notification.
+                if !full || !advanced {
+                    crate::application::usecases::pengolo::wait_for_output(&mut changes, &tenant, &generation_id, temporary).await;
+                }
             }
         })
     }
@@ -4655,13 +4777,36 @@ mod tests {
     #[test]
     fn administration_errors_preserve_recovery_codes_without_storage_details()
     {
-        let denied = administration_error(anyhow::anyhow!(
-            "You cannot suspend or delete your own account"
-        ));
+        let denied =
+            administration_error(UserMutationDenied::OwnAccount.into());
         assert!(denied.message().contains("Ask another administrator"));
         assert!(
             format!("{:?}", denied.extensions()).contains("SELF_SUSPENSION")
         );
+        let precedence = administration_error(
+            anyhow::Error::from(UserMutationDenied::InactiveAdministrator)
+                .context("Authorization denied"),
+        );
+        assert!(
+            format!("{:?}", precedence.extensions())
+                .contains("LAST_ADMINISTRATOR")
+        );
+        let domain = administration_error(
+            anyhow::anyhow!("ownership unavailable").context("domain"),
+        );
+        assert!(
+            format!("{:?}", domain.extensions())
+                .contains("DOMAIN_NOT_VERIFIED")
+        );
+        let identity = administration_error(
+            anyhow::Error::from(IdentityUnavailable::Disabled)
+                .context("private identity lookup"),
+        );
+        assert!(
+            format!("{:?}", identity.extensions()).contains("UNAUTHENTICATED")
+        );
+        assert!(!identity.message().contains("private"));
+
         let internal = administration_error(anyhow::anyhow!(
             "SQL failed for postgres://secret@database and private table"
         ));

@@ -751,6 +751,7 @@ py_test(
     data = glob(["dashboard/*"]) + [
         "//front:testing/browser-profile.ts",
         "//front:testing/browser-test.ts",
+        "//front:testing/coverage-report.ts",
         "//front/dashboard:shared/records.ts",
         "//front/dashboard:tests/email-profile.spec.ts",
         "//front/dashboard:tests/email-ui.spec.ts",

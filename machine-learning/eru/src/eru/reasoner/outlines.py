@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-import structlog
 from pydantic import BaseModel, create_model
+from structlog.stdlib import get_logger
 
 from eru.common.types import CanonicalEntity, RelationCandidate
 from eru.llm.outlines_base import OutlinesGenerator
 from eru.schema import GraphSchema
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class OutlinesReasoner(OutlinesGenerator):

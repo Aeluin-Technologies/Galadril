@@ -13,10 +13,11 @@ import numpy as np
 
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
-from galadril_inference.models.base import BaseModel
+from galadril_inference.models.base import BaseModel, validate_model_schema
 from galadril_inference.models.reranking import Features
 
 _REPO = "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF"
@@ -199,8 +200,8 @@ class QwenRerankerModel(BaseModel):
                 self._ctx.close()
                 self._ctx = None
 
-    def input_schema(self) -> dict[str, object]:
-        return Features.model_json_schema()
+    def input_schema(self) -> ModelSchema:
+        return validate_model_schema(Features.model_json_schema())
 
-    def output_schema(self) -> dict[str, object]:
+    def output_schema(self) -> ModelSchema:
         return {"type": "object", "required": ["scores", "profile_id"]}

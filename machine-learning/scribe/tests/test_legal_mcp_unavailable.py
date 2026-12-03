@@ -11,6 +11,7 @@ from galadril_plugins.law.piste_tools import research_tools
 from galadril_scribe.contracts import RunRequest, Settings
 from galadril_scribe.extensions import ToolExtension
 from galadril_scribe.runtime import Runtime
+from pydantic import SecretStr
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
@@ -96,7 +97,7 @@ class LegalAvailabilityTest(unittest.IsolatedAsyncioTestCase):
                 async for chunk in runtime.stream(
                     RunRequest(
                         prompt="Research the issue and explain missing sources",
-                        capability="a" * 64,
+                        capability=SecretStr("a" * 64),
                         tool_ids=(descriptor.id,),
                         web_search=True,
                     )

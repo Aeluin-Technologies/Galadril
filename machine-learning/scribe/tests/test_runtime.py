@@ -10,7 +10,7 @@ import httpx
 import pytest
 from galadril_scribe.contracts import RunRequest, Settings
 from galadril_scribe.runtime import Runtime, create_app
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from pydantic_ai.models.test import TestModel
 from structlog.testing import capture_logs
 
@@ -24,7 +24,7 @@ def settings() -> Settings:
 
 
 def request() -> RunRequest:
-    return RunRequest(prompt="Find evidence", capability="a" * 64)
+    return RunRequest(prompt="Find evidence", capability=SecretStr("a" * 64))
 
 
 @pytest.fixture
@@ -47,7 +47,7 @@ def test_contract_rejects_model_controlled_identity_and_system_history() -> (
 
 def test_contract_bounds_input() -> None:
     with pytest.raises(ValidationError):
-        RunRequest(prompt="a" * 65537, capability="a" * 64)
+        RunRequest(prompt="a" * 65537, capability=SecretStr("a" * 64))
 
 
 def test_opaque_s3_documents_keep_their_verified_media_type() -> None:
@@ -1829,7 +1829,7 @@ async def test_private_memory_requires_web_approval_after_recall_or_recovery(
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="Verify private findings",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     web_search=True,
                     conversation_memory=not restored,
                     resume_state=state.model_dump_json() if restored else None,

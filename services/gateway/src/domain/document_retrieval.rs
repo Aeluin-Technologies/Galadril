@@ -182,6 +182,20 @@ pub struct Feature {
     pub embedding: Vec<f32>,
 }
 
+/// Bounds extracted relationships before embedding or persistence.
+pub(crate) fn validate_extracted_facts(facts: &[Fact]) -> Result<()> {
+    ensure!(
+        facts.len() <= 8 &&
+            facts.iter().all(|fact| {
+                [&fact.subject, &fact.predicate, &fact.object]
+                    .iter()
+                    .all(|text| !text.trim().is_empty() && text.len() <= 1024)
+            }),
+        "Invalid extracted relationships"
+    );
+    Ok(())
+}
+
 pub fn validate_index(
     source: &str,
     units: &[Unit],
@@ -211,17 +225,7 @@ pub fn validate_index(
                 unit.page.is_none_or(|page| (1..=1000).contains(&page)),
             "Invalid evidence span"
         );
-        ensure!(
-            unit.facts.len() <= 8 &&
-                unit.facts.iter().all(|fact| [
-                    &fact.subject,
-                    &fact.predicate,
-                    &fact.object
-                ]
-                .iter()
-                .all(|text| !text.trim().is_empty() && text.len() <= 1024)),
-            "Invalid extracted relationships"
-        );
+        validate_extracted_facts(&unit.facts)?;
     }
     let mut dimension = None;
     let mut positions =
@@ -345,6 +349,26 @@ mod tests {
             );
             assert!(SearchInput::parse(invalid).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn indexing_rejects_unbounded_or_blank_extracted_facts()
+    -> anyhow::Result<()> {
+        let fact = Fact {
+            subject: "source".into(),
+            predicate: "supports".into(),
+            object: "claim".into(),
+        };
+        validate_extracted_facts(&vec![fact.clone(); 8])?;
+        assert!(validate_extracted_facts(&vec![fact.clone(); 9]).is_err());
+        assert!(
+            validate_extracted_facts(&[Fact {
+                object: " ".into(),
+                ..fact
+            }])
+            .is_err()
+        );
         Ok(())
     }
 

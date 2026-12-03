@@ -1,8 +1,32 @@
 //! Outbound port for tenant-scoped users, roles, and Cedar policies.
 
+use std::fmt;
+
 use anyhow::Result;
 
 use crate::domain::directory_label::DirectorySubject;
+
+/// Policy denials for a guarded user state change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserMutationDenied {
+    OwnAccount,
+    InactiveAdministrator,
+}
+
+impl fmt::Display for UserMutationDenied {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::OwnAccount => {
+                "You cannot suspend or delete your own account"
+            },
+            Self::InactiveAdministrator => {
+                "An active administrator must perform this operation"
+            },
+        })
+    }
+}
+
+impl std::error::Error for UserMutationDenied {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IamUser {
@@ -208,7 +232,8 @@ pub trait IamStore: Send + Sync {
         is_active: bool,
     ) -> Result<()>;
     /// Serializes user state changes and requires a surviving active
-    /// administrator.
+    /// administrator. Policy denials return [`UserMutationDenied`] so callers
+    /// can distinguish them from persistence failures.
     async fn set_user_guarded(
         &self,
         tenant_id: &str,

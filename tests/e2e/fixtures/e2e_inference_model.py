@@ -9,6 +9,7 @@ from typing import Literal
 
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
@@ -145,10 +146,10 @@ class E2EDeterministicModel(BaseModel):
             request_id=request.request_id,
         )
 
-    def input_schema(self) -> dict[str, object]:
+    def input_schema(self) -> ModelSchema:
         return {"type": "object"}
 
-    def output_schema(self) -> dict[str, object]:
+    def output_schema(self) -> ModelSchema:
         return {"type": "object"}
 
     def cleanup(self) -> None:

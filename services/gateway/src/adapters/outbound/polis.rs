@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use x509_cert::der::Decode;
 
 use crate::application::ports::sso::SsoBroker;
-use crate::domain::sso::{ConnectionInput, ProviderDiscovery};
+use crate::domain::sso::{ConnectionInput, ProviderDiscovery, SsoProtocol};
+
+const MAX_RESPONSE_BYTES: usize = 262_144;
 
 pub struct PolisBroker {
     http: Client,
@@ -70,12 +72,28 @@ impl PolisBroker {
             response.status().is_success(),
             "Identity provider request rejected"
         );
-        let mut bytes = Vec::with_capacity(4096);
+        let advertised =
+            response.content_length().map(usize::try_from).transpose()?;
+        ensure!(
+            advertised.is_none_or(|length| length <= MAX_RESPONSE_BYTES),
+            "Identity provider response too large"
+        );
+        let mut bytes =
+            Vec::with_capacity(advertised.unwrap_or(4096).min(4096));
         while let Some(chunk) = response.chunk().await? {
+            let length = bytes.len().saturating_add(chunk.len());
             ensure!(
-                bytes.len() + chunk.len() <= 262_144,
+                length <= MAX_RESPONSE_BYTES,
                 "Identity provider response too large"
             );
+            if length > bytes.capacity() {
+                let capacity = bytes
+                    .capacity()
+                    .saturating_mul(2)
+                    .max(length)
+                    .min(MAX_RESPONSE_BYTES);
+                bytes.reserve_exact(capacity - bytes.len());
+            }
             bytes.extend_from_slice(&chunk);
         }
         Ok(bytes)
@@ -484,6 +502,48 @@ fn public_address(address: std::net::IpAddr) -> bool {
     }
 }
 
+/// Updates require a unique match for the persisted client ID.
+/// Initial recovery may match the tenant-scoped canonical domain instead.
+fn existing_connection<'a>(
+    inventory: &'a Value,
+    existing_id: Option<&str>,
+    domain: &str,
+) -> Result<Option<&'a Value>> {
+    let (field, expected) =
+        existing_id.map_or(("name", domain), |id| ("clientID", id));
+    let mut matches = inventory
+        .as_array()
+        .context("Invalid Polis connection list")?
+        .iter()
+        .filter(|record| {
+            record.get(field).and_then(Value::as_str) == Some(expected)
+        });
+    let current = matches.next();
+    ensure!(matches.next().is_none(), "Ambiguous Polis connection");
+    ensure!(
+        existing_id.is_none() || current.is_some(),
+        "Existing connection is missing; explicit identity migration required"
+    );
+    Ok(current)
+}
+
+/// Keeps connection reconfiguration bound to the identity selected for PATCH.
+fn connection_reference<'a>(
+    record: &'a Value,
+    expected: Option<&str>,
+) -> Result<&'a str> {
+    let client_id = record
+        .get("clientID")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .context("Polis did not return a connection reference")?;
+    ensure!(
+        expected.is_none_or(|expected| expected == client_id),
+        "Polis returned a different connection reference"
+    );
+    Ok(client_id)
+}
+
 #[async_trait::async_trait]
 impl SsoBroker for PolisBroker {
     async fn detect(&self, address: &str) -> Result<ProviderDiscovery> {
@@ -500,6 +560,7 @@ impl SsoBroker for PolisBroker {
         input: &ConnectionInput,
         existing_id: Option<&str>,
     ) -> Result<String> {
+        let protocol = input.protocol()?;
         let mut url = self.private.join("/api/v1/sso")?;
         url.query_pairs_mut()
             .append_pair("tenant", tenant)
@@ -515,26 +576,16 @@ impl SsoBroker for PolisBroker {
                 .await?,
         )
         .await?;
-        let current = existing
-            .as_array()
-            .context("Invalid Polis connection list")?
-            .iter()
-            .find(|record| {
-                if let Some(id) = existing_id {
-                    record.get("clientID").and_then(Value::as_str) == Some(id)
-                } else {
-                    record.get("name").and_then(Value::as_str) ==
-                        Some(input.domain.as_str())
-                }
-            });
-        ensure!(
-            existing_id.is_none() || current.is_some(),
-            "Existing connection is missing; explicit identity migration required"
-        );
+        let current =
+            existing_connection(&existing, existing_id, &input.domain)?;
         if let Some(current) = current {
+            let current_protocol = if current.get("oidcProvider").is_some() {
+                SsoProtocol::Oidc
+            } else {
+                SsoProtocol::Saml
+            };
             ensure!(
-                current.get("oidcProvider").is_some() ==
-                    input.oidc_issuer.is_some(),
+                current_protocol == protocol,
                 "Protocol replacement requires an explicit identity migration"
             );
         }
@@ -577,21 +628,20 @@ impl SsoBroker for PolisBroker {
         } else {
             body.insert("rawMetadata".into(), json!(input.saml_metadata));
         }
-        let method = if let Some(current) = current {
-            body.insert(
-                "clientID".into(),
-                current
-                    .get("clientID")
-                    .context("Missing connection ID")?
-                    .clone(),
-            );
-            body.insert(
-                "clientSecret".into(),
-                current
-                    .get("clientSecret")
-                    .context("Missing connection credential")?
-                    .clone(),
-            );
+        let updated_id = if let Some(current) = current {
+            let client_id = connection_reference(current, None)?;
+            let secret = current
+                .get("clientSecret")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .context("Missing connection credential")?;
+            body.insert("clientID".into(), json!(client_id));
+            body.insert("clientSecret".into(), json!(secret));
+            Some(client_id)
+        } else {
+            None
+        };
+        let method = if updated_id.is_some() {
             Method::PATCH
         } else {
             Method::POST
@@ -608,11 +658,7 @@ impl SsoBroker for PolisBroker {
             .send()
             .await?;
         let value = Self::response_json(response).await?;
-        Ok(value
-            .get("clientID")
-            .and_then(Value::as_str)
-            .context("Polis did not return a connection reference")?
-            .to_owned())
+        Ok(connection_reference(&value, updated_id)?.to_owned())
     }
 
     async fn verify_domain(&self, domain: &str, proof: &str) -> Result<()> {
@@ -657,6 +703,79 @@ impl SsoBroker for PolisBroker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn fragmented_polis_response_respects_the_buffer_budget()
+    -> Result<()> {
+        let response = |last: usize| {
+            let chunks = futures::stream::iter([
+                Ok::<_, std::io::Error>(vec![b'a'; 160_000]),
+                Ok(vec![b'b'; last]),
+            ]);
+            reqwest::Response::from(axum::http::Response::new(
+                reqwest::Body::wrap_stream(chunks),
+            ))
+        };
+        let body = PolisBroker::response_bytes(response(
+            MAX_RESPONSE_BYTES - 160_000,
+        ))
+        .await?;
+        assert_eq!(body.len(), MAX_RESPONSE_BYTES);
+        assert!(body.capacity() <= MAX_RESPONSE_BYTES);
+        assert!(
+            PolisBroker::response_bytes(response(
+                MAX_RESPONSE_BYTES - 159_999
+            ))
+            .await
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn configured_connection_response_preserves_the_updated_identity()
+    -> Result<()> {
+        let response = json!({"clientID": "selected"});
+        assert_eq!(connection_reference(&response, None)?, "selected");
+        assert_eq!(
+            connection_reference(&response, Some("selected"))?,
+            "selected"
+        );
+        assert!(connection_reference(&response, Some("different")).is_err());
+        assert!(connection_reference(&json!({"clientID": ""}), None).is_err());
+        assert!(connection_reference(&json!({"clientID": 42}), None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn existing_connection_requires_a_unique_client_or_domain() -> Result<()> {
+        let inventory = json!([
+            {"clientID":"saved", "name":"acme.example"},
+            {"clientID":"other", "name":"acme.example"}
+        ]);
+        assert!(
+            existing_connection(&inventory, None, "acme.example").is_err()
+        );
+        let saved =
+            existing_connection(&inventory, Some("saved"), "acme.example")?;
+        assert_eq!(
+            saved.and_then(|row| row.get("clientID")),
+            Some(&json!("saved"))
+        );
+        assert!(
+            existing_connection(&inventory, Some("missing"), "acme.example")
+                .is_err()
+        );
+        assert!(
+            existing_connection(&inventory, None, "other.example")?.is_none()
+        );
+        let duplicate = json!([{"clientID":"saved"}, {"clientID":"saved"}]);
+        assert!(
+            existing_connection(&duplicate, Some("saved"), "acme.example")
+                .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn saml_preview_requires_one_idp_signing_certificates_and_safe_metadata()

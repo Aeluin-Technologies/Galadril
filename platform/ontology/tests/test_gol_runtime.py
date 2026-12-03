@@ -2,7 +2,7 @@
 
 import json
 import unittest
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,7 +24,7 @@ from galadril_ontology import (
     authorized_gol_reads,
     protected_gol_effects,
 )
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 
 def lease(tenant: str = "tenant-a") -> GolLease:
@@ -70,7 +70,7 @@ class Gateway:
         admission: str,
         *,
         effects: Sequence[GolEffect],
-    ) -> AsyncIterator[tuple[str, ...]]:
+    ) -> AsyncGenerator[tuple[str, ...], None]:
         self.calls += 1
         if not self.allowed or admission != "server-admission":
             raise GolDenied("GOL effect unavailable")
@@ -118,7 +118,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 target="communication.mail::Message",
                 destination="identity_state",
                 purpose="identity_resolution",
-                instance_id=f"message-{index}",
+                instanceId=f"message-{index}",
                 proposal={"length": index},
                 receipt="signed-value",
             )
@@ -344,11 +344,11 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
     async def test_missing_admission_never_opens_a_calculation(self) -> None:
         manager = GolRuntimeManager(Gateway())
         request = GolRequest(
-            source_object_id="raw:tenant-a/source/object",
-            tenant_id="tenant-a",
-            pipeline_id="mail",
-            pipeline_revision_id="revision",
-            block_id="sink",
+            sourceObjectId="raw:tenant-a/source/object",
+            tenantId="tenant-a",
+            pipelineId="mail",
+            pipelineRevisionId="revision",
+            blockId="sink",
         )
         with self.assertRaises(GolDenied):
             async with manager.bind(request, admission=None):
@@ -358,11 +358,11 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         gateway = Gateway()
         manager = GolRuntimeManager(gateway)
         request = GolRequest(
-            source_object_id="raw:tenant-a/source/object",
-            tenant_id="tenant-a",
-            pipeline_id="mail",
-            pipeline_revision_id="revision",
-            block_id="sink",
+            sourceObjectId="raw:tenant-a/source/object",
+            tenantId="tenant-a",
+            pipelineId="mail",
+            pipelineRevisionId="revision",
+            blockId="sink",
         )
         writes: list[str] = []
         async with manager.bind(request, admission="server-admission"):
@@ -377,7 +377,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                         destination="eskg",
                         purpose="persistence",
                         proposal={"subject": "approved"},
-                        instance_id="message-one",
+                        instanceId="message-one",
                     ),
                 )
             ):
@@ -392,7 +392,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                             destination="eskg",
                             purpose="persistence",
                             proposal={"subject": "approved"},
-                            instance_id="message-one",
+                            instanceId="message-one",
                         ),
                     )
                 ):
@@ -417,7 +417,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 destination="eskg",
                 purpose="persistence",
                 proposal={"subject": "approved"},
-                instance_id="message-one",
+                instanceId="message-one",
             ),
         )
         writes: list[str] = []
@@ -454,11 +454,11 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 return lease("tenant-b")
 
         request = GolRequest(
-            source_object_id="raw:tenant-a/source/object",
-            tenant_id="tenant-a",
-            pipeline_id="p",
-            pipeline_revision_id="r",
-            block_id="b",
+            sourceObjectId="raw:tenant-a/source/object",
+            tenantId="tenant-a",
+            pipelineId="p",
+            pipelineRevisionId="r",
+            blockId="b",
         )
         for manager, contract in (
             (GolRuntimeManager(WrongTenant()), GolBlockContract()),
@@ -482,11 +482,11 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         request = GolRequest(
-            source_object_id="raw:tenant-a/source/object",
-            tenant_id="tenant-a",
-            pipeline_id="p",
-            pipeline_revision_id="r",
-            block_id="b",
+            sourceObjectId="raw:tenant-a/source/object",
+            tenantId="tenant-a",
+            pipelineId="p",
+            pipelineRevisionId="r",
+            blockId="b",
         )
         for response in (
             httpx.Response(200, content=b"x" * (2 * 1024 * 1024 + 1)),
@@ -514,21 +514,23 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
 
     async def test_runtime_requests_require_an_exact_source_scope(self) -> None:
         with self.assertRaises(ValidationError):
-            GolRequest(
-                tenant_id="tenant-a",
-                pipeline_id="p",
-                pipeline_revision_id="r",
-                block_id="b",
+            GolRequest.model_validate(
+                {
+                    "tenantId": "tenant-a",
+                    "pipelineId": "p",
+                    "pipelineRevisionId": "r",
+                    "blockId": "b",
+                }
             )
 
     async def test_writes_require_a_business_proposal(self) -> None:
         manager = GolRuntimeManager(Gateway())
         request = GolRequest(
-            tenant_id="tenant-a",
-            pipeline_id="p",
-            pipeline_revision_id="r",
-            block_id="b",
-            source_object_id="raw:tenant-a/source/object",
+            tenantId="tenant-a",
+            pipelineId="p",
+            pipelineRevisionId="r",
+            blockId="b",
+            sourceObjectId="raw:tenant-a/source/object",
         )
         async with manager.bind(request, admission="server-admission"):
             with self.assertRaises(GolDenied):
@@ -539,7 +541,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                             target="communication.mail::Message",
                             destination="eskg",
                             purpose="persistence",
-                            instance_id="message-one",
+                            instanceId="message-one",
                         ),
                     )
                 ):
@@ -549,11 +551,11 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         request = GolRequest(
-            tenant_id="tenant-a",
-            pipeline_id="p",
-            pipeline_revision_id="r",
-            block_id="b",
-            source_object_id="raw:tenant-a/source/object",
+            tenantId="tenant-a",
+            pipelineId="p",
+            pipelineRevisionId="r",
+            blockId="b",
+            sourceObjectId="raw:tenant-a/source/object",
         )
         calls: list[str] = []
 
@@ -563,11 +565,12 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 "Invalid business values must not reach transport"
             )
 
-        for proposal in (
+        invalid_proposals: tuple[dict[str, JsonValue], ...] = (
             {"value": float("nan")},
             {"value": 1 << 128},
             {"value": "x" * (128 * 1024)},
-        ):
+        )
+        for proposal in invalid_proposals:
             client = GatewayGolClient(
                 "http://api-proxy:8082", worker_key_path=self.worker_key_path
             )
@@ -587,7 +590,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                                 destination="eskg",
                                 purpose="persistence",
                                 proposal=proposal,
-                                instance_id="message-one",
+                                instanceId="message-one",
                             ),
                         ),
                     ):
@@ -598,11 +601,11 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
 
     async def test_allowed_without_receipt_cannot_reach_a_write(self) -> None:
         request = GolRequest(
-            tenant_id="tenant-a",
-            pipeline_id="p",
-            pipeline_revision_id="r",
-            block_id="b",
-            source_object_id="raw:tenant-a/source/object",
+            tenantId="tenant-a",
+            pipelineId="p",
+            pipelineRevisionId="r",
+            blockId="b",
+            sourceObjectId="raw:tenant-a/source/object",
         )
         client = GatewayGolClient(
             "http://api-proxy:8082", worker_key_path=self.worker_key_path
@@ -633,7 +636,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                             destination="eskg",
                             purpose="persistence",
                             proposal={"subject": "approved"},
-                            instance_id="message-one",
+                            instanceId="message-one",
                         ),
                     ),
                 ) as receipts:
@@ -961,11 +964,11 @@ class WorkerCredential(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def request() -> GolRequest:
         return GolRequest(
-            tenant_id="tenant-a",
-            pipeline_id="p",
-            pipeline_revision_id="r",
-            block_id="b",
-            source_object_id="raw:tenant-a/source/object",
+            tenantId="tenant-a",
+            pipelineId="p",
+            pipelineRevisionId="r",
+            blockId="b",
+            sourceObjectId="raw:tenant-a/source/object",
         )
 
 

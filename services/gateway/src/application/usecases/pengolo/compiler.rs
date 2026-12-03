@@ -42,7 +42,7 @@ impl PengoloService {
     pub async fn authorize_compiler(
         &self,
         capability: &str,
-        request: AuthorizationRequest,
+        request: &AuthorizationRequest,
     ) -> Result<Grant> {
         ensure!(capability.len() == 64, "Invalid compiler delegation");
         let (tenant, generation, temporary) =
@@ -146,18 +146,18 @@ impl PengoloService {
     pub async fn authorize_compiler_execution(
         &self,
         scope: &CompilerExecution,
-        request: AuthorizationRequest,
+        request: &AuthorizationRequest,
     ) -> Result<Grant> {
         let actor = scope.actor();
         self.verify(&actor).await?;
-        let tenant = actor.tenant.to_owned();
+        let tenant = actor.tenant;
         let execution = &scope.execution_context;
         let temporary = scope.temporary;
         let mut grant = scope.grant.clone();
         if let Some(project) = grant.project.as_deref() {
             self.project(&actor, project).await?;
         }
-        let Some(policy) = request.template else {
+        let Some(policy) = &request.template else {
             ensure!(
                 matches!(request.action, Action::Resolve | Action::PublishPdf),
                 "Template policy required"
@@ -238,7 +238,7 @@ impl PengoloService {
                         subject_relation: String::new(),
                     }
                 };
-            let mut tuples = vec![tuple("parent", "tenant", &tenant)];
+            let mut tuples = vec![tuple("parent", "tenant", tenant)];
             if policy.scope != Scope::Plugin {
                 tuples.push(tuple("owner", "user", &grant.actor));
             }
@@ -246,12 +246,12 @@ impl PengoloService {
                 tuples.push(tuple("library", "project", project));
             }
             if policy.scope == Scope::Tenant {
-                tuples.push(tuple("tenant_access", "tenant", &tenant));
+                tuples.push(tuple("tenant_access", "tenant", tenant));
             }
             if let Some(plugin) = &policy.plugin {
                 tuples.push(tuple("plugin_source", "document_plugin", plugin));
             }
-            self.access.set_many(&tenant, &tuples, true).await?;
+            self.access.set_many(tenant, &tuples, true).await?;
         } else {
             let permission = match request.action {
                 Action::View => Permission::View,
@@ -275,7 +275,7 @@ impl PengoloService {
                 "Template permission denied"
             );
             if !policy.owner.is_empty() {
-                validate_scope(&grant, &policy)?;
+                validate_scope(&grant, policy)?;
                 if let Some(project) = &policy.project {
                     self.project(&actor, project).await?;
                 }
@@ -350,7 +350,7 @@ impl PengoloService {
     ) -> Result<Value> {
         self.authorize_compiler(
             capability,
-            AuthorizationRequest {
+            &AuthorizationRequest {
                 action: Action::PublishPdf,
                 template: None,
             },
@@ -635,7 +635,7 @@ impl PengoloService {
         let grant = self
             .authorize_compiler(
                 token,
-                AuthorizationRequest {
+                &AuthorizationRequest {
                     action: Action::Resolve,
                     template: None,
                 },

@@ -20,13 +20,15 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     ModelStatus,
     PredictionRequest,
     PredictionResult,
 )
 from galadril_inference.core.engine import InferenceEngine
 from galadril_inference.loading.loader import ArtifactLoader
-from galadril_inference.models.base import BaseModel
+from galadril_inference.models.base import BaseModel, validate_model_schema
+from pydantic import ValidationError
 
 _MODEL = "engine_test"
 _VERSION = "1.0.0"
@@ -109,14 +111,22 @@ class OfflineModel(BaseModel):
             confidence=1.0,
         )
 
-    def input_schema(self) -> dict[str, object]:
+    def input_schema(self) -> ModelSchema:
         return {}
 
-    def output_schema(self) -> dict[str, object]:
+    def output_schema(self) -> ModelSchema:
         return {}
 
     def cleanup(self) -> None:
         self._weights = None
+
+
+def test_model_schema_requires_json_values() -> None:
+    schema = {"type": "object", "properties": {"name": {"type": "string"}}}
+    assert validate_model_schema(schema) == schema
+
+    with pytest.raises(ValidationError):
+        validate_model_schema({"default": object()})
 
 
 @pytest.fixture

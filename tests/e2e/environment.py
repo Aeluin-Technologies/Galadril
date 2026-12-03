@@ -11,7 +11,7 @@ import secrets
 import signal
 import tarfile
 from collections import deque
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -901,7 +901,7 @@ class ComposeEnvironment:
 
 
 @asynccontextmanager
-async def pipeline_environment() -> AsyncIterator[ComposeEnvironment]:
+async def pipeline_environment() -> AsyncGenerator[ComposeEnvironment, None]:
     """Yields one environment and emits diagnostics before teardown."""
     environment = ComposeEnvironment()
     output = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")

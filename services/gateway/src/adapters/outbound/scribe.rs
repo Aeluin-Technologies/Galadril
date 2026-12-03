@@ -195,7 +195,8 @@ impl ConversationAgent for ScribeAgent {
             .timeout(Duration::from_secs(180))
             .json(&request)
             .send()
-            .await?;
+            .await
+            .context("Document inference transport unavailable")?;
         anyhow::ensure!(
             response.status().is_success(),
             "Document inference unavailable"
@@ -207,7 +208,8 @@ impl ConversationAgent for ScribeAgent {
         let body = bounded_body(response, limit)
             .await
             .context("Document inference response unavailable")?;
-        Ok(serde_json::from_slice(&body)?)
+        serde_json::from_slice(&body)
+            .context("Invalid document inference response")
     }
 
     async fn capabilities(
@@ -453,10 +455,14 @@ async fn bounded_body(
         .await
         .context("Scribe response interrupted")?
     {
-        anyhow::ensure!(
-            body.len().saturating_add(chunk.len()) <= max_bytes,
-            "Scribe response exceeds limit"
-        );
+        let length = body.len().saturating_add(chunk.len());
+        anyhow::ensure!(length <= max_bytes, "Scribe response exceeds limit");
+        // Geometric growth stays inside the wire budget even near the limit.
+        if length > body.capacity() {
+            let capacity =
+                body.capacity().saturating_mul(2).max(length).min(max_bytes);
+            body.reserve_exact(capacity - body.len());
+        }
         body.extend_from_slice(&chunk);
     }
     Ok(body)
@@ -506,32 +512,41 @@ where
 {
     Box::pin(async_stream::try_stream! {
         let mut input = Box::pin(input);
-        let mut buffer = Vec::with_capacity(8192);
+        let mut buffer = Vec::new();
         let mut completed = false;
         while let Some(part) = input.next().await {
             let part = part?;
-            for &byte in part.as_ref() {
-                if byte == b'\n' {
-                    let chunk: RuntimeChunk = serde_json::from_slice(&buffer)
-                        .map_err(|_| anyhow::anyhow!("Invalid Scribe event"))?;
-                    buffer.clear();
-                    match chunk {
-                        RuntimeChunk::Content { content } => { yield AgentChunk::Content(content); },
-                        RuntimeChunk::Activity { content } => { crate::domain::agent_activity::AgentActivity::parse(&content)?; },
-                        RuntimeChunk::Tool { content } => {
-                            let progress = crate::domain::pengolo::OutputEvent {sequence: 1, kind: "tool".into(), content};
-                            progress.validate_tool_progress()?;
-                        },
-                        RuntimeChunk::Completed { .. } => { completed = true; break; },
-                        RuntimeChunk::Failed { .. } => {
-                            Err::<(), _>(anyhow::anyhow!("Scribe generation failed"))?;
-                        },
-                    }
+            for frame in part.as_ref().split_inclusive(|byte| *byte == b'\n') {
+                let line = frame.strip_suffix(b"\n");
+                let bytes = line.unwrap_or(frame);
+                if buffer.len().saturating_add(bytes.len()) > 65536 {
+                    Err::<(), _>(anyhow::anyhow!("Scribe event exceeds limit"))?;
+                }
+
+                // Only a frame spanning transport chunks needs assembly.
+                let chunk: RuntimeChunk = if line.is_some() && buffer.is_empty() {
+                    serde_json::from_slice(bytes)
                 } else {
-                    if buffer.len() >= 65536 {
-                        Err::<(), _>(anyhow::anyhow!("Scribe event exceeds limit"))?;
+                    buffer.extend_from_slice(bytes);
+                    if line.is_none() {
+                        continue;
                     }
-                    buffer.push(byte);
+                    serde_json::from_slice(&buffer)
+                }
+                .map_err(|_| anyhow::anyhow!("Invalid Scribe event"))?;
+                buffer.clear();
+
+                match chunk {
+                    RuntimeChunk::Content { content } => { yield AgentChunk::Content(content); },
+                    RuntimeChunk::Activity { content } => { crate::domain::agent_activity::AgentActivity::parse(&content)?; },
+                    RuntimeChunk::Tool { content } => {
+                        let progress = crate::domain::pengolo::OutputEvent { sequence: 1, kind: "tool".into(), content };
+                        progress.validate_tool_progress()?;
+                    },
+                    RuntimeChunk::Completed { .. } => { completed = true; break; },
+                    RuntimeChunk::Failed { .. } => {
+                        Err::<(), _>(anyhow::anyhow!("Scribe generation failed"))?;
+                    },
                 }
             }
             if completed { break; }
@@ -576,6 +591,16 @@ mod tests {
                             axum::Json(request)
                         },
                     ),
+                )
+                .route(
+                    "/runs/documents/parse",
+                    axum::routing::post(|| async { "invalid json" }),
+                )
+                .route(
+                    "/runs/documents/embed",
+                    axum::routing::post(|| async {
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE
+                    }),
                 );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let config = ScribeRuntimeConfig {
@@ -600,6 +625,22 @@ mod tests {
             agent.document_operation(crate::application::ports::conversation_agent::DocumentOperation::Rank, request.clone()).await?,
             request
         );
+
+        use crate::application::ports::conversation_agent::DocumentOperation;
+        for (operation, expected) in [
+            (
+                DocumentOperation::Parse,
+                "Invalid document inference response",
+            ),
+            (DocumentOperation::Embed, "Document inference unavailable"),
+        ] {
+            let failure = agent
+                .document_operation(operation, request.clone())
+                .await
+                .err()
+                .context("Invalid Scribe response should be rejected")?;
+            assert_eq!(failure.to_string(), expected);
+        }
 
         stop.send(()).map_err(|()| {
             anyhow::anyhow!("Scribe test server stopped early")
@@ -727,6 +768,13 @@ mod tests {
             ]);
             axum::body::Body::from_stream(chunks)
         }))
+        .route("/chunked-budget", axum::routing::get(|| async {
+            let chunks = futures::stream::iter([
+                Ok::<_, std::convert::Infallible>("x".repeat(5_000)),
+                Ok("y".repeat(4_000)),
+            ]);
+            axum::body::Body::from_stream(chunks)
+        }))
         .route("/invalid", axum::routing::get(|| async { "private-provider-details" }))
         .route("/denied", axum::routing::get(|| async { axum::http::StatusCode::FORBIDDEN }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -754,6 +802,11 @@ mod tests {
         let client = reqwest::Client::new();
         assert_eq!(fetch_catalog_body(&client, &chunked, 6).await?, b"abcdef");
         assert!(fetch_catalog_body(&client, &chunked, 5).await.is_err());
+        let budget = endpoint.replace("/models", "/chunked-budget");
+        let body = fetch_catalog_body(&client, &budget, 9_000).await?;
+        assert_eq!(body.len(), 9_000);
+        assert!(body.capacity() <= 9_000);
+        assert!(fetch_catalog_body(&client, &budget, 8_999).await.is_err());
         for path in ["oversized", "invalid", "denied"] {
             let invalid = endpoint.replace("/models", &format!("/{path}"));
             let result = fetch_models(&reqwest::Client::new(), &invalid).await;
@@ -822,7 +875,10 @@ mod tests {
         )]);
         let output = decode_stream(incomplete).collect::<Vec<_>>().await;
         assert!(output.last().is_some_and(Result::is_err));
-        let oversized = futures::stream::iter([Ok(vec![b'x'; 65537])]);
+        let oversized = futures::stream::iter([
+            Ok(vec![b'x'; 65_536]),
+            Ok(b"x\n".to_vec()),
+        ]);
         let output = decode_stream(oversized).collect::<Vec<_>>().await;
         assert!(output.first().is_some_and(Result::is_err));
         Ok(())

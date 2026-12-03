@@ -6,8 +6,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import structlog
 from numpy.typing import NDArray
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
     ModelLoadError,
@@ -15,13 +15,18 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
 from galadril_inference.models.base import BaseModel
-from galadril_inference.models.runtime import create_session
+from galadril_inference.models.runtime import (
+    OnnxSession,
+    create_session,
+    run_tensors,
+)
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _MODEL_NAME = "owlv2"
 _MODEL_VERSION = "1.1.0"
@@ -33,7 +38,7 @@ class OwlV2Model(BaseModel):
 
     def __init__(self) -> None:
         """Initialize the OwlV2 wrapper."""
-        self._session: Any | None = None
+        self._session: OnnxSession | None = None
         self._processor: Any | None = None
 
     def meta(self) -> ModelMeta:
@@ -121,7 +126,7 @@ class OwlV2Model(BaseModel):
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
         """Run object detection."""
-        self._ensure_loaded()
+        session = self._ensure_loaded()
         from PIL import Image
 
         image_array = self._extract_image(request)
@@ -138,14 +143,14 @@ class OwlV2Model(BaseModel):
             inputs = self._processor(
                 text=[labels], images=pil_image, return_tensors="np"
             )
-            input_names = {value.name for value in self._session.get_inputs()}
+            input_names = {value.name for value in session.get_inputs()}
             feeds = {
                 key: np.ascontiguousarray(value)
                 for key, value in inputs.items()
                 if key in input_names
             }
-            output_meta = self._session.get_outputs()
-            output_values = self._session.run(None, feeds)
+            output_meta = session.get_outputs()
+            output_values = run_tensors(session, feeds)
             outputs = {
                 meta.name: value
                 for meta, value in zip(output_meta, output_values, strict=True)
@@ -190,7 +195,7 @@ class OwlV2Model(BaseModel):
         except Exception as exc:
             raise RuntimeError(f"OwlV2 inference failed: {exc}") from exc
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "required": ["image", "text"],
@@ -201,7 +206,7 @@ class OwlV2Model(BaseModel):
             },
         }
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> ModelSchema:
         return {
             "type": "object",
             "properties": {
@@ -232,9 +237,11 @@ class OwlV2Model(BaseModel):
             },
         }
 
-    def _ensure_loaded(self) -> None:
-        if self._session is None or self._processor is None:
+    def _ensure_loaded(self) -> OnnxSession:
+        session = self._session
+        if session is None or self._processor is None:
             raise ModelLoadError(_MODEL_NAME, "Models are not loaded.")
+        return session
 
     @staticmethod
     def _compute_suffix(compute_type: str) -> str:

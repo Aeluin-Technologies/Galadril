@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Literal, cast
 
 import httpx
-import structlog
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from galadril_pipeline.branching import ReasoningEffort
@@ -72,6 +71,7 @@ from pydantic_ai_harness.step_persistence import (
     ContinuableSnapshot,
     StepPersistence,
 )
+from structlog.stdlib import get_logger
 
 from galadril_scribe.activity import (
     PhaseActivity,
@@ -147,7 +147,7 @@ from galadril_scribe.workflows import (
     TaskGraph,
 )
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class ModelSelectionFailure(ValueError):

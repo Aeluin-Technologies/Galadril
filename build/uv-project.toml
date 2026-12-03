@@ -23,6 +23,8 @@ galadril = [
     "basedpyright",
     "botocore-stubs",
     "flask-cors",
+    "libcst",
+    "pandas-stubs",
     "ruff",
     "tree-sitter",
     "tree-sitter-python",

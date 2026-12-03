@@ -51,13 +51,14 @@ diff --git a/js/private/coverage/merger.bzl b/js/private/coverage/merger.bzl
      "_windows_constraint": attr.label(default = "@platforms//os:windows"),
  }
 
-@@ -44,7 +45,9 @@
+@@ -44,7 +45,10 @@
 
++    support = ctx.attr._galadril_coverage_support[DefaultInfo]
      return DefaultInfo(
          executable = launcher,
 -        runfiles = ctx.runfiles(files = runfiles),
-+        runfiles = ctx.runfiles(files = runfiles).merge(
-+            ctx.attr._galadril_coverage_support[DefaultInfo].default_runfiles,
++        runfiles = ctx.runfiles(files = runfiles, transitive_files = support.files).merge(
++            support.default_runfiles,
 +        ),
      )
 

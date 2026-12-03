@@ -6,4 +6,4 @@ pub(crate) mod federation;
 mod store;
 
 pub use api::router_with_membership;
-pub use federation::{FederationConfig, MembershipWriter};
+pub use federation::MembershipWriter;

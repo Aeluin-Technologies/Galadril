@@ -1,5 +1,8 @@
 """PCMCI causal discovery for time-ordered observational data."""
 
+from __future__ import annotations
+
+from collections.abc import Hashable
 from enum import Enum
 
 import networkx as nx
@@ -23,7 +26,7 @@ def discover_graph(
     mci_alpha: float = 0.05,
     min_effect_size: float = 0.05,
     max_conditioning_dimension: int = 5,
-) -> nx.DiGraph:
+) -> nx.DiGraph[Hashable]:
     """Discovers a causal DAG from data using the specified method.
 
     Args:
@@ -36,7 +39,7 @@ def discover_graph(
         max_conditioning_dimension: Maximum number of conditioning variables.
 
     Returns:
-        A NetworkX DiGraph representing the causal structure.
+        A directed causal graph whose nodes retain their dataframe column labels.
 
     Raises:
         ValueError: If an unsupported method is specified.
