@@ -821,6 +821,13 @@ impl PengoloService {
         Ok(())
     }
 
+    /// Searches an authorized workspace and checks the live source projection
+    /// before returning any result.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request, workspace, or any result's
+    /// authoritative source scope is unavailable or changes during retrieval.
     #[tracing::instrument(skip_all)]
     pub async fn document_search(
         &self,
@@ -861,8 +868,7 @@ impl PengoloService {
             ensure!(
                 file.project_id.as_deref() == project_id &&
                     (project_id.is_some() || file.owner_id == actor.user) &&
-                    file.data.get("checksum").and_then(Value::as_str) ==
-                        Some(hit.source_checksum.as_str()) &&
+                    hit.matches_live_source(&file) &&
                     file.data.get("status").and_then(Value::as_str) ==
                         Some("ready") &&
                     (!private ||
