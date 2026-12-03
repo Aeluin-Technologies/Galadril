@@ -17,6 +17,7 @@ def _install_fake_huggingface(monkeypatch: pytest.MonkeyPatch) -> None:
         repo_id: str,
         local_dir: str,
         allow_patterns: list[str] | None = None,
+        revision: str | None = None,
     ) -> str:
         root = Path(local_dir)
         root.mkdir(parents=True, exist_ok=True)

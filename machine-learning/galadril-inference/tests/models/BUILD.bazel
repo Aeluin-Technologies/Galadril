@@ -75,6 +75,20 @@ py_test(
 )
 
 py_test(
+    name = "test_bgem3",
+    srcs = ["test_bgem3.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding",
+        "@pip//huggingface_hub",
+        "@pip//numpy",
+        "@pip//onnx",
+        "@pip//pytest",
+        "@pip//tokenizers",
+    ],
+)
+
+py_test(
     name = "test_model_downloads",
     srcs = ["test_model_downloads.py"],
     deps = [
