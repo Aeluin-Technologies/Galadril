@@ -5,6 +5,7 @@ import ctypes
 import io
 import math
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from typing import Literal
@@ -240,7 +241,6 @@ def _counters(source: bytes, pages: int) -> list[Counter[tuple[str, int, int]]]:
 
 @dataclass(frozen=True, slots=True)
 class _Label:
-    page: int
     x: float
     y: float
     width: float
@@ -248,8 +248,42 @@ class _Label:
     text: str
 
 
+def _insert_label(
+    document: pdfium.raw.FPDF_DOCUMENT,
+    page: pdfium.raw.FPDF_PAGE,
+    label: _Label,
+) -> None:
+    """Insert a measured label and transfer ownership to the destination page."""
+    obj = pdfium.raw.FPDFPageObj_NewTextObj(document, b"Helvetica", label.size)
+    if not obj:
+        raise ValueError("Public label unavailable")
+
+    transferred = False
+    try:
+        if not pdfium.raw.FPDFText_SetText(obj, utf16_buffer(label.text)):
+            raise ValueError("Public label unavailable")
+        left, bottom, right, top = (ctypes.c_float() for _ in range(4))
+        if not pdfium.raw.FPDFPageObj_GetBounds(obj, left, bottom, right, top):
+            raise ValueError("Public label measurement failed")
+        if right.value - left.value > label.width + 0.1:
+            raise ValueError("Public label does not fit")
+
+        pdfium.raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, label.x, label.y)
+        if not pdfium.raw.FPDFPageObj_SetFillColor(obj, 0, 0, 0, 255):
+            raise ValueError("Public label color unavailable")
+        # With a live page PDFium can take ownership before reporting failure.
+        transferred = True
+        if not pdfium.raw.FPDFPage_InsertObject(page, obj):
+            raise ValueError("Public label insertion failed")
+    finally:
+        if not transferred:
+            pdfium.raw.FPDFPageObj_Destroy(obj)
+
+
 def _edit_pdf(
-    source: bytes, labels: list[_Label], remove_annotations: bool
+    source: bytes,
+    labels: Mapping[int, Sequence[_Label]],
+    remove_annotations: bool,
 ) -> tuple[bytes, bool]:
     removed = False
     with pdfium.PdfDocument(source) as document:
@@ -269,22 +303,20 @@ def _edit_pdf(
                     page_handle, None, 0
                 ):
                     raise ValueError("PDF thumbnail sanitization unavailable")
-                if any(
-                    pdfium.raw.FPDFPageObj_CountMarks(require_handle(obj.raw))
-                    != 0
-                    for obj in page.get_objects()
-                ):
-                    raise ValueError("Unsupported PDF marked content")
-                # Raster images may carry separate private metadata. They need
-                # a dedicated sanitizer before this text-only contract admits them.
-                if any(
-                    obj.type
-                    in {
+                contains_image_or_form = False
+                for obj in page.get_objects():
+                    if pdfium.raw.FPDFPageObj_CountMarks(
+                        require_handle(obj.raw)
+                    ):
+                        raise ValueError("Unsupported PDF marked content")
+                    contains_image_or_form |= obj.type in (
                         pdfium.raw.FPDF_PAGEOBJ_IMAGE,
                         pdfium.raw.FPDF_PAGEOBJ_FORM,
-                    }
-                    for obj in page.get_objects()
-                ):
+                    )
+
+                # Raster images and forms need a dedicated sanitizer before
+                # this text-only contract admits their private metadata.
+                if contains_image_or_form:
                     raise ValueError(
                         "Image and Form XObject sanitization unavailable"
                     )
@@ -298,48 +330,8 @@ def _edit_pdf(
                         ):
                             raise ValueError("PDF annotation removal failed")
                         removed = True
-                for label in labels:
-                    if label.page != number:
-                        continue
-                    obj = pdfium.raw.FPDFPageObj_NewTextObj(
-                        document_handle, b"Helvetica", label.size
-                    )
-                    if not obj:
-                        raise ValueError("Public label unavailable")
-                    inserted = False
-                    try:
-                        if not pdfium.raw.FPDFText_SetText(
-                            obj, utf16_buffer(label.text)
-                        ):
-                            raise ValueError("Public label unavailable")
-                        left, bottom, right, top = (
-                            ctypes.c_float() for _ in range(4)
-                        )
-                        if not pdfium.raw.FPDFPageObj_GetBounds(
-                            obj,
-                            left,
-                            bottom,
-                            right,
-                            top,
-                        ):
-                            raise ValueError("Public label measurement failed")
-                        if right.value - left.value > label.width + 0.1:
-                            raise ValueError("Public label does not fit")
-                        pdfium.raw.FPDFPageObj_Transform(
-                            obj, 1, 0, 0, 1, label.x, label.y
-                        )
-                        if not pdfium.raw.FPDFPageObj_SetFillColor(
-                            obj, 0, 0, 0, 255
-                        ):
-                            raise ValueError("Public label color unavailable")
-                        inserted = True
-                        if not pdfium.raw.FPDFPage_InsertObject(
-                            page_handle, obj
-                        ):
-                            raise ValueError("Public label insertion failed")
-                    finally:
-                        if not inserted:
-                            pdfium.raw.FPDFPageObj_Destroy(obj)
+                for label in labels.get(number, ()):
+                    _insert_label(document_handle, page_handle, label)
                 page.gen_content()
         output = io.BytesIO()
         document.save(output, flags=pdfium.raw.FPDF_NO_INCREMENTAL)
@@ -362,14 +354,14 @@ def _redact_pdf(
                 raise ValueError("PDF outline limit")
             if _find_spans(title, rules):
                 raise ValueError("Private PDF outline requires review")
-    source, annotations_removed = _edit_pdf(source, [], True)
+    source, annotations_removed = _edit_pdf(source, {}, True)
     document = PdfDocument.from_bytes(source)
     _require_page_count(int(document.page_count), pages)
     if document.get_layers():
         raise ValueError("Unsupported PDF structure")
     survivors: list[Counter[tuple[str, int, int]]] = []
     removed_glyphs: list[set[tuple[str, int, int]]] = []
-    labels: list[_Label] = []
+    labels: dict[int, list[_Label]] = {}
     masks: list[Mask] = []
     secrets: set[tuple[str, bool]] = set()
     count = 0
@@ -427,9 +419,8 @@ def _redact_pdf(
                     if len(lines) != 1 or not matched:
                         raise ValueError("Multiline label requires review")
                     first = matched[0]
-                    labels.append(
+                    labels.setdefault(page, []).append(
                         _Label(
-                            page,
                             first.x,
                             first.y,
                             max(g.x + g.width for g in matched) - first.x,
@@ -462,14 +453,16 @@ def _redact_pdf(
     _require_page_count(int(verifier.page_count), pages)
     if verifier.xmp_metadata():
         raise ValueError("PDF verification failed")
-    final_text = ""
+    verified_text: list[str] = []
     for page, actual in enumerate(_counters(output, pages)):
         if survivors[page] - actual:
             raise ValueError("Unrelated PDF content changed")
-        final_text += verifier.extract_text(page, extract_tables=False) + "\n"
-    if any(label.text not in final_text for label in labels):
-        raise ValueError("Public initials could not be preserved")
-    folded = final_text.casefold()
+        page_text = verifier.extract_text(page, extract_tables=False)
+        for label in labels.get(page, ()):
+            if label.text not in page_text:
+                raise ValueError("Public initials could not be preserved")
+        verified_text.append(page_text)
+    folded = "\n".join(verified_text).casefold() + "\n"
     if any(secret in folded for secret, bounded in secrets if not bounded):
         raise ValueError("Private text remains")
     with pdfium.PdfDocument(output) as verification:

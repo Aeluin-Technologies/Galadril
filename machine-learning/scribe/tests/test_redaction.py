@@ -269,6 +269,43 @@ def test_pdf_page_counts_must_agree_before_extracting_glyphs(
         )
 
 
+def test_pdf_verifies_public_labels_on_each_intended_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = DocumentBuilder()
+    for line in ("Durand writes", "Durand reads"):
+        document.a4_page().font("Helvetica", 12.0).at(72.0, 705.0).text(
+            line
+        ).done()
+    source = document.build()
+    payload = request(
+        source,
+        "application/pdf",
+        [{"kind": "literal", "pattern": "Durand", "replacement": "D."}],
+    )
+    result = project_document(payload)
+    assert result.match_count == 2
+    transformed = PdfDocument.from_bytes(
+        base64.b64decode(result.content_base64)
+    )
+    assert "D." in transformed.extract_text(0)
+    assert "D." in transformed.extract_text(1)
+
+    extract_text = PdfDocument.extract_text
+
+    def incomplete_second_page(
+        pdf: PdfDocument, page: int, *, extract_tables: bool
+    ) -> str:
+        text = extract_text(pdf, page, extract_tables=extract_tables)
+        return text.replace("D.", "") if page == 1 else text
+
+    monkeypatch.setattr(PdfDocument, "extract_text", incomplete_second_page)
+    with pytest.raises(
+        ValueError, match="Public initials could not be preserved"
+    ):
+        project_document(payload)
+
+
 def test_pdfium_descendants_close_with_their_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
