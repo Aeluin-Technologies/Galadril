@@ -230,26 +230,30 @@ def test_explicit_union_forwards_each_input_without_an_implicit_join() -> None:
 
 
 @pytest.mark.parametrize("repeated_input", ["a", "b", " a "])
-def test_explicit_union_rejects_repeated_edges(repeated_input: str) -> None:
-    """Each upstream event may enter a union at most once per edge."""
-    with pytest.raises(ValueError, match="Duplicate upstream dependencies"):
-        PipelineConfig.model_validate(
-            {
-                "name": "Union",
-                "sources": [
-                    _source("a").model_dump(),
-                    _source("b").model_dump(),
-                ],
-                "pipeline": [
-                    {
-                        "step": "union",
-                        "type": "forward",
-                        "input_from": ["a", "b", repeated_input],
-                        "params": {"merge": "union"},
-                    }
-                ],
-            }
-        )
+def test_explicit_union_compiles_repeated_edges_only_once(
+    repeated_input: str,
+) -> None:
+    """Published unions retain one route per source in first-seen order."""
+    config = PipelineConfig.model_validate(
+        {
+            "name": "Union",
+            "sources": [_source("a").model_dump(), _source("b").model_dump()],
+            "pipeline": [
+                {
+                    "step": "union",
+                    "type": "forward",
+                    "input_from": ["a", "b", repeated_input],
+                    "params": {"merge": "union"},
+                }
+            ],
+        }
+    )
+
+    routes = PipelineRouteTable(config)
+
+    assert routes.entry_steps("a") == ("union",)
+    assert routes.entry_steps("b") == ("union",)
+    assert routes.route("union").dependencies == ("a", "b")
 
 
 def test_filter_must_produce_an_explicit_boolean_decision() -> None:

@@ -288,12 +288,7 @@ class PipelineConfig(BaseModel):
         if set(source_ids) & set(step_ids):
             raise ValueError("Source and step identifiers must be disjoint")
         for step in self.pipeline:
-            dependencies = set(step.input_from)
-            if len(dependencies) != len(step.input_from):
-                raise ValueError(
-                    f"Duplicate upstream dependencies for step '{step.step}'"
-                )
-            missing_dependencies = dependencies - known_nodes
+            missing_dependencies = set(step.input_from) - known_nodes
             if missing_dependencies:
                 raise ValueError(
                     f"Step '{step.step}' references unknown dependencies: {sorted(missing_dependencies)}"

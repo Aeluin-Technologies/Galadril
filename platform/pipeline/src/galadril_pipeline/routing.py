@@ -48,6 +48,7 @@ class PipelineRouteTable:
             node: []
             for node in (*[source.id for source in config.sources], *step_by_id)
         }
+        dependencies: dict[str, tuple[str, ...]] = {}
         for step in config.pipeline:
             if step.type is StepType.PIPELINE:
                 raise RouteCompilationError(
@@ -68,9 +69,16 @@ class PipelineRouteTable:
                     f"Streaming step '{step.step}' must have exactly one input; "
                     "declare an explicit stateful join before using multiple inputs"
                 )
+            # Published unions may contain repeated edges from older editors.
+            inputs = (
+                tuple(dict.fromkeys(step.input_from))
+                if union
+                else tuple(step.input_from)
+            )
+            dependencies[step.step] = inputs
             if is_detached:
                 continue
-            for source in step.input_from:
+            for source in inputs:
                 mutable_downstream[source].append(step.step)
 
         routes: dict[str, StepRoute] = {}
@@ -79,7 +87,7 @@ class PipelineRouteTable:
                 step=step.step,
                 step_type=step.type,
                 resource_class=_resource_class(step.type),
-                dependencies=tuple(step.input_from),
+                dependencies=dependencies[step.step],
                 downstream=tuple(mutable_downstream[step.step]),
                 scheduled=step.params.trigger
                 in {
