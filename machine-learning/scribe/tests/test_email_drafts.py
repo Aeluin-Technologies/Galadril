@@ -299,8 +299,17 @@ class EmailDrafting(unittest.TestCase):
                         "content": base64.b64encode(b"%PDF-test").decode(),
                         "checksum": hashlib.sha256(b"%PDF-test").hexdigest(),
                     }
-                    denied = await client.post("/utils/parse", json=payload)
-                    self.assertEqual(denied.status_code, 403)
+                    denied_headers: tuple[list[tuple[str, str]], ...] = (
+                        [],
+                        [("x-utils-key", "q" * 48)],
+                        [("x-utils-key", "k" * 48), ("x-utils-key", "k" * 48)],
+                    )
+                    for headers in denied_headers:
+                        with self.subTest(header_count=len(headers)):
+                            denied = await client.post(
+                                "/utils/parse", json=payload, headers=headers
+                            )
+                            self.assertEqual(denied.status_code, 403)
                     parse.assert_not_awaited()
                     allowed = await client.post(
                         "/utils/parse",
@@ -310,6 +319,7 @@ class EmailDrafting(unittest.TestCase):
                     self.assertEqual(allowed.status_code, 200)
                     parsed = ParsedDocument.model_validate_json(allowed.content)
                     self.assertEqual(parsed.units[0].text, "Evidence")
+                    parse.assert_awaited_once()
                     embed.assert_not_awaited()
 
         asyncio.run(run())
@@ -356,6 +366,89 @@ class EmailDrafting(unittest.TestCase):
             assert proposal.reply_source is not None
             self.assertEqual(proposal.reply_source.model_dump(), source)
             self.assertEqual(proposal.to, ("sender@example.org",))
+
+        asyncio.run(run())
+
+    def test_refused_reply_source_cannot_emit_a_draft(self) -> None:
+        from galadril_plugins.utils.models import ReplySource
+        from galadril_scribe.email import propose_email
+
+        async def run() -> None:
+            activity = AsyncMock()
+            source = ReplySource(account="a" * 32, message="b" * 32)
+            calls = 0
+
+            def gateway(request: httpx.Request) -> httpx.Response:
+                nonlocal calls
+                calls += 1
+                self.assertEqual(
+                    request.headers["authorization"], "Bearer delegated"
+                )
+                return httpx.Response(403)
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(gateway)
+            ) as client:
+                ctx = _mail_context(
+                    client, activity=activity, capability="delegated"
+                )
+                with self.assertRaisesRegex(
+                    ValueError, "Authorized reply source unavailable"
+                ):
+                    await propose_email(
+                        ctx,
+                        to=["recipient@example.org"],
+                        subject="Re: Question",
+                        body="Reply",
+                        reply_source=source,
+                    )
+
+            self.assertEqual(calls, 1)
+            activity.assert_not_awaited()
+
+        asyncio.run(run())
+
+    def test_cancelled_reply_source_lookup_cannot_emit_a_draft(self) -> None:
+        from galadril_plugins.utils.models import ReplySource
+        from galadril_scribe.email import propose_email
+
+        async def run() -> None:
+            activity = AsyncMock()
+            source = ReplySource(account="a" * 32, message="b" * 32)
+            requested = asyncio.Event()
+            released = asyncio.Event()
+
+            async def gateway(request: httpx.Request) -> httpx.Response:
+                requested.set()
+                try:
+                    await asyncio.Future[None]()
+                finally:
+                    released.set()
+                return httpx.Response(
+                    200, json={"sender": "sender@example.org"}
+                )
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(gateway)
+            ) as client:
+                ctx = _mail_context(client, activity=activity)
+                async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                    proposal = tasks.create_task(
+                        propose_email(
+                            ctx,
+                            to=[],
+                            subject="Re: Question",
+                            body="Reply",
+                            reply_source=source,
+                        )
+                    )
+                    await requested.wait()
+                    proposal.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await proposal
+
+            self.assertTrue(released.is_set())
+            activity.assert_not_awaited()
 
         asyncio.run(run())
 
