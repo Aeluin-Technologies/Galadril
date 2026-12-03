@@ -150,7 +150,7 @@ py_test(
     srcs = ["test_python_isolation.py"],
     main = "test_python_isolation.py",
     legacy_create_init = False,
-    deps = ["//machine-learning/scribe/python/galadril_sandbox:contracts", "//machine-learning/scribe/python/galadril_sandbox:controller", "@pip//httpx", "@pip//pydantic", "@pip//pytest", "@pip//anyio"],
+    deps = ["//machine-learning/scribe/python/galadril_sandbox:contracts", "//machine-learning/scribe/python/galadril_sandbox:controller", "//machine-learning/scribe/python/galadril_sandbox:service_lib", "@pip//httpx", "@pip//pydantic", "@pip//pytest", "@pip//anyio"],
 )
 
 py_test(

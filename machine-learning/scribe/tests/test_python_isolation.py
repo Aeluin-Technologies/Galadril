@@ -1,7 +1,9 @@
 """The controller cannot grant model code host files, credentials or networking."""
 
+import asyncio
 import stat
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx
@@ -13,6 +15,7 @@ from galadril_sandbox.controller import (
     container_config,
     private_listener,
 )
+from galadril_sandbox.service import create_app
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
@@ -134,6 +137,98 @@ async def test_worker_is_destroyed_when_execution_or_delivery_fails() -> None:
     created = _JSON_OBJECT.validate_json(calls[0].content)
     host = _JSON_OBJECT.validate_python(created["HostConfig"], strict=True)
     assert host["NetworkMode"] == "none"
+
+
+@pytest.mark.anyio
+async def test_reaper_confirms_container_ownership_from_inventory() -> None:
+    removed: list[str] = []
+    finished = asyncio.Event()
+    owned = "b" * 64
+
+    def engine(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            assert _JSON_OBJECT.validate_json(
+                request.url.params["filters"]
+            ) == {"label": ["galadril.python-sandbox=true"]}
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "Id": "a" * 64,
+                        "Created": 1,
+                        "Labels": {"another.service": "true"},
+                    },
+                    {
+                        "Id": "c" * 64,
+                        "Created": True,
+                        "Labels": {"galadril.python-sandbox": "true"},
+                    },
+                    {
+                        "Id": "d" * 64,
+                        "Created": 1,
+                        "Labels": {"galadril.python-sandbox": "false"},
+                    },
+                    {
+                        "Id": owned,
+                        "Created": 1,
+                        "Labels": {"galadril.python-sandbox": "true"},
+                    },
+                ],
+            )
+        assert request.method == "DELETE"
+        identifier = request.url.path.rsplit("/", 1)[-1]
+        removed.append(identifier)
+        if identifier == owned:
+            finished.set()
+        return httpx.Response(204)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(engine), base_url="http://docker/v1.47/"
+    ) as client:
+        controller = Controller(
+            ControllerSettings(
+                deployment="development", worker_image="worker:local"
+            ),
+            client,
+        )
+        app = create_app(controller)
+        async with app.router.lifespan_context(app):
+            await asyncio.wait_for(finished.wait(), timeout=2)
+    assert removed == [owned]
+
+
+@pytest.mark.anyio
+async def test_reaper_stops_reading_an_oversize_inventory() -> None:
+    closed = asyncio.Event()
+    consumed_tail = False
+
+    class OversizeInventory(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            nonlocal consumed_tail
+            yield b" " * (1024 * 1024 + 1)
+            consumed_tail = True
+            yield b"[]"
+
+        async def aclose(self) -> None:
+            closed.set()
+
+    def engine(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        return httpx.Response(200, stream=OversizeInventory())
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(engine), base_url="http://docker/v1.47/"
+    ) as client:
+        controller = Controller(
+            ControllerSettings(
+                deployment="development", worker_image="worker:local"
+            ),
+            client,
+        )
+        app = create_app(controller)
+        async with app.router.lifespan_context(app):
+            await asyncio.wait_for(closed.wait(), timeout=2)
+    assert not consumed_tail
 
 
 if __name__ == "__main__":

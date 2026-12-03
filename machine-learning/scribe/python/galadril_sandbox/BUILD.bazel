@@ -22,11 +22,19 @@ py_library(
     deps = [":contracts", "@pip//httpx", "@pip//pydantic", "@pip//pydantic_settings", "@pip//structlog", "@pip//opentelemetry_api"],
 )
 
+py_library(
+    name = "service_lib",
+    srcs = ["service.py"],
+    imports = [".."],
+    visibility = ["//machine-learning/scribe/tests:__pkg__"],
+    deps = [":controller", ":contracts", "@pip//fastapi", "@pip//httpx", "@pip//pydantic", "@pip//uvicorn", "@pip//uvloop", "@pip//structlog", "@pip//opentelemetry_api", "@pip//opentelemetry_sdk", "@pip//opentelemetry_exporter_otlp_proto_grpc"],
+)
+
 py_binary(
     name = "service",
     srcs = ["service.py"],
     main = "service.py",
-    deps = [":controller", ":contracts", "@pip//fastapi", "@pip//httpx", "@pip//uvicorn", "@pip//uvloop", "@pip//structlog", "@pip//opentelemetry_api", "@pip//opentelemetry_sdk", "@pip//opentelemetry_exporter_otlp_proto_grpc"],
+    deps = [":service_lib"],
 )
 
 _WHEELS = ["@pip//%s:whl" % name for name in [
