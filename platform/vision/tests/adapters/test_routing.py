@@ -161,9 +161,11 @@ def test_slm_uses_scribe_aliases_and_records_the_actual_fallback() -> None:
     [
         {"branch": "outside", "model_alias": "api", "fallback": True},
         {"branch": "legal"},
+        {"branch": "legal", "model_alias": "api", "fallback": "false"},
+        {"branch": "legal", "model_alias": "api", "fallback": 1},
     ],
 )
-def test_scribe_cannot_return_an_undeclared_or_incomplete_decision(
+def test_scribe_cannot_return_an_undeclared_or_invalid_decision(
     body: dict[str, object],
 ) -> None:
     async def run() -> None:
@@ -277,6 +279,67 @@ def test_absent_optional_metadata_does_not_prevent_slm_content_routing() -> (
             await SlmRouter(definition, "http://scribe", client=client).execute(
                 command(), definition
             )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("title", "message"),
+    [
+        ("a" * 65536, "Routing content and metadata exceed limit"),
+        (float("nan"), "Routing metadata must be valid JSON"),
+        (float("inf"), "Routing metadata must be valid JSON"),
+    ],
+)
+def test_unserializable_or_oversized_metadata_does_not_reach_scribe(
+    title: JsonValue, message: str
+) -> None:
+    def respond(_request: httpx.Request) -> httpx.Response:
+        pytest.fail("Invalid routing metadata reached Scribe")
+
+    async def run() -> None:
+        definition = step("slm", metadata_fields=["record.metadata.title"])
+        event = command(metadata={"title": title})
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as client:
+            with pytest.raises(ValueError, match=message):
+                await SlmRouter(
+                    definition, "http://scribe", client=client
+                ).execute(event, definition)
+
+    asyncio.run(run())
+
+
+def test_scribe_decision_limit_applies_across_response_chunks() -> None:
+    class OversizedDecision(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self) -> AsyncGenerator[bytes]:
+            yield b" " * 2048
+            yield b" " * 2049
+            pytest.fail("Scribe response was read after crossing the limit")
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    async def run() -> None:
+        stream = OversizedDecision()
+
+        def respond(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=stream)
+
+        definition = step("slm")
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as client:
+            with pytest.raises(
+                ValueError, match="Routing decision exceeds limit"
+            ):
+                await SlmRouter(
+                    definition, "http://scribe", client=client
+                ).execute(command(), definition)
+            assert stream.closed
 
     asyncio.run(run())
 
