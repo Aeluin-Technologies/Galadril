@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -17,9 +18,9 @@ use nix::sys::signal::{Signal, killpg};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, getpid, getuid};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::runtime::Handle;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::JoinHandle;
+use tokio::time::{Instant, timeout_at};
 
 use crate::sandbox_policy::WALL_SECONDS;
 
@@ -46,24 +47,6 @@ impl WorkerResources {
         Ok(())
     }
 
-    fn queue_cleanup(mut self, runtime: &Handle) -> JoinHandle<Result<()>> {
-        // Signal promptly even if the blocking pool must queue the reap.
-        if self.request_stop().is_err() {
-            tracing::warn!(
-                event.name = "document_compiler.worker.termination_deferred"
-            );
-        }
-        runtime.spawn_blocking(move || {
-            let result = self.cleanup();
-            if result.is_err() {
-                tracing::error!(
-                    event.name = "document_compiler.worker.cleanup_failed"
-                );
-            }
-            result
-        })
-    }
-
     fn cleanup(&mut self) -> Result<()> {
         self.request_stop()?;
         if let Some(process) = self.process.as_ref() {
@@ -85,22 +68,31 @@ impl WorkerResources {
         Ok(())
     }
 
-    async fn completed(&mut self) -> Result<()> {
+    fn wait_for_exit(&mut self, commands: &Receiver<()>) -> Result<()> {
         let process =
             self.process.as_ref().context("Worker already reaped")?;
         loop {
             match waitpid(process.pid, Some(WaitPidFlag::WNOHANG)) {
                 Ok(WaitStatus::StillAlive) => {
-                    tokio::time::sleep(Duration::from_millis(10)).await
+                    if matches!(
+                        commands.recv_timeout(Duration::from_millis(10)),
+                        Err(RecvTimeoutError::Disconnected)
+                    ) {
+                        anyhow::bail!("Worker cancelled");
+                    }
                 },
                 Ok(WaitStatus::Exited(_, code)) => {
                     self.process = None;
                     ensure!(code == 0, "Worker failed");
                     return Ok(());
                 },
-                Ok(WaitStatus::Signaled(_, _, _)) => {
+                Ok(WaitStatus::Signaled(..)) => {
                     self.process = None;
                     anyhow::bail!("Worker terminated");
+                },
+                Err(Errno::ECHILD) => {
+                    self.process = None;
+                    anyhow::bail!("Worker already reaped");
                 },
                 Ok(_) | Err(Errno::EINTR) => {},
                 Err(error) => return Err(error.into()),
@@ -119,27 +111,71 @@ impl Drop for WorkerResources {
 }
 
 struct Running {
-    resources: Option<WorkerResources>,
+    // One message requests exit status; closing the channel requests
+    // teardown.
+    commands: Option<SyncSender<()>>,
+    exited: Option<oneshot::Receiver<Result<()>>>,
+    owner: JoinHandle<Result<()>>,
 }
 
 impl Running {
+    async fn spawn(
+        create: impl FnOnce() -> Result<WorkerResources> + Send + 'static,
+    ) -> Result<Self> {
+        let (commands, requests) = sync_channel(1);
+        let (ready, started) = oneshot::channel();
+        let (exited, exit) = oneshot::channel();
+        let owner = tokio::task::spawn_blocking(move || {
+            if ready.is_closed() {
+                return Ok(());
+            }
+
+            // Linux parent-death signaling follows the thread that called
+            // spawn. Keep that thread alive and in control until
+            // reaping and cleanup.
+            let mut resources = match create() {
+                Ok(resources) => resources,
+                Err(error) => {
+                    drop(ready.send(Err(error)));
+                    return Ok(());
+                },
+            };
+            if ready.send(Ok(())).is_ok() && requests.recv().is_ok() {
+                drop(exited.send(resources.wait_for_exit(&requests)));
+                while requests.recv().is_ok() {}
+            }
+
+            resources.cleanup().inspect_err(|_| {
+                tracing::error!(
+                    event.name = "document_compiler.worker.cleanup_failed"
+                );
+            })
+        });
+        let running = Self {
+            commands: Some(commands),
+            exited: Some(exit),
+            owner,
+        };
+        started.await.context("Worker startup task failed")??;
+        Ok(running)
+    }
+
     async fn completed(&mut self) -> Result<()> {
-        self.resources
-            .as_mut()
-            .context("Worker resources already transferred")?
-            .completed()
-            .await
+        let exited = self
+            .exited
+            .take()
+            .context("Worker exit already requested")?;
+        self.commands
+            .as_ref()
+            .context("Worker already closing")?
+            .try_send(())
+            .context("Worker wait request failed")?;
+        exited.await.context("Worker exit task failed")?
     }
 
     async fn finish<T>(mut self, result: Result<T>) -> Result<T> {
-        let resources = self
-            .resources
-            .take()
-            .context("Worker resources already transferred")?;
-        let runtime = Handle::try_current()
-            .context("Worker cleanup executor unavailable")?;
-        let cleanup = resources
-            .queue_cleanup(&runtime)
+        drop(self.commands.take());
+        let cleanup = (&mut self.owner)
             .await
             .inspect_err(|_| {
                 tracing::error!(
@@ -149,19 +185,16 @@ impl Running {
             })
             .context("Worker cleanup task failed")
             .and_then(std::convert::identity);
-
         result.and_then(|value| cleanup.map(|()| value))
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Some(resources) = self.resources.take() &&
-            let Ok(runtime) = Handle::try_current()
-        {
-            // The finalizer retains its worker permit even after cancellation.
-            drop(resources.queue_cleanup(&runtime));
-        }
+        drop(self.commands.take());
+        // Aborting a queued task prevents startup. A running blocking owner
+        // instead observes the closed command channel and cleans up.
+        self.owner.abort();
     }
 }
 
@@ -171,13 +204,13 @@ enum WorkerMode {
 }
 
 /// Only constant arguments and supervisor-owned public paths cross exec.
-fn start(
+fn spawn_worker(
     runtime: &Path,
     state: &Path,
     input: OwnedFd,
     output: OwnedFd,
     mode: WorkerMode,
-) -> Result<Running> {
+) -> Result<WorkerResources> {
     let directory = tempfile::Builder::new()
         .prefix("job-")
         .rand_bytes(16)
@@ -238,16 +271,27 @@ fn start(
         &arguments,
         &environment,
     )?;
-    Ok(Running {
-        resources: Some(WorkerResources {
-            process: Some(WorkerProcess {
-                pid,
-                stop_requested: false,
-            }),
-            directory: Some(directory),
-            _permit: permit,
+    Ok(WorkerResources {
+        process: Some(WorkerProcess {
+            pid,
+            stop_requested: false,
         }),
+        directory: Some(directory),
+        _permit: permit,
     })
+}
+
+async fn start(
+    runtime: &Path,
+    state: &Path,
+    input: OwnedFd,
+    output: OwnedFd,
+    mode: WorkerMode,
+) -> Result<Running> {
+    let runtime = runtime.to_path_buf();
+    let state = state.to_path_buf();
+    Running::spawn(move || spawn_worker(&runtime, &state, input, output, mode))
+        .await
 }
 
 async fn compile(
@@ -262,13 +306,19 @@ async fn compile(
     parent_out.set_nonblocking(true)?;
     let mut input = tokio::net::UnixStream::from_std(parent_in)?;
     let output = tokio::net::UnixStream::from_std(parent_out)?;
-    let mut running = start(
-        runtime,
-        state,
-        child_in.into(),
-        child_out.into(),
-        WorkerMode::Compile(permit),
-    )?;
+    let deadline = Instant::now() + Duration::from_secs(WALL_SECONDS);
+    let mut running = timeout_at(
+        deadline,
+        start(
+            runtime,
+            state,
+            child_in.into(),
+            child_out.into(),
+            WorkerMode::Compile(permit),
+        ),
+    )
+    .await
+    .context("Worker deadline exceeded")??;
     let operation = async {
         input.write_all(bytes).await?;
         input.shutdown().await?;
@@ -284,11 +334,10 @@ async fn compile(
         running.completed().await?;
         Ok::<_, anyhow::Error>(pdf)
     };
-    let result =
-        tokio::time::timeout(Duration::from_secs(WALL_SECONDS), operation)
-            .await
-            .context("Worker deadline exceeded")
-            .and_then(std::convert::identity);
+    let result = timeout_at(deadline, operation)
+        .await
+        .context("Worker deadline exceeded")
+        .and_then(std::convert::identity);
     running.finish(result).await
 }
 
@@ -298,15 +347,21 @@ async fn probe(runtime: &Path, state: &Path) -> Result<()> {
     let (parent_out, child_out) = StdUnixStream::pair()?;
     parent_out.set_nonblocking(true)?;
     let output = tokio::net::UnixStream::from_std(parent_out)?;
-    let mut child = start(
-        runtime,
-        state,
-        child_in.into(),
-        child_out.into(),
-        WorkerMode::Probe,
-    )?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut child = timeout_at(
+        deadline,
+        start(
+            runtime,
+            state,
+            child_in.into(),
+            child_out.into(),
+            WorkerMode::Probe,
+        ),
+    )
+    .await
+    .context("Worker probe deadline exceeded")??;
     drop(parent_in);
-    let result = tokio::time::timeout(Duration::from_secs(5), async {
+    let result = timeout_at(deadline, async {
         let mut bytes = Vec::new();
         output.take(64).read_to_end(&mut bytes).await?;
         child.completed().await?;
@@ -362,9 +417,11 @@ impl Supervisor {
         })
     }
 
-    /// Dropping this future requests process-group termination and schedules
-    /// reaping and workspace removal on the blocking pool. The worker retains
-    /// its capacity slot until cleanup finishes.
+    /// The deadline covers worker startup and protocol execution. A bounded
+    /// blocking task owns the process and workspace for the full execution.
+    /// Dropping the future cancels queued startup or signals the running
+    /// owner to terminate and reap the process group before releasing its
+    /// slot.
     ///
     /// # Errors
     ///
@@ -388,40 +445,270 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cancelled_workspace_cleanup_runs_on_the_blocking_pool() -> Result<()> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .max_blocking_threads(1)
-            .build()?;
-        runtime.block_on(async {
-            let (release, blocker) = std::sync::mpsc::channel();
-            let blocked = tokio::task::spawn_blocking(move || blocker.recv());
-            let directory = tempfile::tempdir()?;
-            let path = directory.path().to_path_buf();
-            let permits = Arc::new(Semaphore::new(1));
-            let permit = Arc::clone(&permits).try_acquire_owned()?;
+    fn dropping_a_queued_startup_prevents_worker_creation() -> Result<()> {
+        use std::future::poll_fn;
+        use std::task::Poll;
 
-            drop(Running {
-                resources: Some(WorkerResources {
-                    process: None,
-                    directory: Some(directory),
-                    _permit: Some(permit),
-                }),
-            });
-            let queued = path.exists();
-            let unavailable = permits.available_permits() == 0;
-            release.send(())?;
+        let runtime = blocking_runtime()?;
+        let (entered, busy) = oneshot::channel();
+        let (release, blocker) = sync_channel(0);
+        let blocked = runtime.spawn_blocking(move || {
+            notify(entered, ())?;
+            Ok::<_, anyhow::Error>(blocker.recv()?)
+        });
+        runtime.block_on(busy)?;
+        let permits = Arc::new(Semaphore::new(1));
+        let permit = Arc::clone(&permits).try_acquire_owned()?;
+        let (spawned, mut launch) = oneshot::channel();
+        let mut startup = Box::pin(Running::spawn(move || {
+            notify(spawned, ())?;
+            Ok(WorkerResources {
+                process: None,
+                directory: None,
+                _permit: Some(permit),
+            })
+        }));
+
+        let pending = runtime.block_on(poll_fn(|context| {
+            Poll::Ready(startup.as_mut().poll(context).is_pending())
+        }));
+        let occupied = permits.available_permits() == 0;
+        drop(startup);
+        release.send(())?;
+        runtime.block_on(async {
             blocked.await??;
             let _slot = tokio::time::timeout(
                 Duration::from_secs(5),
                 permits.acquire(),
             )
             .await??;
-            assert!(queued, "Workspace cleanup blocked the async executor");
-            assert!(unavailable, "Cancelled work released its slot early");
-            assert!(!path.exists(), "Releasing the slot left a workspace");
-            Ok(())
+            Ok::<_, anyhow::Error>(())
+        })?;
+
+        assert!(pending, "Startup waited for the blocked pool");
+        assert!(occupied, "Queued work lost its capacity slot");
+        assert!(matches!(
+            launch.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn dropping_a_running_startup_keeps_the_slot_through_cleanup() -> Result<()>
+    {
+        let runtime = blocking_runtime()?;
+        let permits = Arc::new(Semaphore::new(1));
+        let permit = Arc::clone(&permits).try_acquire_owned()?;
+        let workspace = tempfile::tempdir()?;
+        let path = workspace.path().to_path_buf();
+        let (entered, starting) = oneshot::channel();
+        let (release, blocker) = sync_channel(0);
+        let mut startup = Box::pin(Running::spawn(move || {
+            notify(entered, ())?;
+            blocker.recv()?;
+            Ok(WorkerResources {
+                process: None,
+                directory: Some(workspace),
+                _permit: Some(permit),
+            })
+        }));
+
+        runtime.block_on(async {
+            tokio::select! {
+                result = &mut startup => {
+                    drop(result?);
+                    anyhow::bail!("Blocked worker unexpectedly started")
+                },
+                result = starting => Ok(result?),
+            }
+        })?;
+        drop(startup);
+
+        let workspace_retained = path.exists();
+        let slot_retained = permits.available_permits() == 0;
+        release.send(())?;
+        runtime.block_on(async {
+            let _slot = tokio::time::timeout(
+                Duration::from_secs(5),
+                permits.acquire(),
+            )
+            .await??;
+            Ok::<_, anyhow::Error>(())
+        })?;
+
+        assert!(workspace_retained && slot_retained);
+        assert!(!path.exists(), "Releasing the slot left a workspace");
+        Ok(())
+    }
+
+    #[test]
+    fn owner_thread_remains_alive_past_the_idle_thread_limit() -> Result<()> {
+        use std::cell::RefCell;
+
+        struct ReportThreadExit(Option<oneshot::Sender<()>>);
+
+        impl Drop for ReportThreadExit {
+            fn drop(&mut self) {
+                if let Some(exit) = self.0.take() {
+                    let _observer_may_have_closed = exit.send(());
+                }
+            }
+        }
+
+        thread_local! {
+            static THREAD_EXIT: RefCell<Option<ReportThreadExit>> = const { RefCell::new(None) };
+        }
+
+        let runtime = blocking_runtime()?;
+        let (thread_exit, mut exited) = oneshot::channel();
+        let workspace = tempfile::tempdir()?;
+        let path = workspace.path().to_path_buf();
+        let running = runtime.block_on(Running::spawn(move || {
+            THREAD_EXIT.set(Some(ReportThreadExit(Some(thread_exit))));
+            Ok(WorkerResources {
+                process: None,
+                directory: Some(workspace),
+                _permit: None,
+            })
+        }))?;
+
+        // The worker still owns its creator after ten pool idle intervals.
+        assert!(
+            runtime
+                .block_on(async {
+                    tokio::time::timeout(
+                        Duration::from_millis(50),
+                        &mut exited,
+                    )
+                    .await
+                })
+                .is_err()
+        );
+        assert!(path.exists());
+        drop(running);
+
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), exited).await??;
+            Ok::<_, anyhow::Error>(())
+        })?;
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_worker_wait_reaps_the_process_before_releasing_capacity()
+    -> Result<()> {
+        use std::future::poll_fn;
+        use std::task::Poll;
+
+        let workspace = tempfile::tempdir()?;
+        let path = workspace.path().to_path_buf();
+        let permits = Arc::new(Semaphore::new(1));
+        let permit = Arc::clone(&permits).try_acquire_owned()?;
+        let (child_started, child_pid) = oneshot::channel();
+        let mut running = Running::spawn(move || {
+            let mut attributes = PosixSpawnAttr::init()?;
+            attributes.set_pgroup(Pid::from_raw(0))?;
+            attributes.set_flags(PosixSpawnFlags::POSIX_SPAWN_SETPGROUP)?;
+            let executable = Path::new("/bin/sleep");
+            let arguments = [CString::new("/bin/sleep")?, CString::new("60")?];
+            let environment: [CString; 0] = [];
+            let pid = posix_spawn(
+                executable,
+                &PosixSpawnFileActions::init()?,
+                &attributes,
+                &arguments,
+                &environment,
+            )?;
+            let resources = WorkerResources {
+                process: Some(WorkerProcess {
+                    pid,
+                    stop_requested: false,
+                }),
+                directory: Some(workspace),
+                _permit: Some(permit),
+            };
+            notify(child_started, pid)?;
+            Ok(resources)
         })
+        .await?;
+        let pid = child_pid.await?;
+
+        {
+            let mut completion = Box::pin(running.completed());
+            assert!(
+                poll_fn(|context| {
+                    Poll::Ready(completion.as_mut().poll(context).is_pending())
+                })
+                .await
+            );
+        }
+        drop(running);
+
+        let _slot =
+            tokio::time::timeout(Duration::from_secs(5), permits.acquire())
+                .await??;
+        assert!(matches!(
+            waitpid(pid, Some(WaitPidFlag::WNOHANG)),
+            Err(Errno::ECHILD)
+        ));
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_shutdown_closes_the_worker_and_releases_capacity() -> Result<()>
+    {
+        let runtime = blocking_runtime()?;
+        let permits = Arc::new(Semaphore::new(1));
+        let permit = Arc::clone(&permits).try_acquire_owned()?;
+        let workspace = tempfile::tempdir()?;
+        let path = workspace.path().to_path_buf();
+        let running = runtime.block_on(Running::spawn(move || {
+            Ok(WorkerResources {
+                process: None,
+                directory: Some(workspace),
+                _permit: Some(permit),
+            })
+        }))?;
+        let (entered, waiting) = oneshot::channel();
+        let task = runtime.spawn(async move {
+            let _running = running;
+            if entered.send(()).is_ok() {
+                std::future::pending::<()>().await;
+            }
+        });
+        runtime.block_on(waiting)?;
+
+        let (shutdown, stopped) = sync_channel(0);
+        let teardown = std::thread::Builder::new().spawn(move || {
+            drop(runtime);
+            shutdown.send(())
+        })?;
+        stopped.recv_timeout(Duration::from_secs(5))?;
+        teardown
+            .join()
+            .map_err(|_| anyhow::anyhow!("Runtime shutdown failed"))??;
+
+        assert!(task.is_finished());
+        assert_eq!(permits.available_permits(), 1);
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    fn notify<T>(sender: oneshot::Sender<T>, value: T) -> Result<()> {
+        sender
+            .send(value)
+            .map_err(|_| anyhow::anyhow!("Test observer closed"))
+    }
+
+    fn blocking_runtime() -> Result<tokio::runtime::Runtime> {
+        Ok(tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .thread_keep_alive(Duration::from_millis(5))
+            .build()?)
     }
 
     fn unavailable() -> Supervisor {
