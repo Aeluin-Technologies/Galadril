@@ -702,6 +702,40 @@ the release image graph. Targeted results do not replace these jobs.
 · [Lifecycle](https://app.buildbuddy.io/invocation/6223d1ec-8717-490d-9b90-40abc1818832)
 · [OCI build](https://app.buildbuddy.io/invocation/d5c302ac-e3e8-44c1-9509-aaa4f99bca65).
 
+### GitHub security alerts and compatible updates
+
+The 15 requested CodeQL records are open on `main`, all at
+`5a023f5b879148203c5ae2647e96e51d3f3610bf`. Each has one instance on that ref.
+The static review maps the exact scanned code to the local integration branch.
+It did not establish the reported critical execution or production path
+injection consequences. GitHub alert disposition requires a separate scan on
+the relevant revision.
+
+| Alert numbers | Static evidence and follow-up |
+| --- | --- |
+| #254, #223 | Gateway decodes a closed, tagged `ToolRequest` with unknown fields rejected, under a configured body limit. The delegated route checks grant, generation and operation scope. The OAuth route checks declared scope, the current user, tenant access and any selected project before dispatch. |
+| #220, #219 | Gateway mail review checks the operation, positive revision and bounded identifiers. Draft save checks operation, distinct attachment IDs, document scope and authorization, and caps streamed attachment bytes. The delegated mail service validates the nested operation. |
+| #218 | `AgentActivity` rejects oversized content and unknown fields. Its tagged DTO applies variant checks before activity can be stored or replayed. |
+| #217, #216 | The kernel probe is a test fixture. It applies the worker policy before reading the bounded JSON frame. The production worker also sets its policy before reading and checks project and asset bounds before running Tectonic with shell escape disabled. |
+| #209 | The IFC test starts its own executable directly. The argument list is fixed and its environment is cleared before the three fixture values are supplied. |
+| #244 | BasedPyright runs through the pinned Python interpreter with absolute, workspace-contained source arguments and without shell interpretation. Module search now also omits the checkout working directory while retaining Bazel's import paths. [Gate test](https://app.buildbuddy.io/invocation/8ea7c6f5-d2fa-4657-8725-3f6b31b5d0d2). |
+| #261, #260, #259, #258, #257, #256 | All six sinks are inside two Intake tests. The production caller reads its configured `/schemas` root and checks canonical containment. Test directories now require an atomic, exclusive creation and use private permissions on Unix. A collision preserves the existing directory and its contents. [Checks](https://app.buildbuddy.io/invocation/be17e502-c8fd-4262-a505-ec562952cd7a). |
+
+OpenTelemetry Python is updated to 1.45.2 and 0.66b2, with no unrelated package
+resolution changes. Eight consumer targets and Gazelle pass. The SDK's
+cardinality limit requires a separate production observation. The Node lock
+resolves `cross-spawn` 7.1.2 for all four parents, with eight frontend targets
+and a fixed-install MCP stdio check passing. Windows has no run evidence.
+[OpenTelemetry](https://app.buildbuddy.io/invocation/8fcdedc9-5382-49e6-8b0f-7c87ee79dbb4)
+· [Frontend](https://app.buildbuddy.io/invocation/a1a8e468-9334-4bdc-a305-fc09757fc85f)
+· [Node MCP](https://app.buildbuddy.io/invocation/6f6944cc-0f3d-4bbf-9011-bca64f609fc2).
+
+`zip` 8.6.0 remains constrained by Tectonic and `tectonic_bundles`.
+`rustls-webpki` 0.102.8 remains constrained by the libSQL dependency chain.
+An upgrade of a direct dependency alone would leave the affected copy
+resolved. These alerts remain open while a compatible source-level or parent
+upgrade is assessed.
+
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |
