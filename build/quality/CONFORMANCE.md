@@ -93,10 +93,31 @@ base. [Consolidated tests](https://app.buildbuddy.io/invocation/90225fb7-b38d-41
 [baseline reproduction](https://app.buildbuddy.io/invocation/1649aa34-b424-4881-801a-27070818c71c).
 
 Registry's `authoring.rs`, `authoring_service.rs`, `composition.rs` and
-`deployment_file.rs` resolve their 13 missing error contracts. The remaining
-41 authored diagnostics are assigned to the next Registry documentation lot.
+`deployment_file.rs` resolve their 13 missing error contracts. The
+`domain.rs`, `gol.rs`, `gol_service.rs`, `grpc.rs`, `semantics.rs` and
+`storage.rs` follow-up resolves the other 41 authored diagnostics and
+documents three Tokio runtime preconditions under `# Panics`.
 [Clippy comparison](https://app.buildbuddy.io/invocation/ae24c8bf-e668-4e34-82d6-f5064038a004),
-[four passing targets](https://app.buildbuddy.io/invocation/81ce9897-6464-4c98-92d5-8c6410f60ec6).
+[four passing targets](https://app.buildbuddy.io/invocation/81ce9897-6464-4c98-92d5-8c6410f60ec6),
+[final Registry Clippy](https://app.buildbuddy.io/invocation/a707a4dd-e6e2-4be4-a614-ac0a4ce3677f),
+[final Registry Rustdoc and tests](https://app.buildbuddy.io/invocation/eb43be7f-5e7c-4bb5-a77d-eb198249e81d).
+
+Source-level `forbid` strengthens the documentation lints for the Gateway
+application, domain, and outbound modules, the compiler service and worker,
+the authored compiler and Registry contracts, and the ontology runtime.
+The Gateway crate root also forbids missing safety documentation. Juniper
+emits local allowances for error and panic documentation. Pest emits an
+allowance that includes safety documentation. Those cases use the common
+`deny` level where the generated attributes require it. Intake remains at
+the common `deny` level for all three lints. The policy lives at crate roots
+or broad authored module roots. Registry groups its authored modules at
+the crate boundary and preserves the generated RPC declaration separately.
+The [negative control](https://app.buildbuddy.io/invocation/f8f9ab48-51c7-4ac7-b29e-f75bab81d54c)
+rejected all three attempted overrides in Gateway, the document compiler
+service and library, Registry and Ontology. Intake's test override did not
+produce a forbidden-lint error. The compiler's
+[supervisor and sandbox policy tests](https://app.buildbuddy.io/invocation/8aa22c11-b0b2-484b-84e6-070329b769ae)
+passed after documenting their five error contracts.
 
 | Scope | Owner | Current state |
 | --- | --- | --- |
@@ -182,6 +203,32 @@ formatting, typed ESLint, Vue TSC and policy checks.
 - [Characterization before extraction](https://app.buildbuddy.io/invocation/5821d821-e5e0-479d-aac5-04b4b29b224c)
 - [Three Pipeline targets after extraction](https://app.buildbuddy.io/invocation/501c2f14-2874-443a-a143-e7524f8633ee)
 - [Four frontend quality targets](https://app.buildbuddy.io/invocation/038145e3-65a2-4c72-89a5-024abb9201c7)
+
+`RoutingForm.vue` now delegates metadata condition rows to
+`RoutingMetadataConditions.vue`. The component owns row identity and emits
+the typed path-to-value mapping expected by Registry. The browser test
+covers adding, removing, applying and reopening conditions.
+[Before extraction](https://app.buildbuddy.io/invocation/a1b691a5-5d23-4f15-9a4a-979d5f03b87f),
+[Pipeline tests](https://app.buildbuddy.io/invocation/2b352312-9472-4cfa-93f3-b2d00f720ffd),
+[frontend quality](https://app.buildbuddy.io/invocation/73acfae4-1513-4ff5-94aa-2d8248479c2a).
+
+### Vision compute and Gateway audit follow-ups
+
+Vision `compute/{helpers,tasks}.py` and `adapters/{builtin,inference}.py`
+validate canonical document evidence, reject invalid spatial numeric values
+and let the resolver borrow read-only inputs. Tests in `tests/compute`
+verify the changed contracts. The
+[four scoped BuildBuddy targets](https://app.buildbuddy.io/invocation/9db0a33b-4577-4bfb-97b5-f77c6f248983)
+pass with zero CRAP scores above 30 and zero missing measurements in the
+compute and adapter scope. The workspace coverage gate remains open.
+
+Gateway's `application/usecases/{audit,uploads,document_scheduling}.rs`
+document seven error contracts and the ordering of concurrent scheduling
+failures. [Clippy](https://app.buildbuddy.io/invocation/03e9e9ee-12bc-4783-93f2-d25e6e0b95db)
+reports zero diagnostics at the reviewed sites. The
+[upload and scheduling tests](https://app.buildbuddy.io/invocation/05e2746b-d33a-4d0e-9987-009902ab0a7c)
+pass 21 cases, and [Gateway Rustdoc](https://app.buildbuddy.io/invocation/534574f7-5ba9-4c4e-a45c-195e38060f0d)
+passes.
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
