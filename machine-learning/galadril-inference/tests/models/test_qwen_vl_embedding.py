@@ -53,6 +53,7 @@ class FakeProcessor:
         self.messages: object = None
         self.images: list[Image.Image] = []
         self.consumes_pixels = False
+        self.input_ids = torch.tensor([[1, 2, 0]])
         self.attention_mask = torch.tensor([[1, 1, 0]])
 
     def apply_chat_template(self, messages: object, **options: object) -> str:
@@ -68,7 +69,7 @@ class FakeProcessor:
             self.images.extend(images)
             self.consumes_pixels = True
         return {
-            "input_ids": torch.tensor([[1, 2, 0]]),
+            "input_ids": self.input_ids,
             "attention_mask": self.attention_mask,
         }
 
@@ -150,6 +151,35 @@ def test_non_finite_norm_cannot_publish_zero_embeddings(
 
     with pytest.raises(ValueError, match="Invalid Qwen3-VL embedding output"):
         model.embed("overflowed norm")
+
+
+@pytest.mark.parametrize(
+    ("token_count", "mask_count", "active", "error"),
+    [
+        (3, 2, 1, "aligned token and mask"),
+        (3, 3, 2, "attention masks must be binary"),
+        (8193, 8193, 1, "context exceeded"),
+    ],
+)
+def test_preprocessing_rejects_invalid_attention_inputs_before_inference(
+    model: Qwen3VLEmbeddingModel,
+    model_loaders: _Fixture,
+    token_count: int,
+    mask_count: int,
+    active: int,
+    error: str,
+) -> None:
+    model_loaders.processor.input_ids = torch.ones(
+        (1, token_count), dtype=torch.long
+    )
+    model_loaders.processor.attention_mask = torch.full(
+        (1, mask_count), active, dtype=torch.long
+    )
+
+    with pytest.raises(ValueError, match=error):
+        model.embed("invalid native input")
+
+    assert model_loaders.encoder.forward_calls == 0
 
 
 def test_pixels_and_ocr_share_the_same_embedding_profile(

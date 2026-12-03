@@ -5,7 +5,10 @@ from dataclasses import dataclass, field
 import numpy as np
 import pytest
 import torch
-from galadril_inference.common.exceptions import SchemaValidationError
+from galadril_inference.common.exceptions import (
+    ModelLoadError,
+    SchemaValidationError,
+)
 from galadril_inference.common.types import PredictionRequest
 from galadril_inference.models.text.got_ocr import GotOcrModel
 from PIL.Image import Image
@@ -112,6 +115,58 @@ def test_invalid_format_is_rejected_before_native_preprocessing(
         )
 
     assert processor.images == []
+
+
+@pytest.mark.parametrize(
+    "region",
+    [
+        {},
+        {"color": 7},
+        {"color": "  "},
+        {"box": [1, 2]},
+        {"box": [False, 0, 6, 4]},
+        {"box": [0, 0, 7, 4]},
+        {"box": [1, 0, 1, 4]},
+    ],
+)
+def test_invalid_regions_never_reach_the_processor(
+    ready_ocr: tuple[GotOcrModel, _Processor], region: dict[str, object]
+) -> None:
+    model, processor = ready_ocr
+    image = np.zeros((4, 6), dtype=np.uint8)
+    request = PredictionRequest(
+        "got_ocr", {"image": image, "action": "region", **region}
+    )
+
+    with pytest.raises(SchemaValidationError):
+        model.predict(request)
+
+    assert processor.images == []
+
+
+def test_color_region_does_not_require_a_box(
+    ready_ocr: tuple[GotOcrModel, _Processor],
+) -> None:
+    model, processor = ready_ocr
+    image = np.zeros((4, 6), dtype=np.uint8)
+
+    result = model.predict(
+        PredictionRequest("got_ocr", {"image": image, "color": "red"})
+    )
+
+    assert result.prediction == {"text": "recognized"}
+    assert processor.options_seen == {"return_tensors": "pt", "color": "red"}
+
+
+def test_cleanup_releases_the_runtime_idempotently(
+    ready_ocr: tuple[GotOcrModel, _Processor],
+) -> None:
+    model, _ = ready_ocr
+    model.cleanup()
+    model.cleanup()
+
+    with pytest.raises(ModelLoadError, match="not loaded"):
+        model.predict(PredictionRequest("got_ocr", {}))
 
 
 if __name__ == "__main__":
