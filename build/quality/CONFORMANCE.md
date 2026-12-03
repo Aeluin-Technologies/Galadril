@@ -139,11 +139,11 @@ the queue, shared contracts, lockfiles, workspace CI and this inventory.
 | --- | --- | --- |
 | Frontend | `front/dashboard` paginated search and its administration tests, with the active palette as a browser consumer. | Integrated. Further frontend lots are queued. |
 | Inference | Grounded SAM processor and ONNX tensor contracts, model regression tests, and their direct Bazel declarations. | Integrated. Further model lots are queued. |
-| Cross-cutting Python typing | Amarth graph node types and cascades in the router, estimators and simulator. Vision is a consumer for validation. | Active |
+| Cross-cutting Python typing | Amarth graph node types and cascades in the router and estimators. The simulation boundary and remaining Python batches are queued. | Amarth lot integrated. |
 | Vision | PostgreSQL test doubles in `tests/postgres/test_client.py` and `test_graph.py`. Streaming and actor tests and other production contracts remain queued. | PostgreSQL test lot integrated. |
 | Gateway | `application/usecases/documents.rs` indexing state and job contracts, with `index_job` coverage and its tests. | Active |
 | Registry and GOL | `platform/registry/src/gol_service.rs` compilation sources and preparation, with their direct integration tests. | Active |
-| MCP and plugins | Extend strict boundary coverage to remaining first-party plugins. Reuse verified MCP core and service evidence. | Ready |
+| MCP and plugins | Type the first-party Python utils boundary and its calling tests. Reuse verified MCP core and service evidence. | Active |
 | Scribe and Pengolo | Continue runtime and tool contract remediation after the document tools and sandbox transport lots. | Ready |
 
 Every handoff identifies the reviewed files, patch, before-and-after
@@ -386,9 +386,9 @@ contiguous pixel buffer. The test and its Bazel dependency are in
 
 BasedPyright 1.40.2 reports 135 fewer diagnostics in the production file,
 leaving zero. The eight pre-existing diagnostics in `test_onnx_models.py`
-are unchanged. Ruff and the 18 ONNX and download test cases passed under
-the strict lockfile. Inference with downloaded weights and on a GPU remains
-unverified.
+are unchanged. Ruff passed locally. The 18 ONNX and download test cases
+passed under the strict lockfile. Inference with downloaded weights and
+on a GPU remains unverified.
 [Failing regression](https://app.buildbuddy.io/invocation/d980b4bc-de11-4fc7-accc-dcdea5fef023),
 [consumer tests](https://app.buildbuddy.io/invocation/d2ad261a-7a3f-46b8-aafe-f80b90f6f3a1),
 [typing](https://app.buildbuddy.io/invocation/f737d20b-0300-4daf-b4cf-e52adf28a55e).
@@ -411,6 +411,27 @@ passed all 78 cases with the strict lockfile.
 [Typing](https://app.buildbuddy.io/invocation/e8d91109-964d-41ad-949f-89d6c6b10866),
 [tests](https://app.buildbuddy.io/invocation/042084a7-f3f3-48ab-9b60-5368d303a8fe),
 [Gazelle](https://app.buildbuddy.io/invocation/67d57cb5-07e6-4373-88cc-a7f17a535277).
+
+### Amarth graph node types
+
+Amarth `router.py`, `estimation/dowhy.py` and
+`estimation/heterogeneous.py` now describe graph keys as hashable column
+labels. Graph operations that preserve their input key type remain
+generic. The test and example graph producers carry the corresponding
+annotations, including the two fixture consumers in `tests/e2e`.
+
+The isolated comparison removes 11 generic type omissions and 86
+cascading diagnostics with zero newly introduced diagnostic signatures.
+It resolves 64 production, 24 test and three example diagnostics in
+Amarth, two in Vision's causal runner and four in the E2E fixtures. Ruff
+passed locally. Nine test targets and Gazelle passed with the strict lockfile.
+`simulation.py` retains its existing `DiGraph` finding. The pinned DoWhy
+graph protocol and NetworkX name the `predecessors` keyword differently.
+The simulation correction remains a separate candidate pending a sound
+typing contract.
+[Typing](https://app.buildbuddy.io/invocation/a0aded31-2f4d-4345-9c04-0d2a58a137df),
+[consumer tests](https://app.buildbuddy.io/invocation/4cb0725c-d259-42ec-a574-9b0b76f4c5fb),
+[Gazelle](https://app.buildbuddy.io/invocation/75411e8c-e3aa-40ed-bb24-2b15f7a79572).
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
