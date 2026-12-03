@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import ssl
 import time
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
+from threading import Event
 from typing import Protocol, cast, runtime_checkable
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4, uuid5
@@ -82,6 +83,7 @@ _VISION_CONSUMER_GROUPS = (
 )
 _JSON = TypeAdapter(JsonValue, config=ConfigDict(hide_input_in_errors=True))
 _CAUSAL_COMMAND_LABEL = "e2e:causal"
+_KAFKA_POLL_SECONDS = 0.5
 
 
 def gateway_tls_context() -> ssl.SSLContext:
@@ -1163,7 +1165,24 @@ async def read_s3_object(key: str) -> S3ObjectEvidence | None:
     )
 
 
-def _consume_dead_letter() -> StepResult:
+async def _run_kafka_consumer[T](consume: Callable[[Event], T]) -> T:
+    """Keep the worker's consumer alive until it has closed on its own thread."""
+    stopped = Event()
+    worker = asyncio.create_task(asyncio.to_thread(consume, stopped))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        stopped.set()
+        completion = asyncio.gather(worker, return_exceptions=True)
+        while not completion.done():
+            try:
+                await asyncio.shield(completion)
+            except asyncio.CancelledError:
+                continue
+        raise
+
+
+def _consume_dead_letter(stopped: Event) -> StepResult:
     """Reads one real terminal event for the isolated lifecycle's failed upload."""
     consumer = Consumer(
         {
@@ -1176,8 +1195,11 @@ def _consume_dead_letter() -> StepResult:
     deadline = time.monotonic() + 60.0
     try:
         consumer.subscribe(["pipeline.dead-letter.v1"])
-        while time.monotonic() < deadline:
-            message = consumer.poll(0.5)
+        while (
+            not stopped.is_set()
+            and (remaining := deadline - time.monotonic()) > 0
+        ):
+            message = consumer.poll(min(_KAFKA_POLL_SECONDS, remaining))
             if message is None or message.error() is not None:
                 continue
             payload = message.value()
@@ -1194,14 +1216,15 @@ def _consume_dead_letter() -> StepResult:
 
 
 async def consume_dead_letter() -> StepResult:
-    """Consumes the record without blocking the application event loop."""
-    return await asyncio.to_thread(_consume_dead_letter)
+    """Read the isolated tenant's terminal event and close on cancellation."""
+    return await _run_kafka_consumer(_consume_dead_letter)
 
 
 def _consume_lineage(
     expected_statuses: Mapping[str, frozenset[str]],
     correlation_id: str,
     timeout_seconds: float,
+    stopped: Event,
 ) -> list[dict[str, object]]:
     """Consumes one correlated lineage chain from its production Kafka topic."""
     consumer = Consumer(
@@ -1217,10 +1240,12 @@ def _consume_lineage(
     deadline = time.monotonic() + timeout_seconds
     try:
         consumer.subscribe(["pipeline.lineage.v1"])
-        while time.monotonic() < deadline and not lineage_statuses_complete(
-            observed, expected_statuses
+        while (
+            not stopped.is_set()
+            and (remaining := deadline - time.monotonic()) > 0
+            and not lineage_statuses_complete(observed, expected_statuses)
         ):
-            message = consumer.poll(0.5)
+            message = consumer.poll(min(_KAFKA_POLL_SECONDS, remaining))
             if message is None or message.error() is not None:
                 continue
             value = message.value()
@@ -1264,9 +1289,11 @@ async def consume_lineage(
     correlation_id: str,
     timeout_seconds: float,
 ) -> list[dict[str, object]]:
-    """Consumes lineage without blocking Gateway or database polling."""
-    return await asyncio.to_thread(
-        _consume_lineage, expected_statuses, correlation_id, timeout_seconds
+    """Consume only the scoped lineage and close the consumer on cancellation."""
+    return await _run_kafka_consumer(
+        lambda stopped: _consume_lineage(
+            expected_statuses, correlation_id, timeout_seconds, stopped
+        )
     )
 
 

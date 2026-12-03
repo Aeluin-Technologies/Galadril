@@ -16,6 +16,7 @@ import tarfile
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import closing
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from typing import cast
 from uuid import uuid4, uuid5
@@ -1014,6 +1015,202 @@ def test_pipeline_failure_preserves_step_and_error() -> None:
             [("infer", "failed", "model fixture unavailable")]
         )
     require_pipeline_execution_not_failed([("infer", "completed", None)])
+
+
+def test_lineage_probe_closes_consumer_when_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner closes the Kafka consumer before cancellation returns."""
+    started = Event()
+    closed = Event()
+    poll_wait = Event()
+
+    class Consumer:
+        def __init__(self, _configuration: dict[str, object]) -> None:
+            pass
+
+        def subscribe(self, topics: list[str]) -> None:
+            assert topics == ["pipeline.lineage.v1"]
+
+        def poll(self, timeout: float) -> None:
+            started.set()
+            poll_wait.wait(timeout)
+
+        def close(self) -> None:
+            closed.set()
+
+    monkeypatch.setattr(e2e_clients, "Consumer", Consumer)
+
+    async def exercise() -> None:
+        operation = asyncio.create_task(
+            e2e_clients.consume_lineage(
+                {"infer": frozenset({"completed"})},
+                "expected-correlation",
+                1.0,
+            )
+        )
+        assert await asyncio.to_thread(started.wait, 1.0)
+        operation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await operation
+        assert closed.is_set()
+
+    asyncio.run(exercise())
+
+
+def test_lineage_probe_limits_poll_to_remaining_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A final Kafka poll cannot consume the next scenario's time budget."""
+    times = iter((0.0, 0.8, 1.0))
+    polls: list[float] = []
+    closed = Event()
+
+    class Clock:
+        def monotonic(self) -> float:
+            return next(times)
+
+    class Consumer:
+        def __init__(self, _configuration: dict[str, object]) -> None:
+            pass
+
+        def subscribe(self, topics: list[str]) -> None:
+            assert topics == ["pipeline.lineage.v1"]
+
+        def poll(self, timeout: float) -> None:
+            polls.append(timeout)
+
+        def close(self) -> None:
+            closed.set()
+
+    monkeypatch.setattr(e2e_clients, "time", Clock())
+    monkeypatch.setattr(e2e_clients, "Consumer", Consumer)
+    with pytest.raises(AssertionError, match="Missing lineage statuses"):
+        asyncio.run(
+            e2e_clients.consume_lineage(
+                {"infer": frozenset({"completed"})},
+                "expected-correlation",
+                1.0,
+            )
+        )
+    assert polls == pytest.approx([0.2])
+    assert closed.is_set()
+
+
+class _KafkaProbeMessage:
+    def __init__(self, value: bytes | None) -> None:
+        self._value = value
+
+    def value(self) -> bytes | None:
+        return self._value
+
+    def error(self) -> None:
+        return None
+
+
+class _KafkaProbe:
+    """Records the ordered broker reads and the final close."""
+
+    def __init__(self, topic: str, values: list[bytes | None]) -> None:
+        self._topic = topic
+        self._messages = iter(map(_KafkaProbeMessage, values))
+        self.closed = False
+
+    def connect(self, _configuration: dict[str, object]) -> _KafkaProbe:
+        return self
+
+    def subscribe(self, topics: list[str]) -> None:
+        assert topics == [self._topic]
+
+    def poll(self, timeout: float) -> _KafkaProbeMessage | None:
+        assert 0 < timeout <= 0.5
+        return next(self._messages, None)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_lineage_probe_ignores_other_commands_and_tenants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only matching events can satisfy the expected transitions."""
+    tenant = e2e_clients.TENANT_ID
+    correlation = str(uuid4())
+    pipeline = f"{tenant}/{e2e_clients.PIPELINE_ID}/revision"
+
+    def event(
+        status: str, tenant_id: str, correlation_id: str, pipeline_id: str
+    ) -> bytes:
+        return json.dumps(
+            {
+                "tenant_id": tenant_id,
+                "correlation_id": correlation_id,
+                "pipeline": pipeline_id,
+                "step": "infer",
+                "status": status,
+            }
+        ).encode()
+
+    broker = _KafkaProbe(
+        "pipeline.lineage.v1",
+        [
+            None,
+            b"[]",
+            event("running", tenant, correlation, pipeline),
+            event("completed", tenant, str(uuid4()), pipeline),
+            event("completed", "another-tenant", correlation, pipeline),
+            event("completed", tenant, correlation, f"{tenant}/other/revision"),
+            event("completed", tenant, correlation, pipeline),
+        ],
+    )
+    monkeypatch.setattr(e2e_clients, "Consumer", broker.connect)
+    observed = asyncio.run(
+        e2e_clients.consume_lineage(
+            {"infer": frozenset({"running", "completed"})}, correlation, 1.0
+        )
+    )
+    assert [entry["status"] for entry in observed] == ["running", "completed"]
+    assert [
+        (entry["tenant_id"], entry["correlation_id"], entry["pipeline"])
+        for entry in observed
+    ] == [(tenant, correlation, pipeline)] * 2
+    assert broker.closed
+
+
+def test_dead_letter_probe_ignores_other_pipelines_and_tenants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The terminal result remains bound to the fixture tenant and pipeline."""
+    tenant = e2e_clients.TENANT_ID
+
+    def failure(tenant_id: str, pipeline_id: str) -> StepResult:
+        return StepResult(
+            correlation_id=uuid4(),
+            tenant_id=tenant_id,
+            pipeline=f"{tenant_id}/{pipeline_id}/revision",
+            step="infer",
+            step_type=StepType.INFERENCE,
+            resource_class=ResourceClass.CPU,
+            command_id=uuid4(),
+            status=EventStatus.FAILED,
+            duration_seconds=0.1,
+        )
+
+    expected = failure(tenant, e2e_clients.PIPELINE_ID)
+    broker = _KafkaProbe(
+        "pipeline.dead-letter.v1",
+        [
+            None,
+            failure("another-tenant", e2e_clients.PIPELINE_ID)
+            .model_dump_json()
+            .encode(),
+            failure(tenant, "other").model_dump_json().encode(),
+            expected.model_dump_json().encode(),
+        ],
+    )
+    monkeypatch.setattr(e2e_clients, "Consumer", broker.connect)
+    assert asyncio.run(e2e_clients.consume_dead_letter()) == expected
+    assert broker.closed
 
 
 def test_causal_result_requires_the_same_command_and_analysis(
