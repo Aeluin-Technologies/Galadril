@@ -493,6 +493,47 @@ test("administration disclosures, spacing and graph selections remain actionable
   ).toBeVisible();
 });
 
+test("access map connections expose names and actions to keyboard users", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  await page.goto("/settings/sso#permissions");
+  await page.getByRole("button", { name: /Manage roles and people/ }).click();
+
+  const map = page.getByRole("region", { name: "Access map" });
+  const membership = map.getByRole("group", {
+    name: "From User: Alex to Role: analyst. Has role.",
+    exact: true,
+  });
+  await expect(membership).toBeVisible({ timeout: 5_000 });
+  await expect(
+    map.getByRole("group", {
+      name: "From Role: analyst to Document: Quarterly report. 2 permissions.",
+      exact: true,
+    }),
+  ).toBeVisible();
+
+  await page
+    .getByRole("searchbox", { name: "Find people, roles or resources" })
+    .focus();
+  await page.keyboard.press("Tab");
+  await expect(membership).toBeFocused();
+  await page.keyboard.press("Enter");
+  const editor = page.getByRole("dialog", { name: "Access for Alex" });
+  await expect(editor).toBeVisible();
+  await expect(
+    editor.getByRole("combobox", { name: "Role to assign" }),
+  ).toContainText("analyst");
+  await editor.getByRole("button", { name: "Close access editor" }).click();
+  await expect(membership).toBeFocused();
+
+  const role = map.getByRole("group", { name: "Role: analyst", exact: true });
+  await role.press("Space");
+  await expect(
+    page.getByRole("dialog", { name: "Access for analyst" }),
+  ).toBeVisible();
+});
+
 test("access map pagination uses the cursor returned for the current search", async ({
   page,
 }) => {

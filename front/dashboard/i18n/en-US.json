@@ -1339,6 +1339,7 @@
       "administrator": "Can manage"
     },
     "connection_count": "{count} permissions",
+    "connection_accessible_name": "From {source} to {target}. {relationship}.",
     "connected_to": "Connected to",
     "resource": "Resource",
     "unavailable_resource": "Unavailable resource",
