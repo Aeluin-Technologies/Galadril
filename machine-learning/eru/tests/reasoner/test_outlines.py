@@ -31,6 +31,7 @@ def test_reason_constructs_schema_compliant_graph() -> None:
     def mock_model(
         prompt: str, schema: type[BaseModel], *, max_new_tokens: int
     ) -> object:
+        assert "HQ is in Paris" in prompt
         return {
             "relations": [
                 {
@@ -57,8 +58,11 @@ def test_reason_constructs_schema_compliant_graph() -> None:
         graph_model=MockGraph,
         relation_defs=[
             RelationDef(
-                name="located_at", description="Entity placement location"
-            )
+                name="located_at",
+                description="Entity placement location",
+                examples=["HQ is in Paris"],
+            ),
+            RelationDef(name="supports", description="Support between offices"),
         ],
     )
 
@@ -179,6 +183,47 @@ def test_reason_drops_invalid_relationship_identity_from_custom_schema() -> (
 
     assert isinstance(result, CustomGraph)
     assert result.relations == []
+
+
+def test_reason_keeps_later_pairs_after_a_backend_failure() -> None:
+    def backend(
+        prompt: str, _schema: type[BaseModel], *, max_new_tokens: int
+    ) -> object:
+        if "SOURCE ENTITY:\n\nID:\nent_0" in prompt:
+            raise RuntimeError("Unavailable for one pair")
+        return {
+            "relations": [
+                {
+                    "source_id": "ent_1",
+                    "target_id": "ent_2",
+                    "relation_type": "located_at",
+                }
+            ]
+        }
+
+    config = GraphSchema(
+        entity_model=MockEntity,
+        relation_model=MockRelation,
+        graph_model=MockGraph,
+    )
+    entities = [
+        CanonicalEntity(canonical_name=name, labels=["ORG"])
+        for name in ("Office", "HQ", "Paris")
+    ]
+    candidates = [
+        RelationCandidate(source_id="ent_0", target_id="ent_1"),
+        RelationCandidate(source_id="ent_1", target_id="ent_2"),
+    ]
+
+    result = OutlinesReasoner(backend).reason(
+        "HQ is in Paris", entities, candidates, config
+    )
+
+    assert isinstance(result, MockGraph)
+    assert [
+        (relation.source_id, relation.target_id)
+        for relation in result.relations
+    ] == [("ent_1", "ent_2")]
 
 
 if __name__ == "__main__":

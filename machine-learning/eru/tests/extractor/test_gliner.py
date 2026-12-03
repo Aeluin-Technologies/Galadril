@@ -67,6 +67,20 @@ def test_native_loading_is_confined_to_local_artifacts(
     assert devices == ["cpu"]
 
 
+def test_native_loading_rejects_a_library_without_the_loader(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setitem(sys.modules, "gliner", ModuleType("gliner"))
+
+    with pytest.raises(ExtractionError, match="GLiNER initialization failed"):
+        GlinerExtractor(labels=["ORG"], model_path=tmp_path)
+
+
+def test_injected_model_must_provide_embedding_prediction() -> None:
+    with pytest.raises(ExtractionError, match="GLiNER initialization failed"):
+        GlinerExtractor(labels=["ORG"], model=object())
+
+
 @pytest.mark.parametrize("score", [float("nan"), float("inf")])
 def test_extraction_rejects_nonfinite_confidence(score: float) -> None:
     class NonfiniteModel(MockGlinerModel):
