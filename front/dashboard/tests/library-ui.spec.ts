@@ -436,6 +436,176 @@ test("projects use colored Heroicons and confirm owner deletion", async ({
   expect(removed).toBe(true);
 });
 
+for (const outcome of ["allowed", "denied", "cancelled"]) {
+  test(`signing confirmation respects the latest document access (${outcome})`, async ({
+    page,
+  }) => {
+    const { PDF } = await import("@libpdf/core");
+    const pdf = PDF.create();
+    pdf.addPage();
+    const original = Buffer.from(await pdf.save());
+    const id = "d".repeat(32);
+    const password = "a separate signing test password";
+    const accessStarted = Promise.withResolvers<undefined>();
+    const releaseAccess = Promise.withResolvers<undefined>();
+    const events: string[] = [];
+    let accessChecks = 0;
+    let refuse = outcome === "denied";
+    let envelope: string | null = null;
+    await page.route("**/auth/session", (route) =>
+      route.fulfill({
+        json: {
+          subject: "owner",
+          tenant: "tenant",
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+          requiresPasskey: false,
+        },
+      }),
+    );
+    await page.routeWebSocket("**/graphql", (socket) =>
+      socket.onMessage((message) => {
+        if (record(JSON.parse(String(message))).type === "connection_init")
+          socket.send(JSON.stringify({ type: "connection_ack" }));
+      }),
+    );
+    await page.route(/\/signing-consent\.pdf(?:\?.*)?$/, (route) =>
+      route.fulfill({
+        contentType: "application/pdf",
+        body: route.request().method() === "HEAD" ? undefined : original,
+      }),
+    );
+    await page.route("**/graphql", async (route) => {
+      const { query, variables } = graphQL(route.request().postDataJSON());
+      let data: Record<string, unknown> = {};
+      if (query.includes("pengoloDownload(")) {
+        expect(record(variables.input).id).toBe(id);
+        accessChecks++;
+        if (accessChecks > 1) {
+          events.push("check access");
+          accessStarted.resolve(undefined);
+          if (outcome === "cancelled") await releaseAccess.promise;
+          if (refuse)
+            return route.fulfill({
+              json: {
+                errors: [{ message: "Document access denied in fixture" }],
+              },
+            });
+        }
+        data = {
+          pengoloDownload: {
+            url: "/signing-consent.pdf",
+            name: "Review.pdf",
+            mime: "application/pdf",
+          },
+        };
+      } else if (query.includes("createPengoloSigningVault(")) {
+        events.push("create vault");
+        envelope = text(variables.envelope);
+        expect(envelope).not.toContain(password);
+        data = { createPengoloSigningVault: true };
+      } else if (query.includes("pengoloSigningVault")) {
+        data = { pengoloSigningVault: envelope };
+      } else if (query.includes("pengoloHandwrittenSignatures")) {
+        data = { pengoloHandwrittenSignatures: [] };
+      } else if (query.includes("query Workspace")) {
+        data = {
+          pengoloIdentity: {
+            version: "1",
+            administrator: false,
+            webSearchAvailable: false,
+          },
+          pengoloModels: { defaultModel: "local", models: [] },
+          pengoloProjects: [],
+          pengoloChats: { items: [], after: null },
+        };
+      }
+      await route.fulfill({ json: { data } });
+    });
+    await page.addInitScript(() =>
+      localStorage.setItem(
+        "galadril_onboarding_state",
+        JSON.stringify({ isTutorialCompleted: true }),
+      ),
+    );
+    const shell = await page.request.get("/login");
+    await page.route(`**/mcp/sign/${id}`, (route) =>
+      route.request().isNavigationRequest()
+        ? route.fulfill({ response: shell })
+        : route.continue(),
+    );
+    await page.goto(`/mcp/sign/${id}`);
+    const dialog = page.getByRole("dialog", { name: "Sign PDF", exact: true });
+    await dialog
+      .getByRole("button", { name: "Continue to authentication" })
+      .click();
+    await expect(
+      dialog.getByText("Signing confirms this version of the PDF."),
+    ).toBeVisible();
+    const unlock = dialog.getByLabel("Signing password", { exact: true });
+    const confirm = dialog.getByLabel("Confirm signing password");
+    const sign = dialog.getByRole("button", { name: "Sign PDF", exact: true });
+    const download = dialog.getByRole("button", {
+      name: "Download signed PDF",
+    });
+    await expect(sign).toBeDisabled();
+    await unlock.fill(password);
+    await confirm.fill(password);
+    await sign.click();
+
+    if (outcome === "cancelled") {
+      try {
+        await accessStarted.promise;
+        await page.goto("/login");
+        await expect(dialog).toBeHidden();
+        expect(events).toEqual(["check access"]);
+        expect(envelope).toBeNull();
+      } finally {
+        releaseAccess.resolve(undefined);
+      }
+      return;
+    }
+
+    if (outcome === "denied") {
+      await expect(
+        dialog.getByText("The PDF could not be signed."),
+      ).toBeVisible();
+      await expect(unlock).toHaveValue("");
+      await expect(confirm).toHaveValue("");
+      await expect(download).toBeHidden();
+      expect(events).toEqual(["check access"]);
+      expect(envelope).toBeNull();
+
+      refuse = false;
+      await unlock.fill(password);
+      await confirm.fill(password);
+      await sign.click();
+    }
+    await expect(download).toBeVisible();
+    const waiting = page.waitForEvent("download");
+    await download.click();
+    const output = await waiting;
+    const signedPath = await output.path();
+    if (!signedPath) throw new Error("Missing signed test download");
+    const signed = await readFile(signedPath);
+    expect(signed.subarray(0, original.length)).toEqual(original);
+    const signedPdf = await PDF.load(signed);
+    expect(signedPdf.getForm()?.getSignatureFields()[0]?.isSigned()).toBe(true);
+    if (outcome === "denied") {
+      expect(events).toEqual([
+        "check access",
+        "check access",
+        "create vault",
+        "check access",
+      ]);
+    } else {
+      expect(events.filter((event) => event === "create vault")).toHaveLength(
+        1,
+      );
+      expect(events.at(-1)).toBe("check access");
+    }
+  });
+}
+
 test("sign Tectonic PDFs with the same encrypted account key", async ({
   page,
 }, testInfo) => {
