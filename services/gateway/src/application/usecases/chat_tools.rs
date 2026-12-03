@@ -26,7 +26,9 @@ use crate::application::usecases::authorization::{
 };
 use crate::application::usecases::causal::{CausalService, EVIDENCE_TYPE};
 use crate::application::usecases::explore::ExploreService;
-use crate::application::usecases::identity::IdentityService;
+use crate::application::usecases::identity::{
+    IdentityService, IdentityUnavailable,
+};
 use crate::application::usecases::pengolo::{
     CompiledArtifact, PengoloService, Principal,
 };
@@ -601,36 +603,61 @@ impl ChatTools {
             },
         };
 
-        let mut context = scope.context.clone();
-        context.hour_utc = i64::from(chrono::Utc::now().hour());
-        let operation = self
-            .audit
-            .begin(
-                &scope.tenant_id,
-                &scope.user_id,
-                AuditTarget::new(
-                    AuditAction::ScribeDatabaseQuery,
-                    "conversation",
-                    &scope.conversation_id,
-                )
-                .with_details(json!({"generation_id": scope.generation_id})),
-                &context,
-            )
-            .await?;
-        let result = async {
-            self.identity.verify_user(&scope.tenant_id, &scope.user_id).await?;
-            if !scope.pengolo {ensure!(self.auth.is_authorized(&scope.user_id, &scope.tenant_id, Permission::Edit, "conversation", &scope.conversation_id, Some(&context)).await?, "Authorization denied");}
-            match request {
-                ToolRequest::McpDelegate { capability_id, resource } => {
-                    if scope.pengolo {
-                        let service = self.pengolo_service()?;
-                        let generation = service.store.get(&scope.tenant_id, crate::application::ports::pengolo_store::Collection::Generation, &scope.generation_id, scope.temporary).await?.context("MCP generation unavailable")?;
-                        let actor = Principal {tenant:&scope.tenant_id,user:&scope.user_id,context:&context};
-                        service.authorize_mcp(&actor,&generation,scope.temporary,&capability_id,&resource).await?;
-                    } else {
-                        ensure!(scope.workspace.is_none() && capability_id == crate::domain::mcp_workspace::CAPABILITY && resource == crate::domain::mcp_workspace::resource(), "MCP delegation denied");
-                    }
-                    let issued = self.mcp.issue(super::mcp_delegation::McpContext {
+        execute_audited_tool(
+            &self.identity,
+            self.auth.as_ref(),
+            &self.audit,
+            scope,
+            output_limit,
+            async move |context| {
+                self.dispatch_tool(token, scope, context, request).await
+            },
+        )
+        .await
+    }
+
+    /// Dispatches a scoped request after the common live access check.
+    async fn dispatch_tool(
+        &self,
+        token: &str,
+        scope: &Scope,
+        context: &QueryContext,
+        request: ToolRequest,
+    ) -> Result<Value> {
+        match request {
+            ToolRequest::McpDelegate {
+                capability_id,
+                resource,
+            } => {
+                if scope.pengolo {
+                    let service = self.pengolo_service()?;
+                    let generation = service.store.get(&scope.tenant_id, crate::application::ports::pengolo_store::Collection::Generation, &scope.generation_id, scope.temporary).await?.context("MCP generation unavailable")?;
+                    let actor = Principal {
+                        tenant: &scope.tenant_id,
+                        user: &scope.user_id,
+                        context,
+                    };
+                    service
+                        .authorize_mcp(
+                            &actor,
+                            &generation,
+                            scope.temporary,
+                            &capability_id,
+                            &resource,
+                        )
+                        .await?;
+                } else {
+                    ensure!(
+                        scope.workspace.is_none() &&
+                            capability_id ==
+                                crate::domain::mcp_workspace::CAPABILITY &&
+                            resource ==
+                                crate::domain::mcp_workspace::resource(),
+                        "MCP delegation denied"
+                    );
+                }
+                let issued =
+                    self.mcp.issue(super::mcp_delegation::McpContext {
                         tenant: scope.tenant_id.clone(),
                         user: scope.user_id.clone(),
                         generation: scope.generation_id.clone(),
@@ -640,142 +667,493 @@ impl ChatTools {
                         expires: Instant::now() + Duration::from_secs(60),
                         parent: token.into(),
                     })?;
-                    Ok(json!({"token": issued.token, "expires_in": issued.expires_in}))
-                },
-                ToolRequest::McpAuthorize { .. } => anyhow::bail!("MCP delegation denied"),
-                ToolRequest::ConversationMemory { id } => {
-                    ensure!(scope.pengolo && !scope.temporary, "Conversation memory unavailable");
-                    let service = self.pengolo_service()?;
-                    let generation = Self::load_tool_generation(&service, scope).await?;
-                    let actor = Principal { tenant: &scope.tenant_id, user: &scope.user_id, context: &context };
-                    service.conversation_memory(&actor, &generation, id.as_deref()).await
-                },
-                ToolRequest::AgentState { key, value } => {
-                    ensure!(scope.pengolo, "State requires a Pengolo generation");
-                    let service = self.pengolo_service()?;
-                    let generation = Self::load_tool_generation(&service, scope).await?;
-                    let actor = Principal { tenant: &scope.tenant_id, user: &scope.user_id, context: &context };
-                    service.agent_state(&actor, &generation, &key, value).await
-                },
-                ToolRequest::RedactDocument { file_id, rules, request_id } => {
-                    ensure!(scope.pengolo, "Redaction requires a Pengolo generation");
-                    let service = self.pengolo_service()?;
-                    let generation = Self::load_tool_generation(&service, scope).await?;
-                    let actor = Principal { tenant: &scope.tenant_id, user: &scope.user_id, context: &context };
-                    service.redact_attached_document(&actor, &generation, &file_id, rules, &request_id).await
-                },
-                ToolRequest::DocumentTemplates { request } => {
-                    ensure!(scope.pengolo, "Templates require a Pengolo generation");
-                    let compiler = self.compiler.get().context("Document compiler unavailable")?;
-                    self.pengolo_service()?.compiler_templates(token, compiler.as_ref(), request).await
-                },
-                ToolRequest::CompileDocument { request } => {
-                    ensure!(scope.pengolo, "Compilation requires a Pengolo generation");
-                    self.compiler.get().context("Document compiler unavailable")?.compile(token, request).await
-                },
-                ToolRequest::DocumentJob { request } => {
-                    self.execute_document_job(token, scope, &context, request).await
-                },
-                ToolRequest::Email { request } => {
-                    ensure!(self.auth.is_authorized(&scope.user_id, &scope.tenant_id, Permission::View, "tenant", &scope.tenant_id, Some(&context)).await?, "Email permission denied");
-                    let service = self.email.get().context("Email tools unavailable")?;
-                    service.operation(&scope.tenant_id, &scope.user_id, &request, EmailAuthority::Delegated).await
-                },
-                ToolRequest::Context {kind,id}=> {
-                    ensure!(scope.pengolo,"Graph context requires a Pengolo generation");
-                    let service = self.pengolo_service()?;
-                    let generation = Self::load_tool_generation(&service, scope).await?;
-                    ensure!(generation.data.get("input").and_then(|input|input.get("graphContext"))==Some(&json!({"kind":kind,"id":id})),"Graph context changed");
-                    let resource=match kind.as_str() {"entity"=>"entity_state","event"=>"event","relation"=>"relation",_=>bail!("Invalid graph context")};
-                    let root=if resource=="relation" {self.explore.relation_context_root(&scope.tenant_id,&scope.user_id,&context,&id).await?} else {
-                        ensure!(self.auth.is_authorized(&scope.user_id,&scope.tenant_id,Permission::View,resource,&id,Some(&context)).await?,"Graph context unavailable");id
-                    };
-                    let graph=self.explore.entity_relations_filtered(&scope.tenant_id,&scope.user_id,&context,&root,2,50).await?;
-                    let sources=graph.nodes.iter().map(graph_source).collect::<Result<Vec<_>>>()?;
-                    self.record_sources(scope,&sources).await?;
-                    Ok(json!({"root":root,"neighborhood":graph_evidence(graph)}))
-                },
-                ToolRequest::DocumentSearch {query,mode}=> {
-                    ensure!(scope.pengolo,"Document search requires a Pengolo generation");
-                    let service = self.pengolo_service()?;
-                    let generation = Self::load_tool_generation(&service, scope).await?;
-                    let actor=Principal{tenant:&scope.tenant_id,user:&scope.user_id,context:&context};
-                    service.document_search_tool(&actor,&generation,&query,mode).await
-                },
-                ToolRequest::ReadFile {file_id}=> {
-                    ensure!(scope.pengolo,"File reading requires a Pengolo generation");
-                    let service = self.pengolo_service()?;
-                    let generation = Self::load_tool_generation(&service, scope).await?;
-                    let actor=Principal {tenant:&scope.tenant_id,user:&scope.user_id,context:&context};
-                    service.read_file_tool(&actor,&generation,&file_id).await
-                },
-                ToolRequest::Web {query}=> {
-                    ensure!(scope.pengolo,"Web search requires a Pengolo generation");
-                    let service = self.pengolo_service()?;
-                    let generation = Self::load_tool_generation(&service, scope).await?;
-                    let input: crate::domain::pengolo::SendInput = crate::domain::pengolo::SendInput::deserialize(generation.data.get("input").context("Missing generation input")?)?;
-                    ensure!(input.web_search || input.web_query.as_deref()==Some(query.as_str()),"Web search is disabled");
-                    service.web_search(&query).await
-                },
-                ToolRequest::Evidence { filter,query,after } => {
-                    let page=self.search.evidence(&scope.tenant_id, &scope.user_id, &context, crate::application::usecases::evidence::EvidenceRequest { filter, query: query.as_deref(), limit: 3, after: after.as_deref() }).await?;
-                    let sources=page.items.iter().map(|row| source("event",&row.event_id,None,None,None)).collect::<Vec<_>>();
-                    self.record_sources(scope,&sources).await?;
-                    Ok(serde_json::to_value(page)?)
-                },
-                ToolRequest::Search { question, entity_id, limit } => {
-                    ensure!(!question.trim().is_empty() && question.len() <= 4096 && (1..=50).contains(&limit), "Invalid search bounds");
-                    ensure!(entity_id.as_deref().is_none_or(|value| !value.trim().is_empty() && value.len() <= 256), "Invalid entity selector");
-                    let hits = self.search.structured_search(&scope.tenant_id, &scope.user_id, &context, StructuredSearchQuery { text: if entity_id.is_some() { None } else { Some(&question) }, entity_id: entity_id.as_deref(), ..StructuredSearchQuery::default() }, limit).await?;
-                    let mut sources = Vec::with_capacity(hits.len() * 2);
-                    for hit in &hits {
-                        match hit {
-                            GlobalSearchHit::EntityState { entity_id, state_type, state } => {
-                                sources.push(source("entity_state", entity_id, Some(entity_id), None, state_type.as_deref()));
-                                if let Some(event_id) = state.get("event_id").and_then(Value::as_str) { sources.push(source("event", event_id, Some(entity_id), None, state_type.as_deref())); }
-                            },
-                            GlobalSearchHit::Event { event_id, .. } => sources.push(source("event", event_id, None, None, None)),
-                            GlobalSearchHit::Embedding { entity_id, modality, metadata, .. } => {
-                                sources.push(source("entity_state", entity_id, Some(entity_id), Some(modality), None));
-                                if let Some(event_id) = metadata.get("event_id").and_then(Value::as_str) { sources.push(source("event", event_id, Some(entity_id), Some(modality), None)); }
-                            },
-                        }
-                    }
-                    self.record_sources(scope, &sources).await?;
-                    Ok(json!({"evidence": hits.into_iter().map(evidence).collect::<Vec<_>>() }))
-                },
-                ToolRequest::Graph { entity_id, depth } => {
-                    ensure!(!entity_id.is_empty() && entity_id.len() <= 256 && (1..=2).contains(&depth), "Invalid graph bounds");
-                    let graph = self.explore.entity_relations_filtered(&scope.tenant_id, &scope.user_id, &context, &entity_id, depth, 50).await?;
-                    let sources = graph.nodes.iter().map(graph_source).collect::<Result<Vec<_>>>()?;
-                    self.record_sources(scope, &sources).await?;
-                    Ok(graph_evidence(graph))
-                },
-                ToolRequest::Causal { entity_id } => {
-                    ensure!(!entity_id.trim().is_empty() && entity_id.len() <= 256, "Invalid causal target");
-                    let analysis = self.causal.latest(&scope.tenant_id, &scope.user_id, &context, &entity_id).await?;
-                    if let Some(analysis) = &analysis {
-                        self.record_sources(scope,
-                            &[source(EVIDENCE_TYPE, &analysis.evidence_id(), Some(&entity_id), None, None)]).await?;
-                    }
-                    Ok(json!({"analyses": analysis.into_iter().collect::<Vec<_>>() }))
-                },
-            }
-        }.await;
-        match result {
-            Ok(value) => {
-                if !tool_output_fits(&value, output_limit)? {
-                    operation.failed("tool_output_limit").await?;
-                    bail!("Tool output exceeds limit");
-                }
-                operation.succeeded().await?;
-                Ok(value)
+                Ok(
+                    json!({"token": issued.token, "expires_in": issued.expires_in}),
+                )
             },
-            Err(error) => {
-                operation.failed("authorized_tool_failed").await?;
-                Err(error)
+            ToolRequest::McpAuthorize { .. } => {
+                anyhow::bail!("MCP delegation denied")
+            },
+            ToolRequest::ConversationMemory { id } => {
+                ensure!(
+                    scope.pengolo && !scope.temporary,
+                    "Conversation memory unavailable"
+                );
+                let service = self.pengolo_service()?;
+                let generation =
+                    Self::load_tool_generation(&service, scope).await?;
+                let actor = Principal {
+                    tenant: &scope.tenant_id,
+                    user: &scope.user_id,
+                    context,
+                };
+                service
+                    .conversation_memory(&actor, &generation, id.as_deref())
+                    .await
+            },
+            ToolRequest::AgentState { key, value } => {
+                ensure!(scope.pengolo, "State requires a Pengolo generation");
+                let service = self.pengolo_service()?;
+                let generation =
+                    Self::load_tool_generation(&service, scope).await?;
+                let actor = Principal {
+                    tenant: &scope.tenant_id,
+                    user: &scope.user_id,
+                    context,
+                };
+                service.agent_state(&actor, &generation, &key, value).await
+            },
+            ToolRequest::RedactDocument {
+                file_id,
+                rules,
+                request_id,
+            } => {
+                ensure!(
+                    scope.pengolo,
+                    "Redaction requires a Pengolo generation"
+                );
+                let service = self.pengolo_service()?;
+                let generation =
+                    Self::load_tool_generation(&service, scope).await?;
+                let actor = Principal {
+                    tenant: &scope.tenant_id,
+                    user: &scope.user_id,
+                    context,
+                };
+                service
+                    .redact_attached_document(
+                        &actor,
+                        &generation,
+                        &file_id,
+                        rules,
+                        &request_id,
+                    )
+                    .await
+            },
+            ToolRequest::DocumentTemplates { request } => {
+                ensure!(
+                    scope.pengolo,
+                    "Templates require a Pengolo generation"
+                );
+                let compiler = self
+                    .compiler
+                    .get()
+                    .context("Document compiler unavailable")?;
+                self.pengolo_service()?
+                    .compiler_templates(token, compiler.as_ref(), request)
+                    .await
+            },
+            ToolRequest::CompileDocument { request } => {
+                ensure!(
+                    scope.pengolo,
+                    "Compilation requires a Pengolo generation"
+                );
+                self.compiler
+                    .get()
+                    .context("Document compiler unavailable")?
+                    .compile(token, request)
+                    .await
+            },
+            ToolRequest::DocumentJob { request } => {
+                self.execute_document_job(token, scope, context, request)
+                    .await
+            },
+            ToolRequest::Email { request } => {
+                ensure!(
+                    self.auth
+                        .is_authorized(
+                            &scope.user_id,
+                            &scope.tenant_id,
+                            Permission::View,
+                            "tenant",
+                            &scope.tenant_id,
+                            Some(context)
+                        )
+                        .await?,
+                    "Email permission denied"
+                );
+                let service =
+                    self.email.get().context("Email tools unavailable")?;
+                service
+                    .operation(
+                        &scope.tenant_id,
+                        &scope.user_id,
+                        &request,
+                        EmailAuthority::Delegated,
+                    )
+                    .await
+            },
+            ToolRequest::Context { kind, id } => {
+                ensure!(
+                    scope.pengolo,
+                    "Graph context requires a Pengolo generation"
+                );
+                let service = self.pengolo_service()?;
+                let generation =
+                    Self::load_tool_generation(&service, scope).await?;
+                ensure!(
+                    generation
+                        .data
+                        .get("input")
+                        .and_then(|input| input.get("graphContext")) ==
+                        Some(&json!({"kind":kind,"id":id})),
+                    "Graph context changed"
+                );
+                let resource = match kind.as_str() {
+                    "entity" => "entity_state",
+                    "event" => "event",
+                    "relation" => "relation",
+                    _ => bail!("Invalid graph context"),
+                };
+                let root = if resource == "relation" {
+                    self.explore
+                        .relation_context_root(
+                            &scope.tenant_id,
+                            &scope.user_id,
+                            context,
+                            &id,
+                        )
+                        .await?
+                } else {
+                    ensure!(
+                        self.auth
+                            .is_authorized(
+                                &scope.user_id,
+                                &scope.tenant_id,
+                                Permission::View,
+                                resource,
+                                &id,
+                                Some(context)
+                            )
+                            .await?,
+                        "Graph context unavailable"
+                    );
+                    id
+                };
+                let graph = self
+                    .explore
+                    .entity_relations_filtered(
+                        &scope.tenant_id,
+                        &scope.user_id,
+                        context,
+                        &root,
+                        2,
+                        50,
+                    )
+                    .await?;
+                let sources = graph
+                    .nodes
+                    .iter()
+                    .map(graph_source)
+                    .collect::<Result<Vec<_>>>()?;
+                self.record_sources(scope, &sources).await?;
+                Ok(json!({"root":root,"neighborhood":graph_evidence(graph)}))
+            },
+            ToolRequest::DocumentSearch { query, mode } => {
+                ensure!(
+                    scope.pengolo,
+                    "Document search requires a Pengolo generation"
+                );
+                let service = self.pengolo_service()?;
+                let generation =
+                    Self::load_tool_generation(&service, scope).await?;
+                let actor = Principal {
+                    tenant: &scope.tenant_id,
+                    user: &scope.user_id,
+                    context,
+                };
+                service
+                    .document_search_tool(&actor, &generation, &query, mode)
+                    .await
+            },
+            ToolRequest::ReadFile { file_id } => {
+                ensure!(
+                    scope.pengolo,
+                    "File reading requires a Pengolo generation"
+                );
+                let service = self.pengolo_service()?;
+                let generation =
+                    Self::load_tool_generation(&service, scope).await?;
+                let actor = Principal {
+                    tenant: &scope.tenant_id,
+                    user: &scope.user_id,
+                    context,
+                };
+                service.read_file_tool(&actor, &generation, &file_id).await
+            },
+            ToolRequest::Web { query } => {
+                ensure!(
+                    scope.pengolo,
+                    "Web search requires a Pengolo generation"
+                );
+                let service = self.pengolo_service()?;
+                let generation =
+                    Self::load_tool_generation(&service, scope).await?;
+                let input: crate::domain::pengolo::SendInput =
+                    crate::domain::pengolo::SendInput::deserialize(
+                        generation
+                            .data
+                            .get("input")
+                            .context("Missing generation input")?,
+                    )?;
+                ensure!(
+                    input.web_search ||
+                        input.web_query.as_deref() == Some(query.as_str()),
+                    "Web search is disabled"
+                );
+                service.web_search(&query).await
+            },
+            ToolRequest::Evidence {
+                filter,
+                query,
+                after,
+            } => {
+                let page=self.search.evidence(&scope.tenant_id, &scope.user_id, context, crate::application::usecases::evidence::EvidenceRequest { filter, query: query.as_deref(), limit: 3, after: after.as_deref() }).await?;
+                let sources = page
+                    .items
+                    .iter()
+                    .map(|row| {
+                        source("event", &row.event_id, None, None, None)
+                    })
+                    .collect::<Vec<_>>();
+                self.record_sources(scope, &sources).await?;
+                Ok(serde_json::to_value(page)?)
+            },
+            ToolRequest::Search {
+                question,
+                entity_id,
+                limit,
+            } => {
+                ensure!(
+                    !question.trim().is_empty() &&
+                        question.len() <= 4096 &&
+                        (1..=50).contains(&limit),
+                    "Invalid search bounds"
+                );
+                ensure!(
+                    entity_id
+                        .as_deref()
+                        .is_none_or(|value| !value.trim().is_empty() &&
+                            value.len() <= 256),
+                    "Invalid entity selector"
+                );
+                let hits = self
+                    .search
+                    .structured_search(
+                        &scope.tenant_id,
+                        &scope.user_id,
+                        context,
+                        StructuredSearchQuery {
+                            text: if entity_id.is_some() {
+                                None
+                            } else {
+                                Some(&question)
+                            },
+                            entity_id: entity_id.as_deref(),
+                            ..StructuredSearchQuery::default()
+                        },
+                        limit,
+                    )
+                    .await?;
+                let mut sources = Vec::with_capacity(hits.len() * 2);
+                for hit in &hits {
+                    match hit {
+                        GlobalSearchHit::EntityState {
+                            entity_id,
+                            state_type,
+                            state,
+                        } => {
+                            sources.push(source(
+                                "entity_state",
+                                entity_id,
+                                Some(entity_id),
+                                None,
+                                state_type.as_deref(),
+                            ));
+                            if let Some(event_id) =
+                                state.get("event_id").and_then(Value::as_str)
+                            {
+                                sources.push(source(
+                                    "event",
+                                    event_id,
+                                    Some(entity_id),
+                                    None,
+                                    state_type.as_deref(),
+                                ));
+                            }
+                        },
+                        GlobalSearchHit::Event { event_id, .. } => sources
+                            .push(source("event", event_id, None, None, None)),
+                        GlobalSearchHit::Embedding {
+                            entity_id,
+                            modality,
+                            metadata,
+                            ..
+                        } => {
+                            sources.push(source(
+                                "entity_state",
+                                entity_id,
+                                Some(entity_id),
+                                Some(modality),
+                                None,
+                            ));
+                            if let Some(event_id) = metadata
+                                .get("event_id")
+                                .and_then(Value::as_str)
+                            {
+                                sources.push(source(
+                                    "event",
+                                    event_id,
+                                    Some(entity_id),
+                                    Some(modality),
+                                    None,
+                                ));
+                            }
+                        },
+                    }
+                }
+                self.record_sources(scope, &sources).await?;
+                Ok(
+                    json!({"evidence": hits.into_iter().map(evidence).collect::<Vec<_>>() }),
+                )
+            },
+            ToolRequest::Graph { entity_id, depth } => {
+                ensure!(
+                    !entity_id.is_empty() &&
+                        entity_id.len() <= 256 &&
+                        (1..=2).contains(&depth),
+                    "Invalid graph bounds"
+                );
+                let graph = self
+                    .explore
+                    .entity_relations_filtered(
+                        &scope.tenant_id,
+                        &scope.user_id,
+                        context,
+                        &entity_id,
+                        depth,
+                        50,
+                    )
+                    .await?;
+                let sources = graph
+                    .nodes
+                    .iter()
+                    .map(graph_source)
+                    .collect::<Result<Vec<_>>>()?;
+                self.record_sources(scope, &sources).await?;
+                Ok(graph_evidence(graph))
+            },
+            ToolRequest::Causal { entity_id } => {
+                ensure!(
+                    !entity_id.trim().is_empty() && entity_id.len() <= 256,
+                    "Invalid causal target"
+                );
+                let analysis = self
+                    .causal
+                    .latest(
+                        &scope.tenant_id,
+                        &scope.user_id,
+                        context,
+                        &entity_id,
+                    )
+                    .await?;
+                if let Some(analysis) = &analysis {
+                    self.record_sources(
+                        scope,
+                        &[source(
+                            EVIDENCE_TYPE,
+                            &analysis.evidence_id(),
+                            Some(&entity_id),
+                            None,
+                            None,
+                        )],
+                    )
+                    .await?;
+                }
+                Ok(
+                    json!({"analyses": analysis.into_iter().collect::<Vec<_>>() }),
+                )
             },
         }
+    }
+}
+
+/// Runs a tool with one audit identity and a freshly checked actor and policy.
+///
+/// Explicit live access refusals have a distinct audit outcome from dependency
+/// failures. The tool runs only after an attempt is recorded and access is
+/// verified.
+async fn execute_audited_tool(
+    identity: &IdentityService,
+    authorization: &dyn Authorization,
+    audit: &AuditService,
+    scope: &Scope,
+    output_limit: usize,
+    run: impl AsyncFnOnce(&QueryContext) -> Result<Value>,
+) -> Result<Value> {
+    let mut context = scope.context.clone();
+    context.hour_utc = i64::from(chrono::Utc::now().hour());
+    let operation = audit
+        .begin(
+            &scope.tenant_id,
+            &scope.user_id,
+            AuditTarget::new(
+                AuditAction::ScribeDatabaseQuery,
+                "conversation",
+                &scope.conversation_id,
+            )
+            .with_details(json!({"generation_id": scope.generation_id})),
+            &context,
+        )
+        .await?;
+    if let Err(error) =
+        identity.verify_user(&scope.tenant_id, &scope.user_id).await
+    {
+        if error.is::<IdentityUnavailable>() {
+            operation.denied("identity_denied").await?;
+        } else {
+            operation.failed("identity_dependency_failed").await?;
+        }
+        return Err(error);
+    }
+
+    if !scope.pengolo {
+        match authorization
+            .is_authorized(
+                &scope.user_id,
+                &scope.tenant_id,
+                Permission::Edit,
+                "conversation",
+                &scope.conversation_id,
+                Some(&context),
+            )
+            .await
+        {
+            Ok(true) => {},
+            Ok(false) => {
+                operation.denied("authorization_denied").await?;
+                bail!("Authorization denied");
+            },
+            Err(error) => {
+                operation.failed("authorization_dependency_failed").await?;
+                return Err(error);
+            },
+        }
+    }
+
+    match run(&context).await {
+        Ok(value) => {
+            if !tool_output_fits(&value, output_limit)? {
+                operation.failed("tool_output_limit").await?;
+                bail!("Tool output exceeds limit");
+            }
+            operation.succeeded().await?;
+            Ok(value)
+        },
+        Err(error) => {
+            operation.failed("authorized_tool_failed").await?;
+            Err(error)
+        },
     }
 }
 
@@ -898,12 +1276,270 @@ fn source(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use anyhow::{Result, ensure};
 
     use super::*;
+    use crate::application::ports::audit_store::AuditOutcome;
+    use crate::application::ports::user_directory::{
+        UserDirectory, UserStatus,
+    };
+    use crate::application::test_support::{
+        AuthorizationDecision, TestAuthorization, audit, identity,
+    };
+
+    #[tokio::test]
+    async fn execute_audits_mcp_delegation_and_rechecks_conversation_access()
+    -> Result<()> {
+        use galadril_registry::grpc::registry_client;
+        use testcontainers_modules::postgres::Postgres;
+        use testcontainers_modules::testcontainers::ImageExt as _;
+        use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
+
+        use crate::adapters::outbound::database::causal::PgCausalStore;
+        use crate::adapters::outbound::database::connection::Database;
+        use crate::adapters::outbound::database::conversations::PgConversationStore;
+        use crate::adapters::outbound::database::entity_states::PgEntityStateStore;
+        use crate::adapters::outbound::database::iam::PgIamStore;
+        use crate::adapters::outbound::database::relations_age::PgAgeRelationsStore;
+        use crate::adapters::outbound::database::search::PgSearchStore;
+        use crate::adapters::outbound::embedding::text::FakeEmbeddingGenerator;
+        use crate::application::usecases::gol::GolService;
+        use crate::domain::mcp_workspace::{CAPABILITY, resource};
+
+        let role = "CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;";
+        let container = Postgres::default()
+            .with_init_sql(role.as_bytes().to_vec())
+            .with_tag("18.6-alpine")
+            .start()
+            .await?;
+        let database = Database::connect(&format!(
+            "postgres://galadril_app:galadril_app@{}:{}/postgres",
+            container.get_host().await?,
+            container.get_host_port_ipv4(5432).await?,
+        ))
+        .await?;
+        let (audit, recorded) = audit();
+        let identity = identity(true);
+        let authorization =
+            TestAuthorization::new(AuthorizationDecision::Allow);
+        let states = Arc::new(PgEntityStateStore::new(database.clone()));
+        let gol = Arc::new(
+            GolService::from_environment(
+                registry_client("http://127.0.0.1:1")?,
+                Arc::clone(&identity),
+                Arc::new(PgIamStore::new(database.clone())),
+                authorization.clone(),
+                None,
+                "http://127.0.0.1:1",
+                "unused",
+            )
+            .await?,
+        );
+        let tools = ChatTools::new(
+            identity,
+            authorization.clone(),
+            audit,
+            Arc::new(SearchService::new(
+                states.clone(),
+                Arc::new(PgSearchStore::new(database.clone())),
+                Arc::new(FakeEmbeddingGenerator::new()),
+                authorization.clone(),
+            )),
+            Arc::new(ExploreService::new(
+                states,
+                Arc::new(PgAgeRelationsStore::new(database.clone())),
+                authorization.clone(),
+                "graph",
+            )),
+            Arc::new(CausalService::new(
+                Arc::new(PgCausalStore::new(database.clone())),
+                authorization.clone(),
+                gol,
+            )),
+            Arc::new(PgConversationStore::new(database)),
+        );
+        let lease = tools.capabilities.issue(scope())?;
+        let delegate = || ToolRequest::McpDelegate {
+            capability_id: CAPABILITY.into(),
+            resource: resource(),
+        };
+        let grant = tools.execute(lease.token(), delegate()).await?;
+        let token = grant
+            .get("token")
+            .and_then(Value::as_str)
+            .context("Missing delegated token")?;
+        let check_grant = || ToolRequest::McpAuthorize {
+            capability_id: CAPABILITY.into(),
+            resource: resource(),
+        };
+        let active = tools.execute(token, check_grant()).await?;
+        assert_eq!(active.get("active"), Some(&json!(true)));
+        assert_eq!(active.get("subject"), Some(&json!("user_a")));
+        assert_eq!(active.get("tenant"), Some(&json!("tenant_a")));
+
+        authorization
+            .denied_permissions
+            .lock()
+            .map_err(|error| {
+                anyhow::anyhow!("authorization test lock poisoned: {error}")
+            })?
+            .push(Permission::Edit);
+        assert!(tools.execute(token, check_grant()).await.is_err());
+        assert!(tools.execute(lease.token(), delegate()).await.is_err());
+
+        let events = recorded.events.lock().map_err(|error| {
+            anyhow::anyhow!("audit test lock poisoned: {error}")
+        })?;
+        let [allowed, success, refused, denial] = events.as_slice() else {
+            bail!("Expected the initial and refused delegation audits");
+        };
+        assert_eq!(allowed.outcome, AuditOutcome::Attempted);
+        assert_eq!(success.outcome, AuditOutcome::Succeeded);
+        assert_eq!(allowed.operation_id, success.operation_id);
+        assert_eq!(refused.outcome, AuditOutcome::Attempted);
+        assert_eq!(denial.outcome, AuditOutcome::Denied);
+        assert_eq!(
+            denial.failure_kind.as_deref(),
+            Some("authorization_denied")
+        );
+        assert_eq!(refused.operation_id, denial.operation_id);
+        assert_ne!(allowed.operation_id, refused.operation_id);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn audited_tools_distinguish_denials_from_dependency_failures()
+    -> Result<()> {
+        struct UnavailableDirectory;
+
+        #[async_trait::async_trait]
+        impl UserDirectory for UnavailableDirectory {
+            async fn get_user_status(
+                &self,
+                _tenant: &str,
+                _user: &str,
+            ) -> Result<UserStatus> {
+                bail!("directory unavailable")
+            }
+        }
+
+        let scope = scope();
+        for (active, decision, outcome, reason) in [
+            (
+                Some(false),
+                AuthorizationDecision::Allow,
+                AuditOutcome::Denied,
+                "identity_denied",
+            ),
+            (
+                None,
+                AuthorizationDecision::Allow,
+                AuditOutcome::Failed,
+                "identity_dependency_failed",
+            ),
+            (
+                Some(true),
+                AuthorizationDecision::Deny,
+                AuditOutcome::Denied,
+                "authorization_denied",
+            ),
+            (
+                Some(true),
+                AuthorizationDecision::Fail,
+                AuditOutcome::Failed,
+                "authorization_dependency_failed",
+            ),
+        ] {
+            let (audit, recorded) = audit();
+            let called = Cell::new(false);
+            let identity = match active {
+                Some(active) => identity(active),
+                None => Arc::new(IdentityService::new(Arc::new(
+                    UnavailableDirectory,
+                ))),
+            };
+            let error = execute_audited_tool(
+                &identity,
+                TestAuthorization::new(decision).as_ref(),
+                &audit,
+                &scope,
+                MAX_TOOL_OUTPUT_BYTES,
+                async |_| {
+                    called.set(true);
+                    Ok(Value::Null)
+                },
+            )
+            .await;
+
+            assert!(error.is_err());
+            assert!(!called.get());
+            let events = recorded.events.lock().map_err(|error| {
+                anyhow::anyhow!("audit test lock poisoned: {error}")
+            })?;
+            let [attempt, terminal] = events.as_slice() else {
+                bail!("Expected one attempt and one terminal event");
+            };
+            assert_eq!(attempt.outcome, AuditOutcome::Attempted);
+            assert_eq!(terminal.outcome, outcome);
+            assert_eq!(terminal.failure_kind.as_deref(), Some(reason));
+            assert_eq!(attempt.operation_id, terminal.operation_id);
+            assert_eq!(terminal.tenant_id, scope.tenant_id);
+            assert_eq!(terminal.actor_id, scope.user_id);
+            assert_eq!(terminal.resource_id, scope.conversation_id);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn audited_tools_check_the_output_budget_before_success()
+    -> Result<()> {
+        let scope = scope();
+        let response = json!({"value": "é\n"});
+        let wire_size = serde_json::to_vec(&response)?.len();
+        for (limit, expected, reason) in [
+            (wire_size, AuditOutcome::Succeeded, None),
+            (
+                wire_size - 1,
+                AuditOutcome::Failed,
+                Some("tool_output_limit"),
+            ),
+        ] {
+            let (audit, recorded) = audit();
+            let result = execute_audited_tool(
+                &identity(true),
+                TestAuthorization::new(AuthorizationDecision::Allow).as_ref(),
+                &audit,
+                &scope,
+                limit,
+                async |context| {
+                    assert!((0..24).contains(&context.hour_utc));
+                    Ok(response.clone())
+                },
+            )
+            .await;
+
+            if expected == AuditOutcome::Succeeded {
+                assert_eq!(result?, response);
+            } else {
+                assert!(result.is_err());
+            }
+            let events = recorded.events.lock().map_err(|error| {
+                anyhow::anyhow!("audit test lock poisoned: {error}")
+            })?;
+            let [attempt, terminal] = events.as_slice() else {
+                bail!("Expected one attempt and one terminal event");
+            };
+            assert_eq!(attempt.outcome, AuditOutcome::Attempted);
+            assert_eq!(terminal.outcome, expected);
+            assert_eq!(terminal.failure_kind.as_deref(), reason);
+            assert_eq!(attempt.operation_id, terminal.operation_id);
+        }
+        Ok(())
+    }
 
     #[test]
     fn tool_output_budget_counts_utf8_and_json_escaping() -> Result<()> {
