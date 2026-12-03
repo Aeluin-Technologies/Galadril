@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-59dbb76f.js";
+            window.path_to_searchindex_js = "../searchindex-1c37a1cd.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-4625744d.js"></script>
@@ -212,6 +212,8 @@ operation. Local and external semantic dependencies remain in private records.
 The forward and inverse disclosure indexes use exact endpoint keys.</p>
 <p>The checked-in Rust bindings are regenerated using official <code>flatc</code> 25.12.19:</p>
 <pre><code class="language-sh">flatc --rust -o platform/ontology/rust/wire/src platform/ontology/rust/wire/block.fbs
+rustup run nightly-2026-06-30 rustfmt --edition 2024 --config-path rustfmt.toml \
+  platform/ontology/rust/wire/src/block_generated.rs
 </code></pre>
 <h2 id="local-reader-boundary"><a class="header" href="#local-reader-boundary">Local reader boundary</a></h2>
 <p>A trusted host opens <code>ArchiveReader::open(LocalFile::open(path)?, pin)</code>, using

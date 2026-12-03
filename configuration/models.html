@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-59dbb76f.js";
+            window.path_to_searchindex_js = "../searchindex-1c37a1cd.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-4625744d.js"></script>
@@ -183,6 +183,11 @@
                         <h2 id="models"><a class="header" href="#models">Models</a></h2>
 <p>The system supports several pre-trained models out of the box. These can be
 referenced using their respective <code>_MODEL_NAME</code> identifiers.</p>
+<p>An inference engine owns one in-progress load per registered model. Cancelling
+a caller’s wait leaves that shared load available to other callers. When the
+engine-owned load is cancelled, it waits for native work to finish before
+removing staged files or freeing initialized weights. The model becomes
+eligible for another load after cleanup has completed.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -289,6 +294,9 @@ interaction scoring.</li>
 </ul>
 <h3 id="6-siglip-2-siglip2"><a class="header" href="#6-siglip-2-siglip2">6. SigLIP 2 (<code>siglip2</code>)</a></h3>
 <p>State-of-the-art vision-language model for creating shared embeddings.</p>
+<p>SigLIP publishes its processor and two ONNX encoders as one ready pair. A failed
+reload leaves the previous pair available. A prediction keeps its selected pair
+alive for the duration of the native call.</p>
 <ul>
 <li><strong>Inputs:</strong>
 <ul>

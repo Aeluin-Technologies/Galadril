@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-59dbb76f.js";
+            window.path_to_searchindex_js = "searchindex-1c37a1cd.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-4625744d.js"></script>
@@ -524,6 +524,11 @@ Database Storage step waits for the Face Recognition step to finish.</p>
 <h2 id="models"><a class="header" href="#models">Models</a></h2>
 <p>The system supports several pre-trained models out of the box. These can be
 referenced using their respective <code>_MODEL_NAME</code> identifiers.</p>
+<p>An inference engine owns one in-progress load per registered model. Cancelling
+a caller’s wait leaves that shared load available to other callers. When the
+engine-owned load is cancelled, it waits for native work to finish before
+removing staged files or freeing initialized weights. The model becomes
+eligible for another load after cleanup has completed.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -630,6 +635,9 @@ interaction scoring.</li>
 </ul>
 <h3 id="6-siglip-2-siglip2"><a class="header" href="#6-siglip-2-siglip2">6. SigLIP 2 (<code>siglip2</code>)</a></h3>
 <p>State-of-the-art vision-language model for creating shared embeddings.</p>
+<p>SigLIP publishes its processor and two ONNX encoders as one ready pair. A failed
+reload leaves the previous pair available. A prediction keeps its selected pair
+alive for the duration of the native call.</p>
 <ul>
 <li><strong>Inputs:</strong>
 <ul>
@@ -745,6 +753,10 @@ the intermediary collector with OTLP. Application
 containers do not expose scrape endpoints and do not select observability
 backends. Exporters use bounded queues and background workers; queue overflow
 drops telemetry instead of delaying application work.</p>
+<p>Rust binaries initialize process-wide telemetry once inside the Tokio runtime
+before creating library meters. The binary holds the exporter shutdown handle
+and drains all providers before leaving the runtime. A rejected subscriber
+registration does not replace the active OpenTelemetry providers.</p>
 <h2 id="resource-attributes"><a class="header" href="#resource-attributes">Resource attributes</a></h2>
 <p>Every signal carries these lowercase resource attributes:</p>
 <div class="table-wrapper">
@@ -755,7 +767,7 @@ drops telemetry instead of delaying application work.</p>
 <tbody>
 <tr><td><code>service.name</code></td><td><code>galadril-intake</code></td></tr>
 <tr><td><code>service.version</code></td><td><code>0.1.1</code></td></tr>
-<tr><td><code>deployment.environment</code></td><td><code>production</code></td></tr>
+<tr><td><code>deployment.environment.name</code></td><td><code>production</code></td></tr>
 <tr><td><code>service.instance.id</code></td><td>container hostname</td></tr>
 <tr><td><code>telemetry.sdk.language</code></td><td><code>rust</code> or <code>python</code></td></tr>
 </tbody>
@@ -5380,6 +5392,8 @@ operation. Local and external semantic dependencies remain in private records.
 The forward and inverse disclosure indexes use exact endpoint keys.</p>
 <p>The checked-in Rust bindings are regenerated using official <code>flatc</code> 25.12.19:</p>
 <pre><code class="language-sh">flatc --rust -o platform/ontology/rust/wire/src platform/ontology/rust/wire/block.fbs
+rustup run nightly-2026-06-30 rustfmt --edition 2024 --config-path rustfmt.toml \
+  platform/ontology/rust/wire/src/block_generated.rs
 </code></pre>
 <h2 id="local-reader-boundary"><a class="header" href="#local-reader-boundary">Local reader boundary</a></h2>
 <p>A trusted host opens <code>ArchiveReader::open(LocalFile::open(path)?, pin)</code>, using
