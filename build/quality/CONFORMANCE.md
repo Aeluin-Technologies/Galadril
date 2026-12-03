@@ -888,6 +888,15 @@ and BasedPyright drops from 40 to zero in `test_proxy.py`. All applicable
 functions in that file have a measurement and scores at or below 30.
 [Envoy qualification](https://app.buildbuddy.io/invocation/2e6ef072-dcee-4c6b-a0b6-ca1d756aa5f4).
 
+| Integrated lot | Focused evidence |
+| --- | --- |
+| GeoCLIP and OwlV2 | Native results are validated before publication. GeoCLIP bounds local image and GPS inputs and publishes the encoder pair together after loading. OWL validates query values and ONNX tensor axes. Both lots reach zero targeted BasedPyright diagnostics and have 19 measured functions each with no score above 30. Tests use CPU fixtures. [GeoCLIP](https://app.buildbuddy.io/invocation/419e2371-03f5-4c9b-ad86-1a31ccaa561e) · [OWL](https://app.buildbuddy.io/invocation/c5c07e04-bb56-4ff6-aae2-5f180a2fe486). |
+| Plugin test contracts | The Utils pair removes 101 strict diagnostics and exercises concurrent replay, the tracking ceiling, and revocation. MCP deployment and legal tests remove 67 diagnostics and reject forwarded identity headers and error envelopes. [Utils](https://app.buildbuddy.io/invocation/83221714-033e-448c-a66c-bd88267d6c5c) · [MCP](https://app.buildbuddy.io/invocation/b152317c-5f25-4ab2-acbb-7341732ee9fd). |
+| Compiler worker | Capture validates a bounded project while the JSON frame is alive. The frame is dropped before TeX opens a session. `run_with_status` moves from CRAP 182 to 30. Firecracker confirms no partial PDF on failure and joins the canceled worker before removing its workspace. [Worker qualification](https://app.buildbuddy.io/invocation/70555e77-a996-43fd-99a5-907086fa55ab). |
+| GOL declaration export | Export handles record fields, roles, scalars and action signatures according to their respective approval rules. On the same Export and IFC targets, the dispatcher moves from CRAP 436.66 to 22.37 and coverage from 42.17% to 85.39%. All 14 functions are measured and at or below 30. [Reference](https://app.buildbuddy.io/invocation/bedd6850-5a18-44eb-9105-662f8c2e879c) · [Candidate](https://app.buildbuddy.io/invocation/e0bdcc70-4097-43e4-8c5b-afd798d16694). |
+| Tracker shutdown | The blocking OpenTelemetry drain runs off the single-thread Tokio reactor. The regression reproduces the stall, and the tracker test holds 32 real captures, observes an identical pixel on saturation, then confirms drain. [Telemetry and tracker](https://app.buildbuddy.io/invocation/45e58706-2a9f-4660-aebc-95627f7be370). |
+| PDFium boundary | The pinned ABI declares distinct document, page, text, object, and font handles and checks closed handles before use. The focused strict report removes 88 diagnostics across five files. It retains five findings outside that ABI. [Tests](https://app.buildbuddy.io/invocation/31a76742-2630-4a51-8525-f917a2716632) · [Strict typing](https://app.buildbuddy.io/invocation/18ec7ff7-a160-47cb-b654-1e8d3caa1fd6). |
+
 ### Typing, complexity, and Rust concurrency work in progress
 
 The `f35539f3a` strict report lists 861 `reportAny` occurrences, followed by
