@@ -1927,7 +1927,7 @@ async def test_resumed_team_only_fetches_evidence_for_open_consultations(
             "operation"
         ]
         if operation == "context":
-            evidence_reads.append(operation)
+            evidence_reads.append("context")
             return httpx.Response(200, json={"evidence": []})
         assert operation == "agent_state"
         return httpx.Response(200, content="null")
@@ -1935,7 +1935,7 @@ async def test_resumed_team_only_fetches_evidence_for_open_consultations(
     selected = GenerationRequest(
         id="d" * 32,
         prompt="Continue the research",
-        capability="a" * 64,
+        capability=SecretStr("a" * 64),
         resume_state=state.model_dump_json(),
         resume_source="b" * 32,
         attachments=[
