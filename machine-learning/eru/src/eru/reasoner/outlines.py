@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, create_model
+from typing import Annotated
+
+from pydantic import (
+    BaseModel,
+    GetCoreSchemaHandler,
+    GetPydanticSchema,
+    ValidationError,
+    create_model,
+)
+from pydantic_core import core_schema
 from structlog.stdlib import get_logger
 
 from eru.common.types import CanonicalEntity, RelationCandidate
@@ -10,6 +19,40 @@ from eru.llm.outlines_base import OutlinesGenerator, StructuredBackend
 from eru.schema import GraphSchema
 
 logger = get_logger(__name__)
+
+
+class _RelationOutput(BaseModel):
+    """Generation envelope specialized with the caller's relation model."""
+
+    relations: list[BaseModel]
+
+
+class _RelationIdentity(BaseModel):
+    """Fields Eru needs to filter and deduplicate a concrete relation."""
+
+    source_id: str
+    target_id: str
+    relation_type: str
+
+
+def _relation_output_type(
+    relation_model: type[BaseModel],
+) -> type[_RelationOutput]:
+    """Keep the typed envelope while publishing the caller's concrete schema."""
+
+    def item_list_schema(
+        _source: object, handler: GetCoreSchemaHandler
+    ) -> core_schema.ListSchema:
+        return core_schema.list_schema(handler.generate_schema(relation_model))
+
+    relation_list = Annotated[
+        list[BaseModel], GetPydanticSchema(item_list_schema)
+    ]
+    return create_model(
+        "RelationOutput",
+        __base__=_RelationOutput,
+        relations=(relation_list, ...),
+    )
 
 
 class OutlinesReasoner(OutlinesGenerator):
@@ -54,18 +97,16 @@ class OutlinesReasoner(OutlinesGenerator):
         entity_index = {f"ent_{i}": entity for i, entity in enumerate(entities)}
 
         log.debug("building_dynamic_relation_output_schema")
-        relation_schema = create_model(
-            "RelationOutput",
-            relations=(list[schema.relation_model], ...),
-        )
+        relation_schema = _relation_output_type(schema.relation_model)
 
-        relations = []
-        seen = set()
+        relations: list[BaseModel] = []
+        seen: set[tuple[str, str, str]] = set()
         system = self._build_system_prompt(schema)
 
         failed_generations_count = 0
         skipped_duplicate_relations = 0
         skipped_out_of_pair_relations = 0
+        skipped_invalid_identities = 0
 
         for i, candidate in enumerate(candidates):
             source = entity_index[candidate.source_id]
@@ -98,24 +139,29 @@ class OutlinesReasoner(OutlinesGenerator):
             )
 
             for relation in result.relations:
+                try:
+                    identity = _RelationIdentity.model_validate(
+                        relation, from_attributes=True, strict=True
+                    )
+                except ValidationError:
+                    skipped_invalid_identities += 1
+                    continue
+
                 if (
-                    relation.source_id != candidate.source_id
-                    or relation.target_id != candidate.target_id
+                    identity.source_id != candidate.source_id
+                    or identity.target_id != candidate.target_id
                 ):
                     skipped_out_of_pair_relations += 1
                     continue
 
                 key = (
-                    relation.source_id,
-                    relation.target_id,
-                    relation.relation_type,
+                    identity.source_id,
+                    identity.target_id,
+                    identity.relation_type,
                 )
                 if key in seen:
                     skipped_duplicate_relations += 1
-                    iter_log.debug(
-                        "duplicate_relation_ignored",
-                        relation_type=relation.relation_type,
-                    )
+                    iter_log.debug("duplicate_relation_ignored")
                     continue
 
                 seen.add(key)
@@ -127,6 +173,7 @@ class OutlinesReasoner(OutlinesGenerator):
             failed_generations_count=failed_generations_count,
             skipped_duplicate_relations=skipped_duplicate_relations,
             skipped_out_of_pair_relations=skipped_out_of_pair_relations,
+            skipped_invalid_identities=skipped_invalid_identities,
         )
 
         return schema.graph_model(
@@ -155,7 +202,7 @@ class OutlinesReasoner(OutlinesGenerator):
             target_entity_model=model.__name__,
         )
 
-        result = []
+        result: list[BaseModel] = []
         for i, entity in enumerate(entities):
             data = {
                 "id": f"ent_{i}",
@@ -189,7 +236,7 @@ class OutlinesReasoner(OutlinesGenerator):
             "Allowed relations:\n"
         )
 
-        relation_blocks = []
+        relation_blocks: list[str] = []
         for relation in schema.relation_defs:
             block = f"\nRelation:\n{relation.name}\n\nDescription:\n{relation.description}\n"
             if relation.examples:
