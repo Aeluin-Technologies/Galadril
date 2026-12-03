@@ -298,6 +298,19 @@ class GatewayResponseLimits(unittest.IsolatedAsyncioTestCase):
             ):
                 await service.authorize(actor)
 
+    async def test_malformed_gateway_response_returns_private_refusal(
+        self,
+    ) -> None:
+        stream = _GatewayResponseStream((b'"not a policy object"',))
+        actor = Principal(tenant="tenant", user="owner")
+        async with _gateway_service(stream) as service:
+            with self.assertRaisesRegex(
+                MailError, "^Deployed email configuration unavailable$"
+            ):
+                _ = await service.pipeline_policies(actor, "a" * 32)
+
+        self.assertTrue(stream.closed)
+
 
 class Lifecycle(unittest.TestCase):
     def test_invalid_configuration_is_rejected_before_opening_database(

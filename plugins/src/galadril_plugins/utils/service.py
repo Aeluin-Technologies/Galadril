@@ -392,7 +392,13 @@ class MailService:
     async def authorize(
         self, actor: Principal, pipeline: PipelineBinding | None = None
     ) -> None:
-        """Recheck the actor and any pinned pipeline with the live Gateway."""
+        """Recheck the actor and any pinned pipeline with the live Gateway.
+
+        Raises:
+            MailError: Gateway is unconfigured or its response does not authorize
+                the actor.
+            httpx.HTTPError: Gateway communication fails.
+        """
         gateway = self.gateway
         if gateway is None:
             raise MailError("Live identity verification is unavailable")
@@ -448,7 +454,10 @@ class MailService:
                     if len(body) + len(chunk) > limit:
                         raise MailError(unavailable)
                     body.extend(chunk)
-        return _GATEWAY_AUTHORIZATION_SCHEMA.validate_json(body)
+        try:
+            return _GATEWAY_AUTHORIZATION_SCHEMA.validate_json(body)
+        except ValidationError:
+            raise MailError(unavailable) from None
 
     @asynccontextmanager
     async def http(self) -> AsyncGenerator[httpx.AsyncClient, None]:
