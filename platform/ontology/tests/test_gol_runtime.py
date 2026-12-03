@@ -923,6 +923,61 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                     self.fail("An oversized batch cannot reach the Gateway")
         self.assertEqual(begin_lengths, [160 * 1024])
 
+    async def test_mixed_effects_keep_receipts_in_request_order(self) -> None:
+        effects = (
+            GolEffect(
+                operation="read",
+                target="communication.mail::Message",
+                destination="identity_state",
+                purpose="identity_resolution",
+                instanceId="message-one",
+                proposal={"subject": "existing"},
+                receipt="read-receipt",
+            ),
+            GolEffect(
+                operation="write",
+                target="communication.mail::Message",
+                destination="eskg",
+                purpose="persistence",
+                instanceId="message-one",
+                proposal={"subject": "approved"},
+            ),
+        )
+        completions: list[JsonValue] = []
+
+        def transport(outgoing: httpx.Request) -> httpx.Response:
+            body = _WIRE_OBJECT.validate_json(outgoing.content)
+            if "completion" in body:
+                completions.append(body["succeeded"])
+                return httpx.Response(200, json={"allowed": True})
+
+            receipts = (
+                [None, "write-receipt"]
+                if not completions
+                else ["read-receipt", None]
+            )
+            return httpx.Response(
+                200,
+                json={"allowed": True, "permit": "held", "receipts": receipts},
+            )
+
+        async with mock_gateway(
+            transport, worker_key_path=self.worker_key_path
+        ) as client:
+            request = WorkerCredential.request()
+            async with client.protected(
+                request, lease(), "server-admission", effects=effects
+            ) as receipts:
+                self.assertEqual(receipts, (None, "write-receipt"))
+            with self.assertRaises(GolDenied):
+                async with client.protected(
+                    request, lease(), "server-admission", effects=effects
+                ):
+                    self.fail(
+                        "A receipt for the read does not authorize the write"
+                    )
+        self.assertEqual(completions, [True, False])
+
     async def test_misaligned_read_mask_finishes_without_releasing_values(
         self,
     ) -> None:

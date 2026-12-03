@@ -68,6 +68,24 @@ def _response_failure(response: httpx.Response) -> GolError:
     )
 
 
+def _correlate_receipts(
+    values: JsonValue, effects: tuple[GolEffect, ...]
+) -> tuple[str | None, ...]:
+    """Validate each receipt against the effect at the same batch position."""
+    if not isinstance(values, list) or len(values) != len(effects):
+        raise GolDenied("GOL effect permit unavailable")
+
+    receipts: list[str | None] = []
+    for effect, receipt in zip(effects, values, strict=True):
+        if receipt is None:
+            if effect.operation in {"write", "execute"}:
+                raise GolDenied("GOL effect permit unavailable")
+        elif not isinstance(receipt, str) or not 1 <= len(receipt) <= 65536:
+            raise GolDenied("GOL effect permit unavailable")
+        receipts.append(receipt)
+    return tuple(receipts)
+
+
 class GatewayGolClient:
     """Live transports are created only inside their owning Ray actor."""
 
@@ -320,26 +338,7 @@ class GatewayGolClient:
 
         completion = {**scope, "completion": permit, "succeeded": False}
         try:
-            receipts = result.get("receipts")
-            if (
-                not isinstance(receipts, list)
-                or len(receipts) != len(checked)
-                or any(
-                    receipt is not None
-                    and (
-                        not isinstance(receipt, str)
-                        or not receipt
-                        or len(receipt) > 65536
-                    )
-                    for receipt in receipts
-                )
-                or any(
-                    effect.operation in {"write", "execute"} and not receipt
-                    for effect, receipt in zip(checked, receipts, strict=True)
-                )
-            ):
-                raise GolDenied("GOL effect permit unavailable")
-
+            receipts = _correlate_receipts(result.get("receipts"), checked)
             allowed_reads = result.get("allowedReads")
             mask = None
             if select_readable:
@@ -352,13 +351,7 @@ class GatewayGolClient:
                 ):
                     raise GolDenied("GOL read selection unavailable")
                 mask = tuple(allowed is True for allowed in allowed_reads)
-            yield (
-                tuple(
-                    receipt if isinstance(receipt, str) else None
-                    for receipt in receipts
-                ),
-                mask,
-            )
+            yield receipts, mask
         except BaseException:
             try:
                 await self._finish(completion)
