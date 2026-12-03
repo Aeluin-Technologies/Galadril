@@ -8,7 +8,9 @@ import ssl
 import unittest
 from io import StringIO
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
+from typing import Never
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -129,6 +131,30 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
             actions,
             [("prepare", bootstrap, console), ("start", bootstrap, False)],
         )
+
+    async def test_bundle_download_io_failure_preserves_caller_cancellation(
+        self,
+    ) -> None:
+        bootstrap = _RuntimeBootstrap()
+        started = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def download(_destination: Path, *, stop: Event) -> Never:
+            loop.call_soon_threadsafe(started.set)
+            if not stop.wait(timeout=2):
+                raise TimeoutError("fixture did not receive cancellation")
+            raise OSError("fixture transfer closed")
+
+        with patch.object(cli.tex_bundle, "download", new=download):
+            task = asyncio.create_task(
+                cli.prepare_bundle(bootstrap, Console(file=StringIO()))
+            )
+            await asyncio.wait_for(started.wait(), timeout=1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        self.assertEqual(bootstrap.updates, [])
 
     async def test_trust_installs_the_ca_once_after_initializing(self) -> None:
         bootstrap = _RuntimeBootstrap()

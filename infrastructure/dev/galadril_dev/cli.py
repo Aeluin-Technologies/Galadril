@@ -104,6 +104,7 @@ def private_value(path: Path) -> SecretStr:
 
 
 async def prepare_bundle(bootstrap: Bootstrap, console: Console) -> None:
+    """Publish bundle provenance after verification and await cleanup on cancellation."""
     destination = bootstrap.state / "document-compiler/bundle"
     console.print(
         "Preparing the complete Tectonic bundle (verified public resources retained for offline use)."
@@ -118,7 +119,7 @@ async def prepare_bundle(bootstrap: Bootstrap, console: Console) -> None:
         cancelled.set()
         try:
             await worker
-        except tex_bundle.BundleError:
+        except (tex_bundle.BundleError, OSError):
             pass
         raise
     await asyncio.to_thread(
