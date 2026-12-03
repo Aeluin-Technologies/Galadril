@@ -1,6 +1,6 @@
 //! Ephemeral least-authority delegation to existing authorized data services.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -18,7 +18,9 @@ use crate::application::ports::conversation_store::{
 use crate::application::ports::document_compiler::DocumentCompiler;
 use crate::application::ports::email::{EmailAuthority, EmailRejection};
 use crate::application::ports::pengolo_store::Collection;
-use crate::application::ports::relations_store::{GraphNode, GraphNodeKind};
+use crate::application::ports::relations_store::{
+    GraphNode, GraphNodeKind, GraphSubgraph,
+};
 use crate::application::usecases::audit::{
     AuditAction, AuditService, AuditTarget,
 };
@@ -399,6 +401,20 @@ impl ChatTools {
                 )
                 .await
         }
+    }
+
+    /// Records the sources required to replay the projected neighborhood
+    /// before disclosing it. A root resolved from a relation must have a
+    /// source too.
+    async fn record_tool_graph(
+        &self,
+        scope: &Scope,
+        mut graph: GraphSubgraph,
+        required_root: Option<&str>,
+    ) -> Result<Value> {
+        let sources = retain_replayable_graph(&mut graph, required_root)?;
+        self.record_sources(scope, &sources).await?;
+        Ok(graph_evidence(graph))
     }
 
     pub fn new(
@@ -864,13 +880,12 @@ impl ChatTools {
                         50,
                     )
                     .await?;
-                let sources = graph
-                    .nodes
-                    .iter()
-                    .map(graph_source)
-                    .collect::<Result<Vec<_>>>()?;
-                self.record_sources(scope, &sources).await?;
-                Ok(json!({"root":root,"neighborhood":graph_evidence(graph)}))
+                let required_root =
+                    (resource == "relation").then_some(root.as_str());
+                let neighborhood = self
+                    .record_tool_graph(scope, graph, required_root)
+                    .await?;
+                Ok(json!({"root": root, "neighborhood": neighborhood}))
             },
             ToolRequest::DocumentSearch { query, mode } => {
                 ensure!(
@@ -1058,13 +1073,7 @@ impl ChatTools {
                         50,
                     )
                     .await?;
-                let sources = graph
-                    .nodes
-                    .iter()
-                    .map(graph_source)
-                    .collect::<Result<Vec<_>>>()?;
-                self.record_sources(scope, &sources).await?;
-                Ok(graph_evidence(graph))
+                self.record_tool_graph(scope, graph, None).await
             },
             ToolRequest::Causal { entity_id } => {
                 ensure!(
@@ -1243,23 +1252,49 @@ fn mcp_authorization_response(
 
 /// Omits graph properties that can encode dependencies absent from node
 /// grants.
-fn graph_evidence(
-    graph: crate::application::ports::relations_store::GraphSubgraph,
-) -> Value {
+fn graph_evidence(graph: GraphSubgraph) -> Value {
     json!({
         "nodes": graph.nodes.into_iter().map(|node| json!({"id": node.id, "kind": node.kind.as_str(), "label": node.kind.as_str(), "properties": {}})).collect::<Vec<_>>(),
         "edges": graph.edges.into_iter().map(|edge| json!({"from_id": edge.from_id, "to_id": edge.to_id, "label": edge.label, "properties": {}})).collect::<Vec<_>>()
     })
 }
 
-/// Opaque identifiers cannot determine the authorization resource type.
-fn graph_source(node: &GraphNode) -> Result<EvidenceSource> {
+/// Keeps only nodes with their own replay authority and edges between them.
+fn retain_replayable_graph(
+    graph: &mut GraphSubgraph,
+    required_root: Option<&str>,
+) -> Result<Vec<EvidenceSource>> {
+    let mut sources = Vec::with_capacity(graph.nodes.len());
+    graph.nodes.retain(|node| {
+        let Some(source) = graph_source(node) else {
+            return false;
+        };
+        sources.push(source);
+        true
+    });
+
+    let node_ids: HashSet<_> =
+        graph.nodes.iter().map(|node| node.id.as_str()).collect();
+    ensure!(
+        required_root.is_none_or(|root| node_ids.contains(root)),
+        "Graph context unavailable"
+    );
+    graph.edges.retain(|edge| {
+        node_ids.contains(edge.from_id.as_str()) &&
+            node_ids.contains(edge.to_id.as_str())
+    });
+    Ok(sources)
+}
+
+/// Uses structural roles for authority. States depend on multiple resources
+/// whose identifiers the filtered neighborhood can omit.
+fn graph_source(node: &GraphNode) -> Option<EvidenceSource> {
     let resource_type = match node.kind {
         GraphNodeKind::Entity => "entity_state",
         GraphNodeKind::Event => "event",
-        _ => bail!("Unsupported graph evidence kind: {}", node.kind.as_str()),
+        _ => return None,
     };
-    Ok(source(resource_type, &node.id, Some(&node.id), None, None))
+    Some(source(resource_type, &node.id, Some(&node.id), None, None))
 }
 
 fn evidence(hit: GlobalSearchHit) -> Value {
@@ -1317,7 +1352,14 @@ mod tests {
     use testcontainers_modules::testcontainers::ContainerAsync;
 
     use super::*;
+    use crate::adapters::outbound::database::conversations::PgConversationStore;
     use crate::application::ports::audit_store::AuditOutcome;
+    use crate::application::ports::conversation_store::{
+        MessageRole, MessageStatus, NewConversation, NewConversationMessage,
+    };
+    use crate::application::ports::relations_store::{
+        GraphEdge, RelationsStore,
+    };
     use crate::application::ports::user_directory::{
         UserDirectory, UserStatus,
     };
@@ -1330,17 +1372,19 @@ mod tests {
         tools: ChatTools,
         authorization: Arc<TestAuthorization>,
         audit: Arc<TestAuditStore>,
+        conversations: Arc<PgConversationStore>,
         _database: ContainerAsync<Postgres>,
     }
 
-    async fn tool_fixture() -> Result<ToolFixture> {
+    async fn tool_fixture(
+        relations: Option<Arc<dyn RelationsStore>>,
+    ) -> Result<ToolFixture> {
         use galadril_registry::grpc::registry_client;
         use testcontainers_modules::testcontainers::ImageExt as _;
         use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
 
         use crate::adapters::outbound::database::causal::PgCausalStore;
         use crate::adapters::outbound::database::connection::Database;
-        use crate::adapters::outbound::database::conversations::PgConversationStore;
         use crate::adapters::outbound::database::entity_states::PgEntityStateStore;
         use crate::adapters::outbound::database::iam::PgIamStore;
         use crate::adapters::outbound::database::relations_age::PgAgeRelationsStore;
@@ -1377,6 +1421,11 @@ mod tests {
             )
             .await?,
         );
+        let relations = relations.unwrap_or_else(|| {
+            Arc::new(PgAgeRelationsStore::new(database.clone()))
+        });
+        let conversations =
+            Arc::new(PgConversationStore::new(database.clone()));
         let tools = ChatTools::new(
             identity,
             authorization.clone(),
@@ -1389,7 +1438,7 @@ mod tests {
             )),
             Arc::new(ExploreService::new(
                 states,
-                Arc::new(PgAgeRelationsStore::new(database.clone())),
+                relations,
                 authorization.clone(),
                 "graph",
             )),
@@ -1398,14 +1447,170 @@ mod tests {
                 authorization.clone(),
                 gol,
             )),
-            Arc::new(PgConversationStore::new(database)),
+            conversations.clone(),
         );
         Ok(ToolFixture {
             tools,
             authorization,
             audit: recorded,
+            conversations,
             _database: container,
         })
+    }
+
+    struct MixedGraph(GraphSubgraph);
+
+    #[async_trait::async_trait]
+    impl RelationsStore for MixedGraph {
+        async fn k_hop_neighbors(
+            &self,
+            tenant_id: &str,
+            graph_name: &str,
+            entity_id: &str,
+            depth: u8,
+            limit: usize,
+        ) -> Result<GraphSubgraph> {
+            ensure!((tenant_id, graph_name) == ("tenant_a", "graph"));
+            ensure!((entity_id, depth, limit) == ("entity_a", 1, 50));
+            Ok(self.0.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_graph_records_only_replayable_neighborhood() -> Result<()>
+    {
+        let node = |id: &str, kind, properties| GraphNode {
+            id: id.into(),
+            kind,
+            ontology_ref: None,
+            properties,
+        };
+        let edge = |from: &str, to: &str, label: &str| GraphEdge {
+            from_id: from.into(),
+            to_id: to.into(),
+            label: label.into(),
+            properties: json!({"details": "not projected"}),
+        };
+        let fixture = tool_fixture(Some(Arc::new(MixedGraph(GraphSubgraph {
+            nodes: vec![
+                node("entity_a", GraphNodeKind::Entity, json!({"name": "example"})),
+                node("event_a", GraphNodeKind::Event, json!({"details": "example"})),
+                node(
+                    "state_a",
+                    GraphNodeKind::State,
+                    json!({"entity_id": "entity_a", "event_id": "event_a"}),
+                ),
+            ],
+            edges: vec![
+                edge("entity_a", "event_a", "APPEARS_IN"),
+                edge("event_a", "state_a", "LEADS_TO"),
+            ],
+        }))))
+        .await?;
+        let conversation_id = "dddddddddddddddddddddddddddddddd";
+        let generation_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        fixture
+            .conversations
+            .create_conversation(
+                "tenant_a",
+                &NewConversation {
+                    conversation_id,
+                    owner_id: "user_a",
+                    title: "Graph evidence",
+                },
+            )
+            .await?;
+        fixture
+            .conversations
+            .begin_generation(
+                "tenant_a",
+                conversation_id,
+                generation_id,
+                &NewConversationMessage {
+                    message_id: generation_id,
+                    role: MessageRole::User,
+                    content: "Show graph evidence",
+                    model_alias: None,
+                    status: MessageStatus::Pending,
+                    created_by: "user_a",
+                    attachments: &[],
+                },
+            )
+            .await?;
+        let lease = fixture.tools.capabilities.issue(Scope {
+            conversation_id: conversation_id.into(),
+            generation_id: generation_id.into(),
+            ..scope()
+        })?;
+
+        let graph_request = || ToolRequest::Graph {
+            entity_id: "entity_a".into(),
+            depth: 1,
+        };
+        let result = fixture
+            .tools
+            .execute(lease.token(), graph_request())
+            .await?;
+
+        assert_eq!(
+            result,
+            json!({
+                "nodes": [
+                    {"id": "entity_a", "kind": "Entity", "label": "Entity", "properties": {}},
+                    {"id": "event_a", "kind": "Event", "label": "Event", "properties": {}}
+                ],
+                "edges": [
+                    {"from_id": "entity_a", "to_id": "event_a", "label": "APPEARS_IN", "properties": {}}
+                ]
+            })
+        );
+        let mut sources = fixture
+            .conversations
+            .generation_evidence(
+                "tenant_a",
+                conversation_id,
+                generation_id,
+                "user_a",
+            )
+            .await?
+            .context("Missing persisted graph evidence")?;
+        sources.sort_unstable_by(|left, right| {
+            left.resource_type.cmp(&right.resource_type)
+        });
+        assert_eq!(
+            sources,
+            [
+                source(
+                    "entity_state",
+                    "entity_a",
+                    Some("entity_a"),
+                    None,
+                    None
+                ),
+                source("event", "event_a", Some("event_a"), None, None),
+            ]
+        );
+
+        fixture
+            .conversations
+            .fail_generation(
+                "tenant_a",
+                conversation_id,
+                generation_id,
+                generation_id,
+                "user_a",
+            )
+            .await?;
+        let Err(error) =
+            fixture.tools.execute(lease.token(), graph_request()).await
+        else {
+            bail!("A graph response requires a writable evidence ledger");
+        };
+        assert_eq!(
+            error.to_string(),
+            "Generation evidence is no longer writable"
+        );
+        Ok(())
     }
 
     #[derive(Default)]
@@ -1447,7 +1652,7 @@ mod tests {
 
     #[tokio::test]
     async fn execute_distinguishes_mail_policy_refusals() -> Result<()> {
-        let fixture = tool_fixture().await?;
+        let fixture = tool_fixture(None).await?;
         let mail = Arc::new(MailOperations::default());
         fixture.tools.set_email(mail.clone())?;
         let lease = fixture.tools.capabilities.issue(scope())?;
@@ -1575,7 +1780,7 @@ mod tests {
     #[tokio::test]
     async fn execute_checks_compiler_publication_dependencies_before_fetching()
     -> Result<()> {
-        let fixture = tool_fixture().await?;
+        let fixture = tool_fixture(None).await?;
         let compiler = Arc::new(CompilerOperations::default());
         fixture.tools.set_document_compiler(compiler.clone())?;
         let mut generation = scope();
@@ -1668,8 +1873,9 @@ mod tests {
             tools,
             authorization,
             audit: recorded,
+            conversations: _,
             _database,
-        } = tool_fixture().await?;
+        } = tool_fixture(None).await?;
         let lease = tools.capabilities.issue(scope())?;
         let delegate = || ToolRequest::McpDelegate {
             capability_id: CAPABILITY.into(),
@@ -1942,16 +2148,53 @@ mod tests {
             ontology_ref: None,
             properties: json!({}),
         };
-        let entity = super::graph_source(&node)?;
+        let entity =
+            super::graph_source(&node).context("Entity source missing")?;
         assert_eq!(entity.resource_type, "entity_state");
         assert_eq!(entity.resource_id, "evt_entity");
         node.id = "opaque-event".into();
         node.kind = GraphNodeKind::Event;
-        let event = super::graph_source(&node)?;
+        let event =
+            super::graph_source(&node).context("Event source missing")?;
         assert_eq!(event.resource_type, "event");
         assert_eq!(event.resource_id, "opaque-event");
         node.kind = GraphNodeKind::State;
-        assert!(super::graph_source(&node).is_err());
+        assert!(super::graph_source(&node).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn relation_context_root_must_have_replay_authority() -> Result<()> {
+        let mut graph = GraphSubgraph {
+            nodes: vec![
+                GraphNode {
+                    id: "state_a".into(),
+                    kind: GraphNodeKind::State,
+                    ontology_ref: None,
+                    properties: json!({}),
+                },
+                GraphNode {
+                    id: "event_a".into(),
+                    kind: GraphNodeKind::Event,
+                    ontology_ref: None,
+                    properties: json!({}),
+                },
+            ],
+            edges: Vec::new(),
+        };
+        assert!(
+            retain_replayable_graph(&mut graph.clone(), Some("state_a"))
+                .is_err()
+        );
+        assert!(
+            retain_replayable_graph(&mut graph.clone(), Some("absent"))
+                .is_err()
+        );
+        let sources = retain_replayable_graph(&mut graph, Some("event_a"))?;
+        assert_eq!(
+            sources,
+            [source("event", "event_a", Some("event_a"), None, None)]
+        );
         Ok(())
     }
 
