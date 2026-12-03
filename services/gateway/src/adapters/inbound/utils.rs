@@ -7,7 +7,7 @@ use axum::Json;
 use axum::extract::Extension;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::Timelike as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::adapters::inbound::graphql::server::GatewayServices;
@@ -16,7 +16,10 @@ use crate::application::usecases::authorization::{
     Authorization, Permission, QueryContext,
 };
 use crate::application::usecases::identity::IdentityService;
-use crate::application::usecases::uploads::UploadDestination;
+use crate::application::usecases::pipelines::PipelineService;
+use crate::application::usecases::uploads::{
+    UploadDestination, UploadService,
+};
 use crate::domain::capabilities::CapabilityExecution;
 use crate::domain::validate_tenant_id;
 
@@ -46,6 +49,36 @@ fn supplied_bridge_key(headers: &HeaderMap) -> Option<&str> {
 struct AuthorizedMailPrincipal<'a> {
     tenant: &'a str,
     user: &'a str,
+}
+
+struct MailCallbackAuthority<'a> {
+    bridge: Option<&'a dyn EmailService>,
+    identity: &'a IdentityService,
+    authorization: &'a dyn Authorization,
+}
+
+#[derive(Serialize)]
+struct MailboxPolicy {
+    pipeline_id: String,
+    revision_id: String,
+    policy: Option<MailboxAction>,
+}
+
+#[derive(Serialize)]
+struct MailboxAction {
+    sender_account_id: String,
+    mode: super::resource_policy::ActionMode,
+    decision_required: bool,
+}
+
+impl<'a> From<&'a GatewayServices> for MailCallbackAuthority<'a> {
+    fn from(services: &'a GatewayServices) -> Self {
+        Self {
+            bridge: services.utils.as_deref(),
+            identity: &services.identity,
+            authorization: services.authorization.as_ref(),
+        }
+    }
 }
 
 /// Rechecks the private bridge credential and the actor's current tenant
@@ -115,6 +148,9 @@ fn callback_query_context() -> QueryContext {
 
 /// Returns mailbox policies or verifies a pinned, published pipeline revision.
 ///
+/// Mailbox discovery rechecks the current publication after matching the
+/// immutable definition. A replaced or retired revision is omitted.
+///
 /// # Errors
 ///
 /// Denies requests without a canonical, active tenant principal or current
@@ -125,11 +161,26 @@ pub async fn authorize(
     headers: HeaderMap,
     Json(actor): Json<MailActor>,
 ) -> Result<Json<Value>, (StatusCode, &'static str)> {
-    let principal = authorize_actor(
-        services.utils.as_deref(),
-        &services.identity,
-        services.authorization.as_ref(),
+    authorize_request(
+        services.as_ref().into(),
+        &services.pipelines,
         &headers,
+        &actor,
+    )
+    .await
+}
+
+async fn authorize_request(
+    authority: MailCallbackAuthority<'_>,
+    pipelines: &PipelineService,
+    headers: &HeaderMap,
+    actor: &MailActor,
+) -> Result<Json<Value>, (StatusCode, &'static str)> {
+    let principal = authorize_actor(
+        authority.bridge,
+        authority.identity,
+        authority.authorization,
+        headers,
         &actor.tenant,
         &actor.user,
     )
@@ -142,8 +193,7 @@ pub async fn authorize(
             return Err((StatusCode::BAD_REQUEST, "Invalid mailbox"));
         }
         let context = callback_query_context();
-        let candidates = services
-            .pipelines
+        let candidates = pipelines
             .list(principal.tenant, principal.user, &context, 100)
             .await
             .map_err(|_| {
@@ -152,8 +202,7 @@ pub async fn authorize(
                     "Mail pipelines unavailable",
                 )
             })?;
-        let catalog = services
-            .pipelines
+        let catalog = pipelines
             .capabilities(principal.tenant, principal.user)
             .await
             .map_err(|_| {
@@ -185,8 +234,7 @@ pub async fn authorize(
             {
                 continue;
             }
-            let Some(revision) = candidate.published_revision_id.as_deref()
-            else {
+            let Some(revision) = candidate.published_revision_id else {
                 continue;
             };
             if actor
@@ -196,7 +244,7 @@ pub async fn authorize(
             {
                 continue;
             }
-            if !services
+            if !authority
                 .authorization
                 .is_authorized(
                     principal.user,
@@ -216,14 +264,13 @@ pub async fn authorize(
             {
                 continue;
             }
-            let pinned = services
-                .pipelines
+            let pinned = pipelines
                 .read(
                     principal.tenant,
                     principal.user,
                     &context,
                     &candidate.pipeline_id,
-                    Some(revision),
+                    Some(&revision),
                 )
                 .await
                 .map_err(|_| {
@@ -249,13 +296,17 @@ pub async fn authorize(
                     {
                         return None;
                     }
-                    Some(json!({
-                        "sender_account_id": action.target,
-                        "mode": action.mode,
-                        "decision_required": action.decision_required,
-                    }))
+                    Some(MailboxAction {
+                        sender_account_id: action.target.to_owned(),
+                        mode: action.mode,
+                        decision_required: action.decision_required,
+                    })
                 });
-                policies.push(json!({"pipeline_id":candidate.pipeline_id,"revision_id":revision,"policy":policy}));
+                policies.push(MailboxPolicy {
+                    pipeline_id: candidate.pipeline_id,
+                    revision_id: revision,
+                    policy,
+                });
             }
         }
         if actor.pipeline_id.is_some() && policies.len() > 1 {
@@ -264,13 +315,36 @@ pub async fn authorize(
                 "Deployed mailbox configuration unavailable",
             ));
         }
+        if !policies.is_empty() {
+            // Pinned reads give historical definitions. Check all selected
+            // revisions against one fresh, tenant-scoped publication snapshot.
+            let current = pipelines
+                .list(principal.tenant, principal.user, &context, 100)
+                .await
+                .map_err(|_| {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Mail pipelines unavailable",
+                    )
+                })?;
+            let published: HashMap<_, _> = current
+                .into_iter()
+                .filter_map(|pipeline| {
+                    pipeline
+                        .published_revision_id
+                        .map(|revision| (pipeline.pipeline_id, revision))
+                })
+                .collect();
+            policies.retain(|policy| {
+                published.get(&policy.pipeline_id) == Some(&policy.revision_id)
+            });
+        }
         return Ok(Json(json!({"active":true,"pipelines":policies})));
     }
     match (&actor.pipeline_id, &actor.revision_id) {
         (Some(pipeline), Some(revision)) => {
             let context = callback_query_context();
-            let definition = services
-                .pipelines
+            let definition = pipelines
                 .read(
                     principal.tenant,
                     principal.user,
@@ -293,7 +367,7 @@ pub async fn authorize(
                 ));
             }
 
-            let permitted = services
+            let permitted = authority
                 .authorization
                 .is_authorized(
                     principal.user,
@@ -387,11 +461,26 @@ pub async fn ingest(
     headers: HeaderMap,
     Json(input): Json<IngestionRequest>,
 ) -> Result<Json<Value>, (StatusCode, &'static str)> {
-    let principal = authorize_actor(
-        services.utils.as_deref(),
-        &services.identity,
-        services.authorization.as_ref(),
+    ingest_request(
+        services.as_ref().into(),
+        &services.uploads,
         &headers,
+        &input,
+    )
+    .await
+}
+
+async fn ingest_request(
+    authority: MailCallbackAuthority<'_>,
+    uploads: &UploadService,
+    headers: &HeaderMap,
+    input: &IngestionRequest,
+) -> Result<Json<Value>, (StatusCode, &'static str)> {
+    let principal = authorize_actor(
+        authority.bridge,
+        authority.identity,
+        authority.authorization,
+        headers,
         &input.tenant,
         &input.user,
     )
@@ -404,13 +493,11 @@ pub async fn ingest(
     let command = input.command()?;
     let context = callback_query_context();
     let result = match command {
-        MailIngestion::Stage => services
-            .uploads
+        MailIngestion::Stage => uploads
             .request_staging_upload(principal.tenant, principal.user, &context, Some("email"))
             .await
             .map(|staging| json!({"data":{"requestStagingUpload":{"uploadUrl":staging.upload_url,"stagingKey":staging.staging_key}}})),
-        MailIngestion::Complete(destination) => services
-            .uploads
+        MailIngestion::Complete(destination) => uploads
             .complete_upload(principal.tenant, principal.user, "service:utils", &context, destination)
             .await
             .map(|key| json!({"data":{"completeUpload":key}})),
@@ -420,6 +507,10 @@ pub async fn ingest(
         (StatusCode::FORBIDDEN, "Mail ingestion unavailable")
     })
 }
+
+#[cfg(test)]
+#[path = "utils_http_tests.rs"]
+mod http_tests;
 
 #[cfg(test)]
 mod tests {
