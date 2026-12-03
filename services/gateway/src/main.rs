@@ -347,7 +347,7 @@ async fn main() -> Result<()> {
             Arc::clone(&gol),
         ));
         let pengolo_store = Arc::new(crate::adapters::outbound::database::pengolo::PgPengoloStore::new(database.clone()));
-        let document_index=Arc::new(crate::adapters::outbound::database::document_index::PgDocumentIndex::new(database.clone()));
+        let document_index=Box::new(crate::adapters::outbound::database::document_index::PgDocumentIndex::new(database.clone()));
         let conversation_store = Arc::new(PgConversationStore::new(database));
         let chat_tools = Arc::new(
             crate::application::usecases::chat_tools::ChatTools::new(

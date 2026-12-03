@@ -66,7 +66,8 @@ fn image_slots(fact_count: usize, image: Option<&str>) -> Vec<Option<&str>> {
 }
 
 pub struct DocumentRetrieval {
-    pub index: Arc<dyn DocumentIndex>,
+    /// Index owned by this service and borrowed for scheduling and retrieval.
+    pub index: Box<dyn DocumentIndex>,
     agent: Arc<dyn ConversationAgent>,
     objects: Arc<dyn PengoloObjects>,
     authorization: Arc<dyn Authorization>,
@@ -582,8 +583,9 @@ impl DocumentRetrieval {
         extend_graph_view(hits, links, expanded, extra_links)
     }
 
+    /// Creates a retrieval service with exclusive ownership of its index.
     pub fn new(
-        index: Arc<dyn DocumentIndex>,
+        index: Box<dyn DocumentIndex>,
         agent: Arc<dyn ConversationAgent>,
         objects: Arc<dyn PengoloObjects>,
         authorization: Arc<dyn Authorization>,

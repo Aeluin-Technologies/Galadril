@@ -121,7 +121,7 @@ fn unit_ids(units: &[Unit]) -> Vec<String> {
 }
 
 #[async_trait::async_trait]
-impl DocumentIndex for Journal {
+impl DocumentIndex for Arc<Journal> {
     async fn progress(
         &self,
         tenant: &str,
@@ -593,7 +593,7 @@ async fn search_fixture(scope: SearchScope) -> Result<SearchPage> {
         embedding_profile: Some(PROFILE),
     });
     let retrieval = DocumentRetrieval::new(
-        journal.clone(),
+        Box::new(Arc::clone(&journal)),
         agent,
         journal.clone(),
         TestAuthorization::new(AuthorizationDecision::Allow),
@@ -754,7 +754,7 @@ fn fixture(
         extraction_warning,
         embedding_profile,
     });
-    let index = journal.clone();
+    let index = Box::new(Arc::clone(&journal));
     let objects = journal.clone();
     (
         DocumentRetrieval::new(
