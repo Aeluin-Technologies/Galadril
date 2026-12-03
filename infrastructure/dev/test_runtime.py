@@ -6,8 +6,12 @@ import asyncio
 import unittest
 from io import StringIO
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
+from pydantic import SecretStr
+
+from infrastructure.dev.galadril_dev.bootstrap import Bootstrap, State
 from infrastructure.dev.galadril_dev.runtime import (
     CommandError,
     ContainerStatus,
@@ -18,6 +22,36 @@ from infrastructure.dev.galadril_dev.runtime import (
 )
 
 
+class _RuntimeBootstrap(Bootstrap):
+    def __init__(self, environment: dict[str, str] | None = None) -> None:
+        super().__init__(Path("/private"))
+        self.state = Path("/private/state")
+        self.values = {} if environment is None else environment.copy()
+        self.updates: list[dict[str, str]] = []
+
+    async def initialize(
+        self,
+        *,
+        import_env: Path | None = None,
+        openai_key: SecretStr | None = None,
+    ) -> State:
+        return State(
+            project="test",
+            origin="https://test.example",
+            openai_configured=True,
+        )
+
+    def environment(self) -> dict[str, str]:
+        return self.values.copy()
+
+    def update_environment(self, values: dict[str, str]) -> None:
+        self.updates.append(values.copy())
+        self.values.update(values)
+
+    def compose_arguments(self) -> tuple[str, ...]:
+        return ("docker", "compose")
+
+
 class RuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_cli_output_is_english_even_with_french_locale(self) -> None:
         from rich.console import Console
@@ -25,11 +59,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         from infrastructure.dev.galadril_dev import cli
 
         output = StringIO()
-        bootstrap = unittest.mock.Mock()
-        bootstrap.state = Path("/private/state")
-        bootstrap.initialize = AsyncMock(
-            return_value=unittest.mock.Mock(openai_configured=True)
-        )
+        bootstrap = _RuntimeBootstrap()
         args = cli.parser().parse_args(
             ["init", "--no-input"], namespace=cli.Arguments()
         )
@@ -44,9 +74,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_readiness_uses_health_rpc_instead_of_otlp_log_output(
         self,
     ) -> None:
-        bootstrap = unittest.mock.Mock()
-        bootstrap.environment.return_value = {}
-        bootstrap.compose_arguments.return_value = ("docker", "compose")
+        bootstrap = _RuntimeBootstrap()
         status = ContainerStatus(
             Name="compiler", Service="document-compiler", State="running"
         )
@@ -78,43 +106,40 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_local_content_addressed_images_are_already_immutable(
         self,
     ) -> None:
-        bootstrap = unittest.mock.Mock()
-        bootstrap.environment.return_value = {
-            "GALADRIL_DOCUMENT_COMPILER_IMAGE": "sha256:" + "a" * 64,
-            "GALADRIL_DOCUMENT_WORKER_IMAGE": "sha256:" + "b" * 64,
-            "DOCUMENT_COMPILER_BUNDLE_SHA256": "c" * 64,
-        }
+        bootstrap = _RuntimeBootstrap(
+            {
+                "GALADRIL_DOCUMENT_COMPILER_IMAGE": "sha256:" + "a" * 64,
+                "GALADRIL_DOCUMENT_WORKER_IMAGE": "sha256:" + "b" * 64,
+                "DOCUMENT_COMPILER_BUNDLE_SHA256": "c" * 64,
+            }
+        )
         with patch(
             "infrastructure.dev.galadril_dev.runtime.run",
             new_callable=AsyncMock,
         ) as execute:
             await pin_compiler_images(bootstrap, pull=False)
         execute.assert_not_awaited()
-        revision = bootstrap.update_environment.call_args.args[0][
-            "DOCUMENT_COMPILER_RUNTIME_REVISION"
-        ]
+        (update,) = bootstrap.updates
+        revision = update["DOCUMENT_COMPILER_RUNTIME_REVISION"]
         self.assertRegex(revision, r"^[0-9a-f]{64}$")
-        bootstrap.environment.return_value[
-            "DOCUMENT_COMPILER_RUNTIME_REVISION"
-        ] = revision
-        bootstrap.update_environment.reset_mock()
+
         await pin_compiler_images(bootstrap, pull=False)
-        bootstrap.update_environment.assert_not_called()
+        self.assertEqual(bootstrap.updates, [update])
 
     async def test_worker_and_bundle_changes_select_separate_public_volumes(
         self,
     ) -> None:
         async def select(worker: str, bundle: str) -> str:
-            bootstrap = unittest.mock.Mock()
-            bootstrap.environment.return_value = {
-                "GALADRIL_DOCUMENT_COMPILER_IMAGE": "sha256:" + "a" * 64,
-                "GALADRIL_DOCUMENT_WORKER_IMAGE": worker,
-                "DOCUMENT_COMPILER_BUNDLE_SHA256": bundle,
-            }
+            bootstrap = _RuntimeBootstrap(
+                {
+                    "GALADRIL_DOCUMENT_COMPILER_IMAGE": "sha256:" + "a" * 64,
+                    "GALADRIL_DOCUMENT_WORKER_IMAGE": worker,
+                    "DOCUMENT_COMPILER_BUNDLE_SHA256": bundle,
+                }
+            )
             await pin_compiler_images(bootstrap, pull=False)
-            return bootstrap.update_environment.call_args.args[0][
-                "DOCUMENT_COMPILER_RUNTIME_REVISION"
-            ]
+            (update,) = bootstrap.updates
+            return update["DOCUMENT_COMPILER_RUNTIME_REVISION"]
 
         original = await select("sha256:" + "b" * 64, "c" * 64)
         self.assertEqual(original, await select("sha256:" + "b" * 64, "c" * 64))
@@ -130,26 +155,27 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_invalid_runtime_provenance_is_not_published(self) -> None:
-        bootstrap = unittest.mock.Mock()
-        bootstrap.environment.return_value = {
-            "GALADRIL_DOCUMENT_COMPILER_IMAGE": "sha256:" + "a" * 64,
-            "GALADRIL_DOCUMENT_WORKER_IMAGE": "registry.test/worker@sha256:invalid",
-            "DOCUMENT_COMPILER_BUNDLE_SHA256": "c" * 64,
-        }
+        bootstrap = _RuntimeBootstrap(
+            {
+                "GALADRIL_DOCUMENT_COMPILER_IMAGE": "sha256:" + "a" * 64,
+                "GALADRIL_DOCUMENT_WORKER_IMAGE": "registry.test/worker@sha256:invalid",
+                "DOCUMENT_COMPILER_BUNDLE_SHA256": "c" * 64,
+            }
+        )
         from infrastructure.dev.galadril_dev.files import BootstrapError
 
         with self.assertRaises(BootstrapError):
             await pin_compiler_images(bootstrap, pull=False)
-        bootstrap.update_environment.assert_not_called()
+        self.assertEqual(bootstrap.updates, [])
 
     async def test_subprocess_errors_redact_secrets_and_keep_exit_status(
         self,
     ) -> None:
-        process = AsyncMock()
-        process.returncode = 17
-        process.communicate.return_value = (
-            b"",
-            b"synthetic-api-secret was denied",
+        process = SimpleNamespace(
+            returncode=17,
+            communicate=AsyncMock(
+                return_value=(b"", b"synthetic-api-secret was denied")
+            ),
         )
         with patch.object(
             asyncio, "create_subprocess_exec", return_value=process
@@ -167,16 +193,16 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("shell", spawn.call_args.kwargs)
 
     async def test_timeout_kills_and_reaps_command(self) -> None:
-        process = AsyncMock()
-        process.kill = unittest.mock.Mock()
-        process.communicate.side_effect = [TimeoutError(), (b"", b"")]
+        kill = Mock()
+        communicate = AsyncMock(side_effect=[TimeoutError(), (b"", b"")])
+        process = SimpleNamespace(kill=kill, communicate=communicate)
         with patch.object(
             asyncio, "create_subprocess_exec", return_value=process
         ):
             with self.assertRaises(CommandError):
                 await run(("docker", "info"), environment={}, timeout=0.01)
-        process.kill.assert_called_once()
-        self.assertEqual(process.communicate.await_count, 2)
+        kill.assert_called_once()
+        self.assertEqual(communicate.await_count, 2)
 
     def test_trust_is_explicit_user_scoped_on_macos(self) -> None:
         command = trust_command("Darwin", "/trusted/ca.pem", "/home/test")
