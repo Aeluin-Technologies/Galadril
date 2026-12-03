@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import wave
 from collections.abc import Callable, Mapping
 from importlib import import_module
@@ -10,6 +11,7 @@ from pathlib import Path
 from threading import Event, get_ident
 
 import geolocalization
+import numpy as np
 import pytest
 import transcribe
 from galadril_inference.common.types import PredictionRequest, PredictionResult
@@ -153,6 +155,45 @@ def test_transcription_rejects_an_oversized_pcm_stream_before_loading(
     assert engine.loaded == []
 
 
+def test_transcription_rejects_nonfinite_pcm_after_closing_the_decoder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class NonfiniteAudio:
+        frames = 2
+        channels = 1
+        samplerate = 16_000
+        closed = False
+
+        def __enter__(self) -> NonfiniteAudio:
+            return self
+
+        def __exit__(self, *_error: object) -> None:
+            self.closed = True
+
+        def read(self, frames: int, *, dtype: str) -> object:
+            assert frames == self.frames and dtype == "float32"
+            return np.asarray([0.0, float("nan")], dtype=np.float32)
+
+    sound = NonfiniteAudio()
+
+    def open_decoder(_path: str, mode: str = "r") -> NonfiniteAudio:
+        assert mode == "r"
+        return sound
+
+    path = tmp_path / "example.wav"
+    path.touch()
+    engine = _Engine(lambda _request: {})
+    monkeypatch.setattr(transcribe, "AUDIO_PATH", path)
+    monkeypatch.setattr(transcribe, "InferenceEngine", engine.create)
+    monkeypatch.setattr(import_module("soundfile"), "SoundFile", open_decoder)
+
+    with pytest.raises(ValueError, match="complete finite waveform"):
+        asyncio.run(transcribe.main())
+
+    assert sound.closed
+    assert engine.loaded == []
+
+
 def test_missing_image_is_checked_before_model_load(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -163,6 +204,46 @@ def test_missing_image_is_checked_before_model_load(
     asyncio.run(geolocalization.main())
 
     assert engine.loaded == []
+
+
+def test_geolocation_displays_ranked_cpu_candidates_and_distance(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    image = tmp_path / "example.jpg"
+    image.write_bytes(b"fixture")
+
+    def predict(request: PredictionRequest) -> Mapping[str, object]:
+        assert request.features == {
+            "task": "image_to_gps",
+            "image_path": str(image),
+            "top_k": 3,
+        }
+        return {
+            "predictions": [
+                {"latitude": 47.2023, "longitude": -1.5369, "probability": 0.8},
+                {"latitude": 47.0, "longitude": -1.0, "probability": 0.1},
+            ]
+        }
+
+    engine = _Engine(predict)
+    monkeypatch.setattr(geolocalization, "IMAGE_PATH", image)
+    monkeypatch.setattr(geolocalization, "InferenceEngine", engine.create)
+
+    asyncio.run(geolocalization.main())
+
+    output = capsys.readouterr().out
+    assert "[1] Coordinates: (47.2023, -1.5369) | Probability: 0.8000" in output
+    assert "[2] Coordinates: (47.0000, -1.0000) | Probability: 0.1000" in output
+    assert "Distance Error: 0.00 km" in output
+    assert engine.unloaded == ["geoclip"]
+
+
+def test_great_circle_distance_is_defined_at_antipodes() -> None:
+    assert geolocalization.haversine_distance(
+        0.015, 0.0, -0.015, 180.0
+    ) == pytest.approx(math.pi * geolocalization.EARTH_RADIUS_KM)
 
 
 @pytest.mark.parametrize(
@@ -237,6 +318,8 @@ def test_geolocation_cancellation_waits_for_native_prediction(
             assert await asyncio.to_thread(started.wait, 2.0)
             if job.done():
                 await job
+            job.cancel()
+            await asyncio.sleep(0)
             job.cancel()
             await asyncio.sleep(0)
             assert engine.unloaded == []

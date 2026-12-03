@@ -94,6 +94,7 @@ py_test(
         ":media_examples",
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/models",
+        "@pip//numpy",
         "@pip//pytest",
     ],
 )
