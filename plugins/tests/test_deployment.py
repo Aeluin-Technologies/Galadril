@@ -212,5 +212,23 @@ def test_disabled_service_cannot_be_rendered(
         )
 
 
+@pytest.mark.parametrize("environment_file", ["", "env\nfile", "e" * 4097])
+def test_compose_respects_environment_file_boundary(
+    monkeypatch: pytest.MonkeyPatch, environment_file: str
+) -> None:
+    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "utils")
+    registry = PluginRegistry.discover()
+    assert ("utils", "email") in registry.services()
+
+    with pytest.raises(ValueError, match="Invalid deployment environment file"):
+        compose_service(
+            registry,
+            "utils",
+            "email",
+            image="registry/plugins@sha256:" + "a" * 64,
+            environment_file=environment_file,
+        )
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

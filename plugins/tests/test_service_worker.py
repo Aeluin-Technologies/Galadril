@@ -131,6 +131,51 @@ def test_real_empty_allowlist_rejects_packaged_python_service(
         asyncio.run(serve("utils", "email", {}))
 
 
+def test_execution_failure_releases_handlers_and_omits_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    marker = "fixture-private-execution-value"
+
+    class _Service:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+        async def run(self, stop: asyncio.Event) -> None:
+            raise RuntimeError(self.value)
+
+    def factory(environment: Mapping[str, str]) -> object:
+        return _Service(environment["PASSWORD"])
+
+    _install_service(monkeypatch, factory)
+
+    async def verify() -> None:
+        loop = asyncio.get_running_loop()
+        registered: list[int] = []
+        removed: list[int] = []
+
+        def register(number: int, callback: Callable[[], None]) -> None:
+            registered.append(number)
+
+        def remove(number: int) -> bool:
+            removed.append(number)
+            return True
+
+        monkeypatch.setattr(loop, "add_signal_handler", register)
+        monkeypatch.setattr(loop, "remove_signal_handler", remove)
+        with pytest.raises(
+            RuntimeError, match="^Plugin service execution failed$"
+        ) as error:
+            await serve("fixture", "listener", {"PASSWORD": marker})
+        assert error.value.__suppress_context__
+        assert marker not in str(error.value)
+        assert registered == removed == [signal.SIGINT, signal.SIGTERM]
+
+    asyncio.run(verify())
+    output = capsys.readouterr()
+    assert marker not in output.out + output.err
+
+
 def test_shutdown_deadline_does_not_wait_for_cancellation_acknowledgement() -> (
     None
 ):
