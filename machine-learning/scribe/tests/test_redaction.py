@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from galadril_scribe.redaction import RedactionFailure, RedactionRuntime
 from galadril_scribe.redaction_contracts import RedactionInput, RedactionRule
 from galadril_scribe.redaction_engine import project_document
-from pdf_oxide import Pdf, PdfDocument
+from pdf_oxide import DocumentBuilder, Pdf, PdfDocument
 
 
 @pytest.fixture
@@ -164,6 +164,67 @@ async def test_malformed_pdf_returns_no_original_or_partial_document(
         )
     assert runtime.active == 0
     assert "PRIVATE_SENTINEL" not in capsys.readouterr().err
+
+
+def test_invalid_utf8_has_a_private_source_independent_error() -> None:
+    payload = request(b"fixture byte \xff", "text/plain", [{"kind": "email"}])
+
+    with pytest.raises(ValueError, match=r"^Invalid UTF-8 document$"):
+        project_document(payload)
+
+
+def test_pdf_page_budget_is_checked_before_editing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from galadril_scribe import redaction_engine
+
+    document = DocumentBuilder()
+    for _ in range(129):
+        document.a4_page().done()
+    source = document.build()
+
+    def unexpected_edit(
+        _source: bytes, _labels: object, _remove_annotations: bool
+    ) -> tuple[bytes, bool]:
+        pytest.fail("The native editor must not open out-of-budget pages")
+
+    monkeypatch.setattr(redaction_engine, "_edit_pdf", unexpected_edit)
+    with pytest.raises(ValueError, match=r"^PDF page limit$"):
+        project_document(
+            request(source, "application/pdf", [{"kind": "email"}])
+        )
+
+
+def test_pdf_page_counts_must_agree_before_extracting_glyphs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from galadril_scribe import redaction_engine
+
+    class DifferingDocument:
+        page_count = 2
+
+        @classmethod
+        def from_bytes(cls, _source: bytes) -> "DifferingDocument":
+            return cls()
+
+        def get_layers(self) -> list[str]:
+            return []
+
+    def unexpected_glyphs(
+        _document: pdfium.PdfDocument, _page: int
+    ) -> list[object]:
+        pytest.fail("Disagreeing page counts must prevent glyph extraction")
+
+    monkeypatch.setattr(redaction_engine, "PdfDocument", DifferingDocument)
+    monkeypatch.setattr(redaction_engine, "_glyphs", unexpected_glyphs)
+    with pytest.raises(ValueError, match=r"^PDF page count changed$"):
+        project_document(
+            request(
+                Pdf.from_text("Ordinary source document").to_bytes(),
+                "application/pdf",
+                [{"kind": "email"}],
+            )
+        )
 
 
 def test_rules_reject_code_callbacks_and_empty_patterns() -> None:

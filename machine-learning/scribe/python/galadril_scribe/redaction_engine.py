@@ -7,6 +7,7 @@ import math
 from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass
+from typing import Literal
 
 import pypdfium2 as pdfium
 import re2
@@ -33,6 +34,7 @@ from galadril_scribe.redaction_pdf import (
 )
 
 _NAME_CONTINUATION = re2.compile(r"[\p{L}\p{M}\p{N}_'’\-]")
+_MAX_PDF_PAGES = 128
 
 
 def _whole_name(text: str, start: int, end: int) -> bool:
@@ -210,15 +212,22 @@ def _glyphs(document: pdfium.PdfDocument, page: int) -> list[_Glyph]:
     return result
 
 
-def _counters(source: bytes) -> list[Counter[tuple[str, int, int]]]:
+def _require_page_count(actual: int, expected: int) -> None:
+    if actual != expected:
+        raise ValueError("PDF page count changed")
+
+
+def _counters(source: bytes, pages: int) -> list[Counter[tuple[str, int, int]]]:
+    """Verify every page position against the admitted document shape."""
     with pdfium.PdfDocument(source) as document:
+        _require_page_count(len(document), pages)
         return [
             Counter(
                 _key(glyph)
                 for glyph in _glyphs(document, page)
                 if glyph.char.strip()
             )
-            for page in range(len(document))
+            for page in range(pages)
         ]
 
 
@@ -330,6 +339,10 @@ def _redact_pdf(
     source: bytes, rules: tuple[RedactionRule, ...]
 ) -> tuple[bytes, int, int, bool]:
     with pdfium.PdfDocument(source) as original:
+        pages = len(original)
+        if not 1 <= pages <= _MAX_PDF_PAGES:
+            raise ValueError("PDF page limit")
+
         outline_chars = 0
         for index, bookmark in enumerate(original.get_toc()):
             title = bookmark.get_title()
@@ -340,8 +353,8 @@ def _redact_pdf(
                 raise ValueError("Private PDF outline requires review")
     source, annotations_removed = _edit_pdf(source, [], True)
     document = PdfDocument.from_bytes(source)
-    pages = int(document.page_count)
-    if not 1 <= pages <= 128 or document.get_layers():
+    _require_page_count(int(document.page_count), pages)
+    if document.get_layers():
         raise ValueError("Unsupported PDF structure")
     survivors: list[Counter[tuple[str, int, int]]] = []
     removed_glyphs: list[set[tuple[str, int, int]]] = []
@@ -351,6 +364,7 @@ def _redact_pdf(
     count = 0
     characters = 0
     with pdfium.PdfDocument(source) as native:
+        _require_page_count(len(native), pages)
         for page in range(pages):
             glyphs = _glyphs(native, page)
             text, mapping = _glyph_text(glyphs)
@@ -423,7 +437,7 @@ def _redact_pdf(
                 )
             )
     output = remove_pdf_glyphs(source, removed_glyphs, masks)
-    for page, remaining in enumerate(_counters(output)):
+    for page, remaining in enumerate(_counters(output, pages)):
         if any(key in remaining for key in removed_glyphs[page]):
             raise ValueError("Selected PDF glyphs remain")
         if survivors[page] - remaining:
@@ -434,10 +448,11 @@ def _redact_pdf(
     cleaned.sanitize_document()
     output = cleaned.to_bytes(compress=False, garbage_collect=True)
     verifier = PdfDocument.from_bytes(output)
-    if int(verifier.page_count) != pages or verifier.xmp_metadata():
+    _require_page_count(int(verifier.page_count), pages)
+    if verifier.xmp_metadata():
         raise ValueError("PDF verification failed")
     final_text = ""
-    for page, actual in enumerate(_counters(output)):
+    for page, actual in enumerate(_counters(output, pages)):
         if survivors[page] - actual:
             raise ValueError("Unrelated PDF content changed")
         final_text += verifier.extract_text(page, extract_tables=False) + "\n"
@@ -469,12 +484,24 @@ def _redact_pdf(
 
 
 def project_document(request: RedactionInput) -> RedactionResult:
+    """Project supported text and PDF input without releasing partial output.
+
+    Args:
+        request: Validated source content and deterministic redaction rules.
+
+    Returns:
+        A complete result with match counts and warnings for private review.
+
+    Raises:
+        ValueError: The input, rule, resource limit, or output verification
+            does not satisfy the redaction contract.
+    """
     source = base64.b64decode(
         request.content_base64.get_secret_value(), validate=True
     )
     if not source or len(source) > MAX_DOCUMENT_BYTES:
         raise ValueError("Document limit")
-    warnings = []
+    warnings: list[Literal["annotations_removed", "no_matches"]] = []
     pages = 0
     if request.mime == "application/pdf":
         if not source.startswith(b"%PDF-"):
@@ -483,19 +510,21 @@ def project_document(request: RedactionInput) -> RedactionResult:
         if removed:
             warnings.append("annotations_removed")
     else:
-        projected, count = apply_rules(source.decode("utf-8"), request.rules)
+        try:
+            content = source.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("Invalid UTF-8 document") from None
+        projected, count = apply_rules(content, request.rules)
         output = projected.encode("utf-8")
     if len(output) > MAX_DOCUMENT_BYTES:
         raise ValueError("Output limit")
     if count == 0:
         warnings.append("no_matches")
-    return RedactionResult.model_validate(
-        {
-            "mime": request.mime,
-            "content_base64": base64.b64encode(output).decode("ascii"),
-            "match_count": count,
-            "pages": pages,
-            "warnings": warnings,
-            "layout_preserved": True,
-        }
+    return RedactionResult(
+        mime=request.mime,
+        content_base64=base64.b64encode(output).decode("ascii"),
+        match_count=count,
+        pages=pages,
+        warnings=tuple(warnings),
+        layout_preserved=True,
     )
