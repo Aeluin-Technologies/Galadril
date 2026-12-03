@@ -99,6 +99,62 @@ class TestHelpersModule:
         ):
             pad_embedding_if_needed(long, expected_dim=5)
 
+    @pytest.mark.parametrize(
+        "vector",
+        [
+            [float("nan"), 1.0],
+            [float("inf"), 1.0],
+            np.asarray([[-float("inf"), 1.0]], dtype=np.float64),
+            [1.0, 1e100],
+        ],
+    )
+    def test_padding_rejects_nonfinite_float32_embeddings(
+        self, vector: object
+    ) -> None:
+        """Only finite values may reach vector search or persistence."""
+        with pytest.raises(ValueError, match="finite float32"):
+            pad_embedding_if_needed(vector, expected_dim=2)
+
+    def test_padding_flattens_array_rows_in_order(self) -> None:
+        """Aligned model tensors retain the component order used by search."""
+        vector = np.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
+
+        assert pad_embedding_if_needed(vector, expected_dim=5) == [
+            1.0,
+            2.0,
+            3.0,
+            4.0,
+            0.0,
+        ]
+
+    @pytest.mark.parametrize("size", [1, 128, 512, 1024, 4096])
+    @pytest.mark.parametrize("padding", [0, 17])
+    def test_padding_preserves_components_and_is_idempotent(
+        self, size: int, padding: int
+    ) -> None:
+        """List and strided tensor representations yield the same aligned vector."""
+        values = [(index % 127 - 64) / 8 for index in range(size)]
+        interleaved = np.empty((size, 2), dtype=np.float32)
+        interleaved[:, 0] = values
+        interleaved[:, 1] = -100.0
+        expected_dimension = size + padding
+
+        for representation in (values, interleaved[:, :1]):
+            aligned = pad_embedding_if_needed(
+                representation, expected_dim=expected_dimension
+            )
+
+            assert aligned is not None
+            assert len(aligned) == expected_dimension
+            assert aligned[:size] == values
+            assert aligned[size:] == [0.0] * padding
+            assert (
+                pad_embedding_if_needed(
+                    aligned, expected_dim=expected_dimension
+                )
+                == aligned
+            )
+
     def test_get_vector_dimensions(self) -> None:
         """Validates fallback mechanisms when configuration metadata fields are invalid."""
         mock_config = MagicMock()

@@ -156,35 +156,47 @@ _TEXT_PAYLOAD_KEYS = (
 def pad_embedding_if_needed(
     vector: object, expected_dim: int = 1024
 ) -> list[float] | None:
-    """Pads 1D numerical embeddings with zero elements to match target array dims.
+    """Align a finite model embedding to the PostgreSQL vector dimension.
 
     Args:
-        vector: Input list or numeric array.
-        expected_dim: Required fixed output array sizing.
+        vector: Input list or numeric array in model component order.
+        expected_dim: Required output dimension.
 
     Returns:
-        A padded list representation or None if input evaluates blank.
+        Flattened float32 components with trailing zeroes, or None for absent input.
+
+    Raises:
+        ValueError: The input cannot form a finite float32 vector of the target size.
     """
     if vector is None:
         return None
 
-    v_arr = np.asarray(vector, dtype=np.float32)
-    if v_arr.ndim != 1:
-        v_arr = v_arr.ravel()
+    try:
+        if isinstance(vector, np.ndarray) and vector.dtype == np.float32:
+            components = np.asarray(vector, dtype=np.float32)
+        else:
+            with np.errstate(over="raise"):
+                components = np.asarray(vector, dtype=np.float32)
+    except (FloatingPointError, OverflowError):
+        raise ValueError(
+            "Embedding must contain finite float32 values"
+        ) from None
 
-    current_dim = v_arr.shape[0]
-    if current_dim == expected_dim:
-        return cast(list[float], v_arr.tolist())
+    current_dim = components.size
+    if current_dim > expected_dim:
+        raise ValueError(
+            f"Embedding dimension {current_dim} exceeds maximum allowed limit of {expected_dim}."
+        )
+    if not np.isfinite(components).all():
+        raise ValueError("Embedding must contain finite float32 values")
 
+    if components.ndim != 1:
+        components = components.ravel()
+    aligned = cast(list[float], components.tolist())
     if current_dim < expected_dim:
-        pad_size = expected_dim - current_dim
-        padded = [float(value) for value in v_arr]
-        padded.extend([0.0] * pad_size)
-        return padded
+        aligned.extend([0.0] * (expected_dim - current_dim))
 
-    raise ValueError(
-        f"Embedding dimension {current_dim} exceeds maximum allowed limit of {expected_dim}."
-    )
+    return aligned
 
 
 def vector_dimensions(postgres_config: object) -> int:
