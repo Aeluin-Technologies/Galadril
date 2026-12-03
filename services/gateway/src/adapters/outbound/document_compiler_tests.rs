@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use tonic::transport::Server;
 use tonic::{Request, Response, Status};
 
-use super::CompilerClient;
+use super::{CompilerClient, catalog_page};
 use crate::application::ports::document_compiler::DocumentCompiler;
 
 struct Observed {
@@ -450,4 +450,19 @@ async fn cancelled_catalog_call_releases_its_rpc_without_resetting_connection()
     assert!(page.get("items").is_some());
     assert_eq!(harness.observed.accepted.load(Ordering::Relaxed), 1);
     harness.stop().await
+}
+
+#[test]
+fn malformed_catalog_never_returns_a_partial_page() {
+    let artifacts = [b"{\"id\":\"valid\"}".as_slice(), b"{".as_slice()];
+    let response = proto::TemplatePage {
+        templates: artifacts
+            .into_iter()
+            .map(|bytes| proto::TemplateArtifact {
+                manifest_json: bytes.to_vec(),
+            })
+            .collect(),
+        after: "not yet published".into(),
+    };
+    assert!(catalog_page(response).is_err());
 }
