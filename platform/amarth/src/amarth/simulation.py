@@ -26,19 +26,17 @@ class _DoWhyGraph(_NetworkXGraph):
     def predecessors(self, node: Hashable) -> Iterator[Hashable]: ...
 
     def predecessors(
-        self,
-        *keys: Hashable,
-        n: Hashable | None = None,
-        node: Hashable | None = None,
+        self, *keys: Hashable, **aliases: Hashable
     ) -> Iterator[Hashable]:
-        if len(keys) == 1 and n is None and node is None:
+        if len(keys) + len(aliases) != 1:
+            raise TypeError("predecessors requires exactly one node")
+        if keys:
             return super().predecessors(keys[0])
-        if not keys:
-            if node is None and n is not None:
-                return super().predecessors(n)
-            if node is not None and n is None:
-                return super().predecessors(node)
-        raise TypeError("predecessors requires exactly one node")
+
+        name, key = next(iter(aliases.items()))
+        if name not in ("n", "node"):
+            raise TypeError("predecessors received an unknown node keyword")
+        return super().predecessors(key)
 
 
 @dataclass(frozen=True, slots=True)

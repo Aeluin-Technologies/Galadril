@@ -1,6 +1,7 @@
 """Tests for DoWhy-backed intervention and counterfactual simulation."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Hashable, Iterator, Mapping
+from typing import Protocol
 from unittest.mock import ANY, MagicMock, Mock, call, patch
 
 import networkx as nx
@@ -115,10 +116,28 @@ def test_fit_assigns_root_and_child_mechanisms() -> None:
     model.set_causal_mechanism = set_mechanism
     root_mechanism = object()
     child_mechanism = object()
+
+    class GraphLookup(Protocol):
+        """Validates the invocation forms used at the graph boundary."""
+
+        def predecessors(
+            self, *keys: Hashable, **aliases: Hashable
+        ) -> Iterator[Hashable]: ...
+
+    def bind_graph(owned_graph: GraphLookup) -> Mock:
+        assert list(owned_graph.predecessors("outcome")) == ["cause"]
+        assert list(owned_graph.predecessors(n="outcome")) == ["cause"]
+        assert list(owned_graph.predecessors(node="outcome")) == ["cause"]
+        with pytest.raises(TypeError, match="requires exactly one node"):
+            owned_graph.predecessors(n="outcome", node="outcome")
+        with pytest.raises(TypeError, match="unknown node keyword"):
+            owned_graph.predecessors(other="outcome")
+        return model
+
     with (
         patch(
             "amarth.simulation.gcm.InvertibleStructuralCausalModel",
-            return_value=model,
+            side_effect=bind_graph,
         ),
         patch(
             "amarth.simulation.gcm.EmpiricalDistribution",
