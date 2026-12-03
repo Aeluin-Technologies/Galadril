@@ -31,6 +31,83 @@ async fn a_new_tenant_has_an_empty_catalog_without_provisioning_storage()
 }
 
 #[tokio::test]
+async fn dependency_validation_requires_primary_identity_and_authority()
+-> anyhow::Result<()> {
+    use galadril_registry::domain::Registry;
+    use galadril_registry::gol_service::{
+        GolCompileApproval, SaveGolOntology,
+    };
+
+    let registry = Registry::new(memory::MemoryStore::default());
+    let cases = [
+        (
+            "workspace.missing",
+            r#"ontology workspace.other version "1.0.0" {}"#,
+            Vec::new(),
+            "invalid",
+            "gol::module_identity",
+        ),
+        (
+            "workspace.consumer",
+            r#"ontology workspace.consumer version "1.0.0" {
+                import workspace.upstream version "1.0.0";
+            }"#,
+            vec!["workspace.upstream".into()],
+            "pending_authority",
+            "gol::authority_unavailable",
+        ),
+    ];
+    for (ontology, source, approved_owners, status, code) in cases {
+        let draft = registry
+            .save_gol_ontology(SaveGolOntology {
+                tenant_id: "tenant_a",
+                ontology_id: ontology,
+                display_name: ontology,
+                files: vec![GolFile {
+                    path: "contract.gol".into(),
+                    text: source.into(),
+                }],
+                author: "alice",
+                expected_revision: None,
+                origin: None,
+            })
+            .await?;
+        let revision = &draft.summary.source_revision;
+        let preview = registry
+            .preview_gol_dependencies(
+                "tenant_a",
+                ontology,
+                revision,
+                &approved_owners,
+            )
+            .await?;
+        assert!(preview.dependencies.is_empty());
+        assert!(preview.required_owners.is_empty());
+        let approval = GolCompileApproval {
+            plan_pin: preview.plan_pin.ok_or_else(|| {
+                anyhow::anyhow!("diagnostic plan was not pinned")
+            })?,
+            approved_owners,
+        };
+
+        let validation = registry
+            .validate_gol_ontology("tenant_a", ontology, revision, &approval)
+            .await?;
+        assert_eq!(validation.status, status);
+        assert!(validation.dependencies.is_empty());
+        assert_eq!(validation.diagnostics.len(), 1);
+        assert_eq!(
+            validation
+                .diagnostics
+                .first()
+                .map(|issue| issue.code.as_str()),
+            Some(code)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn plugin_installation_is_idempotent_and_preserves_tenant_edits()
 -> anyhow::Result<()> {
     use galadril_registry::domain::Registry;
