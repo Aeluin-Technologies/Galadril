@@ -112,6 +112,7 @@ impl Telemetry {
 
     /// Drains the owned exporters before the binary leaves the Tokio runtime.
     /// Library handles own no exporters and complete immediately.
+    /// Use [`Self::shutdown_async`] from a single-threaded Tokio runtime.
     ///
     /// # Errors
     ///
@@ -121,6 +122,26 @@ impl Telemetry {
             Some(providers) => providers.shutdown(),
             None => Ok(()),
         }
+    }
+
+    /// Drains the owned exporters on a blocking worker so the current Tokio
+    /// runtime can continue driving OTLP/gRPC during shutdown.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if binary telemetry has no active runtime, its worker
+    /// cannot complete, or a provider fails to shut down.
+    pub async fn shutdown_async(self) -> Result<()> {
+        let Some(providers) = self.providers else {
+            return Ok(());
+        };
+        let runtime = tokio::runtime::Handle::try_current().context(
+            "async telemetry shutdown requires an active Tokio runtime",
+        )?;
+        runtime
+            .spawn_blocking(move || providers.shutdown())
+            .await
+            .context("telemetry shutdown worker failed")?
     }
 }
 
@@ -306,10 +327,74 @@ fn resource(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, mpsc};
+
     use opentelemetry::Key;
     use opentelemetry::trace::{Span as _, Tracer as _};
+    use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
+    use opentelemetry_sdk::trace::{SpanData, SpanProcessor};
 
     use super::*;
+
+    #[derive(Debug)]
+    struct RuntimeDependentShutdown(Mutex<mpsc::Receiver<()>>);
+
+    impl SpanProcessor for RuntimeDependentShutdown {
+        fn on_start(
+            &self,
+            _span: &mut opentelemetry_sdk::trace::Span,
+            _context: &opentelemetry::Context,
+        ) {
+        }
+
+        fn on_end(&self, _span: SpanData) {}
+
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+
+        fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+            let receiver = self.0.lock().map_err(|_| {
+                OTelSdkError::InternalFailure(
+                    "shutdown probe lock poisoned".into(),
+                )
+            })?;
+            let deadline = timeout.min(Duration::from_secs(2));
+            receiver
+                .recv_timeout(deadline)
+                .map_err(|_| OTelSdkError::Timeout(deadline))
+        }
+    }
+
+    #[test]
+    fn async_shutdown_keeps_the_current_thread_runtime_progressing()
+    -> Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        runtime.block_on(async {
+            let (send, receive) = mpsc::sync_channel(1);
+            let meter_provider = SdkMeterProvider::builder().build();
+            let scope =
+                instrumentation_scope("galadril.shutdown-test", "1.0.0");
+            let telemetry = Telemetry {
+                meter: global::meter_with_scope(scope.clone()),
+                scope,
+                providers: Some(TelemetryProviders {
+                    logger_provider: SdkLoggerProvider::builder().build(),
+                    meter_provider,
+                    tracer_provider: SdkTracerProvider::builder()
+                        .with_span_processor(RuntimeDependentShutdown(
+                            Mutex::new(receive),
+                        ))
+                        .build(),
+                }),
+            };
+            let runtime_work = tokio::spawn(async move { send.try_send(()) });
+
+            telemetry.shutdown_async().await?;
+            runtime_work.await??;
+            Ok(())
+        })
+    }
 
     #[test]
     fn binary_configuration_reports_an_inactive_runtime() -> Result<()> {
