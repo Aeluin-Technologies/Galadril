@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
+from importlib import import_module
 from pathlib import Path
 from time import monotonic, sleep
+from typing import Protocol, Self, runtime_checkable
 
 import pytest
 from authzed.api.v1 import (
@@ -22,9 +24,29 @@ from authzed.api.v1 import (
 )
 from grpc import RpcError, channel_ready_future, insecure_channel
 
-DockerContainer = pytest.importorskip(
-    "testcontainers.core.container"
-).DockerContainer
+
+class _DockerContainer(Protocol):
+    """A disposable SpiceDB process with a dynamically mapped gRPC port."""
+
+    def with_command(self, command: str) -> Self: ...
+
+    def with_exposed_ports(self, port: int) -> Self: ...
+
+    def get_container_host_ip(self) -> str: ...
+
+    def get_exposed_port(self, port: int) -> str | int: ...
+
+    def __enter__(self) -> Self: ...
+
+    def __exit__(self, *error: object) -> None: ...
+
+
+@runtime_checkable
+class _DockerFixtures(Protocol):
+    """The constructor provided by the optional Testcontainers core package."""
+
+    def DockerContainer(self, image: str) -> _DockerContainer: ...
+
 
 SPICEDB_IMAGE = "authzed/spicedb:v1.56.2"
 TOKEN = "galadril-contract-test"
@@ -34,10 +56,15 @@ SCHEMA = (
 
 
 @contextmanager
-def _spicedb() -> Iterator[InsecureClient]:
+def _spicedb() -> Generator[InsecureClient]:
     """Starts one isolated in-memory SpiceDB."""
+    try:
+        fixtures = import_module("testcontainers.core.container")
+    except ModuleNotFoundError as error:
+        pytest.skip(str(error))
+    assert isinstance(fixtures, _DockerFixtures)
     with (
-        DockerContainer(SPICEDB_IMAGE)
+        fixtures.DockerContainer(SPICEDB_IMAGE)
         .with_command("serve-testing")
         .with_exposed_ports(50051) as container
     ):
@@ -63,7 +90,7 @@ def _spicedb() -> Iterator[InsecureClient]:
 
 
 @pytest.fixture(scope="module")
-def spicedb() -> Iterator[InsecureClient]:
+def spicedb() -> Generator[InsecureClient]:
     """Shares the isolated datastore across pytest behavior cases."""
     with _spicedb() as client:
         yield client
