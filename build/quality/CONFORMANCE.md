@@ -835,8 +835,9 @@ the two negative-case tenants before asserting the Pengolo refusals.
 update. Its strict report records 2,335 errors across 553 files, 90 fewer
 occurrences and zero new signatures since `17619107c`. Rust, frontend,
 architecture, the ten security regressions and the image layout check pass.
-The attested complete coverage run records 436 scores above 30, 1,198 in
-the review band, and 310 missing measurements. The strict CRAP gate fails.
+All 308 tests in the attested complete coverage run pass. The report records
+436 scores above 30, 1,198 in the review band, and 310 missing measurements.
+The strict CRAP gate fails.
 Core passed 304 of 305 tests. The Collector metrics listener answered before
 the trace receiver accepted traffic. The fixture correction checks the OTLP
 HTTP endpoint before sending the traced payloads. Its uncached Collector run
