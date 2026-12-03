@@ -89,6 +89,17 @@ py_test(
 )
 
 py_test(
+    name = "test_whisper",
+    srcs = ["test_whisper.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/audio",
+        "@pip//numpy",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
     name = "test_runtime",
     srcs = ["test_runtime.py"],
     deps = [
