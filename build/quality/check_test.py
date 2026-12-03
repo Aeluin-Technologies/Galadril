@@ -7,13 +7,24 @@ import unittest
 from pathlib import Path
 
 from check import Finding, architecture_violations
-from main import advisory_typing_succeeded, print_findings
+from main import advisory_typing_succeeded, basedpyright_command, print_findings
 from metrics import crap_violations
 from tools import tool_command
 
 
 class EngineeringGateTest(unittest.TestCase):
     """Use actual parsers and LCOV records to exercise rejection paths."""
+
+    def test_basedpyright_passes_option_like_names_as_source_paths(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            name = "--project=unexpected.py"
+            (root / name).touch()
+            self.assertEqual(
+                basedpyright_command(root, [name])[-1], str(root / name)
+            )
 
     def test_advisory_metrics_preserve_other_errors(self) -> None:
         high_score = Finding("rule.py", 1, "crap-block", "CRAP=31")

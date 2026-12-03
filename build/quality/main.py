@@ -105,16 +105,19 @@ def python_sources(paths: list[str]) -> list[str]:
 def basedpyright_command(root: Path, paths: list[str]) -> list[str]:
     """Share the strict project and interpreter between both report formats."""
 
-    python_paths = python_sources(paths)
+    root = root.resolve()
+    python_paths = [root / name for name in python_sources(paths)]
     if not python_paths:
         raise ValueError("No Python sources in the engineering check")
+    if any(not path.resolve().is_relative_to(root) for path in python_paths):
+        raise ValueError("Python sources must remain inside the workspace")
     return [
         *tool_command("basedpyright"),
         "--project",
         str(root / "pyproject.toml"),
         "--pythonpath",
         sys.executable,
-        *python_paths,
+        *(str(path) for path in python_paths),
     ]
 
 
@@ -166,9 +169,13 @@ def check_python(
     typing_command = basedpyright_command(root, paths)
     statuses = [
         _python_command(
-            root, "ruff", ["format", "--no-cache", "--check", *python_paths]
+            root,
+            "ruff",
+            ["format", "--no-cache", "--check", "--", *python_paths],
         ),
-        _python_command(root, "ruff", ["check", "--no-cache", *python_paths]),
+        _python_command(
+            root, "ruff", ["check", "--no-cache", "--", *python_paths]
+        ),
     ]
     if advisory_typing:
         result = subprocess.run(

@@ -206,6 +206,42 @@ def _factory(get_logger: object) -> object:
                 "def read(path: Path):", current.read_text(encoding="utf-8")
             )
 
+    def test_inference_ignores_candidates_linked_outside_the_snapshot(
+        self,
+    ) -> None:
+        source = "from pathlib import Path\n\ndef read(path):\n    return path.read_text()\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            root, snapshot, candidates = (
+                base / name for name in ("current", "original", "inferred")
+            )
+            for folder in (root, snapshot, candidates):
+                folder.mkdir()
+            for folder in (root, snapshot):
+                (folder / "sample.py").write_text(source, encoding="utf-8")
+            outside = base / "outside.py"
+            outside.write_text(
+                source.replace("read(path)", "read(path: Path)"),
+                encoding="utf-8",
+            )
+            (candidates / "sample.py").symlink_to(outside)
+
+            with redirect_stdout(io.StringIO()) as output:
+                stats = inference_batch(
+                    root,
+                    snapshot,
+                    candidates,
+                    {"sample.py": {(3, "path")}},
+                    origin="inferred",
+                    apply=True,
+                )
+
+            self.assertEqual(stats["accepted"], 0)
+            self.assertEqual(output.getvalue(), "")
+            self.assertEqual(
+                (root / "sample.py").read_text(encoding="utf-8"), source
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

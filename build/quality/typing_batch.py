@@ -217,6 +217,25 @@ def format_candidate(root: Path, path: str, source: str) -> str:
     return source
 
 
+def _regular_python_source(root: Path, relative: Path) -> Path | None:
+    """Accept only regular source files with unambiguous Git patch paths."""
+
+    if (
+        relative.is_absolute()
+        or ".." in relative.parts
+        or relative.suffix != ".py"
+        or any(
+            ord(char) < 32 or ord(char) == 127 for char in relative.as_posix()
+        )
+    ):
+        return None
+
+    path = root / relative
+    if path.resolve() != path or not path.is_file():
+        return None
+    return path
+
+
 def logger_batch(
     root: Path,
     paths: list[str],
@@ -228,14 +247,8 @@ def logger_batch(
 
     changes: list[tuple[Path, str, str]] = []
     for name in sorted(set(paths)):
-        path = root / name
-        if (
-            Path(name).is_absolute()
-            or path.resolve() != path
-            or path.suffix != ".py"
-            or not path.is_relative_to(root)
-            or not path.is_file()
-        ):
+        path = _regular_python_source(root, Path(name))
+        if path is None:
             raise ValueError(
                 f"Expected a regular repository-relative Python path: {name}"
             )
@@ -326,10 +339,14 @@ def inference_batch(
     proposals: dict[str, tuple[Proposal, ...]] = {}
     skipped: dict[str, str] = {}
     files = 0
-    for original in sorted(snapshot.rglob("*.py")):
-        relative = original.relative_to(snapshot)
-        inferred = candidates / relative
-        if relative.parts[0] == "third_party" or not inferred.is_file():
+    snapshot, candidates = snapshot.resolve(), candidates.resolve()
+    for entry in sorted(snapshot.rglob("*.py")):
+        relative = entry.relative_to(snapshot)
+        if relative.parts[0] == "third_party":
+            continue
+        original = _regular_python_source(snapshot, relative)
+        inferred = _regular_python_source(candidates, relative)
+        if original is None or inferred is None:
             continue
         files += 1
         before = original.read_bytes().decode("utf-8")
@@ -338,7 +355,7 @@ def inference_batch(
         if before == generated and name not in missing:
             continue
 
-        current = root / relative
+        current = _regular_python_source(root, relative)
         try:
             plan = plan_annotations(
                 before, generated, missing.get(name, set()), origin=origin
@@ -349,11 +366,7 @@ def inference_batch(
         proposals[name] = plan.proposals
         if before == plan.source:
             continue
-        if (
-            current.resolve() != current
-            or not current.is_file()
-            or current.read_bytes().decode("utf-8") != before
-        ):
+        if current is None or current.read_bytes().decode("utf-8") != before:
             proposals[name] = reject_accepted(plan.proposals, "source_changed")
             continue
         try:
