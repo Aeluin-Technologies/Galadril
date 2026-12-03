@@ -73,6 +73,22 @@ class HashingReader(io.RawIOBase):
         return data
 
 
+def _wait_for_bundle_lock(descriptor: int, stop: Event | None) -> None:
+    if stop is None:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        return
+
+    while not stop.is_set():
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            stop.wait(0.1)
+        else:
+            return
+
+    raise BundleError("Bundle preparation cancelled")
+
+
 def pack(
     source: Readable,
     destination: Path,
@@ -88,7 +104,8 @@ def pack(
         destination: Directory locked against concurrent writers.
         expected_sha256: Digest of the entire source stream, including padding.
         progress: Optional callback receiving file count and output bytes.
-        stop: Optional event checked before each source read.
+        stop: Optional cancellation event checked while waiting for the lock
+            and before each source read.
 
     Returns:
         Provenance for the bundle after the source digest is verified.
@@ -103,9 +120,14 @@ def pack(
     lock_path = destination / ".bundle.lock"
     if lock_path.is_symlink():
         raise BundleError("Bundle lock must not be a symlink")
-    with lock_path.open("a+b") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    descriptor = os.open(
+        lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
+    )
+    try:
+        _wait_for_bundle_lock(descriptor, stop)
         return _pack(source, destination, expected_sha256, progress, stop)
+    finally:
+        os.close(descriptor)
 
 
 def _pack(

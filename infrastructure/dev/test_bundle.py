@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import gzip
 import hashlib
 import io
@@ -10,7 +11,10 @@ import struct
 import tarfile
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+from unittest.mock import patch
 
 from infrastructure.dev.galadril_dev.tex_bundle import (
     SOURCE_SHA256,
@@ -125,6 +129,40 @@ class BundleTest(unittest.TestCase):
                 Path(temporary),
                 hashlib.sha256(source).hexdigest(),
             )
+
+    def test_cancelled_packer_leaves_while_another_writer_holds_the_lock(
+        self,
+    ) -> None:
+        source = archive([("article.cls", b"public class")])
+        stop = Event()
+        attempting_lock = Event()
+        flock = fcntl.flock
+
+        def observe_lock(descriptor: int, operation: int) -> None:
+            attempting_lock.set()
+            flock(descriptor, operation)
+
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            root = Path(temporary)
+            with (root / ".bundle.lock").open("a+b") as lock:
+                flock(lock.fileno(), fcntl.LOCK_EX)
+                with patch.object(fcntl, "flock", new=observe_lock):
+                    preparation = executor.submit(
+                        pack,
+                        io.BytesIO(source),
+                        root,
+                        hashlib.sha256(source).hexdigest(),
+                        stop=stop,
+                    )
+                    self.assertTrue(attempting_lock.wait(timeout=2))
+                    stop.set()
+                    with self.assertRaisesRegex(BundleError, "cancelled"):
+                        preparation.result(timeout=2)
+
+            self.assertFalse((root / "bundle.ttb").exists())
 
     def test_failed_refresh_preserves_existing_complete_bundle(self) -> None:
         source = archive([("article.cls", b"public class")])
