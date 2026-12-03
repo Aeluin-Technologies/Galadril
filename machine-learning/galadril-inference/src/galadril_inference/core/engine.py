@@ -56,19 +56,22 @@ async def _run_owned_native[T](
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError:
-        while not work.cancelled():
+        while not work.done():
             try:
-                await asyncio.shield(work)
-                break
+                # Waiting for completion does not propagate the native outcome.
+                await asyncio.wait((work,))
             except asyncio.CancelledError:
                 continue
-            except Exception as error:
-                logger.warning(
-                    "model_native_work_failed_after_cancellation",
-                    model_name=model_name,
-                    error_type=type(error).__name__,
-                )
-                break
+
+        if not work.cancelled() and isinstance(
+            error := work.exception(), Exception
+        ):
+            logger.warning(
+                "model_native_work_failed_after_cancellation",
+                model_name=model_name,
+                error_type=type(error).__name__,
+            )
+
         raise
 
 

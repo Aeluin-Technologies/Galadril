@@ -5,7 +5,7 @@ import importlib
 import pkgutil
 import shutil
 import traceback
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from importlib.machinery import FileFinder
 from pathlib import Path
 from threading import Event
@@ -422,6 +422,45 @@ async def test_cancelled_initialization_keeps_model_busy_until_native_exit(
     assert released.is_set()
     await engine.load_model(model_name)
     assert engine.model_status(model_name) is ModelStatus.READY
+
+
+@pytest.mark.asyncio
+async def test_native_initialization_cancellation_cleans_weights_for_retry(
+    artifacts: TestArtifacts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancellation from native initialization reaches cleanup and eviction."""
+    engine = InferenceEngine(loader=artifacts)
+    released = Event()
+    cleanup = OfflineModel.cleanup
+    shield = asyncio.shield
+    shielded: list[object] = []
+
+    def initialize(model: BaseModel, artifact_path: str) -> None:
+        model.load(artifact_path)
+        raise asyncio.CancelledError("initializer stopped")
+
+    def release_weights(model: OfflineModel) -> None:
+        cleanup(model)
+        released.set()
+
+    def guard_shield[T](work: Awaitable[T]) -> asyncio.Future[T]:
+        if any(previous is work for previous in shielded):
+            pytest.fail("The engine tried to await completed native work again")
+        shielded.append(work)
+        return shield(work)
+
+    with monkeypatch.context() as overrides:
+        overrides.setattr(asyncio, "shield", guard_shield)
+        overrides.setattr(OfflineModel, "cleanup", release_weights)
+        with pytest.raises(asyncio.CancelledError):
+            await engine.load_model(_MODEL, initialize=initialize)
+
+    assert released.is_set()
+    assert engine.model_status(_MODEL) is ModelStatus.ERROR
+
+    await engine.load_model(_MODEL)
+
+    assert engine.model_status(_MODEL) is ModelStatus.READY
 
 
 @pytest.mark.asyncio
