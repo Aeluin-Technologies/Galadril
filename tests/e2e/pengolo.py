@@ -30,6 +30,8 @@ from pengolo_library import (
     _upload,
 )
 
+PENGOLO_DENIAL_TENANTS = ("isolated_e2e_tenant", "other_tenant")
+
 # Shared requests still need detached Scribe execution after the send acknowledgement.
 _SHARED_GENERATION_TIMEOUT_SECONDS = 180.0
 
@@ -473,7 +475,7 @@ async def exercise_pengolo(
             "contextMode": "personal",
         },
     )
-    for tenant in ("isolated_e2e_tenant", "other_tenant"):
+    for tenant in PENGOLO_DENIAL_TENANTS:
         await _denied(
             gateway,
             "pengoloDownload",
