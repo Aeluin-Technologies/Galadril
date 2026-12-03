@@ -6,6 +6,7 @@ pub mod document_compiler;
 pub mod gol;
 // Juniper's generated GraphQL methods set their own documentation lint levels.
 pub mod graphql;
+pub(crate) mod lifecycle;
 #[forbid(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 pub mod mcp_tools;
 pub mod pengolo;

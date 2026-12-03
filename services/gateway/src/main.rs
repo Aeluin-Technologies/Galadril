@@ -57,6 +57,10 @@ use crate::application::usecases::sso_admin::SsoAdminService;
 use crate::application::usecases::uploads::UploadService;
 use crate::config::AppConfig;
 
+// Leave room for three five-second exporter shutdowns within the default
+// Kubernetes termination grace period.
+const HTTP_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[async_trait::async_trait]
 impl crate::application::ports::upload_store::UploadAdmission
     for crate::application::usecases::gol::GolService
@@ -94,9 +98,7 @@ async fn main() -> Result<()> {
     .configure()?;
 
     let result = async {
-        let config =
-            Arc::new(AppConfig::load().context("Failed to load AppConfig")?);
-        let _cache_ttl = Duration::from_mins(5);
+        let config = AppConfig::load().context("Failed to load AppConfig")?;
 
         let database_url = config
             .database_url()
@@ -121,9 +123,8 @@ async fn main() -> Result<()> {
             .await
             .context("Unsafe application database role or RLS state")?;
 
-        let iam_store = Arc::new(PgIamStore::new(database.clone()));
-        let iam_store_dyn = Arc::clone(&iam_store)
-            as Arc<dyn crate::application::ports::iam_store::IamStore>;
+        let iam_store_dyn: Arc<dyn crate::application::ports::iam_store::IamStore> =
+            Arc::new(PgIamStore::new(database.clone()));
 
         let spicedb_endpoint =
             config.auth.spicedb_endpoint.as_deref().context(
@@ -162,13 +163,11 @@ async fn main() -> Result<()> {
             .await
             .context("Failed to initialize LothEngine")?;
         let loth = Arc::new(engine);
-        let auth_service = Arc::new(AuthService::new(
+        let auth_service = AuthService::new(
             loth,
             GaladrilAuthContext,
             Arc::clone(&iam_store_dyn),
-        ));
-        let authorization =
-            Arc::clone(&auth_service) as Arc<dyn Authorization>;
+        );
 
         if cfg!(debug_assertions) {
             use crate::adapters::outbound::database::bootstrap::{
@@ -210,6 +209,7 @@ async fn main() -> Result<()> {
             }
         }
 
+        let authorization: Arc<dyn Authorization> = Arc::new(auth_service);
         let user_directory = Arc::new(PgUserDirectory::new(database.clone()));
         let identity = Arc::new(IdentityService::new(user_directory));
 
@@ -408,7 +408,12 @@ async fn main() -> Result<()> {
             pipelines,
             uploads,
         });
-        let callback_service = Arc::clone(&services.pengolo);
+        let callback = chatgpt_callback.map(|config| {
+            let router = adapters::inbound::pengolo::chatgpt_callback_router(
+                Arc::clone(&services.pengolo),
+            );
+            (config, router)
+        });
         let mut app = create_router(services, &config.server);
         if let Ok(database_url) = std::env::var("AUTH_DATABASE_URL") {
             let key = SecretString::from(
@@ -425,39 +430,26 @@ async fn main() -> Result<()> {
             );
         }
 
+        let shutdown = adapters::inbound::lifecycle::termination_signal()?;
+        let listener = TcpListener::bind(bind_addr)
+            .await
+            .context("Failed to bind TCP listener")?;
+
+        let oauth = if let Some((config, router)) = callback {
+            let listener = TcpListener::bind(config.bind_address())
+                .await
+                .context("Failed to bind the personal ChatGPT callback")?;
+            Some((listener, router))
+        } else {
+            None
+        };
+
         tracing::info!(
             event.name = "http.server.listening",
             %bind_addr,
             "graphql api listening"
         );
 
-        let listener = TcpListener::bind(bind_addr)
-            .await
-            .context("Failed to bind TCP listener")?;
-
-        let oauth = if let Some(callback) = chatgpt_callback {
-            let listener = TcpListener::bind(callback.bind_address())
-                .await
-                .context("Failed to bind the personal ChatGPT callback")?;
-            let router =
-                adapters::inbound::pengolo::chatgpt_callback_router(callback_service);
-            Some((listener, router))
-        } else {
-            None
-        };
-
-        let server = async {
-            if let Some((oauth_listener, callback_app)) = oauth {
-                tokio::try_join!(
-                    async { axum::serve(listener, app).await },
-                    async { axum::serve(oauth_listener, callback_app).await },
-                )
-                .map(|_| ())
-            } else {
-                axum::serve(listener, app).await
-            }
-            .context("Server encountered a fatal error")
-        };
         let workers = async {
             let indexing = async {
                 if let Some(indexing) = indexing {
@@ -484,14 +476,15 @@ async fn main() -> Result<()> {
             tokio::join!(indexing, cleanup);
         };
 
-        // Bind worker lifetime to the listeners so shutdown drops in-flight work
-        // before telemetry is flushed. Durable indexing leases can then expire.
-        tokio::select! {
-            result = server => result?,
-            () = workers => anyhow::bail!("Gateway maintenance stopped"),
-        }
-
-        Ok(())
+        adapters::inbound::lifecycle::serve(
+            listener,
+            app,
+            oauth,
+            workers,
+            shutdown,
+            HTTP_DRAIN_TIMEOUT,
+        )
+        .await
     }
     .await;
     let shutdown_result = telemetry.shutdown();

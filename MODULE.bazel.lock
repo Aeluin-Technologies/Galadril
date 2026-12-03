@@ -926,7 +926,7 @@
           "FILE:@@//platform/registry/Cargo.toml b9e3a35088201cf427bb0674928e1a1b677a9a0037cb863c0fce687800c45db7",
           "FILE:@@//platform/document-compiler/Cargo.toml 8d87515657ac340019099706011af4e2aa27bdcec944a214cfaa471706c0af40",
           "FILE:@@//services/intake/Cargo.toml 063903ed2c1a96d6645ec505d6c96ec3a712109affecf0aa23c24a349b5de7ff",
-          "FILE:@@//services/gateway/Cargo.toml d75c6bdedd95678d89e4b772e7d22876247f6aa8b26da7c6440882ea71a4413c",
+          "FILE:@@//services/gateway/Cargo.toml 183a41b895bfb22e12a62ae4409f070d9ad0a4fc0f0d188be0a8303293bcc823",
           "FILE:@@//services/registry/Cargo.toml 1d53ac443ed15fbc0311f95a5009ea7759f09fd6b09613673fafb33c1f005395",
           "FILE:@@//services/document-compiler/Cargo.toml 50696b26b23712ed03297d7cf486fd1063acf876e8a202e26991d841a931cbe8",
           "FILE:@@//plugins/utils/tracker/Cargo.toml 7e10b948a5e2800b05d3f792c5905e45a2de666b5ba7532162a5e31e9247bbc7"
