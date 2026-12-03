@@ -253,7 +253,8 @@ py_test(
     legacy_create_init = False,
     deps = [
         "//machine-learning/scribe/python/galadril_scribe",
-        "@pip//httpx", "@pip//pydantic_ai_slim", "@pip//pytest",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//anyio", "@pip//httpx", "@pip//pydantic", "@pip//pydantic_ai_slim", "@pip//pytest",
     ],
 )
 
@@ -264,8 +265,10 @@ py_test(
     legacy_create_init = False,
     deps = [
         "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/pipeline/src/galadril_pipeline",
         "//plugins:galadril_plugins",
         "@pip//httpx",
+        "@pip//pydantic",
         "@pip//pydantic_ai_slim",
         "@pip//pytest",
         "@pip//anyio",
