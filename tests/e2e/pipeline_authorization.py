@@ -121,6 +121,12 @@ def _require_graphql_error(
 ) -> None:
     payload = require_json_object(body, "GraphQL rejection")
     assert payload.get("data") is None, "Rejected operation returned data"
+    _require_graphql_field_error(payload, path=path, message=message)
+
+
+def _require_graphql_field_error(
+    payload: Mapping[str, object], *, path: tuple[str, ...], message: str
+) -> None:
     errors = require_sequence(payload.get("errors"), "GraphQL rejection errors")
     assert len(errors) == 1, "Expected one GraphQL rejection"
     error = require_mapping(errors[0], "GraphQL rejection")
@@ -313,6 +319,75 @@ async def _assert_public_api_inventory(
         assert_fields(data, alias, expected)
 
 
+_READ_CONVERSATION = """
+    query Conversation($conversationId: String!) {
+      conversation(conversationId: $conversationId) {
+        conversationId revision title
+      }
+      conversations { conversationId }
+    }
+"""
+
+_UPDATE_CONVERSATION = """
+    mutation UpdateConversation(
+      $conversationId: String!,
+      $revision: String!,
+      $title: String!
+    ) {
+      updateConversation(
+        conversationId: $conversationId,
+        expectedRevision: $revision,
+        title: $title
+      ) { revision title }
+    }
+"""
+
+
+async def _assert_conversation_tenant_isolation(
+    gateway: GatewayClient, conversation_id: str, revision: str
+) -> None:
+    """Checks the same active user cannot access a conversation in another tenant."""
+    foreign_token = authenticated_token(
+        UPLOADER_ID, tenant_id="isolated_e2e_tenant"
+    )
+    identity = {"conversationId": conversation_id}
+
+    read = await gateway.request(foreign_token, _READ_CONVERSATION, identity)
+    assert read.status_code == 200, "Expected a conversation field denial"
+    payload = require_json_object(
+        read.content, "Cross-tenant conversation query"
+    )
+    _require_graphql_field_error(
+        payload, path=("conversation",), message="Authorization denied"
+    )
+    data = _object_field(payload, "data")
+    assert data.get("conversation") is None
+    listed = require_sequence(
+        data.get("conversations"), "GraphQL conversations"
+    )
+    assert all(
+        _text_field(
+            require_mapping(row, "GraphQL conversation"), "conversationId"
+        )
+        != conversation_id
+        for row in listed
+    )
+
+    update = await gateway.request(
+        foreign_token,
+        _UPDATE_CONVERSATION,
+        identity | {"revision": revision, "title": "Cross-tenant rename"},
+    )
+    assert update.status_code == 200, (
+        "Expected a conversation update field denial"
+    )
+    _require_graphql_error(
+        update.content,
+        path=("updateConversation",),
+        message="Authorization denied",
+    )
+
+
 async def _exercise_iam_and_conversation_api(
     gateway: GatewayClient, token: str
 ) -> None:
@@ -465,40 +540,22 @@ async def _exercise_iam_and_conversation_api(
     conversation_id = _text_field(conversation, "conversationId")
     conversation_revision = _text_field(conversation, "revision")
 
-    visible = await gateway.execute(
-        token,
-        """
-        query Conversation($conversationId: String!) {
-          conversation(conversationId: $conversationId) {
-            conversationId revision title
-          }
-          conversations { conversationId }
-        }
-        """,
-        {"conversationId": conversation_id},
+    identity = {"conversationId": conversation_id}
+    visible = await gateway.execute(token, _READ_CONVERSATION, identity)
+    assert _object_field(visible, "conversation") == conversation
+
+    await _assert_conversation_tenant_isolation(
+        gateway, conversation_id, conversation_revision
     )
-    assert (
-        _object_field(visible, "conversation").get("conversationId")
-        == conversation_id
-    )
+
+    preserved = await gateway.execute(token, _READ_CONVERSATION, identity)
+    assert _object_field(preserved, "conversation") == conversation
 
     renamed_data = await gateway.execute(
         token,
-        """
-        mutation UpdateConversation(
-          $conversationId: String!,
-          $revision: String!,
-          $title: String!
-        ) {
-          updateConversation(
-            conversationId: $conversationId,
-            expectedRevision: $revision,
-            title: $title
-          ) { revision title }
-        }
-        """,
-        {
-            "conversationId": conversation_id,
+        _UPDATE_CONVERSATION,
+        identity
+        | {
             "revision": conversation_revision,
             "title": "Renamed E2E conversation",
         },
