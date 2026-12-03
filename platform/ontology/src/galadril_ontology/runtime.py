@@ -81,6 +81,15 @@ def active_gol_lease() -> GolLease | None:
     return bound.lease if bound is not None else None
 
 
+def active_gol_source_object_id() -> str | None:
+    """Return the request source while its calculation scope is live.
+
+    The source identifies the bound observation. Effects still require a permit.
+    """
+    bound = _current_calculation()
+    return bound.request.source_object_id if bound is not None else None
+
+
 @dataclass(slots=True)
 class _HeldBatch:
     manager: GolRuntimeManager
