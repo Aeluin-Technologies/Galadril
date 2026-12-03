@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, cast
@@ -42,6 +45,7 @@ from galadril_vision.compute.tasks import PostgresRuntimeState, get_pg_stores
 logger = get_logger(__name__)
 _OBJECT = TypeAdapter(dict[str, JsonValue])
 _ID = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+_HTTP_IDLE_SECONDS = 5.0
 
 
 class Contract(BaseModel):
@@ -138,22 +142,84 @@ def evidence_units(
 
 
 class MemorySink:
-    __slots__ = ("_config", "_http", "_state")
+    """Keeps Scribe connections actor-local and releases idle connection pools."""
+
+    __slots__ = (
+        "_borrowed_http",
+        "_config",
+        "_http_users",
+        "_idle_http_close",
+        "_owned_http",
+        "_state",
+    )
 
     def __init__(
         self, config: VisionConfig, *, http: httpx.AsyncClient | None = None
     ) -> None:
+        """Store settings before the worker owns any network transport.
+
+        Args:
+            config: Published route and connector configuration.
+            http: Optional borrowed client. The caller owns its lifetime.
+        """
         self._config = config
-        self._http = http or httpx.AsyncClient(
-            timeout=httpx.Timeout(120), follow_redirects=False
-        )
+        self._borrowed_http = http
+        self._owned_http: httpx.AsyncClient | None = None
+        self._http_users = 0
+        self._idle_http_close: asyncio.Task[None] | None = None
         self._state = PostgresRuntimeState()
 
+    @asynccontextmanager
+    async def _inference_client(self) -> AsyncGenerator[httpx.AsyncClient]:
+        if self._borrowed_http is not None:
+            yield self._borrowed_http
+            return
+
+        # A sleeping close can be cancelled. Once it begins closing sockets,
+        # wait for it without transferring cancellation to the owned task.
+        while (closing := self._idle_http_close) is not None:
+            if self._owned_http is not None:
+                closing.cancel()
+                self._idle_http_close = None
+                break
+            await asyncio.shield(closing)
+
+        if self._owned_http is None:
+            self._owned_http = httpx.AsyncClient(
+                timeout=httpx.Timeout(120), follow_redirects=False
+            )
+        client = self._owned_http
+        self._http_users += 1
+        try:
+            yield client
+        finally:
+            self._http_users -= 1
+            if self._http_users == 0:
+                self._idle_http_close = asyncio.create_task(
+                    self._close_inference_client(client)
+                )
+
+    async def _close_inference_client(self, client: httpx.AsyncClient) -> None:
+        await asyncio.sleep(_HTTP_IDLE_SECONDS)
+        self._owned_http = None
+        try:
+            await client.aclose()
+        except Exception as error:
+            logger.warning(
+                "pipeline.memory.transport_close_failed",
+                error_type=type(error).__name__,
+            )
+        finally:
+            self._idle_http_close = None
+
     async def _operation(
-        self, operation: str, payload: dict[str, JsonValue]
+        self,
+        http: httpx.AsyncClient,
+        operation: str,
+        payload: dict[str, JsonValue],
     ) -> bytes:
         endpoint = self._config.connectors.scribe_endpoint.rstrip("/")
-        async with self._http.stream(
+        async with http.stream(
             "POST", f"{endpoint}/documents/{operation}", json=payload
         ) as response:
             response.raise_for_status()
@@ -204,12 +270,16 @@ class MemorySink:
             )
             for symbol in ontology.symbols
         )
-        async with protected_gol_effects(transfers, tenant_id=tenant_id):
+        async with (
+            protected_gol_effects(transfers, tenant_id=tenant_id),
+            self._inference_client() as http,
+        ):
             projection = ontology.projection().model_dump(mode="json")
             for start in range(0, len(units), 8):
                 batch = units[start : start + 8]
                 extracted = Extracted.model_validate_json(
                     await self._operation(
+                        http,
                         "extract",
                         {
                             "passages": cast(list[JsonValue], batch),
@@ -227,7 +297,9 @@ class MemorySink:
 
                 embedded = Embedded.model_validate_json(
                     await self._operation(
-                        "embed", {"texts": [unit["text"] for unit in batch]}
+                        http,
+                        "embed",
+                        {"texts": [unit["text"] for unit in batch]},
                     )
                 )
                 if len(embedded.vectors) != len(batch):

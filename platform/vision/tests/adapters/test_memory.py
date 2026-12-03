@@ -3,7 +3,8 @@
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncGenerator, Sequence
+import pickle
+from collections.abc import AsyncGenerator, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from typing import cast
 from unittest.mock import MagicMock, patch
@@ -23,6 +24,257 @@ from galadril_vision.adapters.memory import MemorySink, evidence_units
 from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.common.config import VisionConfig
 from pydantic import JsonValue
+
+
+def _memory_config() -> VisionConfig:
+    return VisionConfig.model_validate(
+        {
+            "name": "mail",
+            "runtime_revision_id": "a" * 32,
+            "connectors": {
+                "kafka": {
+                    "brokers": ["kafka:9092"],
+                    "schema_registry": "http://schema-registry:8081",
+                    "consumer_group": "vision-test",
+                },
+                "s3": {
+                    "endpoint": "http://storage:9000",
+                    "access_key": "test",
+                    "secret_key": "test",
+                    "region": "us-east-1",
+                    "bucket": "raw",
+                },
+                "postgres": {
+                    "database": "test",
+                    "host": "postgres:5432",
+                    "user": "test",
+                    "password": "test",
+                },
+                "spicedb": {"endpoint": "spicedb:50051", "token": "test"},
+                "scribe_endpoint": "http://scribe:8090",
+            },
+        }
+    )
+
+
+def test_memory_sink_is_transportable_before_the_first_command() -> None:
+    encoded = pickle.dumps(MemorySink(_memory_config()))
+    assert isinstance(cast(object, pickle.loads(encoded)), MemorySink)
+
+
+def _memory_command(
+    content: str = "Hello", *, timestamp: str = "2026-10-26T00:00:00Z"
+) -> PipelineCommand:
+    return PipelineCommand(
+        correlation_id=uuid4(),
+        pipeline="mail",
+        tenant_id="tenant_a",
+        step="memory",
+        step_type=StepType.SINK,
+        resource_class=ResourceClass.CPU,
+        payload={
+            "record": {
+                "record_id": "record",
+                "timestamp": timestamp,
+                "raw_payload": {
+                    "content": content,
+                    "metadata": {
+                        "sender": "alice@example.org",
+                        "subject": "Meeting",
+                    },
+                },
+            }
+        },
+    )
+
+
+def _memory_lease(tenant_id: str = "tenant_a") -> GolLease:
+    return GolLease(
+        tenantId=tenant_id,
+        ontologyId="communication.mail",
+        ontologyVersion="1.0.0",
+        sourceRevision="s",
+        generationId="g",
+        contextId="server-context",
+        symbols=(
+            AuthorizedSymbol(
+                key="communication.mail::Message",
+                name="Message",
+                kind=GolSymbolKind.ENTITY,
+                version="1.0.0",
+            ),
+        ),
+    )
+
+
+def _memory_step() -> PipelineStep:
+    return PipelineStep.model_validate(
+        {
+            "step": "memory",
+            "type": "sink",
+            "input_from": ["source"],
+            "capability_id": "core.output.hipporag2",
+            "params": {"gol_derived_symbol_key": "communication.mail::Message"},
+        }
+    )
+
+
+class _TrackingTransport(httpx.MockTransport):
+    """Records when the owning actor releases a pool and its idle connections."""
+
+    def __init__(
+        self,
+        respond: Callable[
+            [httpx.Request], Coroutine[None, None, httpx.Response]
+        ],
+        *,
+        allow_close: asyncio.Event | None = None,
+    ) -> None:
+        super().__init__(respond)
+        self._allow_close = allow_close
+        self.closing = asyncio.Event()
+        self.closed = asyncio.Event()
+
+    async def aclose(self) -> None:
+        self.closing.set()
+        if self._allow_close is not None:
+            await self._allow_close.wait()
+        self.closed.set()
+
+
+@pytest.fixture
+def admitted_memory_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Admit extraction without involving the real Gateway or Scribe."""
+
+    @asynccontextmanager
+    async def protected(
+        _effects: Sequence[GolEffect], **_kwargs: object
+    ) -> AsyncGenerator[tuple[str, ...]]:
+        yield ("test-receipt",)
+
+    monkeypatch.setattr(
+        "galadril_vision.adapters.memory.active_gol_lease", _memory_lease
+    )
+    monkeypatch.setattr(
+        "galadril_vision.adapters.memory.protected_gol_effects", protected
+    )
+
+
+@pytest.mark.usefixtures("admitted_memory_transport")
+def test_actor_reuses_owned_http_until_idle_and_then_opens_another_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        opened: list[_TrackingTransport] = []
+        client_type = httpx.AsyncClient
+        allow_close = asyncio.Event()
+
+        async def respond(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503)
+
+        def open_client(
+            *, timeout: httpx.Timeout, follow_redirects: bool
+        ) -> httpx.AsyncClient:
+            transport = _TrackingTransport(
+                respond, allow_close=allow_close if not opened else None
+            )
+            opened.append(transport)
+            return client_type(
+                timeout=timeout,
+                follow_redirects=follow_redirects,
+                transport=transport,
+            )
+
+        monkeypatch.setattr(
+            "galadril_vision.adapters.memory.httpx.AsyncClient", open_client
+        )
+        monkeypatch.setattr(
+            "galadril_vision.adapters.memory._HTTP_IDLE_SECONDS", 0.01
+        )
+        sink = MemorySink(_memory_config())
+        assert opened == []
+        step = _memory_step()
+
+        for _ in range(2):
+            with pytest.raises(CommandProcessingError):
+                await sink.execute(_memory_command(), step)
+        (first,) = opened
+        await asyncio.wait_for(first.closing.wait(), timeout=1.0)
+        waiting = asyncio.create_task(sink.execute(_memory_command(), step))
+        try:
+            await asyncio.sleep(0)
+            assert opened == [first]
+            assert not waiting.done()
+        finally:
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            allow_close.set()
+        await asyncio.wait_for(first.closed.wait(), timeout=1.0)
+
+        with pytest.raises(CommandProcessingError):
+            await sink.execute(_memory_command(), step)
+        (previous, replacement) = opened
+        assert previous is first
+        await asyncio.wait_for(replacement.closed.wait(), timeout=1.0)
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("admitted_memory_transport")
+def test_cancellation_releases_only_the_last_http_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        started = asyncio.Event()
+        held = asyncio.Event()
+        client_type = httpx.AsyncClient
+        opens = 0
+
+        async def respond(_request: httpx.Request) -> httpx.Response:
+            if not started.is_set():
+                started.set()
+                await held.wait()
+            return httpx.Response(503)
+
+        transport = _TrackingTransport(respond)
+
+        def open_client(
+            *, timeout: httpx.Timeout, follow_redirects: bool
+        ) -> httpx.AsyncClient:
+            nonlocal opens
+            opens += 1
+            return client_type(
+                timeout=timeout,
+                follow_redirects=follow_redirects,
+                transport=transport,
+            )
+
+        monkeypatch.setattr(
+            "galadril_vision.adapters.memory.httpx.AsyncClient", open_client
+        )
+        monkeypatch.setattr(
+            "galadril_vision.adapters.memory._HTTP_IDLE_SECONDS", 0
+        )
+        sink = MemorySink(_memory_config())
+        step = _memory_step()
+        task = asyncio.create_task(sink.execute(_memory_command(), step))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1.0)
+            with pytest.raises(CommandProcessingError):
+                await sink.execute(_memory_command(), step)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert opens == 1
+            assert not transport.closed.is_set()
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        await asyncio.wait_for(transport.closed.wait(), timeout=1.0)
+
+    asyncio.run(run())
 
 
 def test_units_are_bounded_stable_and_tenant_qualified() -> None:
@@ -121,14 +373,9 @@ def test_memory_persists_only_after_complete_bound_extraction(
                 },
             )
 
-        config = MagicMock(
-            spec=VisionConfig,
-            connectors=MagicMock(scribe_endpoint="http://scribe:8090"),
-            ontology_pipeline_id="mail",
-            runtime_revision_id=(
-                None if scenario == "missing-revision" else "a" * 32
-            ),
-        )
+        config = _memory_config()
+        if scenario == "missing-revision":
+            config = config.model_copy(update={"runtime_revision_id": None})
 
         async def write(
             _statement: str, rows: list[tuple[object, ...]]
@@ -188,46 +435,14 @@ def test_memory_persists_only_after_complete_bound_extraction(
             content = "x" * (2048 * 8)
         elif scenario == "sql-retry":
             content = "x" * 2048
-        command = PipelineCommand(
-            correlation_id=uuid4(),
-            pipeline="mail",
-            tenant_id="tenant_a",
-            step="memory",
-            step_type=StepType.SINK,
-            resource_class=ResourceClass.CPU,
-            payload={
-                "record": {
-                    "record_id": "record",
-                    "timestamp": "2026-10-26T00:00:00"
-                    if scenario == "unscoped-time"
-                    else "2026-10-26T00:00:00Z",
-                    "raw_payload": {
-                        "content": content,
-                        "metadata": {
-                            "sender": "alice@example.org",
-                            "subject": "Meeting",
-                        },
-                    },
-                }
-            },
+        command = _memory_command(
+            content,
+            timestamp="2026-10-26T00:00:00"
+            if scenario == "unscoped-time"
+            else "2026-10-26T00:00:00Z",
         )
-        projection = GolLease(
-            tenantId="tenant_b"
-            if scenario == "foreign-admission"
-            else "tenant_a",
-            ontologyId="communication.mail",
-            ontologyVersion="1.0.0",
-            sourceRevision="s",
-            generationId="g",
-            contextId="server-context",
-            symbols=(
-                AuthorizedSymbol(
-                    key="communication.mail::Message",
-                    name="Message",
-                    kind=GolSymbolKind.ENTITY,
-                    version="1.0.0",
-                ),
-            ),
+        projection = _memory_lease(
+            "tenant_b" if scenario == "foreign-admission" else "tenant_a",
         )
 
         def scope_id(value: str) -> str:
@@ -319,6 +534,7 @@ def test_memory_persists_only_after_complete_bound_extraction(
                         == hashlib.sha256(instance_id.encode()).hexdigest()
                     )
                     assert not held
+            assert not http.is_closed
 
     asyncio.run(run())
 
