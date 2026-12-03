@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use galadril_document_compiler::domain::{
-    Asset, Document, Scope, Template, Variable, VariableKind, escape_text,
-    validate_path,
+    Asset, Document, MAX_PROJECT_BYTES, Scope, Template, Variable,
+    VariableKind, escape_text, validate_path,
 };
 
 #[test]
@@ -331,4 +331,98 @@ fn ordinary_template_source_targets_the_discovered_entrypoint()
     })?;
     assert_eq!(rendered.entrypoint, b"Requested content");
     Ok(())
+}
+
+#[test]
+fn submission_checks_the_aggregate_size_of_transformed_and_verbatim_assets()
+-> anyhow::Result<()> {
+    let mut template = template();
+    let placeholder = b"<<galadril:name>>";
+    let mut source = placeholder.to_vec();
+    source.resize(40, b' ');
+    let expanded = "&".repeat(16);
+    let rendered_source_bytes = source.len() - placeholder.len() + 32;
+    let image_bytes = MAX_PROJECT_BYTES - rendered_source_bytes;
+    template.assets = vec![
+        Asset {
+            path: "main.tex".into(),
+            data: source,
+        },
+        Asset {
+            path: "letter.png".into(),
+            data: vec![0xff; image_bytes],
+        },
+    ];
+    let document = Document {
+        variables: BTreeMap::from([(
+            "name".into(),
+            serde_json::json!(expanded),
+        )]),
+        source: None,
+    };
+
+    template.validate_submission(&document)?;
+    let rendered = template.render(&document)?;
+    assert_eq!(rendered.entrypoint.len(), rendered_source_bytes);
+    match rendered.assets.as_slice() {
+        [asset] => {
+            assert_eq!(asset.data.len(), image_bytes);
+            assert!(asset.data.iter().all(|byte| *byte == 0xff));
+        },
+        _ => anyhow::bail!("Expected one verbatim asset"),
+    }
+
+    let asset = template
+        .assets
+        .iter_mut()
+        .find(|asset| asset.path == "letter.png")
+        .ok_or_else(|| anyhow::anyhow!("Missing fixture image"))?;
+    asset.data.push(0xff);
+    for result in [
+        template.validate_submission(&document),
+        template.render(&document).map(|_| ()),
+    ] {
+        assert_eq!(
+            result.err().map(|error| error.to_string()).as_deref(),
+            Some("Rendered project exceeds limit")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn submission_checks_text_supporting_files_after_the_entrypoint() {
+    for (bytes, expected) in [
+        (
+            b"<<galadril:name".as_slice(),
+            "Unclosed variable placeholder",
+        ),
+        (
+            b"<<galadril:unknown>>".as_slice(),
+            "Unknown template placeholder",
+        ),
+        (&[0xff], "TeX must be UTF-8"),
+    ] {
+        let mut template = template();
+        template.assets.push(Asset {
+            path: "letter.cls".into(),
+            data: bytes.to_vec(),
+        });
+        let document = Document {
+            variables: BTreeMap::from([(
+                "name".into(),
+                serde_json::json!("Alice"),
+            )]),
+            source: None,
+        };
+        for result in [
+            template.validate_submission(&document),
+            template.render(&document).map(|_| ()),
+        ] {
+            assert_eq!(
+                result.err().map(|error| error.to_string()).as_deref(),
+                Some(expected)
+            );
+        }
+    }
 }
