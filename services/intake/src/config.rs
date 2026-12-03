@@ -92,7 +92,12 @@ struct RawS3Connector {
 }
 
 impl AppConfig {
-    /// Assembles system bounds using file profiles and system variables.
+    /// Loads the connector configuration with environment overrides.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration sources cannot be loaded or the
+    /// merged values do not match the bootstrap schema.
     pub fn load() -> Result<Self> {
         let bootstrap_path = env::var("INTAKE_BOOTSTRAP_PATH")
             .unwrap_or_else(|_| "/etc/galadril/connectors.yaml".to_string());

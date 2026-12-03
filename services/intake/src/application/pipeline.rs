@@ -9,6 +9,11 @@ use config::{Config, File, FileFormat};
 use crate::domain::models::PipelineConfig;
 
 /// Parses raw YAML payloads into structured pipeline models.
+///
+/// # Errors
+///
+/// Returns an error if the YAML cannot be loaded or decoded as a pipeline
+/// configuration.
 pub fn parse_tenant_pipeline(yaml_content: &str) -> Result<PipelineConfig> {
     let builder = Config::builder()
         .add_source(File::from_str(yaml_content, FileFormat::Yaml));

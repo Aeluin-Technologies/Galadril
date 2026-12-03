@@ -30,6 +30,11 @@ fn default_claim() -> String {
 impl FederationConfig {
     /// Bounds provider-controlled values before they reach authorization
     /// storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the connection, claim path, or role mapping
+    /// violates the federation input constraints.
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.connection_id.is_empty() &&

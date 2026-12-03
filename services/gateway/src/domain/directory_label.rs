@@ -19,6 +19,11 @@ impl DirectorySubject {
 }
 
 /// Borrows the normalized label so validation does not allocate a second copy.
+///
+/// # Errors
+///
+/// Returns an error for empty labels, labels exceeding the byte or character
+/// limit, or labels containing control characters after trimming.
 pub fn validate_display_name(value: &str) -> Result<&str> {
     let value = value.trim();
     ensure!(

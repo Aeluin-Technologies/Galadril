@@ -16,6 +16,11 @@ pub struct GeneralAccessConfig {
 
 /// Compiles restrictions as forbids so other permit policies cannot weaken
 /// them.
+///
+/// # Errors
+///
+/// Returns an error for invalid role or region selections, incomplete or
+/// invalid UTC hours, a missing restriction, or a serialization failure.
 pub fn build_general_access_policy(
     config: &GeneralAccessConfig,
 ) -> Result<String> {
