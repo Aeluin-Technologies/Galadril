@@ -287,6 +287,32 @@ targets passed with the strict lockfile.
 [Gazelle](https://app.buildbuddy.io/invocation/7f558ac2-66f1-4a7b-a432-7e3777801f61),
 [architecture](https://app.buildbuddy.io/invocation/96bbf50b-c3fe-486d-a0bd-857327b9d9e7).
 
+### Vision graph traversal and consolidated typing
+
+Vision `connectors/postgres/graph.py` now applies the neighbor limit across
+all eligible hops. The query orders candidates by canonical ID within each
+hop. Expansion below the minimum hop can still use the full budget. The
+same Apache AGE fixture in `test_eskg_contract_e2e.py` reproduced five
+neighbors for a cap of three before the change, then verified the cap, tie
+order, minimum depth and tenant isolation. `test_graph.py` checks the bound
+and tenant predicates. The graph, compute and causal consumers passed.
+Using the same scoped coverage targets, CRAP fell from 18.27 to 16.99 with
+79.31% branch coverage. The deterministic breadth-first traversal retains
+one SQL round trip per explored hop. Fifty pre-existing test diagnostics
+remain in the two Vision test files.
+[Failing AGE regression](https://app.buildbuddy.io/invocation/86d1e495-8807-46b1-bcb1-d41e552efd4d),
+[passing AGE regression](https://app.buildbuddy.io/invocation/6488e79e-38af-4db4-a119-6c2ab639cda2),
+[coverage](https://app.buildbuddy.io/invocation/cc945aeb-0f27-4826-b3a9-9bc2d3d305de),
+[causal consumer](https://app.buildbuddy.io/invocation/9c2c95f9-d8fa-4735-b90e-6bb3188bb384).
+
+The strict BasedPyright checkpoint at `c0b458d2e`, before the graph traversal
+lot, reports 4,176 errors across 545 files. Compared with the previous
+consolidated report at 4,220, there are 44 fewer diagnostic instances and
+no new file, rule and message combinations, comparing multiplicities and
+ignoring line shifts. The initial reference was 4,358 errors. The strict
+workspace gate remains open.
+[BasedPyright report](https://app.buildbuddy.io/invocation/68811fd4-5f44-4494-a6f0-457243545ddd).
+
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |
