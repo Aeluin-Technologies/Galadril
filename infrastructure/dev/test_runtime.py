@@ -239,6 +239,73 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
             ["https://galadril.test/login"],
         )
 
+    async def test_headless_command_requires_an_action_without_prompting(
+        self,
+    ) -> None:
+        args = cli.parser().parse_args(
+            ["--no-input"], namespace=cli.Arguments()
+        )
+        with patch.object(cli.Prompt, "ask") as ask:
+            with self.assertRaisesRegex(BootstrapError, "Choose a command"):
+                await cli.execute(args, Console(file=StringIO()))
+
+        ask.assert_not_called()
+
+    async def test_down_stops_the_managed_project_without_removing_volumes(
+        self,
+    ) -> None:
+        bootstrap = _RuntimeBootstrap()
+        args = cli.parser().parse_args(
+            ["down", "--no-input"], namespace=cli.Arguments()
+        )
+        with (
+            patch.object(cli, "Bootstrap", return_value=bootstrap),
+            patch.object(cli.runtime, "run", new_callable=AsyncMock) as docker,
+        ):
+            await cli.execute(args, Console(file=StringIO()))
+
+        docker.assert_awaited_once_with(
+            ("docker", "compose", "down"), environment={}, root=bootstrap.root
+        )
+
+    async def test_certificate_renewal_leaves_local_trust_installation_opt_in(
+        self,
+    ) -> None:
+        bootstrap = _RuntimeBootstrap()
+        args = cli.parser().parse_args(
+            ["certificates", "--no-input"], namespace=cli.Arguments()
+        )
+        with (
+            patch.object(cli, "Bootstrap", return_value=bootstrap),
+            patch.object(cli, "certificates") as certificates,
+            patch.object(cli.runtime, "trust", new_callable=AsyncMock) as trust,
+        ):
+            await cli.execute(args, Console(file=StringIO()))
+
+        certificates.assert_called_once_with(
+            bootstrap.state / "identity", renew=True
+        )
+        trust.assert_not_awaited()
+
+    async def test_token_command_needs_both_existing_account_references(
+        self,
+    ) -> None:
+        bootstrap = _RuntimeBootstrap()
+        args = cli.parser().parse_args(
+            ["token", "--subject", "fixture-account", "--no-input"],
+            namespace=cli.Arguments(),
+        )
+        with (
+            patch.object(cli, "Bootstrap", return_value=bootstrap),
+            patch.object(_RuntimeBootstrap, "token") as issue,
+        ):
+            with self.assertRaisesRegex(
+                BootstrapError, "--subject and --tenant"
+            ):
+                await cli.execute(args, Console(file=StringIO()))
+
+        issue.assert_not_called()
+
     async def test_readiness_uses_health_rpc_instead_of_otlp_log_output(
         self,
     ) -> None:
