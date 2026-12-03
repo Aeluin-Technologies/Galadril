@@ -4,7 +4,10 @@ Uses Double Machine Learning (DML) with LightGBM to handle high-dimensional
 embeddings (e.g., pgvector) as confounders while avoiding statistical bias.
 """
 
+from __future__ import annotations
+
 import warnings
+from collections.abc import Hashable
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -89,9 +92,13 @@ class EmbeddingConfounderEstimator:
         treatment: str,
         outcome: str,
         embedding_col: str,
-        dag: nx.DiGraph | None = None,
+        dag: nx.DiGraph[Hashable] | None = None,
     ) -> HeterogeneousEstimateResult | None:
-        """Estimates the causal effect controlling for the embedding vector."""
+        """Estimates the causal effect controlling for the embedding vector.
+
+        When a graph is provided, its node keys identify additional dataframe
+        columns that may confound the treatment and outcome.
+        """
         n_samples = len(df)
         df_processed, emb_feature_names = self._unpack_embeddings(
             df, embedding_col
@@ -103,7 +110,7 @@ class EmbeddingConfounderEstimator:
             samples=n_samples,
         )
 
-        confounders = set(emb_feature_names)
+        confounders: set[Hashable] = set(emb_feature_names)
         if dag is not None:
             if treatment in dag:
                 confounders.update(dag.predecessors(treatment))

@@ -87,7 +87,7 @@ class AmarthRouter:
         window: ObservationWindow,
         target_outcome: str,
         *,
-        prior_graph: nx.DiGraph | None = None,
+        prior_graph: nx.DiGraph[Hashable] | None = None,
         analysis_window_size: str | None = None,
     ) -> AnalysisResult:
         """Natively analyzes heterogeneous observations from one ESKG window."""
@@ -109,14 +109,18 @@ class AmarthRouter:
         target_outcome: str,
         time_col: str | None = None,
         embedding_col: str | None = None,
-        prior_graph: nx.DiGraph | None = None,
+        prior_graph: nx.DiGraph[Hashable] | None = None,
         window_size: str | None = None,
         *,
         embedding_cols: Sequence[str] | None = None,
         sampling_interval_seconds: float | None = None,
         feature_node_ids: dict[str, tuple[str, ...]] | None = None,
     ) -> AnalysisResult:
-        """Runs causal discovery over scalar, vector, and graph-derived signals."""
+        """Runs causal discovery over scalar, vector, and graph-derived signals.
+
+        Temporal discovery compares prior edges with discovered feature labels.
+        Static discovery normalizes prior labels to the scalar column names.
+        """
         logger.info("amarth_router_started", rows=len(df), cols=len(df.columns))
         vectors = tuple(
             dict.fromkeys(
@@ -315,9 +319,9 @@ class AmarthRouter:
         window_size: str,
         tau_max: int,
         stability_threshold: float,
-        prior_graph: nx.DiGraph | None,
+        prior_graph: nx.DiGraph[Hashable] | None,
         target_outcome: str,
-    ) -> nx.DiGraph:
+    ) -> nx.DiGraph[Hashable]:
         """Aggregates Tigramite results across sufficiently sampled time windows."""
         time_series = df.set_index(time_col).sort_index()
         scalar = time_series.select_dtypes(include=[np.number])
@@ -369,7 +373,7 @@ class AmarthRouter:
         self,
         scalar: pd.DataFrame,
         target_outcome: str,
-        prior_graph: nx.DiGraph | None,
+        prior_graph: nx.DiGraph[Hashable] | None,
     ) -> pd.DataFrame:
         """Applies a deterministic feature budget around the requested outcome."""
         if len(scalar.columns) <= self.max_pcmci_variables:
@@ -398,8 +402,8 @@ class AmarthRouter:
         )
         return scalar.loc[:, retained]
 
-    def _static_discovery(
-        self, df: pd.DataFrame, prior_graph: nx.DiGraph | None
+    def _static_discovery[Node: Hashable](
+        self, df: pd.DataFrame, prior_graph: nx.DiGraph[Node] | None
     ) -> nx.DiGraph[Hashable]:
         """Builds a static causal graph only from explicit ESKG priors."""
         if prior_graph is None:
@@ -515,7 +519,7 @@ class AmarthRouter:
         return aligned
 
     def _estimate_effects(
-        self, df: pd.DataFrame, dag: nx.DiGraph, target_outcome: str
+        self, df: pd.DataFrame, dag: nx.DiGraph[Hashable], target_outcome: str
     ) -> list[CausalEstimateResult]:
         """Uses DoWhy to validate each direct antecedent of the requested outcome."""
         if target_outcome not in dag:

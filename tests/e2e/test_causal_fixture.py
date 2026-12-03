@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -197,7 +197,7 @@ def test_amarth_estimates_randomized_trial_without_claiming_significance() -> (
             "outcome": [row.units_selected for row in rows],
         }
     )
-    graph = nx.DiGraph([("treatment", "outcome")])
+    graph: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
     result = DowhyEstimator(refutation_simulations=0).estimate_effect(
         frame, graph, "treatment", "outcome"
     )

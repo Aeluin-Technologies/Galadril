@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import Hashable
 from time import monotonic
 
 import networkx as nx
@@ -102,7 +103,7 @@ async def exercise_empirical_causal(
             "outcome": [observed[index][1] for index in sorted(observed)],
         }
     )
-    graph = nx.DiGraph([("treatment", "outcome")])
+    graph: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
     print("E2E stage: estimating randomized effect with Amarth", flush=True)
     estimate = await asyncio.to_thread(
         DowhyEstimator(refutation_simulations=0).estimate_effect,

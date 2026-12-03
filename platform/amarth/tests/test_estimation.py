@@ -1,5 +1,6 @@
 """Unit tests for DoWhy and heterogeneous-effect estimation adapters."""
 
+from collections.abc import Hashable
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -28,7 +29,7 @@ def test_dowhy_estimates_direct_effect_with_statistics(
     scalar_frame: pd.DataFrame,
 ) -> None:
     """Maps DoWhy statistics and refutation results into the stable result API."""
-    dag: nx.DiGraph[str] = nx.DiGraph()
+    dag: nx.DiGraph[Hashable] = nx.DiGraph()
     dag.add_edge("treatment", "outcome", status="confirmed", weight=0.8)
     get_confidence_intervals = MagicMock(return_value=(2.1, 2.9))
     estimate = SimpleNamespace(
@@ -73,7 +74,9 @@ def test_dowhy_handles_indirect_and_unavailable_statistics(
     scalar_frame: pd.DataFrame,
 ) -> None:
     """Defaults safely when an indirect estimate exposes no usable statistics."""
-    dag = nx.DiGraph([("treatment", "mediator"), ("mediator", "outcome")])
+    dag: nx.DiGraph[Hashable] = nx.DiGraph(
+        [("treatment", "mediator"), ("mediator", "outcome")]
+    )
 
     class Estimate:
         """Represents a minimal third-party estimate object."""
@@ -116,7 +119,7 @@ def test_dowhy_tolerates_confidence_interval_failure(
     scalar_frame: pd.DataFrame,
 ) -> None:
     """Does not fail causal estimation when optional intervals are unavailable."""
-    dag = nx.DiGraph([("treatment", "outcome")])
+    dag: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
     estimate = MagicMock(value=1.0, p_value=0.2, stderr=0.3)
     estimate.value = 1.0
     estimate.p_value = 0.2
@@ -141,7 +144,7 @@ def test_dowhy_skips_confidence_interval_bootstrap_by_default(
     scalar_frame: pd.DataFrame,
 ) -> None:
     """Avoids an implicit unbounded bootstrap on the latency-sensitive path."""
-    dag = nx.DiGraph([("treatment", "outcome")])
+    dag: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
     estimate = MagicMock(value=1.0, p_value=0.2, stderr=0.3)
     estimate.value = 1.0
     estimate.p_value = 0.2
@@ -165,7 +168,7 @@ def test_dowhy_returns_none_without_path_or_identification(
     scalar_frame: pd.DataFrame,
 ) -> None:
     """Short-circuits absent causal paths and unidentifiable estimands."""
-    disconnected: nx.DiGraph[str] = nx.DiGraph()
+    disconnected: nx.DiGraph[Hashable] = nx.DiGraph()
     disconnected.add_nodes_from(["treatment", "outcome"])
     assert (
         DowhyEstimator().estimate_effect(
@@ -174,7 +177,7 @@ def test_dowhy_returns_none_without_path_or_identification(
         is None
     )
 
-    connected = nx.DiGraph([("treatment", "outcome")])
+    connected: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
     model = MagicMock()
     model.identify_effect.side_effect = ValueError("not identifiable")
     with patch("amarth.estimation.dowhy.CausalModel", return_value=model):
@@ -247,7 +250,7 @@ def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
     embedding_frame: pd.DataFrame,
 ) -> None:
     """Fits DML using embedding dimensions and graph-derived confounders."""
-    dag = nx.DiGraph(
+    dag: nx.DiGraph[Hashable] = nx.DiGraph(
         [
             ("prior", "treatment"),
             ("treatment", "mediator"),

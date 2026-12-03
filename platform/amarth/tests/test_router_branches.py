@@ -1,5 +1,6 @@
 """Branch-focused tests for causal analysis orchestration."""
 
+from collections.abc import Hashable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -210,7 +211,7 @@ def test_windowed_discovery_uses_resampling_fallback_and_prior_support() -> (
     )
     discovered: nx.DiGraph[str] = nx.DiGraph()
     discovered.add_edge("x", "y", confidence_score=0.8, optimal_lag=1)
-    prior = nx.DiGraph([("x", "y")])
+    prior: nx.DiGraph[Hashable] = nx.DiGraph([("x", "y")])
     with patch(
         "amarth.router.discover_graph", return_value=discovered
     ) as discover:
@@ -235,7 +236,7 @@ def test_pcmci_budget_prioritizes_target_neighborhood_and_limits_windows() -> (
             "filler_two": np.arange(90, dtype=float),
         }
     )
-    prior = nx.DiGraph([("prior_cause", "target")])
+    prior: nx.DiGraph[Hashable] = nx.DiGraph([("prior_cause", "target")])
     with patch(
         "amarth.router.discover_graph", return_value=nx.DiGraph()
     ) as discover:
@@ -367,7 +368,7 @@ def test_align_temporal_data_handles_missing_zero_and_positive_lags() -> None:
 
 def test_estimate_effects_filters_failures_and_failed_refutations() -> None:
     """Retains only estimable, refutation-passing direct antecedents."""
-    dag = nx.DiGraph(
+    dag: nx.DiGraph[Hashable] = nx.DiGraph(
         [("good", "out"), ("none", "out"), ("failed", "out"), ("error", "out")]
     )
     frame = pd.DataFrame(
