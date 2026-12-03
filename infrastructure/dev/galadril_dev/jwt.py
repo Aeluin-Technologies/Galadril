@@ -7,7 +7,6 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import cast
 
 import jwt
 from cryptography.hazmat.primitives import serialization
@@ -22,9 +21,7 @@ def initialize(directory: Path) -> None:
     """Creates owner-only signing material without replacing existing keys."""
     directory.mkdir(mode=0o700, parents=True)
     key = ec.generate_private_key(ec.SECP256R1())
-    public = cast(
-        dict[str, object], json.loads(ECAlgorithm.to_jwk(key.public_key()))
-    )
+    public = ECAlgorithm.to_jwk(key.public_key(), as_dict=True)
     public.update(alg="ES256", use="sig", kid=_key_id(key))
     descriptor = os.open(
         directory / "signing-key.pem",
