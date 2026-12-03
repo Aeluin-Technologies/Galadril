@@ -1,21 +1,59 @@
 """Email drafting reuses Scribe aliases and Skills without mail-send authority."""
 
 import asyncio
+import json
 import unittest
-from unittest.mock import patch
+from collections.abc import Awaitable, Callable
+from unittest.mock import AsyncMock, patch
 
 import httpx
-from galadril_scribe.contracts import Settings
+from galadril_scribe.activity import EmailDraftActivity, activity_adapter
+from galadril_scribe.contracts import ModelConfig, Settings
+from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.email import DraftRequest, generate_draft
+from galadril_scribe.media import StorageMedia
 from galadril_scribe.runtime import Runtime
+from pydantic import JsonValue, TypeAdapter
+from pydantic_ai import RunContext
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.usage import RunUsage
+from pydantic_ai_harness.ask_user import Answerer
+
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+
+
+def _mail_context(
+    client: httpx.AsyncClient,
+    *,
+    tools_url: str = "http://gateway/tools",
+    capability: str = "private",
+    activity: Callable[[str], Awaitable[None]] | None = None,
+    answerer: Answerer | None = None,
+) -> RunContext[Dependencies]:
+    return RunContext(
+        deps=Dependencies(
+            client=client,
+            tools_url=tools_url,
+            capability=capability,
+            sandbox=None,
+            media=StorageMedia(client),
+            activity=activity,
+            answerer=answerer,
+            workspace_mcp_resource="https://mcp.example/workspace/mcp",
+        ),
+        model=TestModel(),
+        usage=RunUsage(),
+    )
+
+
+def _draft_activity(payload: str) -> EmailDraftActivity:
+    proposal = activity_adapter.validate_json(payload)
+    assert isinstance(proposal, EmailDraftActivity)
+    return proposal
 
 
 class EmailDrafting(unittest.TestCase):
     def test_native_mail_read_follows_the_original_body_cursor(self) -> None:
-        import json
-        from types import SimpleNamespace
-
         from galadril_scribe.email import read_email
         from pydantic_ai import ModelRetry
 
@@ -25,9 +63,9 @@ class EmailDrafting(unittest.TestCase):
             def gateway(request: httpx.Request) -> httpx.Response:
                 nonlocal calls
                 calls += 1
-                self.assertEqual(
-                    json.loads(request.content)["request"]["offset"], 16384
-                )
+                action = _JSON_OBJECT.validate_json(request.content)["request"]
+                assert isinstance(action, dict)
+                self.assertEqual(action["offset"], 16384)
                 return httpx.Response(
                     200,
                     json={"body": "End of original message.", "next_offset": 0},
@@ -36,22 +74,14 @@ class EmailDrafting(unittest.TestCase):
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(gateway)
             ) as client:
-                ctx = SimpleNamespace(
-                    deps=SimpleNamespace(
-                        client=client,
-                        capability="delegated",
-                        tools_url="http://gateway/tools",
-                        workspace_mcp_url=None,
-                        workspace_mcp_resource="https://mcp.example/workspace/mcp",
-                    )
-                )
-                result = json.loads(
+                ctx = _mail_context(client, capability="delegated")
+                result = _JSON_OBJECT.validate_json(
                     await read_email(ctx, "a" * 32, "b" * 32, offset=16384)
                 )
-                self.assertEqual(
-                    result["message"]["body"], "End of original message."
-                )
-                self.assertEqual(result["message"]["next_offset"], 0)
+                message = result["message"]
+                assert isinstance(message, dict)
+                self.assertEqual(message["body"], "End of original message.")
+                self.assertEqual(message["next_offset"], 0)
                 with self.assertRaises(ModelRetry):
                     await read_email(ctx, "a" * 32, "b" * 32, offset=-1)
             self.assertEqual(calls, 1)
@@ -61,9 +91,6 @@ class EmailDrafting(unittest.TestCase):
     def test_native_mail_search_reads_original_and_keeps_reply_parent(
         self,
     ) -> None:
-        import json
-        from types import SimpleNamespace
-
         from galadril_scribe.email import read_email, search_emails
 
         async def run() -> None:
@@ -74,11 +101,14 @@ class EmailDrafting(unittest.TestCase):
                 self.assertEqual(
                     request.headers["authorization"], "Bearer delegated"
                 )
-                payload = json.loads(request.content)
+                payload = _JSON_OBJECT.validate_json(request.content)
                 self.assertEqual(payload["operation"], "email")
                 action = payload["request"]
-                operations.append(action["operation"])
-                if action["operation"] == "accounts":
+                assert isinstance(action, dict)
+                operation = action["operation"]
+                assert isinstance(operation, str)
+                operations.append(operation)
+                if operation == "accounts":
                     return httpx.Response(
                         200,
                         json=[
@@ -89,7 +119,7 @@ class EmailDrafting(unittest.TestCase):
                             }
                         ],
                     )
-                if action["operation"] == "messages":
+                if operation == "messages":
                     self.assertEqual(
                         action,
                         {
@@ -135,20 +165,22 @@ class EmailDrafting(unittest.TestCase):
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(gateway)
             ) as client:
-                ctx = SimpleNamespace(
-                    deps=SimpleNamespace(
-                        client=client,
-                        capability="delegated",
-                        tools_url="http://gateway/internal/chat/tools",
-                        workspace_mcp_url=None,
-                        workspace_mcp_resource="https://mcp.example/workspace/mcp",
-                    )
+                ctx = _mail_context(
+                    client=client,
+                    capability="delegated",
+                    tools_url="http://gateway/internal/chat/tools",
                 )
-                result = json.loads(await search_emails(ctx, "Alex"))
+                result = _JSON_OBJECT.validate_json(
+                    await search_emails(ctx, "Alex")
+                )
                 self.assertEqual(result["account"], account)
-                result = json.loads(await read_email(ctx, account, message))
+                result = _JSON_OBJECT.validate_json(
+                    await read_email(ctx, account, message)
+                )
+                original_message = result["message"]
+                assert isinstance(original_message, dict)
                 self.assertEqual(
-                    result["message"]["text"], "Complete original message"
+                    original_message["text"], "Complete original message"
                 )
                 self.assertEqual(
                     result["reply_source"],
@@ -161,9 +193,6 @@ class EmailDrafting(unittest.TestCase):
     def test_native_mail_tools_report_denial_without_claiming_a_quota(
         self,
     ) -> None:
-        import json
-        from types import SimpleNamespace
-
         from galadril_scribe.email import read_email
 
         async def run() -> None:
@@ -172,16 +201,14 @@ class EmailDrafting(unittest.TestCase):
                     lambda request: httpx.Response(403)
                 )
             ) as client:
-                ctx = SimpleNamespace(
-                    deps=SimpleNamespace(
-                        client=client,
-                        capability="delegated",
-                        tools_url="http://gateway/internal/chat/tools",
-                        workspace_mcp_url=None,
-                        workspace_mcp_resource="https://mcp.example/workspace/mcp",
-                    )
+                ctx = _mail_context(
+                    client=client,
+                    capability="delegated",
+                    tools_url="http://gateway/internal/chat/tools",
                 )
-                result = json.loads(await read_email(ctx, "a" * 32, "b" * 32))
+                result = _JSON_OBJECT.validate_json(
+                    await read_email(ctx, "a" * 32, "b" * 32)
+                )
                 self.assertEqual(result["status"], "denied")
                 self.assertEqual(result["operation"], "message")
                 self.assertNotIn("quota", json.dumps(result))
@@ -195,10 +222,9 @@ class EmailDrafting(unittest.TestCase):
                     Settings(
                         gateway_tools_url="http://gateway/internal/chat/tools",
                         models={
-                            "local": {
-                                "model": "local",
-                                "base_url": "http://local/v1",
-                            }
+                            "local": ModelConfig(
+                                model="local", base_url="http://local/v1"
+                            )
                         },
                         default_model="local",
                     ),
@@ -235,39 +261,39 @@ class EmailDrafting(unittest.TestCase):
         import os
         import tempfile
         from pathlib import Path
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock, patch
 
         from fastapi import FastAPI
         from galadril_scribe.email import install_email_routes
         from galadril_scribe.retrieval_contracts import ParsedDocument, TextUnit
 
         async def run() -> None:
-            documents = SimpleNamespace(
-                parse=AsyncMock(
-                    return_value=ParsedDocument(
-                        units=(
-                            TextUnit(
-                                ordinal=0, text="Evidence", start=0, end=8
-                            ),
-                        )
+            parse = AsyncMock(
+                return_value=ParsedDocument(
+                    units=(
+                        TextUnit(ordinal=0, text="Evidence", start=0, end=8),
                     )
                 ),
-                embed=AsyncMock(),
             )
-            runtime = SimpleNamespace(documents=documents)
-            with tempfile.TemporaryDirectory() as directory:
-                key = Path(directory) / "key"
-                key.write_text("k" * 48)
-                app = FastAPI()
-                with patch.dict(
-                    os.environ, {"UTILS_SERVICE_KEY_FILE": str(key)}
+            embed = AsyncMock()
+            app = FastAPI()
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://scribe",
+            ) as client:
+                runtime = Runtime(
+                    Settings(gateway_tools_url="http://gateway/tools"), client
+                )
+                with tempfile.TemporaryDirectory() as directory:
+                    key = Path(directory) / "key"
+                    key.write_text("k" * 48)
+                    with patch.dict(
+                        os.environ, {"UTILS_SERVICE_KEY_FILE": str(key)}
+                    ):
+                        install_email_routes(app, runtime)
+                with (
+                    patch.object(type(runtime.documents), "parse", new=parse),
+                    patch.object(type(runtime.documents), "embed", new=embed),
                 ):
-                    install_email_routes(app, runtime)
-                async with httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=app),
-                    base_url="http://scribe",
-                ) as client:
                     payload = {
                         "mime": "application/pdf",
                         "content": base64.b64encode(b"%PDF-test").decode(),
@@ -275,39 +301,35 @@ class EmailDrafting(unittest.TestCase):
                     }
                     denied = await client.post("/utils/parse", json=payload)
                     self.assertEqual(denied.status_code, 403)
-                    documents.parse.assert_not_awaited()
+                    parse.assert_not_awaited()
                     allowed = await client.post(
                         "/utils/parse",
                         json=payload,
                         headers={"x-utils-key": "k" * 48},
                     )
                     self.assertEqual(allowed.status_code, 200)
-                    self.assertEqual(
-                        allowed.json()["units"][0]["text"], "Evidence"
-                    )
-                    documents.embed.assert_not_awaited()
+                    parsed = ParsedDocument.model_validate_json(allowed.content)
+                    self.assertEqual(parsed.units[0].text, "Evidence")
+                    embed.assert_not_awaited()
 
         asyncio.run(run())
 
     def test_reply_proposal_retains_authorized_source_without_selecting_sender(
         self,
     ) -> None:
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-
         from galadril_plugins.utils.models import ReplySource
-        from galadril_scribe.activity import activity_adapter
         from galadril_scribe.email import propose_email
 
         async def run() -> None:
-            activity = AsyncMock()
+            emitted: list[str] = []
             source = {"account": "a" * 32, "message": "b" * 32}
 
-            def gateway(request: httpx.Request) -> httpx.Response:
-                import json
+            async def emit(value: str) -> None:
+                emitted.append(value)
 
+            def gateway(request: httpx.Request) -> httpx.Response:
                 self.assertEqual(
-                    json.loads(request.content)["request"],
+                    _JSON_OBJECT.validate_json(request.content)["request"],
                     {"operation": "message", **source},
                 )
                 return httpx.Response(
@@ -321,16 +343,7 @@ class EmailDrafting(unittest.TestCase):
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(gateway)
             ) as client:
-                ctx = SimpleNamespace(
-                    deps=SimpleNamespace(
-                        activity=activity,
-                        client=client,
-                        tools_url="http://gateway/tools",
-                        workspace_mcp_url=None,
-                        workspace_mcp_resource="https://mcp.example/workspace/mcp",
-                        capability="private",
-                    )
-                )
+                ctx = _mail_context(client, activity=emit)
                 await propose_email(
                     ctx,
                     to=[],
@@ -338,9 +351,9 @@ class EmailDrafting(unittest.TestCase):
                     body="Reply",
                     reply_source=ReplySource.model_validate(source),
                 )
-            proposal = activity_adapter.validate_json(
-                activity.await_args.args[0]
-            )
+            self.assertEqual(len(emitted), 1)
+            proposal = _draft_activity(emitted[0])
+            assert proposal.reply_source is not None
             self.assertEqual(proposal.reply_source.model_dump(), source)
             self.assertEqual(proposal.to, ("sender@example.org",))
 
@@ -349,9 +362,6 @@ class EmailDrafting(unittest.TestCase):
     def test_a_more_precise_contact_answer_is_searched_before_drafting(
         self,
     ) -> None:
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock, patch
-
         from galadril_plugins.utils.contacts import Contact, ContactPage
         from galadril_scribe.contacts import resolve_recipient
         from pydantic_ai_harness.ask_user import AskUserAnswer, AskUserResponse
@@ -367,7 +377,6 @@ class EmailDrafting(unittest.TestCase):
                     )
                 )
             )
-            context = SimpleNamespace(deps=SimpleNamespace(answerer=answerer))
             contact = Contact(
                 name="Jean-Daniel Durand", email="jean@example.org"
             )
@@ -377,10 +386,13 @@ class EmailDrafting(unittest.TestCase):
                     ContactPage(items=(contact,)),
                 ]
             )
-            with patch("galadril_scribe.contacts.contact_page", new=lookup):
-                self.assertEqual(
-                    await resolve_recipient(context, "Jean"), "jean@example.org"
-                )
+            async with httpx.AsyncClient() as client:
+                context = _mail_context(client, answerer=answerer)
+                with patch("galadril_scribe.contacts.contact_page", new=lookup):
+                    self.assertEqual(
+                        await resolve_recipient(context, "Jean"),
+                        "jean@example.org",
+                    )
             self.assertEqual(
                 [call.args[1] for call in lookup.await_args_list],
                 ["Jean", "Jean-Daniel Durand"],
@@ -391,9 +403,6 @@ class EmailDrafting(unittest.TestCase):
     def test_cancelled_or_incomplete_contact_selection_never_creates_a_draft(
         self,
     ) -> None:
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock, patch
-
         from galadril_plugins.utils.contacts import Contact, ContactPage
         from galadril_scribe.email import propose_email
         from pydantic_ai import ModelRetry
@@ -402,21 +411,22 @@ class EmailDrafting(unittest.TestCase):
         async def run() -> None:
             activity = AsyncMock()
             answerer = AsyncMock(return_value=AskUserResponse(cancelled=True))
-            context = SimpleNamespace(
-                deps=SimpleNamespace(activity=activity, answerer=answerer)
-            )
             page = ContactPage(
                 items=(Contact(name="Jean", email="jean@example.org"),),
                 incomplete=True,
             )
-            with patch(
-                "galadril_scribe.contacts.contact_page",
-                new=AsyncMock(return_value=page),
-            ):
-                with self.assertRaises(ModelRetry):
-                    await propose_email(
-                        context, to=["Jean"], subject="Hello", body="Hello"
-                    )
+            async with httpx.AsyncClient() as client:
+                context = _mail_context(
+                    client, activity=activity, answerer=answerer
+                )
+                with patch(
+                    "galadril_scribe.contacts.contact_page",
+                    new=AsyncMock(return_value=page),
+                ):
+                    with self.assertRaises(ModelRetry):
+                        await propose_email(
+                            context, to=["Jean"], subject="Hello", body="Hello"
+                        )
             answerer.assert_awaited_once()
             activity.assert_not_awaited()
 
@@ -425,9 +435,6 @@ class EmailDrafting(unittest.TestCase):
     def test_contact_name_is_resolved_before_emitting_a_reviewable_draft(
         self,
     ) -> None:
-        from types import SimpleNamespace
-
-        from galadril_scribe.activity import activity_adapter
         from galadril_scribe.email import propose_email
 
         async def run() -> None:
@@ -437,10 +444,8 @@ class EmailDrafting(unittest.TestCase):
                 emitted.append(value)
 
             def gateway(request: httpx.Request) -> httpx.Response:
-                import json
-
                 self.assertEqual(
-                    json.loads(request.content),
+                    _JSON_OBJECT.validate_json(request.content),
                     {
                         "operation": "email",
                         "request": {
@@ -467,17 +472,7 @@ class EmailDrafting(unittest.TestCase):
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(gateway)
             ) as client:
-                ctx = SimpleNamespace(
-                    deps=SimpleNamespace(
-                        activity=emit,
-                        client=client,
-                        tools_url="http://gateway/tools",
-                        workspace_mcp_url=None,
-                        workspace_mcp_resource="https://mcp.example/workspace/mcp",
-                        capability="private",
-                        answerer=None,
-                    )
-                )
+                ctx = _mail_context(client, activity=emit)
                 await propose_email(
                     ctx,
                     to=["Jean-Daniel"],
@@ -485,7 +480,7 @@ class EmailDrafting(unittest.TestCase):
                     body="Pour validation",
                 )
             self.assertEqual(
-                activity_adapter.validate_json(emitted[0]).to,
+                _draft_activity(emitted[0]).to,
                 ("jean-daniel@example.org",),
             )
 
@@ -494,9 +489,6 @@ class EmailDrafting(unittest.TestCase):
     def test_ambiguous_contacts_require_a_generation_scoped_user_choice(
         self,
     ) -> None:
-        from types import SimpleNamespace
-
-        from galadril_scribe.activity import activity_adapter
         from galadril_scribe.email import propose_email
         from pydantic_ai_harness.ask_user import (
             AskUserAnswer,
@@ -548,17 +540,7 @@ class EmailDrafting(unittest.TestCase):
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(gateway)
             ) as client:
-                ctx = SimpleNamespace(
-                    deps=SimpleNamespace(
-                        activity=emit,
-                        client=client,
-                        tools_url="http://gateway/tools",
-                        workspace_mcp_url=None,
-                        workspace_mcp_resource="https://mcp.example/workspace/mcp",
-                        capability="private",
-                        answerer=answer,
-                    )
-                )
+                ctx = _mail_context(client, activity=emit, answerer=answer)
                 await propose_email(
                     ctx,
                     to=["Jean-Daniel"],
@@ -567,7 +549,7 @@ class EmailDrafting(unittest.TestCase):
                 )
             self.assertEqual(len(asked), 1)
             self.assertEqual(
-                activity_adapter.validate_json(emitted[0]).to,
+                _draft_activity(emitted[0]).to,
                 ("martin@example.org",),
             )
 
@@ -576,11 +558,7 @@ class EmailDrafting(unittest.TestCase):
     def test_plugin_draft_tool_emits_a_card_without_accessing_an_account(
         self,
     ) -> None:
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-
         from galadril_plugins.utils.tools import tools
-        from galadril_scribe.activity import activity_adapter
 
         async def run() -> None:
             emitted: list[str] = []
@@ -588,68 +566,67 @@ class EmailDrafting(unittest.TestCase):
             async def emit(value: str) -> None:
                 emitted.append(value)
 
-            client = AsyncMock()
-            ctx = SimpleNamespace(
-                deps=SimpleNamespace(
-                    activity=emit,
-                    client=client,
-                    tools_url="http://gateway/internal/chat/tools",
-                    workspace_mcp_url=None,
-                    workspace_mcp_resource="https://mcp.example/workspace/mcp",
-                    capability="private",
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(
+                    lambda request: self.fail(
+                        "Draft attempted a Gateway request"
+                    )
                 )
-            )
-            function = tools().tools["email"].function
-            await function(
-                ctx,
-                action="save_draft",
-                account="opaque-account",
-                recipient="recipient@example.org",
-                subject="Hello",
-                body="For review",
-            )
-            client.post.assert_not_awaited()
+            ) as client:
+                ctx = _mail_context(client, activity=emit)
+                toolset = tools()
+                tool = (await toolset.get_tools(ctx))["email"]
+                await toolset.call_tool(
+                    "email",
+                    {
+                        "action": "save_draft",
+                        "account": "opaque-account",
+                        "recipient": "recipient@example.org",
+                        "subject": "Hello",
+                        "body": "For review",
+                    },
+                    ctx,
+                    tool,
+                )
             self.assertEqual(len(emitted), 1)
-            activity = activity_adapter.validate_json(emitted[0])
+            activity = _draft_activity(emitted[0])
             self.assertEqual(activity.type, "email_draft")
             self.assertNotIn("opaque-account", emitted[0])
 
         asyncio.run(run())
 
     def test_chat_proposal_has_no_sender_or_account_authority(self) -> None:
-        from types import SimpleNamespace
-
-        from galadril_scribe.activity import activity_adapter
         from galadril_scribe.email import propose_email
 
         async def run() -> None:
-            emitted = []
+            emitted: list[str] = []
 
             async def emit(value: str) -> None:
                 emitted.append(value)
 
-            ctx = SimpleNamespace(deps=SimpleNamespace(activity=emit))
-            result = await propose_email(
-                ctx,
-                to=["recipient@example.org"],
-                subject="Hello",
-                body="A draft",
-                cc=[],
-                bcc=["private@example.org"],
-            )
-            self.assertEqual(len(emitted), 1)
-            activity = activity_adapter.validate_json(emitted[0])
-            self.assertEqual(activity.type, "email_draft")
-            self.assertNotIn("account", emitted[0])
-            self.assertNotIn("sender", emitted[0])
-            self.assertNotIn("private@example.org", result)
-            with self.assertRaises(ValueError):
-                await propose_email(
+            async with httpx.AsyncClient() as client:
+                ctx = _mail_context(client, activity=emit)
+                result = await propose_email(
                     ctx,
                     to=["recipient@example.org"],
                     subject="Hello",
-                    body="🦊" * 16384,
+                    body="A draft",
+                    cc=[],
+                    bcc=["private@example.org"],
                 )
+                self.assertEqual(len(emitted), 1)
+                activity = _draft_activity(emitted[0])
+                self.assertEqual(activity.type, "email_draft")
+                self.assertNotIn("account", emitted[0])
+                self.assertNotIn("sender", emitted[0])
+                self.assertNotIn("private@example.org", result)
+                with self.assertRaises(ValueError):
+                    await propose_email(
+                        ctx,
+                        to=["recipient@example.org"],
+                        subject="Hello",
+                        body="🦊" * 16384,
+                    )
             self.assertEqual(len(emitted), 1)
 
         asyncio.run(run())
@@ -663,14 +640,12 @@ class EmailDrafting(unittest.TestCase):
                     Settings(
                         gateway_tools_url="http://gateway/internal/chat/tools",
                         models={
-                            "local": {
-                                "model": "local",
-                                "base_url": "http://local/v1",
-                            },
-                            "api": {
-                                "model": "api",
-                                "base_url": "http://remote/v1",
-                            },
+                            "local": ModelConfig(
+                                model="local", base_url="http://local/v1"
+                            ),
+                            "api": ModelConfig(
+                                model="api", base_url="http://remote/v1"
+                            ),
                         },
                         default_model="local",
                     ),
@@ -730,10 +705,9 @@ class EmailDrafting(unittest.TestCase):
                     Settings(
                         gateway_tools_url="http://gateway/internal/chat/tools",
                         models={
-                            "local": {
-                                "model": "local",
-                                "base_url": "http://local/v1",
-                            }
+                            "local": ModelConfig(
+                                model="local", base_url="http://local/v1"
+                            )
                         },
                         default_model="local",
                     ),
