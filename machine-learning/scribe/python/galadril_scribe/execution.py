@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol, TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai.messages import (
@@ -110,15 +111,23 @@ class StreamingText:
         pem = self.pending.find("-----BEGIN")
         if pem >= 0:
             boundary = min(boundary, pem)
-        for secret in (*self.policy.secrets, *self.policy._dynamic):
-            for length in range(1, min(len(secret), len(self.pending)) + 1):
-                if self.pending.endswith(secret[:length]):
-                    boundary = min(boundary, len(self.pending) - length)
-            start = self.pending.find(secret) if secret else -1
-            if 0 <= start < boundary < start + len(secret):
-                boundary = start
+        boundary = self.policy.streaming_boundary(self.pending, boundary)
         ready, self.pending = self.pending[:boundary], self.pending[boundary:]
         return self.policy.public_text(ready)
+
+
+class _MetadataPart(Protocol):
+    @property
+    def metadata(self) -> object: ...
+
+
+def _is_metadata(value: object) -> TypeGuard[Mapping[object, object]]:
+    return isinstance(value, dict)
+
+
+def _part_metadata(part: _MetadataPart) -> Mapping[object, object]:
+    metadata = part.metadata
+    return metadata if _is_metadata(metadata) else {}
 
 
 class ResearchMemory:
@@ -139,14 +148,10 @@ class ResearchMemory:
                         isinstance(part, ToolReturnPart)
                         and part.tool_call_id not in self.summaries
                     ):
-                        metadata = (
-                            part.metadata
-                            if isinstance(part.metadata, dict)
-                            else {}
-                        )
-                        if metadata.get("galadril.memory.v1") == "protected":
+                        marker = _part_metadata(part).get("galadril.memory.v1")
+                        if marker == "protected":
                             self.protected.add(part.tool_call_id)
-                        if metadata.get("galadril.memory.v1") == "secondary":
+                        if marker == "secondary":
                             self.summaries[part.tool_call_id] = (
                                 part.model_response_str()
                             )
@@ -178,9 +183,7 @@ class ResearchMemory:
             return messages
 
         def project_part(part: ToolReturnPart) -> ToolReturnPart:
-            metadata = (
-                dict(part.metadata) if isinstance(part.metadata, dict) else {}
-            )
+            metadata = dict(_part_metadata(part))
             metadata["galadril.memory.v1"] = (
                 "secondary"
                 if part.tool_call_id in self.summaries
@@ -250,9 +253,9 @@ def unpack_text(value: str) -> str:
 
 
 def safe_to_replay(
-    messages: list[ModelMessage], *, replayable_tools: tuple[str, ...] = ()
+    messages: Sequence[ModelMessage], *, replayable_tools: tuple[str, ...] = ()
 ) -> bool:
-    """Replay known read operations; unknown effects require an explicit review."""
+    """Replay known reads when checkpoints preserve the owning call's tool name."""
     retryable = {
         "web_search",
         "date_interval",
@@ -277,10 +280,15 @@ def safe_to_replay(
             if isinstance(message, ModelResponse) and isinstance(
                 part, ToolCallPart
             ):
-                pending[part.tool_call_id] = part.tool_name
+                expected = pending.setdefault(part.tool_call_id, part.tool_name)
+                if expected != part.tool_name:
+                    return False
             elif isinstance(message, ModelRequest) and isinstance(
                 part, ToolReturnPart
             ):
+                expected = pending.get(part.tool_call_id)
+                if expected is not None and expected != part.tool_name:
+                    return False
                 if (
                     part.outcome in {"success", "denied"}
                     or part.tool_name in retryable

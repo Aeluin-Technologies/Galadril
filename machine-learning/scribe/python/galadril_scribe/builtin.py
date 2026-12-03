@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import chain
+from typing import TypeGuard
 
 from pydantic import BaseModel
 from pydantic_ai import RunContext
@@ -97,6 +98,18 @@ class PolicyFailure(ValueError):
     """A value cannot cross the model or presentation boundary safely."""
 
 
+def _object_mapping(value: object) -> TypeGuard[Mapping[object, object]]:
+    return isinstance(value, Mapping)
+
+
+def _object_sequence(value: object) -> TypeGuard[Sequence[object]]:
+    return isinstance(value, (tuple, list))
+
+
+def _tool_return(value: object) -> TypeGuard[ToolReturn[object]]:
+    return isinstance(value, ToolReturn)
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class SecretPolicy:
     secrets: tuple[str, ...]
@@ -111,6 +124,17 @@ class SecretPolicy:
         ):
             raise PolicyFailure("Provider credential guard exceeds limit")
         self._dynamic.add(value)
+
+    def streaming_boundary(self, pending: str, boundary: int) -> int:
+        """Keep partial or boundary-spanning run credentials out of public chunks."""
+        for secret in chain(self.secrets, self._dynamic):
+            for length in range(1, min(len(secret), len(pending)) + 1):
+                if pending.endswith(secret[:length]):
+                    boundary = min(boundary, len(pending) - length)
+            start = pending.find(secret) if secret else -1
+            if 0 <= start < boundary < start + len(secret):
+                boundary = start
+        return boundary
 
     def public_text(self, text: str) -> str:
         for secret in chain(self.secrets, self._dynamic):
@@ -130,13 +154,13 @@ class SecretPolicy:
             raise PolicyFailure("Policy nesting exceeds limit")
         if isinstance(value, str):
             return self.public_text(value) != value
-        if isinstance(value, ToolReturn):
+        if _tool_return(value):
             return self.sensitive(
                 value.return_value, depth + 1
             ) or self.sensitive(value.content, depth + 1)
         if isinstance(value, BaseModel):
             return self.sensitive(value.model_dump(), depth + 1)
-        if isinstance(value, Mapping):
+        if _object_mapping(value):
             if len(value) > 4096:
                 raise PolicyFailure("Policy value exceeds limit")
             return any(
@@ -144,7 +168,7 @@ class SecretPolicy:
                 or self.sensitive(item, depth + 1)
                 for key, item in value.items()
             )
-        if isinstance(value, (tuple, list)):
+        if _object_sequence(value):
             if len(value) > 4096:
                 raise PolicyFailure("Policy value exceeds limit")
             return any(self.sensitive(item, depth + 1) for item in value)
@@ -168,7 +192,7 @@ class SecretPolicy:
         items = call.args.get("items")
         if (
             call.name == "write_plan"
-            and isinstance(items, list)
+            and _object_sequence(items)
             and len(items) > 64
         ):
             return GuardrailResult.block("Plan exceeds 64 tasks")
@@ -179,17 +203,13 @@ class SecretPolicy:
         )
 
     def result(self, call: ToolResultInfo) -> GuardrailResult:
-        if isinstance(call.result, ToolReturn) and self.sensitive(
-            call.result.content
-        ):
-            return GuardrailResult.block("Sensitive tool context rejected")
-        if (
-            isinstance(call.result, str)
-            or isinstance(call.result, ToolReturn)
-            and isinstance(call.result.return_value, str)
-        ):
-            return for_tool_result_text(self.guard)(call)
-        return self.guard(call.result)
+        result = call.result
+        if _tool_return(result):
+            if self.sensitive(result.content):
+                return GuardrailResult.block("Sensitive tool context rejected")
+            if isinstance(result.return_value, str):
+                return for_tool_result_text(self.guard)(call)
+        return self.guard(result)
 
     async def publish(self, emit: ActivitySink, content: str) -> None:
         if len(content.encode()) > 65536 or self.sensitive(content):
@@ -211,10 +231,11 @@ class Progress(AbstractCapability["Dependencies"]):
         ctx: RunContext[Dependencies],
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
-        await self.emit(
+        await self.policy.publish(
+            self.emit,
             PhaseActivity(
                 phase="thinking", agent_id=self.agent_id
-            ).model_dump_json()
+            ).model_dump_json(),
         )
         return request_context
 
@@ -259,13 +280,6 @@ class Progress(AbstractCapability["Dependencies"]):
     async def tool(
         self, ctx: RunContext[Dependencies], event: FunctionToolCallEvent
     ) -> None:
-        await self.emit(
-            ToolActivity(
-                id=event.tool_call_id,
-                name=event.part.tool_name,
-                status="started",
-            ).model_dump_json()
-        )
         if event.part.tool_name not in {
             "web_search",
             "date_interval",
@@ -275,24 +289,34 @@ class Progress(AbstractCapability["Dependencies"]):
             "load_capability",
         }:
             ctx.deps.web_requires_approval = True
-        await self.emit(
+        await self.policy.publish(
+            self.emit,
+            ToolActivity(
+                id=event.tool_call_id,
+                name=event.part.tool_name,
+                status="started",
+            ).model_dump_json(),
+        )
+        await self.policy.publish(
+            self.emit,
             PhaseActivity(
                 phase="tool", agent_id=self.agent_id
-            ).model_dump_json()
+            ).model_dump_json(),
         )
 
     @on_event(FunctionToolResultEvent)
     async def tool_result(
         self, ctx: RunContext[Dependencies], event: FunctionToolResultEvent
     ) -> None:
-        await self.emit(
+        await self.policy.publish(
+            self.emit,
             ToolActivity(
                 id=event.tool_call_id,
                 name=event.part.tool_name,
                 status="completed"
                 if event.part.outcome == "success"
                 else "failed",
-            ).model_dump_json()
+            ).model_dump_json(),
         )
 
     @on_event(AskUserAnsweredEvent)
@@ -300,10 +324,11 @@ class Progress(AbstractCapability["Dependencies"]):
         self, ctx: RunContext[Dependencies], event: AskUserAnsweredEvent
     ) -> None:
         if event.timed_out:
-            await self.emit(
+            await self.policy.publish(
+                self.emit,
                 QuestionResolved(
                     id=event.request_id, cancelled=True
-                ).model_dump_json()
+                ).model_dump_json(),
             )
 
 

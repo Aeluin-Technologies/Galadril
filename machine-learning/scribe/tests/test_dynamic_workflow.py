@@ -1,5 +1,6 @@
 """Exercise native plugin delegation with isolated model conversations."""
 
+import asyncio
 import json
 import sys
 import unittest
@@ -8,20 +9,140 @@ from unittest.mock import patch
 
 import httpx
 from galadril_plugins.law.instruction import Ground, _investigate
-from galadril_scribe.contracts import RunRequest, Settings
+from galadril_scribe.builtin import PolicyFailure, Progress, SecretPolicy
+from galadril_scribe.contracts import (
+    HistoryMessage,
+    ModelConfig,
+    RunRequest,
+    Settings,
+)
+from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.execution import safe_to_replay
+from galadril_scribe.media import StorageMedia
 from galadril_scribe.runtime import Runtime
 from galadril_scribe.teams import AgentDefinition, TeamDefinition
 from galadril_scribe.workflows import TaskGraph, TaskResult, TaskSpec
 from pydantic import JsonValue, SecretStr
+from pydantic_ai import RunContext
+from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import (
+    FunctionToolCallEvent,
     ModelMessage,
+    ModelRequest,
     ModelResponse,
     TextPart,
     ToolCallPart,
+    ToolReturnPart,
 )
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage, UsageLimits
+
+
+class ToolExecutionPolicyTest(unittest.IsolatedAsyncioTestCase):
+    def test_a_transport_result_cannot_rename_a_pending_tool(self) -> None:
+        effect = ModelResponse(
+            parts=[ToolCallPart("publish_report", {}, "pending-report")]
+        )
+        for outcome in ("success", "interrupted"):
+            with self.subTest(outcome=outcome):
+                result = ModelRequest(
+                    parts=[
+                        ToolReturnPart(
+                            "web_search",
+                            "A separate result",
+                            "pending-report",
+                            outcome=outcome,
+                        ),
+                    ]
+                )
+                self.assertFalse(safe_to_replay([effect, result]))
+        duplicate = ModelResponse(
+            parts=[ToolCallPart("web_search", {}, "pending-report")]
+        )
+        self.assertFalse(safe_to_replay([effect, duplicate]))
+
+    async def test_cancelled_progress_preserves_private_web_consent(
+        self,
+    ) -> None:
+        started = asyncio.Event()
+        waiting = asyncio.Event()
+        limits = UsageLimits(request_limit=3, tool_calls_limit=2)
+
+        async def emit(value: str) -> None:
+            started.set()
+            await waiting.wait()
+
+        async with httpx.AsyncClient() as client:
+            ctx = RunContext(
+                deps=Dependencies(
+                    client=client,
+                    tools_url="http://gateway/tools",
+                    capability="fixture-grant",
+                    sandbox=None,
+                    media=StorageMedia(client),
+                ),
+                model=TestModel(),
+                usage=RunUsage(requests=3, tool_calls=2),
+                usage_limits=limits,
+            )
+            progress = Progress(emit=emit, policy=SecretPolicy(()))
+
+            async def publish_tool() -> None:
+                await progress.tool(
+                    ctx,
+                    FunctionToolCallEvent(
+                        ToolCallPart("read_file", {}, "read")
+                    ),
+                )
+
+            callback = asyncio.create_task(publish_tool())
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+            finally:
+                callback.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await callback
+
+            self.assertTrue(ctx.deps.web_requires_approval)
+            budget = progress.get_instructions()(ctx)
+            self.assertIn("Remaining tool calls: 0", budget)
+            self.assertIn("remaining model requests: 0", budget)
+            self.assertIn(
+                "Do not start another research or planning cycle.", budget
+            )
+            with self.assertRaises(UsageLimitExceeded):
+                limits.check_before_request(ctx.usage)
+
+    async def test_tool_progress_rejects_a_generation_secret(self) -> None:
+        emitted: list[str] = []
+
+        async def emit(value: str) -> None:
+            emitted.append(value)
+
+        async with httpx.AsyncClient() as client:
+            ctx = RunContext(
+                deps=Dependencies(
+                    client=client,
+                    tools_url="http://gateway/tools",
+                    capability="fixture-grant",
+                    sandbox=None,
+                    media=StorageMedia(client),
+                ),
+                model=TestModel(),
+                usage=RunUsage(),
+            )
+            progress = Progress(
+                emit=emit, policy=SecretPolicy(("fixture-grant",))
+            )
+            with self.assertRaises(PolicyFailure):
+                await progress.tool(
+                    ctx,
+                    FunctionToolCallEvent(
+                        ToolCallPart("read_file", {}, "fixture-grant")
+                    ),
+                )
+            self.assertEqual(emitted, [])
 
 
 class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
@@ -215,11 +336,11 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
                 Settings(
                     gateway_tools_url="http://gateway/internal/chat/tools",
                     models={
-                        "test": {
-                            "provider": "vllm",
-                            "model": "fixture",
-                            "base_url": "http://model/v1",
-                        }
+                        "test": ModelConfig(
+                            provider="vllm",
+                            model="fixture",
+                            base_url="http://model/v1",
+                        )
                     },
                     default_model="test",
                 ),
@@ -252,7 +373,9 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
                 execution_context="law.administratif",
                 web_search=True,
                 tool_ids=("law.algorithm.dossier", "law.mcp.research"),
-                history=({"role": "user", "content": "PRIVATE_HISTORY"},),
+                history=[
+                    HistoryMessage(role="user", content="PRIVATE_HISTORY")
+                ],
                 team=TeamDefinition(
                     id="user.team.case",
                     name="Law",
