@@ -349,6 +349,48 @@ type _EmbeddingObservationRow = tuple[
 type _EventObservationRow = tuple[datetime, str, Mapping[str, object], str]
 
 
+_STORED_STATE_ROWS = TypeAdapter(list[_StoredStateRow])
+
+
+def _state_observation(
+    row: _StoredStateRow, value: Mapping[str, JsonValue], tenant_id: str
+) -> _StateObservationRow:
+    """Bind projected evidence to the exact tenant, identity and time of its row."""
+    created_at, state_type, _, entity_id, event_id = row
+    if tuple(value.get(field) for field in _STATE_SCOPE) != (
+        tenant_id,
+        entity_id,
+        event_id,
+        state_type,
+    ):
+        raise GolDenied("Causal observation scope changed")
+
+    observed_at = value.get("event_time")
+    try:
+        if (
+            not isinstance(observed_at, str)
+            or datetime.fromisoformat(observed_at) != created_at
+        ):
+            raise GolDenied("Causal observation time changed")
+    except ValueError:
+        raise GolDenied("Causal observation time unavailable") from None
+
+    numeric: dict[str, object] = {}
+    if "confidence" in value:
+        numeric["confidence"] = value["confidence"]
+    names, scalars = value.get("scalar_names"), value.get("scalar_values")
+    if names is not None or scalars is not None:
+        if (
+            not isinstance(names, list)
+            or not isinstance(scalars, list)
+            or len(names) != len(scalars)
+            or not all(isinstance(name, str) for name in names)
+        ):
+            raise GolDenied("Causal scalar observation unavailable")
+        numeric["scalar_evidence"] = dict(zip(names, scalars, strict=True))
+    return created_at, state_type, numeric, entity_id, event_id
+
+
 async def _load_state_rows(
     client: PostgresClient,
     *,
@@ -380,51 +422,25 @@ async def _load_state_rows(
                 max_rows + 1,
             ),
         )
-        # The SELECT order matches the positional row returned by psycopg.
-        rows = cast(list[_StoredStateRow], await result.fetchall())
-    if len(rows) > max_rows:
+        raw_rows = await result.fetchall()
+    if len(raw_rows) > max_rows:
         raise GolDenied("Causal evidence exceeds the collection budget")
+
+    try:
+        rows = _STORED_STATE_ROWS.validate_python(raw_rows, strict=True)
+    except ValidationError:
+        raise GolDenied("Causal state rows unavailable") from None
     effects = (
         _read_evidence(
             metadata, fields=_STATE_SCOPE + _STATE_FEATURES, prefix="gol_state"
         )
         for _, _, metadata, _, _ in rows
     )
-    output: list[_StateObservationRow] = []
     values = await _admitted_evidence(effects, tenant_id)
-    for (created_at, state_type, _, entity_id, event_id), value in zip(
-        rows, values, strict=True
-    ):
-        keys = (tenant_id, entity_id, event_id, state_type)
-        if any(
-            value.get(field) != expected
-            for field, expected in zip(_STATE_SCOPE, keys, strict=True)
-        ):
-            raise GolDenied("Causal observation scope changed")
-        observed_at = value.get("event_time")
-        try:
-            if (
-                not isinstance(observed_at, str)
-                or datetime.fromisoformat(observed_at) != created_at
-            ):
-                raise GolDenied("Causal observation time changed")
-        except ValueError:
-            raise GolDenied("Causal observation time unavailable") from None
-        numeric: dict[str, object] = {}
-        if "confidence" in value:
-            numeric["confidence"] = value["confidence"]
-        names, scalars = value.get("scalar_names"), value.get("scalar_values")
-        if names is not None or scalars is not None:
-            if (
-                not isinstance(names, list)
-                or not isinstance(scalars, list)
-                or len(names) != len(scalars)
-                or not all(isinstance(name, str) for name in names)
-            ):
-                raise GolDenied("Causal scalar observation unavailable")
-            numeric["scalar_evidence"] = dict(zip(names, scalars, strict=True))
-        output.append((created_at, state_type, numeric, entity_id, event_id))
-    return tuple(output)
+    return tuple(
+        _state_observation(row, value, tenant_id)
+        for row, value in zip(rows, values, strict=True)
+    )
 
 
 async def _load_embedding_rows(
@@ -662,6 +678,18 @@ def _root_estimates(
     return estimates[:256]
 
 
+async def _drain_owned[T](work: asyncio.Future[T]) -> None:
+    """Join work after failure without replacing the caller's primary outcome."""
+    while not work.done():
+        try:
+            await asyncio.wait((work,))
+        except asyncio.CancelledError:
+            continue
+    if not work.cancelled():
+        # Consume any secondary failure before relinquishing resource ownership.
+        _ = work.exception()
+
+
 class AmarthCausalRunner:
     """Extracts tenant-scoped ESKG evidence and persists inferred CAUSES edges."""
 
@@ -688,7 +716,11 @@ class AmarthCausalRunner:
         target_outcome: str | None = None,
         window_size: str | None = None,
     ) -> dict[str, object]:
-        """Runs bounded causal inference without blocking Vision's event loop."""
+        """Run tenant-bound causal inference and persist only a completed result.
+
+        Cancellation drains an admitted native analysis before leaving the
+        request scope. The native outcome is discarded on that path.
+        """
         effective_spec = spec or self.spec
         effective_outcome = target_outcome or self.target_outcome
         effective_window = window_size or self.window_size
@@ -709,6 +741,8 @@ class AmarthCausalRunner:
         lease = active_gol_lease()
         if lease is None:
             raise GolDenied("Causal analysis requires an admitted generation")
+        if lease.tenant_id != self._tenant_id:
+            raise GolDenied("Causal admission tenant does not match the runner")
         cache_payload = {
             "v": 6,
             "gol_generation": lease.generation_id,
@@ -796,13 +830,19 @@ class AmarthCausalRunner:
             )
 
         router = AmarthRouter(strict_dag=True)
-        try:
-            result = await asyncio.to_thread(
+        analysis = asyncio.create_task(
+            asyncio.to_thread(
                 router.analyze_observation_window,
                 observation_window,
                 effective_outcome,
                 analysis_window_size=effective_window,
             )
+        )
+        try:
+            result = await asyncio.shield(analysis)
+        except asyncio.CancelledError:
+            await _drain_owned(analysis)
+            raise
         except (ValueError, TypeError, RuntimeError):
             await _cache_put(
                 self._pg,
@@ -822,7 +862,6 @@ class AmarthCausalRunner:
         effects_by_edge = {
             (effect.treatment, effect.outcome): effect for effect in effects
         }
-        persisted = 0
         for link in links:
             properties = self._causal_properties(
                 link=link,
@@ -842,11 +881,10 @@ class AmarthCausalRunner:
                 properties=properties,
                 tenant_id=self._tenant_id,
             )
-            persisted += 1
 
         summary: dict[str, object] = {
             "root_estimates": _root_estimates(entity_id, links),
-            "persisted_edges": persisted,
+            "persisted_edges": len(links),
             "causal_links": len(links),
             "validated_effects": len(effects),
             "entity_scope_size": len(entity_scope),
@@ -904,42 +942,62 @@ class AmarthCausalRunner:
             )
         )
         vertex_scope = tuple(dict.fromkeys((*entity_scope, *event_ids)))
-        (
-            state_rows,
-            embedding_rows,
-            event_rows,
-            relationship_rows,
-        ) = await asyncio.gather(
-            _load_state_rows(
-                self._pg,
-                tenant_id=self._tenant_id,
-                entity_ids=entity_scope,
-                window_start=window_start,
-                window_end=window_end,
-                max_rows=spec.max_states,
+        readers = (
+            asyncio.create_task(
+                _load_state_rows(
+                    self._pg,
+                    tenant_id=self._tenant_id,
+                    entity_ids=entity_scope,
+                    window_start=window_start,
+                    window_end=window_end,
+                    max_rows=spec.max_states,
+                ),
             ),
-            _load_embedding_rows(
-                self._pg,
-                tenant_id=self._tenant_id,
-                entity_ids=entity_scope,
-                window_start=window_start,
-                window_end=window_end,
-                max_rows=spec.max_states,
+            asyncio.create_task(
+                _load_embedding_rows(
+                    self._pg,
+                    tenant_id=self._tenant_id,
+                    entity_ids=entity_scope,
+                    window_start=window_start,
+                    window_end=window_end,
+                    max_rows=spec.max_states,
+                ),
             ),
-            _load_event_rows(
-                self._pg,
-                tenant_id=self._tenant_id,
-                event_ids=event_ids,
-                window_start=window_start,
-                window_end=window_end,
-                max_rows=spec.max_events,
+            asyncio.create_task(
+                _load_event_rows(
+                    self._pg,
+                    tenant_id=self._tenant_id,
+                    event_ids=event_ids,
+                    window_start=window_start,
+                    window_end=window_end,
+                    max_rows=spec.max_events,
+                ),
             ),
-            self._graph.get_relationship_observations(
-                vertex_ids=list(vertex_scope),
-                relationship_types=tuple(relationship_types),
-                tenant_id=self._tenant_id,
+            asyncio.create_task(
+                self._graph.get_relationship_observations(
+                    vertex_ids=list(vertex_scope),
+                    relationship_types=tuple(relationship_types),
+                    tenant_id=self._tenant_id,
+                ),
             ),
         )
+        joined = asyncio.gather(*readers)
+        try:
+            (
+                state_rows,
+                embedding_rows,
+                event_rows,
+                relationship_rows,
+            ) = await asyncio.shield(joined)
+        except BaseException:
+            for reader in readers:
+                if not reader.cancelling():
+                    reader.cancel()
+            await _drain_owned(
+                asyncio.gather(joined, *readers, return_exceptions=True)
+            )
+            raise
+
         return (
             entity_scope,
             event_ids,
