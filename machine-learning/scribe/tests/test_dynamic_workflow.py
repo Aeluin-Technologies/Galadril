@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator
 from unittest.mock import patch
 
 import httpx
-from galadril_plugins.law.instruction import Ground, _investigate
+from galadril_plugins.law.instruction import Decomposition, Ground, instruct
 from galadril_scribe.builtin import PolicyFailure, Progress, SecretPolicy
 from galadril_scribe.contracts import (
     HistoryMessage,
@@ -167,6 +167,15 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
     async def test_additional_evidence_never_widens_the_authorized_source_scope(
         self,
     ) -> None:
+        ground = Ground(
+            id="m0",
+            question="Question",
+            cause="legalite_externe",
+            branches=("procedure",),
+            passages=("Original",),
+        )
+        research_roles = {"normes", "jurisprudence", "preuves", "objections"}
+
         async def storage(key: str, value: JsonValue | None) -> JsonValue:
             return None
 
@@ -176,6 +185,10 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
             limits: UsageLimits,
             usage: RunUsage,
         ) -> str:
+            if spec.id.endswith("-decomposition"):
+                return Decomposition(grounds=(ground,)).model_dump_json()
+            if spec.role not in research_roles:
+                return "Fixture text for an independent task"
             if spec.evidence:
                 return json.dumps({"analysis": "Verified authorized exhibit"})
             return json.dumps(
@@ -186,42 +199,50 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
                 }
             )
 
-        ground = Ground(
-            id="m0",
-            question="Question",
-            cause="legalite_externe",
-            branches=("procedure",),
-            passages=("Original",),
+        denied = TaskGraph(
+            execute, storage, RunUsage(), UsageLimits(request_limit=100)
         )
-        for authorized in ((), (0,)):
-            graph = TaskGraph(
-                execute, storage, RunUsage(), UsageLimits(request_limit=100)
+        with self.assertRaises(ExceptionGroup) as error:
+            await instruct(denied, "Original", (), (), refinements=1)
+        self.assertIsNotNone(
+            error.exception.subgroup(
+                lambda item: (
+                    isinstance(item, ValueError)
+                    and "source authorization" in str(item)
+                )
             )
-            if not authorized:
-                with self.assertRaisesRegex(ValueError, "source authorization"):
-                    await _investigate(
-                        graph,
-                        ground,
-                        common="",
-                        evidence=authorized,
-                        prefix="fixture",
-                        refinements=1,
-                        controls=(),
-                    )
-            else:
-                reports = await _investigate(
-                    graph,
-                    ground,
-                    common="",
-                    evidence=authorized,
-                    prefix="fixture",
-                    refinements=1,
-                    controls=(),
-                )
-                self.assertEqual(len(reports), 8)
-                self.assertEqual(
-                    sum(bool(spec.evidence) for spec in graph.specs.values()), 4
-                )
+        )
+        denied_research = [
+            spec
+            for spec in denied.specs.values()
+            if spec.role in research_roles
+        ]
+        self.assertEqual(len(denied_research), 4)
+        self.assertEqual([spec.evidence for spec in denied_research], [()] * 4)
+
+        authorized = TaskGraph(
+            execute, storage, RunUsage(), UsageLimits(request_limit=100)
+        )
+        result = await instruct(authorized, "Original", (0,), (), refinements=1)
+        self.assertEqual(result["status"], "human_validation_required")
+        research = [
+            spec
+            for spec in authorized.specs.values()
+            if spec.role in research_roles
+        ]
+        self.assertEqual(len(research), 8)
+        self.assertTrue(all(spec.id in authorized.results for spec in research))
+        self.assertCountEqual(
+            [spec.evidence for spec in research], [()] * 4 + [(0,)] * 4
+        )
+        self.assertEqual(
+            [
+                spec.evidence
+                for spec in authorized.specs.values()
+                if spec.sealed
+            ],
+            [()] * 3,
+        )
 
     async def test_full_workflow_does_not_share_reports_with_independent_defenses(
         self,
