@@ -35,6 +35,10 @@ class PluginExecutionError(RuntimeError):
     """Keeps provider exceptions and private plugin inputs out of transport logs."""
 
 
+class PluginServiceUnavailableError(ValueError):
+    """The selected service cannot be started from the active inventory."""
+
+
 @dataclass(frozen=True, slots=True)
 class UnavailablePlugin:
     """Reports deployment faults without retaining exception messages or inputs."""
@@ -62,6 +66,7 @@ class StepHandler(Protocol):
 
 
 type HandlerFactory = Callable[[PluginScope, PipelineStep], StepHandler]
+type ServiceFactory = Callable[[Mapping[str, str]], object]
 
 
 class Binding(BaseModel):
@@ -273,10 +278,10 @@ class _ScopedHandler:
 
 def _load(path: str) -> Callable[..., object]:
     module, name = path.rsplit(".", 1)
-    value = getattr(importlib.import_module(module), name)
+    value: object = getattr(importlib.import_module(module), name, None)
     if not callable(value):
         raise ValueError("Plugin binding must be callable")
-    return cast(Callable[..., object], value)
+    return value
 
 
 class PluginRegistry:
@@ -844,7 +849,7 @@ class PluginRegistry:
 
     @staticmethod
     def _skills(manifest: PluginManifest) -> tuple[PackagedSkill, ...]:
-        result = []
+        result: list[PackagedSkill] = []
         for capability in manifest.capabilities:
             binding = manifest.bindings[capability.id]
             path = binding.skill
@@ -889,21 +894,24 @@ class PluginRegistry:
             and (path := manifest.bindings[capability.id].model) is not None
         )
 
-    def service(self, plugin: str, name: str) -> Callable[..., object]:
-        manifest = self._manifests.get(plugin)
-        path = manifest.services.get(name) if manifest is not None else None
-        if path is None:
-            raise ValueError("Unknown plugin service")
+    def service(self, plugin: str, name: str) -> ServiceFactory:
+        """Resolve a Python service from the available deployment inventory."""
+        path = self._service_binding(plugin, name)
         if isinstance(path, NativeService):
-            raise ValueError(
+            raise PluginServiceUnavailableError(
                 "Launch the native service through its packaged deployment"
             )
         return self._factory(path)
 
     def native_command(self, plugin: str, name: str) -> tuple[str, ...] | None:
         """Keep deployment commands unavailable to tenant-authored pipelines."""
+        binding = self._service_binding(plugin, name)
+        return binding.command if isinstance(binding, NativeService) else None
+
+    def _service_binding(self, plugin: str, name: str) -> str | NativeService:
+        """Resolve only services owned by an available packaged manifest."""
         manifest = self._manifests.get(plugin)
         binding = manifest.services.get(name) if manifest is not None else None
         if binding is None:
-            raise ValueError("Unknown plugin service")
-        return binding.command if isinstance(binding, NativeService) else None
+            raise PluginServiceUnavailableError("Unknown plugin service")
+        return binding

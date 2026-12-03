@@ -134,6 +134,18 @@ py_test(
     deps = [
         ":json_assertions",
         "//plugins:galadril_plugins",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "service_worker_test",
+    srcs = ["test_service_worker.py"],
+    main = "test_service_worker.py",
+    legacy_create_init = False,
+    deps = [
+        "//plugins:galadril_plugins",
         "@pip//pytest",
     ],
 )
