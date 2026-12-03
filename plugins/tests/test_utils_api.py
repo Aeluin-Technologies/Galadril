@@ -1,9 +1,10 @@
 """The production service binds identity to authenticated Gateway headers."""
 
 import asyncio
-import json
 import tempfile
 import unittest
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -13,15 +14,32 @@ from galadril_plugins.utils.models import (
     Attachment,
     ConnectionInput,
     Credentials,
+    MailMessage,
     Principal,
+    ReplyComposition,
     ResponseProfile,
 )
 from galadril_plugins.utils.service import MailService, create_app
 from galadril_plugins.utils.store import MailError, MailStore
 from galadril_plugins.utils.transport import MailTransport
-from pydantic import SecretStr
+from pydantic import JsonValue, SecretStr, TypeAdapter
 
 from plugins.tests.json_assertions import json_at
+
+_JSON = TypeAdapter(JsonValue)
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+
+
+class FixtureMailService(MailService):
+    """Provide an HTTP fixture through the service's client context."""
+
+    fixture: httpx.AsyncClient | None = None
+
+    @asynccontextmanager
+    async def http(self) -> AsyncGenerator[httpx.AsyncClient, None]:
+        if self.fixture is None:
+            raise AssertionError("This test must provide an HTTP fixture")
+        yield self.fixture
 
 
 class ServiceSecurity(unittest.TestCase):
@@ -68,8 +86,10 @@ class ServiceSecurity(unittest.TestCase):
                         username="login", password=SecretStr("private")
                     ),
                 )
-                store.grant(owner, account["id"], "viewer", ("view",))
-                store.grant(owner, account["id"], "reader", ("view", "read"))
+                account_id = json_at(account, "id", expected=str)
+                store.grant(owner, account_id, "viewer", ("view",))
+                store.grant(owner, account_id, "reader", ("view", "read"))
+
                 provider = Directory()
                 service = MailService(
                     store,
@@ -94,7 +114,7 @@ class ServiceSecurity(unittest.TestCase):
                     await service.search_contacts(
                         Principal(tenant="t", user="viewer"),
                         "Jean",
-                        account["id"],
+                        account_id,
                     )
                 page = await service.search_contacts(
                     Principal(tenant="t", user="reader"), "Jean", None
@@ -127,13 +147,20 @@ class ServiceSecurity(unittest.TestCase):
                         username="login", password=SecretStr("private")
                     ),
                 )
+                account_id = json_at(account, "id", expected=str)
                 message = parse_message(
                     b"From: sender@example.org\r\nTo: owner@example.org\r\nMessage-ID: <read@example.org>\r\n\r\nHello"
                 )
                 message_id = store.record_message(
-                    owner, account["id"], "INBOX", 1, 1, message
+                    owner,
+                    account_id,
+                    "INBOX",
+                    1,
+                    1,
+                    message,
                 )
-                store.grant(owner, account["id"], "reader", ("view", "read"))
+                store.grant(owner, account_id, "reader", ("view", "read"))
+
                 service = MailService(
                     store, MailTransport(()), "k" * 40, "http://scribe", {}
                 )
@@ -144,10 +171,13 @@ class ServiceSecurity(unittest.TestCase):
                     for operation in (
                         {
                             "operation": "thread",
-                            "account": account["id"],
+                            "account": account_id,
                             "message": message_id,
                         },
-                        {"operation": "drafts_page", "account": account["id"]},
+                        {
+                            "operation": "drafts_page",
+                            "account": account_id,
+                        },
                     ):
                         response = await client.post(
                             "/operation",
@@ -230,18 +260,20 @@ class ServiceSecurity(unittest.TestCase):
                         username="login", password=SecretStr("private")
                     ),
                 )
+                account_id = json_at(account, "id", expected=str)
                 draft = store.save_draft(
                     owner,
-                    account["id"],
+                    account_id,
                     None,
                     None,
                     DraftInput(
                         to=("to@example.org",), subject="Hello", body="Body"
                     ),
                 )
-                store.approve(
-                    owner, account["id"], draft["id"], draft["revision"]
-                )
+                draft_id = json_at(draft, "id", expected=str)
+                draft_revision = json_at(draft, "revision", expected=int)
+                store.approve(owner, account_id, draft_id, draft_revision)
+
                 service = MailService(
                     store, MailTransport(), "s" * 48, "http://scribe", {}
                 )
@@ -257,11 +289,14 @@ class ServiceSecurity(unittest.TestCase):
                 ):
                     with self.assertRaises(MailError):
                         await service.send(
-                            owner, account["id"], draft["id"], draft["revision"]
+                            owner,
+                            account_id,
+                            draft_id,
+                            draft_revision,
                         )
                     profile.assert_called_once()
                 self.assertEqual(
-                    store.draft(owner, account["id"], draft["id"])["status"],
+                    store.draft(owner, account_id, draft_id)["status"],
                     "approved",
                 )
 
@@ -312,7 +347,12 @@ class ServiceSecurity(unittest.TestCase):
                         )
                         self.assertEqual(response.status_code, 200)
                         self.assertEqual(
-                            response.json()["imap_status"], "absent"
+                            json_at(
+                                _JSON.validate_json(response.content),
+                                "imap_status",
+                                expected=str,
+                            ),
+                            "absent",
                         )
                         self.assertEqual(
                             response.headers["cache-control"], "no-store"
@@ -360,16 +400,22 @@ class ServiceSecurity(unittest.TestCase):
                 )
                 owner = Principal(tenant="t", user="owner")
                 editor = Principal(tenant="t", user="drafter")
-                identifier = store.create(
-                    owner,
-                    ConnectionInput(
-                        name="Mail",
-                        address="me@example.org",
-                        imap_host="imap.example.org",
-                        smtp_host="smtp.example.org",
+                identifier = json_at(
+                    store.create(
+                        owner,
+                        ConnectionInput(
+                            name="Mail",
+                            address="me@example.org",
+                            imap_host="imap.example.org",
+                            smtp_host="smtp.example.org",
+                        ),
+                        Credentials(
+                            username="login", password=SecretStr("secret")
+                        ),
                     ),
-                    Credentials(username="login", password=SecretStr("secret")),
-                )["id"]
+                    "id",
+                    expected=str,
+                )
                 store.save_profile(
                     owner, identifier, ResponseProfile(model="local")
                 )
@@ -384,7 +430,7 @@ class ServiceSecurity(unittest.TestCase):
                         b"From: alice@example.org\r\nTo: me@example.org\r\nMessage-ID: <one@example.org>\r\nSubject: Help\r\n\r\nQuestion"
                     ),
                 )
-                service = MailService(
+                service = FixtureMailService(
                     store, MailTransport(), "x" * 48, "http://scribe", {}
                 )
                 async with httpx.AsyncClient(
@@ -400,7 +446,7 @@ class ServiceSecurity(unittest.TestCase):
                         )
                     )
                 ) as client:
-                    service._http = client
+                    service.fixture = client
                     draft = await service.generate(editor, identifier, message)
                 self.assertEqual(
                     json_at(draft["content"], "body", expected=str), "Reply"
@@ -429,7 +475,26 @@ class ServiceSecurity(unittest.TestCase):
             self.assertIs(service.lock(actor, "a" * 32), first)
 
     def test_draft_on_demand_does_not_generate_for_collected_mail(self) -> None:
-        from unittest.mock import MagicMock
+        class InboxTransport(MailTransport):
+            def sync(
+                self,
+                config: ConnectionInput,
+                credentials: Credentials,
+                cursor: Callable[[str], tuple[int | None, int]],
+                consume: Callable[[str, int, int, MailMessage], None],
+                advance: Callable[[str, int, int], None],
+                *,
+                history_boundary: Callable[[str, int, int], int] | None = None,
+            ) -> int:
+                consume(
+                    "INBOX",
+                    1,
+                    1,
+                    parse_message(
+                        b"From: alice@example.org\r\nMessage-ID: <one@example.org>\r\n\r\nQuestion"
+                    ),
+                )
+                return 1
 
         async def run() -> None:
             with tempfile.TemporaryDirectory() as directory:
@@ -443,47 +508,31 @@ class ServiceSecurity(unittest.TestCase):
                     imap_host="imap.example.org",
                     smtp_host="smtp.example.org",
                 )
-                identifier = store.create(
-                    actor,
-                    config,
-                    Credentials(username="login", password=SecretStr("secret")),
-                )["id"]
+                identifier = json_at(
+                    store.create(
+                        actor,
+                        config,
+                        Credentials(
+                            username="login", password=SecretStr("secret")
+                        ),
+                    ),
+                    "id",
+                    expected=str,
+                )
                 store.save_profile(
                     actor,
                     identifier,
                     ResponseProfile(model="local", mode="draft"),
                 )
-                transport = MagicMock(spec=MailTransport)
-
-                def collect(
-                    config: object,
-                    credentials: object,
-                    cursor: object,
-                    consume,
-                    advance: object,
-                    *,
-                    history_boundary: object,
-                ):
-                    consume(
-                        "INBOX",
-                        1,
-                        1,
-                        parse_message(
-                            b"From: alice@example.org\r\nMessage-ID: <one@example.org>\r\n\r\nQuestion"
-                        ),
-                    )
-                    return 1
-
-                transport.sync.side_effect = collect
-                service = MailService(
-                    store, transport, "x" * 48, "http://scribe", {}
+                service = FixtureMailService(
+                    store, InboxTransport(), "x" * 48, "http://scribe", {}
                 )
                 async with httpx.AsyncClient(
                     transport=httpx.MockTransport(
                         lambda request: httpx.Response(503)
                     )
                 ) as client:
-                    service._http = client
+                    service.fixture = client
                     self.assertEqual(await service.sync(actor, identifier), 1)
                 self.assertEqual(store.drafts(actor, identifier), [])
 
@@ -505,11 +554,17 @@ class ServiceSecurity(unittest.TestCase):
                     smtp_host="smtp.example.org",
                     ingest=index_documents,
                 )
-                identifier = store.create(
-                    actor,
-                    config,
-                    Credentials(username="login", password=SecretStr("secret")),
-                )["id"]
+                identifier = json_at(
+                    store.create(
+                        actor,
+                        config,
+                        Credentials(
+                            username="login", password=SecretStr("secret")
+                        ),
+                    ),
+                    "id",
+                    expected=str,
+                )
                 message = parse_message(
                     b"From: alice@example.org\r\nTo: me@example.org\r\nSubject: Work\r\n\r\nText"
                 ).model_copy(
@@ -536,22 +591,24 @@ class ServiceSecurity(unittest.TestCase):
                     subject="service",
                     group_id="email",
                 )
-                service = MailService(
+                service = FixtureMailService(
                     store,
                     MailTransport(),
                     "x" * 48,
                     "http://scribe",
                     {"t": (settings, token)},
                 )
-                committed = []
-                contents = []
+                committed: list[str] = []
+                contents: list[bytes] = []
 
                 def gateway(request: httpx.Request) -> httpx.Response:
                     if request.method == "PUT":
                         contents.append(request.content)
                         return httpx.Response(200)
-                    body = json.loads(request.content)
-                    if "requestStagingUpload" in body["query"]:
+                    body = _JSON.validate_json(request.content)
+                    if "requestStagingUpload" in json_at(
+                        body, "query", expected=str
+                    ):
                         return httpx.Response(
                             200,
                             json={
@@ -564,7 +621,7 @@ class ServiceSecurity(unittest.TestCase):
                                 }
                             },
                         )
-                    name = body["variables"]["name"]
+                    name = json_at(body, "variables", "name", expected=str)
                     committed.append(name)
                     return httpx.Response(
                         200,
@@ -576,7 +633,7 @@ class ServiceSecurity(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.MockTransport(gateway)
                 ) as client:
-                    service._http = client
+                    service.fixture = client
                     await service.ingest(
                         actor, identifier, config, pipeline_active=True
                     )
@@ -587,18 +644,24 @@ class ServiceSecurity(unittest.TestCase):
                         f"email-{identifier}-{key}.json",
                     ],
                 )
-                envelope = json.loads(contents[-1])
-                self.assertEqual(len(envelope["content"]), 5000)
-                self.assertEqual(envelope["metadata"]["subject"], "Work")
+                envelope = _JSON.validate_json(contents[-1])
                 self.assertEqual(
-                    envelope["metadata"]["message_reference"],
+                    len(json_at(envelope, "content", expected=str)), 5000
+                )
+                self.assertEqual(
+                    json_at(envelope, "metadata", "subject"), "Work"
+                )
+                self.assertEqual(
+                    json_at(envelope, "metadata", "message_reference"),
                     "GDR-" + key.upper(),
                 )
                 self.assertEqual(
-                    envelope["metadata"]["reference"],
+                    json_at(envelope, "metadata", "reference"),
                     store.message(actor, identifier, key).thread_reference,
                 )
-                self.assertEqual(envelope["metadata"]["thread_number"], 1)
+                self.assertEqual(
+                    json_at(envelope, "metadata", "thread_number"), 1
+                )
                 self.assertEqual(
                     store.messages(actor, identifier, pending=True), []
                 )
@@ -612,7 +675,7 @@ class ServiceSecurity(unittest.TestCase):
     ) -> None:
         async def run() -> None:
             with tempfile.TemporaryDirectory() as directory:
-                service = MailService(
+                service = FixtureMailService(
                     MailStore(
                         Path(directory) / "mail.db", {"one": b"s" * 32}, "one"
                     ),
@@ -629,7 +692,7 @@ class ServiceSecurity(unittest.TestCase):
                         )
                     )
                 ) as client:
-                    service._http = client
+                    service.fixture = client
                     with self.assertRaises(MailError):
                         await service.authorize(
                             Principal(tenant="t", user="disabled")
@@ -683,7 +746,9 @@ class ServiceSecurity(unittest.TestCase):
                         },
                     )
                     self.assertEqual(created.status_code, 200)
-                    account = created.json()["id"]
+                    account = json_at(
+                        _JSON.validate_json(created.content), "id", expected=str
+                    )
                     listing = await api.post(
                         "/operation", headers=headers, json=body
                     )
@@ -719,9 +784,10 @@ class ServiceSecurity(unittest.TestCase):
                         headers=headers,
                         json={"operation": "reveal", "account": account},
                     )
-                    self.assertEqual(result.json()["username"], "private-user")
-                    self.assertNotIn("password", result.json())
-                    self.assertNotIn("refresh_token", result.json())
+                    revealed = _JSON_OBJECT.validate_json(result.content)
+                    self.assertEqual(revealed["username"], "private-user")
+                    self.assertNotIn("password", revealed)
+                    self.assertNotIn("refresh_token", revealed)
                     self.assertNotIn("private-value", result.text)
                     self.assertIn("no-store", result.headers["cache-control"])
                     delegated = await api.post(
@@ -729,7 +795,12 @@ class ServiceSecurity(unittest.TestCase):
                         headers={**headers, "x-utils-delegated": "true"},
                         json={"operation": "accounts"},
                     )
-                    self.assertEqual(set(delegated.json()[0]), {"id", "rights"})
+                    visible = json_at(_JSON.validate_json(delegated.content), 0)
+                    if not isinstance(visible, dict):
+                        self.fail(
+                            "Expected an object for the delegated account"
+                        )
+                    self.assertEqual(set(visible), {"id", "rights"})
                     self.assertNotIn("private-user", delegated.text)
                     self.assertNotIn("example.org", delegated.text)
 
@@ -740,9 +811,21 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
     async def test_deployed_flow_uses_selected_sender_without_indexing_or_profile(
         self,
     ) -> None:
-        from unittest.mock import Mock
-
         from galadril_plugins.utils.service import PipelineCompose, PipelineMail
+
+        class DeliveryTransport(MailTransport):
+            def __init__(self) -> None:
+                super().__init__()
+                self.deliveries: list[tuple[str, bytes]] = []
+
+            def send(
+                self,
+                config: ConnectionInput,
+                credentials: Credentials,
+                recipients: tuple[str, ...],
+                raw: bytes,
+            ) -> None:
+                self.deliveries.append((config.address, raw))
 
         with tempfile.TemporaryDirectory() as directory:
             store = MailStore(
@@ -751,7 +834,7 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
             owner = Principal(tenant="tenant", user="owner")
 
             def account(address: str, receiving: bool) -> str:
-                return str(
+                return json_at(
                     store.create(
                         owner,
                         ConnectionInput(
@@ -764,7 +847,9 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
                         Credentials(
                             username="owner", password=SecretStr("private")
                         ),
-                    )["id"]
+                    ),
+                    "id",
+                    expected=str,
                 )
 
             incoming = account("inbox@example.org", True)
@@ -777,8 +862,8 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
             )
 
             def respond(request: httpx.Request) -> httpx.Response:
-                body = json.loads(request.content)
-                data = {"active": True}
+                body = _JSON_OBJECT.validate_json(request.content)
+                data: dict[str, JsonValue] = {"active": True}
                 if body.get("account_id"):
                     data["pipelines"] = [
                         {
@@ -792,14 +877,15 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
                     ]
                 return httpx.Response(200, json=data)
 
-            transport = Mock(spec=MailTransport)
+            transport = DeliveryTransport()
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(respond)
             ) as client:
-                service = MailService(
+                service = FixtureMailService(
                     store, transport, "k" * 40, "http://scribe", {}
                 )
-                service.gateway, service._http = "http://gateway", client
+                service.gateway = "http://gateway"
+                service.fixture = client
                 source = {
                     "tenant": "tenant",
                     "pipeline_id": "mail",
@@ -810,13 +896,15 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
                 draft = await service.pipeline_compose(
                     PipelineCompose(
                         **source,
-                        composition={
-                            "generation": "template",
-                            "template": "Thank you for your message.",
-                        },
+                        composition=ReplyComposition(
+                            generation="template",
+                            template="Thank you for your message.",
+                        ),
                     )
                 )
-                request = PipelineMail(**source, draft_id=draft["id"])
+                request = PipelineMail(
+                    **source, draft_id=json_at(draft, "id", expected=str)
+                )
                 self.assertEqual(
                     await service.pipeline_reply(request), {"status": "sent"}
                 )
@@ -824,14 +912,9 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
                     await service.pipeline_reply(request),
                     {"status": "already_processed"},
                 )
-                transport.send.assert_called_once()
-                self.assertEqual(
-                    transport.send.call_args.args[0].address,
-                    "reply@example.org",
-                )
-                self.assertIn(
-                    b"From: reply@example.org", transport.send.call_args.args[3]
-                )
+                ((sender, raw),) = transport.deliveries
+                self.assertEqual(sender, "reply@example.org")
+                self.assertIn(b"From: reply@example.org", raw)
                 self.assertIsNone(store.profile(owner, incoming))
 
     async def test_template_is_prepared_idempotently_then_consumed_by_reply(
@@ -855,7 +938,7 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
                 ),
                 Credentials(username="owner", password=SecretStr("private")),
             )
-            identifier = str(account["id"])
+            identifier = json_at(account, "id", expected=str)
             store.save_profile(
                 owner,
                 identifier,
@@ -886,25 +969,27 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(respond)
             ) as client:
-                service = MailService(
+                service = FixtureMailService(
                     store, MailTransport(()), "k" * 40, "http://scribe", {}
                 )
                 service.gateway = "http://gateway"
-                service._http = client
+                service.fixture = client
                 request = PipelineCompose(
                     tenant="tenant",
                     pipeline_id="mail",
                     revision_id="a" * 32,
                     account_id=identifier,
                     email_id=message_id,
-                    composition={
-                        "generation": "template",
-                        "template": "Hello {{ sender }}, concerning {{ subject }}.",
-                    },
+                    composition=ReplyComposition(
+                        generation="template",
+                        template="Hello {{ sender }}, concerning {{ subject }}.",
+                    ),
                 )
                 first = await service.pipeline_compose(request)
                 second = await service.pipeline_compose(request)
-                self.assertEqual(first["id"], second["id"])
+                self.assertEqual(
+                    json_at(first, "id", expected=str), second["id"]
+                )
                 self.assertIn(
                     "alice@example.org",
                     json_at(first["content"], "body", expected=str),
@@ -920,7 +1005,7 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
                         revision_id="a" * 32,
                         account_id=identifier,
                         email_id=message_id,
-                        draft_id=first["id"],
+                        draft_id=json_at(first, "id", expected=str),
                     )
                 )
                 self.assertEqual(result["status"], "draft")
