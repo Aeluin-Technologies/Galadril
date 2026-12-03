@@ -489,6 +489,124 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(writes, [])
         self.assertEqual(gateway.calls, 1)
 
+    async def test_inherited_calculation_expires_when_its_owner_exits(
+        self,
+    ) -> None:
+        import asyncio
+
+        gateway = Gateway()
+        manager = GolRuntimeManager(gateway)
+        effect = GolEffect(
+            operation="write",
+            target="communication.mail::Message",
+            destination="eskg",
+            purpose="persistence",
+            proposal={"subject": "approved"},
+            instanceId="message-one",
+        )
+        owner_exited = asyncio.Event()
+
+        async def structured_child() -> None:
+            self.assertEqual(active_gol_lease(), lease())
+            async with protected_gol_effects((effect,)) as receipts:
+                self.assertEqual(receipts, ("signed-receipt",))
+
+        async def delayed_child() -> None:
+            await owner_exited.wait()
+            self.assertIsNone(active_gol_lease())
+            with self.assertRaises(GolDenied):
+                async with manager.protected((effect,)):
+                    self.fail("An expired calculation cannot start a write")
+
+        async with manager.bind(
+            WorkerCredential.request(), admission="server-admission"
+        ):
+            async with asyncio.TaskGroup() as group:
+                group.create_task(structured_child())
+            delayed = asyncio.create_task(delayed_child())
+        owner_exited.set()
+        await delayed
+        self.assertEqual(gateway.calls, 1)
+
+    async def test_inherited_calculation_expires_while_awaiting_an_effect(
+        self,
+    ) -> None:
+        import asyncio
+
+        async def verify_expiration(*, read: bool) -> None:
+            waiting, release = asyncio.Event(), asyncio.Event()
+
+            async def wait_for_owner() -> None:
+                waiting.set()
+                await release.wait()
+
+            class DelayedGateway(Gateway):
+                @asynccontextmanager
+                async def protected(
+                    self,
+                    request: GolRequest,
+                    selected: GolLease,
+                    admission: str,
+                    *,
+                    effects: Sequence[GolEffect],
+                ) -> AsyncGenerator[tuple[str, ...], None]:
+                    async with super().protected(
+                        request, selected, admission, effects=effects
+                    ) as receipts:
+                        await wait_for_owner()
+                        yield receipts
+
+                @asynccontextmanager
+                async def authorized_reads(
+                    self,
+                    request: GolRequest,
+                    selected: GolLease,
+                    admission: str,
+                    *,
+                    effects: Sequence[GolEffect],
+                ) -> AsyncGenerator[tuple[bool, ...], None]:
+                    await wait_for_owner()
+                    yield (True,)
+
+            manager = GolRuntimeManager(DelayedGateway())
+            effects = (
+                GolEffect(
+                    operation="read" if read else "write",
+                    target="communication.mail::Message",
+                    destination="identity_state" if read else "eskg",
+                    purpose="identity_resolution" if read else "persistence",
+                    proposal={"subject": "approved"},
+                    instanceId="message-one",
+                    receipt="signed-value" if read else None,
+                ),
+            )
+
+            async def child() -> None:
+                effect_scope = (
+                    manager.authorized_reads(effects)
+                    if read
+                    else manager.protected(effects)
+                )
+                with self.assertRaises(GolDenied):
+                    async with effect_scope:
+                        self.fail(
+                            "Only a live calculation can enter an effect scope"
+                        )
+
+            try:
+                async with manager.bind(
+                    WorkerCredential.request(), admission="server-admission"
+                ):
+                    pending = asyncio.create_task(child())
+                    await asyncio.wait_for(waiting.wait(), timeout=5)
+            finally:
+                release.set()
+            await pending
+
+        for read in (False, True):
+            with self.subTest(read=read):
+                await verify_expiration(read=read)
+
     async def test_projection_contains_no_admission_or_runtime_context(
         self,
     ) -> None:

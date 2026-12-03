@@ -53,13 +53,16 @@ class RuntimeGateway(Protocol):
     ) -> AbstractAsyncContextManager[tuple[bool, ...]]: ...
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class BoundCalculation:
+    """Calculation inherited by child tasks while its owning scope is live."""
+
     manager: GolRuntimeManager
     request: GolRequest
     lease: GolLease
     contract: GolBlockContract
     admission: str = field(repr=False)
+    active: bool = field(default=True, init=False)
 
 
 _ACTIVE: ContextVar[BoundCalculation | None] = ContextVar(
@@ -67,8 +70,14 @@ _ACTIVE: ContextVar[BoundCalculation | None] = ContextVar(
 )
 
 
-def active_gol_lease() -> GolLease | None:
+def _current_calculation() -> BoundCalculation | None:
     bound = _ACTIVE.get()
+    return bound if bound is not None and bound.active else None
+
+
+def active_gol_lease() -> GolLease | None:
+    """Return the lease only while its owning scope is live."""
+    bound = _current_calculation()
     return bound.lease if bound is not None else None
 
 
@@ -88,7 +97,7 @@ _EFFECT_ACTIVE: ContextVar[_HeldBatch | None] = ContextVar(
 
 def scoped_instance_id(local_id: str) -> str:
     """Scopes newly created values without renaming existing resolved entities."""
-    bound = _ACTIVE.get()
+    bound = _current_calculation()
     if bound is None or not local_id or len(local_id) > 512:
         raise GolDenied("GOL instance identity unavailable")
     return (
@@ -111,7 +120,7 @@ def make_gol_state_effect(
     derived: bool = False,
 ) -> GolEffect:
     """Selecting an explicit state contract does not acquire permission."""
-    bound = _ACTIVE.get()
+    bound = _current_calculation()
     if (
         bound is None
         or normalize_tenant_id(tenant_id) != bound.request.tenant_id
@@ -142,7 +151,7 @@ async def protected_gol_effects(
     tenant_id: str | None = None,
 ) -> AsyncGenerator[tuple[str | None, ...], None]:
     """All effects in a transaction share one host-retained exclusion boundary."""
-    bound = _ACTIVE.get()
+    bound = _current_calculation()
     if bound is None or (
         tenant_id is not None
         and normalize_tenant_id(tenant_id) != bound.request.tenant_id
@@ -157,7 +166,7 @@ async def authorized_gol_reads(
     effects: Sequence[GolEffect], *, tenant_id: str
 ) -> AsyncGenerator[tuple[bool, ...], None]:
     """Selects signed reads under one host-owned effect boundary."""
-    bound = _ACTIVE.get()
+    bound = _current_calculation()
     if (
         bound is None
         or normalize_tenant_id(tenant_id) != bound.request.tenant_id
@@ -247,7 +256,11 @@ class GolRuntimeManager:
         *,
         admission: str | None,
     ) -> AsyncGenerator[GolLease, None]:
-        """Scopes transport handles without declaring a fresh IFC computation."""
+        """Bind transport handles to the lifetime of the owning scope.
+
+        Child tasks may inherit the binding while it is live. Exiting this
+        scope also invalidates their copies of the context.
+        """
         if not admission or _EFFECT_ACTIVE.get() is not None:
             raise GolDenied("GOL runtime unavailable")
         with tracer.start_as_current_span(
@@ -277,15 +290,15 @@ class GolRuntimeManager:
                 for symbol in lease.symbols
             ):
                 raise GolDenied("GOL runtime unavailable")
-        token = _ACTIVE.set(
-            BoundCalculation(
-                self, request, lease, contract or GolBlockContract(), admission
-            )
+        bound = BoundCalculation(
+            self, request, lease, contract or GolBlockContract(), admission
         )
+        token = _ACTIVE.set(bound)
         try:
             logger.info("gol.runtime.bound")
             yield lease
         finally:
+            bound.active = False
             _ACTIVE.reset(token)
 
     @asynccontextmanager
@@ -293,7 +306,7 @@ class GolRuntimeManager:
         self, effects: Sequence[GolEffect]
     ) -> AsyncGenerator[tuple[bool, ...], None]:
         """A selective read scope cannot admit another effect during consumption."""
-        bound = _ACTIVE.get()
+        bound = _current_calculation()
         if (
             bound is None
             or bound.manager is not self
@@ -312,7 +325,7 @@ class GolRuntimeManager:
         async with self._gateway.authorized_reads(
             bound.request, bound.lease, bound.admission, effects=effects
         ) as allowed:
-            if len(allowed) != len(effects):
+            if not bound.active or len(allowed) != len(effects):
                 raise GolDenied("GOL read selection unavailable")
             held = _HeldBatch(self, (), (), asyncio.current_task())
             token = _EFFECT_ACTIVE.set(held)
@@ -327,7 +340,7 @@ class GolRuntimeManager:
         self, effects: Sequence[GolEffect]
     ) -> AsyncGenerator[tuple[str | None, ...], None]:
         """A preflight cannot release the exclusion boundary before its actual I/O."""
-        bound = _ACTIVE.get()
+        bound = _current_calculation()
         if (
             bound is None
             or bound.manager is not self
@@ -386,9 +399,15 @@ class GolRuntimeManager:
             async with self._gateway.protected(
                 bound.request, bound.lease, bound.admission, effects=effects
             ) as receipts:
-                if len(receipts) != len(effects) or any(
-                    effect.operation in {"write", "execute"} and not receipt
-                    for effect, receipt in zip(effects, receipts, strict=True)
+                if (
+                    not bound.active
+                    or len(receipts) != len(effects)
+                    or any(
+                        effect.operation in {"write", "execute"} and not receipt
+                        for effect, receipt in zip(
+                            effects, receipts, strict=True
+                        )
+                    )
                 ):
                     raise GolDenied("GOL effect receipts unavailable")
                 held = _HeldBatch(
