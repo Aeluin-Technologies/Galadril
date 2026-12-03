@@ -550,6 +550,13 @@ class TestTasksDatabasePipelines:
             (["parent"], "tenant:acme", "raw:acme/source/object", "rejected"),
             ("parent", "tenant:acme", "raw:acme/", "rejected"),
             ("parent", "tenant:acme", "raw:other/source/object", "rejected"),
+            pytest.param(
+                "parent",
+                "tenant:acme",
+                "raw:acme/source/other-object",
+                "rejected",
+                id="different-observation-resource",
+            ),
             ("parent", "tenant:other", "raw:acme/source/object", "rejected"),
             ("owner", "tenant:acme", "raw:acme/source/object", "rejected"),
             ("reader", "user:", "raw:acme/source/object", "rejected"),

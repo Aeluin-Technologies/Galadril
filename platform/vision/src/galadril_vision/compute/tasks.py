@@ -661,7 +661,11 @@ class _ObservationRelationships:
 def _prepare_observation_relationships(
     payload: dict[str, object] | None, tenant: str
 ) -> _ObservationRelationships | None:
-    """Resolve Intake relationships before holding a GOL permit or a pool."""
+    """Bind Intake relationships to the observation's requested source.
+
+    Validate the tenant and exact resource before acquiring a GOL permit or
+    opening a PostgreSQL connection.
+    """
     raw_authz = payload.get("authz") if payload is not None else None
     if raw_authz is None:
         return None
@@ -685,20 +689,19 @@ def _prepare_observation_relationships(
     return _ObservationRelationships(
         source,
         [
-            _bind_intake_relationship(item, tenant, prefix)
+            _bind_intake_relationship(item, tenant, source)
             for item in authz.tuples
         ],
     )
 
 
 def _bind_intake_relationship(
-    relationship: _IntakeRelationship, tenant: str, prefix: str
+    relationship: _IntakeRelationship, tenant: str, source_resource: str
 ) -> _OutboxRelationship:
-    """Keep every raw grant within Vision's delegated resource boundary."""
-    resource = relationship.resource
-    if not resource.startswith(prefix) or resource == prefix:
+    """Keep every raw grant on the exact tenant-validated source."""
+    if relationship.resource != source_resource:
         raise TenantIsolationError(
-            "authorization resource crosses tenant boundary"
+            "authorization relationship does not match the observation source"
         )
 
     subject = relationship.subject
@@ -720,7 +723,7 @@ def _bind_intake_relationship(
 
     result: _OutboxRelationship = {
         "tenant_id": tenant,
-        "resource": resource,
+        "resource": source_resource,
         "relation": relation,
         "subject": subject,
     }
@@ -1132,7 +1135,8 @@ async def sink_to_db_batch(
         Success flags in source record order.
 
     Raises:
-        TenantIsolationError: The observations are misaligned or span tenants.
+        TenantIsolationError: The observations are misaligned, span tenants,
+            or carry an Intake relationship for another source.
         GolDenied: An admission, selector, proposal, or write receipt is missing.
         ValueError: An observation carries an invalid LI-ESKG identity link.
     """
