@@ -241,7 +241,8 @@ py_test(
         "@pip//huggingface_hub",
         "@pip//pillow",
         "@pip//pytest",
-        "@pip//torchao",  # keep: loaded dynamically by the INT8 test
+        # Loaded dynamically by the native INT8 test.
+        "@pip//torchao",  # keep
         "@pip//transformers",
     ],
 )
