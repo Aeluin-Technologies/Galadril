@@ -63,3 +63,37 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+# keep: the media modules are also directly runnable examples
+py_library(
+    name = "media_examples",
+    srcs = [
+        "geolocalization.py",
+        "inference_lifecycle.py",
+        "transcribe.py",
+    ],
+    imports = ["."],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/core",
+        "//machine-learning/galadril-inference/src/galadril_inference/loading",
+        "//machine-learning/galadril-inference/src/galadril_inference/models",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/osint",
+        "@pip//numpy",
+        "@pip//pydantic",
+        "@pip//soundfile",  # keep: optional native audio decoder
+    ],
+)
+
+# keep: validates bounded local inputs and model ownership without checkpoints
+py_test(
+    name = "test_media_examples",
+    srcs = ["test_media_examples.py"],
+    deps = [
+        ":media_examples",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models",
+        "@pip//pytest",
+    ],
+)
