@@ -15,9 +15,9 @@ from galadril_vision.connectors.authz.outbox import AuthzOutboxFlusher
 from galadril_vision.connectors.authz.spicedb import AuthzTuple, SpiceDBWriter
 from galadril_vision.connectors.kafka.producer import KafkaJsonProducer
 
-type OutboxRecord = tuple[int, str, str, object, int]
+type OutboxRecord = tuple[int, str, str, object, int, str]
 
-_DELETE_ROW = "DELETE FROM authz_outbox WHERE id = %s AND tenant_id = %s"
+_CLAIM_VERSION = "650"
 _DLQ_TOPIC = "galadril.authz.dlq"
 _VALID_TUPLES = [
     {"resource": "raw:t1/doc", "relation": "reader", "subject": "user:bob"}
@@ -74,7 +74,7 @@ async def _flush_batch(
         stop.set()
         return rows
 
-    cursor = MagicMock(fetchall=AsyncMock(side_effect=fetch_rows))
+    cursor = MagicMock(fetchall=AsyncMock(side_effect=fetch_rows), rowcount=1)
     execute = AsyncMock(return_value=cursor)
     await flusher.run_forever(
         conn=_connection(execute), batch_size=len(rows), stop_event=stop
@@ -89,8 +89,8 @@ async def test_claimed_rows_are_written_and_poison_pills_are_removed() -> None:
     execute = await _flush_batch(
         flusher,
         [
-            (10, "t1", "obj_1", _VALID_TUPLES, 0),
-            (20, "t1", "obj_2", b"invalid_json_bytes", 1),
+            (10, "t1", "obj_1", _VALID_TUPLES, 0, _CLAIM_VERSION),
+            (20, "t1", "obj_2", b"invalid_json_bytes", 1, _CLAIM_VERSION),
         ],
     )
 
@@ -99,8 +99,8 @@ async def test_claimed_rows_are_written_and_poison_pills_are_removed() -> None:
         topic=_DLQ_TOPIC, key="t1:obj_2", payload=ANY
     )
     execute.assert_any_await(ANY, (ANY, 2, ANY))
-    execute.assert_any_await(_DELETE_ROW, (20, "t1"))
-    execute.assert_awaited_with(_DELETE_ROW, (10, "t1"))
+    execute.assert_any_await(ANY, (20, "t1", _CLAIM_VERSION, ANY))
+    execute.assert_awaited_with(ANY, (10, "t1", _CLAIM_VERSION, ANY))
 
 
 @pytest.mark.parametrize(
@@ -145,7 +145,7 @@ async def test_worker_accepts_supported_encodings_and_normalizes_subjects(
 ) -> None:
     """Produces identical typed tuples regardless of the database encoding."""
     flusher, write, produce = _flusher(subject_normalization_type="group")
-    await _flush_batch(flusher, [(1, "t1", "obj", payload, 0)])
+    await _flush_batch(flusher, [(1, "t1", "obj", payload, 0, _CLAIM_VERSION)])
 
     write.assert_awaited_once_with(
         "t1", [AuthzTuple("t1", resource, relation, subject)]
@@ -197,7 +197,9 @@ async def test_worker_dead_letters_invalid_and_foreign_tuples(
 ) -> None:
     """Treats parsing failures as poison pills without invoking the writer."""
     flusher, write, produce = _flusher()
-    execute = await _flush_batch(flusher, [(1, "t1", "obj", payload, 0)])
+    execute = await _flush_batch(
+        flusher, [(1, "t1", "obj", payload, 0, _CLAIM_VERSION)]
+    )
 
     write.assert_not_awaited()
     produce.assert_awaited_once_with(
@@ -213,7 +215,7 @@ async def test_worker_dead_letters_invalid_and_foreign_tuples(
             "ts": ANY,
         },
     )
-    execute.assert_awaited_with(_DELETE_ROW, (1, "t1"))
+    execute.assert_awaited_with(ANY, (1, "t1", _CLAIM_VERSION, ANY))
 
 
 @pytest.mark.parametrize("attempt", [-1, 0, 1, 2, 4, 30, 10_000])
@@ -241,12 +243,14 @@ async def test_worker_limits_retry_delay(attempt: int) -> None:
     ):
         execute = await _flush_batch(
             flusher,
-            [(10, "t1", "obj", _VALID_TUPLES, attempt - 1)],
+            [(10, "t1", "obj", _VALID_TUPLES, attempt - 1, _CLAIM_VERSION)],
         )
 
     maximum_retry = 100 if attempt >= 4 else 10 * (2 ** max(0, attempt))
     next_retry = now + timedelta(milliseconds=maximum_retry)
-    execute.assert_awaited_with(ANY, (attempt, next_retry, 10, "t1"))
+    execute.assert_awaited_with(
+        ANY, (attempt, next_retry, 10, "t1", _CLAIM_VERSION, now)
+    )
     produce.assert_not_awaited()
 
 
@@ -255,7 +259,9 @@ async def test_terminal_failure_is_dead_lettered_and_rescheduled() -> None:
     """Keeps a failed row recoverable after local attempts reach the DLQ threshold."""
     flusher, write, produce = _flusher()
     write.side_effect = RuntimeError("SpiceDB unavailable")
-    execute = await _flush_batch(flusher, [(20, "t1", "obj", _VALID_TUPLES, 2)])
+    execute = await _flush_batch(
+        flusher, [(20, "t1", "obj", _VALID_TUPLES, 2, _CLAIM_VERSION)]
+    )
 
     write.assert_awaited_once_with("t1", [_EXPECTED_TUPLE])
     produce.assert_awaited_once_with(
@@ -272,7 +278,7 @@ async def test_terminal_failure_is_dead_lettered_and_rescheduled() -> None:
             "ts": ANY,
         },
     )
-    execute.assert_awaited_with(ANY, (3, ANY, 20, "t1"))
+    execute.assert_awaited_with(ANY, (3, ANY, 20, "t1", _CLAIM_VERSION, ANY))
 
 
 @pytest.mark.anyio
@@ -291,7 +297,9 @@ async def test_cancelled_write_leaves_the_row_leased_for_replay() -> None:
 
     write.side_effect = hold_write
     cursor = MagicMock(
-        fetchall=AsyncMock(return_value=[(1, "t1", "obj", _VALID_TUPLES, 0)])
+        fetchall=AsyncMock(
+            return_value=[(1, "t1", "obj", _VALID_TUPLES, 0, _CLAIM_VERSION)]
+        )
     )
     execute = AsyncMock(return_value=cursor)
     worker = asyncio.create_task(

@@ -28,17 +28,22 @@ from structlog.stdlib import get_logger
 
 logger = get_logger(__name__)
 _JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
+_CLAIM_ROW = TypeAdapter(tuple[int, str, str, object, int, str])
 
 _OUTBOX_LEASE_SECONDS = 30.0
 
 
 @dataclass(frozen=True, slots=True)
 class OutboxRow:
+    """Payload and identity of a leased PostgreSQL row version."""
+
     id: int
     tenant_id: str
     object_id: str
     tuples: list[AuthzTuple]
     attempts: int
+    version: str
+    lease_until: datetime
 
 
 def _utcnow() -> datetime:
@@ -106,7 +111,8 @@ class AuthzOutboxFlusher:
                     continue
 
                 for row in rows:
-                    await self._flush_one(conn=conn, row=row)
+                    if _utcnow() < row.lease_until:
+                        await self._flush_one(conn=conn, row=row)
 
             except Exception:
                 logger.error("authz_outbox_loop_failed", outcome="unavailable")
@@ -115,7 +121,12 @@ class AuthzOutboxFlusher:
     async def _claim_due_rows(
         self, *, conn: AsyncConnection[TupleRow], limit: int
     ) -> list[OutboxRow]:
-        """Locks, leases, and fetches the next batch of rows from the outbox table."""
+        """Claim a batch and retain each PostgreSQL row version for completion.
+
+        A new claim or producer update creates a new version. The completion
+        predicate uses xmin only within a live lease to avoid relying on
+        transaction ID uniqueness across wraparound.
+        """
         now = _utcnow()
         lease_until = now + timedelta(seconds=_OUTBOX_LEASE_SECONDS)
 
@@ -136,18 +147,18 @@ class AuthzOutboxFlusher:
                 FROM due
                 WHERE outbox.id = due.id
                 RETURNING outbox.id, outbox.tenant_id, outbox.object_id,
-                          outbox.tuples_json, outbox.attempts
+                          outbox.tuples_json, outbox.attempts, outbox.xmin::text
                 """,
                 (now, int(limit), lease_until),
             )
-            # Match the column order and types in RETURNING.
-            raw_rows = cast(
-                list[tuple[int, str, str, object, int]], await res.fetchall()
-            )
+            claimed_rows = await res.fetchall()
 
         out: list[OutboxRow] = []
 
-        for row_id, raw_tenant, object_id, tuples_json, attempts in raw_rows:
+        for claim in claimed_rows:
+            row_id, raw_tenant, object_id, tuples_json, attempts, version = (
+                _CLAIM_ROW.validate_python(claim, strict=True)
+            )
             try:
                 tenant_id = normalize_tenant_id(raw_tenant)
                 tuples = self._parse_tuples(
@@ -161,6 +172,8 @@ class AuthzOutboxFlusher:
                         object_id=object_id,
                         tuples=tuples,
                         attempts=attempts,
+                        version=version,
+                        lease_until=lease_until,
                     )
                 )
             except Exception:
@@ -170,6 +183,7 @@ class AuthzOutboxFlusher:
                     tenant_id=raw_tenant,
                     object_id=object_id,
                     tuples_json=tuples_json,
+                    version=version,
                     reason="tuple_parse_failed",
                 )
 
@@ -300,8 +314,7 @@ class AuthzOutboxFlusher:
             )
             await self._reschedule(
                 conn=conn,
-                row_id=row.id,
-                tenant_id=row.tenant_id,
+                row=row,
                 attempt_n=attempt_n,
                 delay_ms=delay_ms,
             )
@@ -316,28 +329,43 @@ class AuthzOutboxFlusher:
             execution_identity="service:vision-authz-materializer",
         )
 
-        async with conn.transaction():
-            await conn.execute(
-                "DELETE FROM authz_outbox WHERE id = %s AND tenant_id = %s",
-                (row.id, row.tenant_id),
+        if await self._delete_claim(conn, row.id, row.tenant_id, row.version):
+            logger.debug(
+                "authz_outbox_flushed",
+                outbox_id=row.id,
+                object_id=row.object_id,
             )
 
-        logger.debug(
-            "authz_outbox_flushed", outbox_id=row.id, object_id=row.object_id
-        )
+    @staticmethod
+    async def _delete_claim(
+        conn: AsyncConnection[TupleRow],
+        row_id: int,
+        tenant_id: str,
+        version: str,
+    ) -> bool:
+        """Acknowledge only this version while its lease is still live."""
+        async with conn.transaction():
+            cursor = await conn.execute(
+                """
+                DELETE FROM authz_outbox
+                WHERE id = %s AND tenant_id = %s
+                  AND xmin = %s::xid AND next_retry_at > %s
+                """,
+                (row_id, tenant_id, version, _utcnow()),
+            )
+            return cursor.rowcount == 1
 
     async def _reschedule(
         self,
         *,
         conn: AsyncConnection[TupleRow],
-        row_id: int,
-        tenant_id: str,
+        row: OutboxRow,
         attempt_n: int,
         delay_ms: int,
     ) -> None:
-        """Updates the tracking markers and scheduling timers on a deferred record."""
-        next_retry = _utcnow() + timedelta(milliseconds=int(delay_ms))
-        tenant_id_val = normalize_tenant_id(tenant_id)
+        """Reschedule the failed version while leaving newer work pending."""
+        now = _utcnow()
+        next_retry = now + timedelta(milliseconds=delay_ms)
         async with conn.transaction():
             await conn.execute(
                 """
@@ -346,8 +374,16 @@ class AuthzOutboxFlusher:
                     next_retry_at = %s,
                     updated_at = NOW()
                 WHERE id = %s AND tenant_id = %s
+                  AND xmin = %s::xid AND next_retry_at > %s
                 """,
-                (int(attempt_n), next_retry, int(row_id), tenant_id_val),
+                (
+                    attempt_n,
+                    next_retry,
+                    row.id,
+                    row.tenant_id,
+                    row.version,
+                    now,
+                ),
             )
 
     async def _send_to_dlq_and_reschedule(
@@ -384,8 +420,7 @@ class AuthzOutboxFlusher:
 
         await self._reschedule(
             conn=conn,
-            row_id=row.id,
-            tenant_id=row.tenant_id,
+            row=row,
             attempt_n=attempt_n,
             delay_ms=60_000,
         )
@@ -406,6 +441,7 @@ class AuthzOutboxFlusher:
         tenant_id: str,
         object_id: str,
         tuples_json: object,
+        version: str,
         reason: str,
     ) -> None:
         """Ejects unparseable payloads directly to Kafka and deletes them from the outbox."""
@@ -432,14 +468,9 @@ class AuthzOutboxFlusher:
             topic=self._dlq_topic, key=key, payload=payload
         )
 
-        async with conn.transaction():
-            await conn.execute(
-                "DELETE FROM authz_outbox WHERE id = %s AND tenant_id = %s",
-                (int(row_id), str(tenant_id)),
+        if await self._delete_claim(conn, row_id, tenant_id, version):
+            logger.error(
+                "authz_outbox_poison_pill_deleted",
+                outbox_id=row_id,
+                dlq_topic=self._dlq_topic,
             )
-
-        logger.error(
-            "authz_outbox_poison_pill_deleted",
-            outbox_id=row_id,
-            dlq_topic=self._dlq_topic,
-        )
