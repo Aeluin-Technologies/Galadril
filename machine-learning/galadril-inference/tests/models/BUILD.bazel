@@ -27,6 +27,7 @@ py_test(
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/models/text",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )

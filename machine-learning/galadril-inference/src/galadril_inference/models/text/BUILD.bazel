@@ -19,6 +19,7 @@ py_library(
         "//machine-learning/eru/src/eru/reasoner",
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/models",
+        "@pip//gliner",  # keep: local GLiNER is imported only during model loading
         "@pip//huggingface_hub",
         "@pip//numpy",
         "@pip//pillow",
