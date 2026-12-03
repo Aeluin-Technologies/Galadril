@@ -74,27 +74,45 @@ async fn identity_fixture(
             reqwest::StatusCode::OK,
             axum::Json(json!([
                 {"clientID": "saved", "clientSecret": "saved-secret", "name": "owner.example"},
-                {"clientID": "other", "clientSecret": "other-secret", "name": "other.example"}
+                {"clientID": "other", "clientSecret": "other-secret", "name": "other.example"},
+                {"clientID": "oidc", "clientSecret": "oidc-secret", "name": "oidc.example",
+                 "oidcProvider": {"metadata": {"issuer": "http://idp.example"}}}
             ])),
         );
     }
-    if method == Method::PATCH &&
-        uri.query().is_none() &&
+    if uri.query().is_some() ||
         headers
             .get("x-polis-return-connection")
-            .and_then(|value| value.to_str().ok()) ==
-            Some("true") &&
-        serde_json::from_slice::<Value>(&body).ok() ==
-            Some(json!({
-                "tenant": "fixture&tenant", "product": "galadril", "name": "owner.example",
-                "defaultRedirectUrl": "https://app.example/auth/polis/callback",
-                "redirectUrl": ["https://app.example/auth/polis/callback"],
-                "rawMetadata": "<fixture/>", "clientID": "saved", "clientSecret": "saved-secret"
-            }))
+            .and_then(|value| value.to_str().ok()) !=
+            Some("true")
+    {
+        return failure();
+    }
+    let body = serde_json::from_slice::<Value>(&body).ok();
+    if method == Method::PATCH &&
+        body == Some(json!({
+            "tenant": "fixture&tenant", "product": "galadril", "name": "owner.example",
+            "defaultRedirectUrl": "https://app.example/auth/polis/callback",
+            "redirectUrl": ["https://app.example/auth/polis/callback"],
+            "rawMetadata": "<fixture/>", "clientID": "saved", "clientSecret": "saved-secret"
+        }))
     {
         return (
             reqwest::StatusCode::OK,
             axum::Json(json!({"clientID": "saved"})),
+        );
+    }
+    if method == Method::POST &&
+        body == Some(json!({
+            "tenant": "fixture&tenant", "product": "galadril", "name": "new.example",
+            "defaultRedirectUrl": "https://app.example/auth/polis/callback",
+            "redirectUrl": ["https://app.example/auth/polis/callback"],
+            "rawMetadata": "<fixture/>"
+        }))
+    {
+        return (
+            reqwest::StatusCode::OK,
+            axum::Json(json!({"clientID": "created"})),
         );
     }
     failure()
@@ -129,21 +147,71 @@ async fn reconfiguration_keeps_tenant_and_saved_identity_on_one_connection()
     let result = broker
         .configure("fixture&tenant", &input, Some("saved"))
         .await;
-    server.abort();
     assert_eq!(result?, "saved");
+    let reads_before_creation = [
+        (
+            "missing",
+            json!({"domain": "owner.example", "saml_metadata": "<fixture/>"}),
+            "Existing connection is missing; explicit identity migration required",
+        ),
+        (
+            "oidc",
+            json!({"domain": "oidc.example", "saml_metadata": "<fixture/>"}),
+            "Protocol replacement requires an explicit identity migration",
+        ),
+        (
+            "oidc",
+            json!({"domain": "oidc.example", "oidc_issuer": "https://changed.example"}),
+            "Issuer replacement requires an explicit identity migration",
+        ),
+        (
+            "oidc",
+            json!({"domain": "oidc.example", "oidc_issuer": "http://idp.example"}),
+            "OIDC endpoints require public HTTPS",
+        ),
+    ];
+    for (id, body, expected) in reads_before_creation {
+        let input: ConnectionInput = serde_json::from_value(body)?;
+        let error = broker
+            .configure("fixture&tenant", &input, Some(id))
+            .await
+            .err()
+            .context("Expected a configuration refusal")?;
+        assert_eq!(error.to_string(), expected);
+    }
+    let new_connection: ConnectionInput = serde_json::from_value(json!({
+        "domain": "new.example", "saml_metadata": "<fixture/>"
+    }))?;
+    assert_eq!(
+        broker
+            .configure("fixture&tenant", &new_connection, None)
+            .await?,
+        "created"
+    );
+    server.abort();
     let calls = fixture
         .calls
         .lock()
         .map_err(|_| anyhow::anyhow!("Fixture calls lock poisoned"))?;
-    let [(listed_peer, list), (updated_peer, update)] = calls.as_slice()
-    else {
-        anyhow::bail!("Expected one inventory read and one update");
-    };
+    let methods = calls
+        .iter()
+        .map(|(_, method)| method.clone())
+        .collect::<Vec<_>>();
     assert_eq!(
-        (*list == Method::GET, *update == Method::PATCH),
-        (true, true)
+        methods,
+        [
+            Method::GET,
+            Method::PATCH,
+            Method::GET,
+            Method::GET,
+            Method::GET,
+            Method::GET,
+            Method::GET,
+            Method::POST
+        ]
     );
-    assert_eq!(listed_peer, updated_peer);
+    let (connection, _) = calls.first().context("Missing fixture calls")?;
+    assert!(calls.iter().all(|(peer, _)| peer == connection));
     Ok(())
 }
 
