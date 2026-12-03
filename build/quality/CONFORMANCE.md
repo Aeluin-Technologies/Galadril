@@ -647,7 +647,7 @@ and [Microsoft Pragmatic Rust Guidelines](https://microsoft.github.io/rust-guide
 | Authentication and delegation | Gateway checks tenant, actor, project, thread and generation when loading a Scribe checkpoint, and revalidates the sources. The reviewer identified buffered authorization response bodies with late size checks. The Utils owner handles Gateway responses and the independent reviewer owns the host MCP transport patch. |
 | Tenant data and policy | Vision's schema enforces RLS, while the application pool relies on the promised effective role. A separate PostgreSQL client owner is verifying the role at connection setup. The Kafka test checks tenant consistency after delivery. Broker producer authorization remains an external deployment assumption. |
 | Test effectiveness | On Pipeline, the independent mutation run confirms three failures when deduplication is removed. Replacing stable order with sorted order survived the original 22 tests. The new permutation property rejects that mutant in five cases and passes all 28 cases on the reference. [BuildBuddy mutation check](https://app.buildbuddy.io/invocation/9c2ffe4d-9a72-4d64-a566-4b8be7c30832). |
-| Performance | With eight 1,024-dimensional writes under the GOL request limit, a paired local benchmark uses the actual GOL runtime and HTTP and SQL doubles. Reusing the write permit halves canonicalizations from 16 to 8, preserves one begin, finish and SQL batch, and moves median execution from 13.76 to 11.41 ms. It does not measure PostgreSQL or gateway service latency. |
+| Performance | With eight 1,024-dimensional writes under the GOL request limit, a paired local benchmark uses the actual GOL runtime and HTTP and SQL doubles. Reusing the write permit halves canonicalizations from 16 to 8, preserves one begin, finish and SQL batch, and moves median execution from 13.76 to 11.41 ms in this local workload. |
 | Architecture and lifecycle | The independent review confirmed the Registry admission/source split and the Scribe checkpoint boundary. It identified a non-serializable HTTP client constructed before the Vision actor transfer and an implicit Gateway ranking window. The corresponding owners are correcting resource ownership and proof bounds. |
 
 BuildBuddy strict diagnostics at `cd00d59b7` report 3,265 errors across
@@ -681,6 +681,13 @@ new Docker contracts. The consolidated replay is separate from the probe.
 · [Coverage target selection](https://app.buildbuddy.io/invocation/3326d25f-75b1-4bc2-9e07-88e0036991dc)
 · [Coverage replay](https://app.buildbuddy.io/invocation/c070c2bf-2f92-4e1e-b521-fe6864b9e6fc).
 
+The replay passed 303 of 304 tests. The dashboard browser case for
+password, CSRF and submitter retention failed before the account menu
+mounted. The remaining 37 cases in that browser target passed. The partial
+LCOV measures all 49 previously missing functions in the three Docker
+contracts. Frontend owns the browser failure investigation.
+[Bazel coverage invocation](https://app.buildbuddy.io/invocation/50e8f6c9-f3ea-41d7-8d63-97d00e13146e).
+
 | Follow-up | Scoped result |
 | --- | --- |
 | Gateway document retrieval | Ranking now accepts only documents submitted to the ranker and revalidates the live publication revision. Scoped coverage reports CRAP 16 for search and 7 for graph view. The isolated Rust benchmark preserves output and reduces median composition time from 2,224 to 1,237 microseconds at 128 passages per side. It excludes SQL and RPC costs. [Coverage](https://app.buildbuddy.io/invocation/7bab4d4a-77fd-4ac3-a079-2bd7df2f96b3). |
@@ -693,7 +700,8 @@ new Docker contracts. The consolidated replay is separate from the probe.
 
 The monorepo replay on `1242f7689` includes the core partition, four
 disjoint E2E partitions, the pipeline lifecycle, the database image, and
-the release image graph. Targeted results do not replace these jobs.
+the release image graph. Final acceptance also requires those consolidated
+results alongside the targeted evidence.
 [Core](https://app.buildbuddy.io/invocation/5714e8dd-e58b-4061-bd5c-e09580e84b29)
 · [E2E 1](https://app.buildbuddy.io/invocation/b8f4ea5d-fd59-4b12-abe3-89de6669c113)
 · [E2E 2](https://app.buildbuddy.io/invocation/49513b0a-1ca1-4b04-9e65-38adc9d8c73c)
@@ -707,9 +715,9 @@ the release image graph. Targeted results do not replace these jobs.
 The 15 requested CodeQL records are open on `main`, all at
 `5a023f5b879148203c5ae2647e96e51d3f3610bf`. Each has one instance on that ref.
 The static review maps the exact scanned code to the local integration branch.
-It did not establish the reported critical execution or production path
-injection consequences. GitHub alert disposition requires a separate scan on
-the relevant revision.
+The evidence below records typed decoding, scoped dispatch, fixed argument
+vectors, and test-only paths. GitHub alert disposition requires a separate
+scan on the relevant revision.
 
 | Alert numbers | Static evidence and follow-up |
 | --- | --- |
@@ -719,22 +727,36 @@ the relevant revision.
 | #217, #216 | The kernel probe is a test fixture. It applies the worker policy before reading the bounded JSON frame. The production worker also sets its policy before reading and checks project and asset bounds before running Tectonic with shell escape disabled. |
 | #209 | The IFC test starts its own executable directly. The argument list is fixed and its environment is cleared before the three fixture values are supplied. |
 | #244 | BasedPyright runs through the pinned Python interpreter with absolute, workspace-contained source arguments and without shell interpretation. Module search now also omits the checkout working directory while retaining Bazel's import paths. [Gate test](https://app.buildbuddy.io/invocation/8ea7c6f5-d2fa-4657-8725-3f6b31b5d0d2). |
-| #261, #260, #259, #258, #257, #256 | All six sinks are inside two Intake tests. The production caller reads its configured `/schemas` root and checks canonical containment. Test directories now require an atomic, exclusive creation and use private permissions on Unix. A collision preserves the existing directory and its contents. [Checks](https://app.buildbuddy.io/invocation/be17e502-c8fd-4262-a505-ec562952cd7a). |
+| #261, #260, #259, #258, #257, #256 | All six sinks are inside two Intake tests. The production caller reads its fixed `/schemas` root and checks canonical containment. Test directories now require an atomic, exclusive creation and use private permissions on Unix. A collision preserves the existing directory and its contents. [Checks](https://app.buildbuddy.io/invocation/be17e502-c8fd-4262-a505-ec562952cd7a). |
 
-OpenTelemetry Python is updated to 1.45.2 and 0.66b2, with no unrelated package
-resolution changes. Eight consumer targets and Gazelle pass. The SDK's
+OpenTelemetry Python is updated to 1.45.2 and 0.66b2. The update affects its
+14 aligned packages. Eight consumer targets and Gazelle pass. The SDK's
 cardinality limit requires a separate production observation. The Node lock
 resolves `cross-spawn` 7.1.2 for all four parents, with eight frontend targets
-and a fixed-install MCP stdio check passing. Windows has no run evidence.
+and a fixed-install MCP stdio check passing on Linux and macOS. `dnspython`
+2.9.2 passes six consumer targets for DNS, mail and Scribe.
 [OpenTelemetry](https://app.buildbuddy.io/invocation/8fcdedc9-5382-49e6-8b0f-7c87ee79dbb4)
 · [Frontend](https://app.buildbuddy.io/invocation/a1a8e468-9334-4bdc-a305-fc09757fc85f)
-· [Node MCP](https://app.buildbuddy.io/invocation/6f6944cc-0f3d-4bbf-9011-bca64f609fc2).
+· [Node MCP](https://app.buildbuddy.io/invocation/6f6944cc-0f3d-4bbf-9011-bca64f609fc2)
+· [dnspython](https://app.buildbuddy.io/invocation/217a2495-2c70-4070-bced-0acb38be6c64).
 
 `zip` 8.6.0 remains constrained by Tectonic and `tectonic_bundles`.
 `rustls-webpki` 0.102.8 remains constrained by the libSQL dependency chain.
 An upgrade of a direct dependency alone would leave the affected copy
 resolved. These alerts remain open while a compatible source-level or parent
 upgrade is assessed.
+
+The strict workspace result is 2,707 errors at `1242f7689`, with 558
+occurrences removed and no new signature compared with `cd00d59b7`.
+At `a95cef621`, the total is 2,661. That result adds one PCA typing signature
+in Amarth, with a typed-boundary correction included in the next checkpoint.
+The refreshed Gazelle manifest passes. Whole-workspace Gazelle reports 50
+affected BUILD paths on the baseline and 49 on `1242f7689`, with no new
+affected path. Three existing paths have changed diff patterns.
+[Strict report at 1242f7689](https://app.buildbuddy.io/invocation/7b98c8bb-0376-41c5-9f17-a985abebf87f)
+· [Strict report at a95cef621](https://app.buildbuddy.io/invocation/7cebfb56-75e5-4a8c-ab4b-1fd2bac69a8f)
+· [Gazelle baseline](https://app.buildbuddy.io/invocation/f7920d73-aac7-44b7-9b9f-fa2b637b8790)
+· [Gazelle checkpoint](https://app.buildbuddy.io/invocation/bff3eb16-ac76-4f8e-9019-e30740960a1a).
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
