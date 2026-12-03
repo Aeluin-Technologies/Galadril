@@ -18,6 +18,20 @@ py_test(
 )
 
 py_test(
+    name = "test_glm_ocr",
+    srcs = ["test_glm_ocr.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/text",
+        "//third_party/hipporag/cpu:torch_cpu",
+        "@pip//numpy",
+        "@pip//pillow",
+        "@pip//pytest",
+        "@pip//transformers",
+    ],
+)
+
+py_test(
     name = "qwen_reranking_test",
     srcs = ["test_qwen_reranking.py"],
     main = "test_qwen_reranking.py",
