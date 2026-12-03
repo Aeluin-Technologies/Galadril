@@ -19,6 +19,7 @@ py_library(
         "@pip//numpy",
         "@pip//onnxruntime",
         "@pip//pillow",
+        "@pip//pydantic",
         "@pip//structlog",
         "@pip//torch",
         "@pip//transformers",

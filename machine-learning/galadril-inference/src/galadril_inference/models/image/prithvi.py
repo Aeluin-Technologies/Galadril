@@ -21,17 +21,18 @@ Example:
 
 from __future__ import annotations
 
-import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Buffer, Callable, Mapping, Sequence
 from enum import StrEnum, unique
 from pathlib import Path
-from typing import Any, Final
+from typing import Final, Protocol, SupportsFloat, SupportsIndex, TypeIs
 
 import numpy as np
 import torch
 import torch.nn.functional as functional
 from numpy.typing import NDArray
+from pydantic import BaseModel as ArtifactSchema
+from pydantic import ConfigDict, PositiveFloat, PositiveInt
 from structlog.stdlib import get_logger
 from torch import Tensor, nn
 
@@ -70,6 +71,120 @@ class PrithviAction(StrEnum):
     RAW = "raw"
 
 
+class _PrithviConfig(ArtifactSchema):
+    """Validated architecture and reflectance normalization for the checkpoint."""
+
+    model_config = ConfigDict(
+        frozen=True, strict=True, allow_inf_nan=False, hide_input_in_errors=True
+    )
+
+    img_size: PositiveInt
+    patch_size: PositiveInt | tuple[PositiveInt, PositiveInt, PositiveInt]
+    num_frames: PositiveInt
+    in_chans: PositiveInt
+    embed_dim: PositiveInt
+    depth: PositiveInt
+    num_heads: PositiveInt
+    mlp_ratio: PositiveFloat
+    decoder_embed_dim: PositiveInt
+    decoder_depth: PositiveInt
+    decoder_num_heads: PositiveInt
+    coords_encoding: tuple[str, ...] = ()
+    bands: tuple[str, str, str, str, str, str]
+    mean: tuple[float, float, float, float, float, float]
+    std: tuple[
+        PositiveFloat,
+        PositiveFloat,
+        PositiveFloat,
+        PositiveFloat,
+        PositiveFloat,
+        PositiveFloat,
+    ]
+
+
+class _PrithviArtifact(ArtifactSchema):
+    """Read only the upstream config section consumed by this model."""
+
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+
+    pretrained_cfg: _PrithviConfig
+
+
+def _is_mapping(value: object) -> TypeIs[Mapping[object, object]]:
+    return isinstance(value, Mapping)
+
+
+def _is_sequence(value: object) -> TypeIs[Sequence[object]]:
+    return isinstance(value, Sequence)
+
+
+def _is_array(value: object) -> TypeIs[NDArray[np.generic]]:
+    return isinstance(value, np.ndarray)
+
+
+def _tensor_output(
+    module: Callable[..., object], *inputs: Tensor | Sequence[int]
+) -> Tensor:
+    """Preserve PyTorch hooks while checking the output of its dynamic call."""
+    output = module(*inputs)
+    if not isinstance(output, Tensor):
+        raise TypeError(f"{type(module).__name__} must return a tensor.")
+    return output
+
+
+class _CheckpointLoader(Protocol):
+    def __call__(
+        self,
+        path: Path,
+        /,
+        *,
+        map_location: str,
+        weights_only: bool,
+        mmap: bool,
+    ) -> object: ...
+
+
+def _checkpoint_tensors(
+    path: Path, load: _CheckpointLoader
+) -> dict[str, Tensor]:
+    """Load bare or trainer-wrapped tensor weights and skip fixed positions."""
+    state = load(path, map_location="cpu", weights_only=True, mmap=True)
+    if not _is_mapping(state):
+        raise TypeError("Checkpoint does not contain a state dictionary.")
+    raw_state = state.get("state_dict", state)
+    if not _is_mapping(raw_state):
+        raise TypeError("Checkpoint state_dict is invalid.")
+
+    weights: dict[str, Tensor] = {}
+    for key, tensor in raw_state.items():
+        if not isinstance(key, str):
+            raise TypeError("Checkpoint parameter names must be strings.")
+        if "pos_embed" in key:
+            continue
+        if not isinstance(tensor, Tensor):
+            raise TypeError("Checkpoint parameter values must be tensors.")
+        for prefix in ("module.", "model."):
+            if key.startswith(prefix):
+                key = key[len(prefix) :]
+                break
+        if key in weights:
+            raise ValueError("Checkpoint contains duplicate parameter names.")
+        weights[key] = tensor
+    return weights
+
+
+def _weight_names(value: object) -> set[str]:
+    """Read the parameter names in the PyTorch loading report."""
+    if not _is_sequence(value) or isinstance(value, (str, bytes)):
+        raise TypeError("Invalid checkpoint compatibility report.")
+    names: set[str] = set()
+    for name in value:
+        if not isinstance(name, str):
+            raise TypeError("Invalid checkpoint parameter name in report.")
+        names.add(name)
+    return names
+
+
 def _pair(value: int | Sequence[int]) -> tuple[int, int]:
     """Convert an integer or two-item sequence into a spatial pair."""
     if isinstance(value, int):
@@ -96,7 +211,7 @@ def _sincos_1d(
         raise ValueError("Position embedding dimension must be even.")
     omega = np.arange(embed_dim // 2, dtype=np.float64) / (embed_dim / 2.0)
     omega = 1.0 / (10000.0**omega)
-    phase = np.einsum("m,d->md", positions.reshape(-1), omega)
+    phase = positions.reshape(-1, 1) * omega
     return np.concatenate((np.sin(phase), np.cos(phase)), axis=1)
 
 
@@ -135,7 +250,7 @@ def _sincos_3d(
         position = np.concatenate(
             (np.zeros((1, embed_dim), dtype=np.float64), position), axis=0
         )
-    return torch.from_numpy(position).to(dtype=torch.float32).unsqueeze(0)
+    return torch.tensor(position, dtype=torch.float32).unsqueeze(0)
 
 
 def _interpolate_position(
@@ -198,7 +313,8 @@ class _PatchEmbed(nn.Module):
 
     def forward(self, value: Tensor) -> Tensor:
         """Project BCTHW input into BLD patch tokens."""
-        return self.norm(self.proj(value).flatten(2).transpose(1, 2))
+        projected = _tensor_output(self.proj, value)
+        return _tensor_output(self.norm, projected.flatten(2).transpose(1, 2))
 
 
 class _Attention(nn.Module):
@@ -222,18 +338,19 @@ class _Attention(nn.Module):
     def forward(self, value: Tensor) -> Tensor:
         """Apply scaled dot-product self-attention without materializing scores."""
         batch, length, dim = value.shape
-        qkv = self.qkv(value).reshape(
+        qkv = _tensor_output(self.qkv, value).reshape(
             batch, length, 3, self.num_heads, self.head_dim
         )
         qkv = qkv.permute(2, 0, 3, 1, 4)
         query, key, values = qkv.unbind(0)
-        query = self.q_norm(query)
-        key = self.k_norm(key)
+        query = _tensor_output(self.q_norm, query)
+        key = _tensor_output(self.k_norm, key)
         attended = functional.scaled_dot_product_attention(
             query, key, values, dropout_p=0.0
         )
         attended = attended.transpose(1, 2).reshape(batch, length, dim)
-        return self.proj_drop(self.proj(attended))
+        projected = _tensor_output(self.proj, attended)
+        return _tensor_output(self.proj_drop, projected)
 
 
 class _Mlp(nn.Module):
@@ -250,8 +367,12 @@ class _Mlp(nn.Module):
 
     def forward(self, value: Tensor) -> Tensor:
         """Apply the feed-forward projection."""
-        value = self.drop1(self.act(self.fc1(value)))
-        return self.drop2(self.fc2(self.norm(value)))
+        value = _tensor_output(self.fc1, value)
+        value = _tensor_output(self.act, value)
+        value = _tensor_output(self.drop1, value)
+        value = _tensor_output(self.norm, value)
+        value = _tensor_output(self.fc2, value)
+        return _tensor_output(self.drop2, value)
 
 
 class _Block(nn.Module):
@@ -270,8 +391,15 @@ class _Block(nn.Module):
 
     def forward(self, value: Tensor) -> Tensor:
         """Apply attention and feed-forward residual updates."""
-        value = value + self.drop_path1(self.ls1(self.attn(self.norm1(value))))
-        return value + self.drop_path2(self.ls2(self.mlp(self.norm2(value))))
+        attention = _tensor_output(self.norm1, value)
+        attention = _tensor_output(self.attn, attention)
+        attention = _tensor_output(self.ls1, attention)
+        value = value + _tensor_output(self.drop_path1, attention)
+
+        projected = _tensor_output(self.norm2, value)
+        projected = _tensor_output(self.mlp, projected)
+        projected = _tensor_output(self.ls2, projected)
+        return value + _tensor_output(self.drop_path2, projected)
 
 
 class _PrithviEncoder(nn.Module):
@@ -320,7 +448,7 @@ class _PrithviEncoder(nn.Module):
 
     def _tokens(self, value: Tensor) -> Tensor:
         """Patchify input and add interpolated fixed positions."""
-        tokens = self.patch_embed(value)
+        tokens = _tensor_output(self.patch_embed, value)
         position = _interpolate_position(
             self.pos_embed,
             self.patch_embed.grid_size,
@@ -341,10 +469,12 @@ class _PrithviEncoder(nn.Module):
         selected: dict[int, Tensor] = {}
         last_index = len(self.blocks) - 1
         for index, block in enumerate(self.blocks):
-            value = block(value)
+            value = _tensor_output(block, value)
             if index in layers:
                 selected[index] = (
-                    self.norm(value) if index == last_index else value
+                    _tensor_output(self.norm, value)
+                    if index == last_index
+                    else value
                 )
         return selected
 
@@ -352,7 +482,7 @@ class _PrithviEncoder(nn.Module):
         self, value: Tensor, mask_ratio: float
     ) -> tuple[Tensor, Tensor, Tensor]:
         """Encode a random visible-token subset and return restoration indices."""
-        tokens = self.patch_embed(value)
+        tokens = _tensor_output(self.patch_embed, value)
         position = _interpolate_position(
             self.pos_embed,
             self.patch_embed.grid_size,
@@ -373,8 +503,8 @@ class _PrithviEncoder(nn.Module):
         class_token = (self.cls_token + position[:, :1]).expand(batch, -1, -1)
         tokens = torch.cat((class_token, tokens), dim=1)
         for block in self.blocks:
-            tokens = block(tokens)
-        return self.norm(tokens), mask, restore
+            tokens = _tensor_output(block, tokens)
+        return _tensor_output(self.norm, tokens), mask, restore
 
 
 class _PrithviDecoder(nn.Module):
@@ -415,7 +545,7 @@ class _PrithviDecoder(nn.Module):
         self, hidden: Tensor, restore: Tensor, input_shape: Sequence[int]
     ) -> Tensor:
         """Restore masked tokens and predict normalized pixel patches."""
-        hidden = self.decoder_embed(hidden)
+        hidden = _tensor_output(self.decoder_embed, hidden)
         class_token = hidden[:, :1]
         mask_tokens = self.mask_token.expand(
             hidden.shape[0], restore.shape[1] + 1 - hidden.shape[1], -1
@@ -436,34 +566,35 @@ class _PrithviDecoder(nn.Module):
             (class_token + position[:, :1], hidden + position[:, 1:]), dim=1
         )
         for block in self.decoder_blocks:
-            hidden = block(hidden)
-        return self.decoder_pred(self.decoder_norm(hidden))[:, 1:]
+            hidden = _tensor_output(block, hidden)
+        hidden = _tensor_output(self.decoder_norm, hidden)
+        return _tensor_output(self.decoder_pred, hidden)[:, 1:]
 
 
 class _PrithviMAE(nn.Module):
     """Self-contained Prithvi-EO-2.0 masked autoencoder."""
 
-    def __init__(self, config: Mapping[str, Any]) -> None:
+    def __init__(self, config: _PrithviConfig) -> None:
         super().__init__()
         self.encoder = _PrithviEncoder(
-            img_size=config["img_size"],
-            patch_size=config["patch_size"],
-            num_frames=int(config["num_frames"]),
-            in_chans=int(config["in_chans"]),
-            embed_dim=int(config["embed_dim"]),
-            depth=int(config["depth"]),
-            num_heads=int(config["num_heads"]),
-            mlp_ratio=float(config["mlp_ratio"]),
+            img_size=config.img_size,
+            patch_size=config.patch_size,
+            num_frames=config.num_frames,
+            in_chans=config.in_chans,
+            embed_dim=config.embed_dim,
+            depth=config.depth,
+            num_heads=config.num_heads,
+            mlp_ratio=config.mlp_ratio,
         )
         self.decoder = _PrithviDecoder(
-            patch_size=config["patch_size"],
+            patch_size=config.patch_size,
             grid_size=self.encoder.patch_embed.grid_size,
-            in_chans=int(config["in_chans"]),
-            encoder_embed_dim=int(config["embed_dim"]),
-            decoder_embed_dim=int(config["decoder_embed_dim"]),
-            depth=int(config["decoder_depth"]),
-            num_heads=int(config["decoder_num_heads"]),
-            mlp_ratio=float(config["mlp_ratio"]),
+            in_chans=config.in_chans,
+            encoder_embed_dim=config.embed_dim,
+            decoder_embed_dim=config.decoder_embed_dim,
+            depth=config.decoder_depth,
+            num_heads=config.decoder_num_heads,
+            mlp_ratio=config.mlp_ratio,
         )
 
     def patchify(self, value: Tensor) -> Tensor:
@@ -507,7 +638,7 @@ class _PrithviMAE(nn.Module):
     ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """Run masked reconstruction and return loss, patches, mask, and image."""
         latent, mask, restore = self.encoder.forward_masked(value, mask_ratio)
-        prediction = self.decoder(latent, restore, value.shape)
+        prediction = _tensor_output(self.decoder, latent, restore, value.shape)
         target = self.patchify(value)
         patch_loss = (prediction - target).square().mean(dim=-1)
         loss = (patch_loss * mask).sum() / mask.sum()
@@ -576,59 +707,40 @@ class PrithviEOModel(BaseModel):
                 f"Expected {_CONFIG_NAME} and {_CHECKPOINT_NAME} in {root}.",
             )
         try:
-            config_document = json.loads(
-                config_path.read_text(encoding="utf-8")
-            )
-            config = config_document["pretrained_cfg"]
+            config = _PrithviArtifact.model_validate_json(
+                config_path.read_bytes()
+            ).pretrained_cfg
             self._validate_upstream_config(config)
             self._device = self._resolve_device(device)
             self._dtype = self._resolve_dtype(dtype, self._device)
+            weights = _checkpoint_tensors(checkpoint_path, torch.load)
             model = _PrithviMAE(config)
-            state = torch.load(
-                checkpoint_path,
-                map_location="cpu",
-                weights_only=True,
-                mmap=True,
+            compatibility: object = model.load_state_dict(
+                weights, strict=False, assign=True
             )
-            if not isinstance(state, Mapping):
-                raise TypeError(
-                    "Checkpoint does not contain a state dictionary."
-                )
-            raw_state = state.get("state_dict", state)
-            if not isinstance(raw_state, Mapping):
-                raise TypeError("Checkpoint state_dict is invalid.")
-            cleaned = {
-                self._strip_weight_prefix(str(key)): tensor
-                for key, tensor in raw_state.items()
-                if "pos_embed" not in str(key)
-            }
-            incompatible = model.load_state_dict(
-                cleaned, strict=False, assign=True
-            )
-            allowed_missing = {"encoder.pos_embed", "decoder.decoder_pos_embed"}
-            unexpected_missing = (
-                set(incompatible.missing_keys) - allowed_missing
-            )
-            if unexpected_missing or incompatible.unexpected_keys:
+            if not _is_sequence(compatibility) or len(compatibility) != 2:
+                raise TypeError("Invalid checkpoint compatibility report.")
+            missing, unexpected = map(_weight_names, compatibility)
+            missing -= {"encoder.pos_embed", "decoder.decoder_pos_embed"}
+            if missing or unexpected:
                 raise ValueError(
                     "Checkpoint architecture mismatch: "
-                    f"missing={sorted(unexpected_missing)}, "
-                    f"unexpected={sorted(incompatible.unexpected_keys)}"
+                    f"missing={sorted(missing)}, unexpected={sorted(unexpected)}"
                 )
             self._model = model.to(
                 device=self._device, dtype=self._dtype
             ).eval()
-            self._mean = torch.tensor(config["mean"], dtype=torch.float32).view(
+            self._mean = torch.tensor(config.mean, dtype=torch.float32).view(
                 1, 6, 1, 1, 1
             )
-            self._std = torch.tensor(config["std"], dtype=torch.float32).view(
+            self._std = torch.tensor(config.std, dtype=torch.float32).view(
                 1, 6, 1, 1, 1
             )
-            self._bands = tuple(str(band) for band in config["bands"])
-            self._depth = int(config["depth"])
-            self._embed_dim = int(config["embed_dim"])
-            self._patch_size = _triple(config["patch_size"])
-            self._tile_size = int(config["img_size"])
+            self._bands = config.bands
+            self._depth = config.depth
+            self._embed_dim = config.embed_dim
+            self._patch_size = _triple(config.patch_size)
+            self._tile_size = config.img_size
             logger.info(
                 "model_loaded",
                 model_name=_MODEL_NAME,
@@ -780,7 +892,7 @@ class PrithviEOModel(BaseModel):
     def _prepare_input(self, request: PredictionRequest) -> Tensor:
         """Canonicalize supported layouts and normalize HLS reflectance values."""
         image = request.features.get("image")
-        if not isinstance(image, (np.ndarray, Tensor)):
+        if not isinstance(image, Tensor) and not _is_array(image):
             raise SchemaValidationError(
                 _MODEL_NAME,
                 ["Feature 'image' must be a numpy array or tensor."],
@@ -796,10 +908,12 @@ class PrithviEOModel(BaseModel):
                     f"received {value.shape[1]}."
                 ],
             )
-        if not value.is_floating_point():
-            value = value.to(dtype=torch.float32)
-        else:
-            value = value.to(dtype=torch.float32, copy=False)
+        if value.numel() == 0:
+            raise SchemaValidationError(
+                _MODEL_NAME, ["Image dimensions must be non-empty."]
+            )
+
+        value = value.to(dtype=torch.float32)
         if not bool(request.features.get("normalized", False)):
             mean = self._mean
             std = self._std
@@ -816,12 +930,23 @@ class PrithviEOModel(BaseModel):
         self,
         model: _PrithviMAE,
         value: Tensor,
-        features: Mapping[str, Any],
+        features: Mapping[str, object],
         *,
         raw: bool,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         """Reconstruct masked patches, using bounded-memory spatial tiling."""
-        mask_ratio = float(features.get("mask_ratio", 0.75))
+        raw_ratio = features.get("mask_ratio", 0.75)
+        if isinstance(raw_ratio, (str, Buffer, SupportsFloat, SupportsIndex)):
+            try:
+                mask_ratio = float(raw_ratio)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise SchemaValidationError(
+                    _MODEL_NAME, ["'mask_ratio' must be a number."]
+                ) from exc
+        else:
+            raise SchemaValidationError(
+                _MODEL_NAME, ["'mask_ratio' must be a number."]
+            )
         if not 0.0 < mask_ratio < 1.0:
             raise SchemaValidationError(
                 _MODEL_NAME, ["'mask_ratio' must be strictly between 0 and 1."]
@@ -835,7 +960,7 @@ class PrithviEOModel(BaseModel):
         mask_chunks: list[Tensor] = []
         weighted_loss = torch.zeros((), device=self._device)
         sample_count = 0
-        for chunk in windows.split(batch_size):
+        for chunk in torch.split(windows, batch_size):
             loss, prediction, mask, reconstructed = model.reconstruct(
                 chunk, mask_ratio
             )
@@ -856,7 +981,7 @@ class PrithviEOModel(BaseModel):
         return_normalized = bool(features.get("return_normalized", False))
         if not return_normalized:
             reconstructed = self._denormalize(reconstructed)
-        output: dict[str, Any] = {
+        output: dict[str, object] = {
             "action": PrithviAction.RAW.value
             if raw
             else PrithviAction.RECONSTRUCTION.value,
@@ -876,9 +1001,9 @@ class PrithviEOModel(BaseModel):
         self,
         model: _PrithviMAE,
         value: Tensor,
-        features: Mapping[str, Any],
+        features: Mapping[str, object],
         action: PrithviAction,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         """Extract pooled embeddings, tokens, or spatial feature maps."""
         layers = self._extract_layers(features)
         windows, geometry = self._make_windows(
@@ -886,7 +1011,7 @@ class PrithviEOModel(BaseModel):
         )
         batch_size = self._positive_batch_size(features)
         collected: dict[int, list[Tensor]] = {layer: [] for layer in layers}
-        for chunk in windows.split(batch_size):
+        for chunk in torch.split(windows, batch_size):
             selected = model.encoder.forward_selected(chunk, frozenset(layers))
             for layer in layers:
                 collected[layer].append(selected[layer].cpu())
@@ -1065,12 +1190,12 @@ class PrithviEOModel(BaseModel):
             raise ModelLoadError(_MODEL_NAME, "Model is not loaded.")
         return self._model
 
-    def _extract_layers(self, features: Mapping[str, Any]) -> tuple[int, ...]:
+    def _extract_layers(
+        self, features: Mapping[str, object]
+    ) -> tuple[int, ...]:
         """Normalize positive and negative block indices without duplicates."""
         raw_layers = features.get("output_layers", [-1])
-        if not isinstance(raw_layers, Sequence) or isinstance(
-            raw_layers, (str, bytes)
-        ):
+        if not _is_sequence(raw_layers) or isinstance(raw_layers, (str, bytes)):
             raise SchemaValidationError(
                 _MODEL_NAME, ["'output_layers' must be an integer array."]
             )
@@ -1097,7 +1222,7 @@ class PrithviEOModel(BaseModel):
         return tuple(sorted(layers))
 
     @staticmethod
-    def _positive_batch_size(features: Mapping[str, Any]) -> int:
+    def _positive_batch_size(features: Mapping[str, object]) -> int:
         """Validate the accelerator micro-batch size."""
         batch_size = features.get("batch_size", 1)
         if not isinstance(batch_size, int) or batch_size < 1:
@@ -1110,16 +1235,18 @@ class PrithviEOModel(BaseModel):
     def _extract_action(request: PredictionRequest) -> PrithviAction:
         """Parse the requested native inference action."""
         raw_action = request.features.get("action")
-        try:
-            return PrithviAction(raw_action)
-        except (TypeError, ValueError) as exc:
-            raise SchemaValidationError(
-                _MODEL_NAME,
-                [
-                    f"Invalid action '{raw_action}'. Expected one of "
-                    f"{[action.value for action in PrithviAction]}."
-                ],
-            ) from exc
+        if isinstance(raw_action, str):
+            try:
+                return PrithviAction(raw_action)
+            except ValueError:
+                pass
+        raise SchemaValidationError(
+            _MODEL_NAME,
+            [
+                f"Invalid action '{raw_action}'. Expected one of "
+                f"{[action.value for action in PrithviAction]}."
+            ],
+        )
 
     @staticmethod
     def _to_bcthw(value: Tensor, layout: str) -> Tensor:
@@ -1218,28 +1345,20 @@ class PrithviEOModel(BaseModel):
         return dtype
 
     @staticmethod
-    def _strip_weight_prefix(key: str) -> str:
-        """Remove common trainer wrappers from checkpoint parameter names."""
-        for prefix in ("module.", "model."):
-            if key.startswith(prefix):
-                return key[len(prefix) :]
-        return key
-
-    @staticmethod
-    def _validate_upstream_config(config: Mapping[str, Any]) -> None:
+    def _validate_upstream_config(config: _PrithviConfig) -> None:
         """Reject artifacts for a different Prithvi variant early."""
-        expected = {
-            "in_chans": 6,
-            "embed_dim": 1280,
-            "depth": 32,
-            "num_heads": 16,
-        }
+        expected = (
+            ("in_chans", config.in_chans, 6),
+            ("embed_dim", config.embed_dim, 1280),
+            ("depth", config.depth, 32),
+            ("num_heads", config.num_heads, 16),
+        )
         mismatches = [
-            f"{key}={config.get(key)!r}, expected {value!r}"
-            for key, value in expected.items()
-            if config.get(key) != value
+            f"{name}={actual!r}, expected {wanted!r}"
+            for name, actual, wanted in expected
+            if actual != wanted
         ]
-        if tuple(config.get("coords_encoding", ())) != ():
+        if config.coords_encoding:
             mismatches.append(
                 "coords_encoding must be empty for the non-TL 600M model"
             )

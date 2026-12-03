@@ -97,6 +97,17 @@ py_test(
 )
 
 py_test(
+    name = "test_prithvi",
+    srcs = ["test_prithvi.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/image",
+        "//third_party/hipporag/cpu:torch_cpu",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
     name = "test_qwen_retrieval",
     srcs = ["test_qwen_retrieval.py"],
     deps = [
