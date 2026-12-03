@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
@@ -102,7 +103,7 @@ async def test_candidate_ranking_follows_receipt_authorization(
         "observation_key": "observation-a",
     }
     connection, _ = _connection_mock(
-        [("entity-a", value, "signed-receipt", "revision-a")]
+        [("entity-a", json.dumps(value), "signed-receipt", "revision-a")]
     )
     held = False
 
@@ -157,8 +158,8 @@ async def test_unreadable_candidates_cannot_displace_readable_ones(
         "embedding": [1.0, 0.0, 0.0, 0.0],
     }
     rows = [
-        ("public", public, "public-receipt", "public-revision"),
-        ("secret", secret, "secret-receipt", "secret-revision"),
+        ("public", json.dumps(public), "public-receipt", "public-revision"),
+        ("secret", json.dumps(secret), "secret-receipt", "secret-revision"),
     ]
     if secret_first:
         rows.reverse()
@@ -200,7 +201,7 @@ async def test_prototype_larger_than_one_authorization_batch_is_rejected(
         "observation_key": "x" * 2048,
     }
     connection, _ = _connection_mock(
-        [("entity-a", value, "receipt-a", "revision-a")]
+        [("entity-a", json.dumps(value), "receipt-a", "revision-a")]
     )
     entered = False
 
@@ -237,13 +238,15 @@ async def test_equal_similarity_is_ordered_after_the_catalogue_lease(
     rows = [
         (
             entity_id,
-            {
-                "entity_id": entity_id,
-                "licorne_identity_id": str(index),
-                "modality": "text",
-                "embedding": [1.0, 0.0, 0.0, 0.0],
-                "observation_key": f"observation-{index}",
-            },
+            json.dumps(
+                {
+                    "entity_id": entity_id,
+                    "licorne_identity_id": str(index),
+                    "modality": "text",
+                    "embedding": [1.0, 0.0, 0.0, 0.0],
+                    "observation_key": f"observation-{index}",
+                }
+            ),
             f"receipt-{index}",
             f"revision-{index}",
         )
@@ -271,9 +274,24 @@ async def test_equal_similarity_is_ordered_after_the_catalogue_lease(
 
     mock_postgres_client.tenant_connection.return_value = connection_scope()
     store = VectorStore(mock_postgres_client.client, postgres_config)
-    with patch(
-        "galadril_vision.connectors.postgres.vector.authorized_gol_reads",
-        new=authorize,
+    proposal_decoder = TypeAdapter(dict[str, JsonValue])
+    decoded_rows = 0
+
+    def decode_prototype(value: str) -> object:
+        nonlocal decoded_rows
+        assert not leased
+        decoded_rows += 1
+        return proposal_decoder.validate_json(value)
+
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.vector._decode_json",
+            new=decode_prototype,
+        ),
+        patch(
+            "galadril_vision.connectors.postgres.vector.authorized_gol_reads",
+            new=authorize,
+        ),
     ):
         result = await store.discover_resolution_candidates(
             [1.0, 0.0, 0.0, 0.0], "Vendor/Text.onnx", "tenant-a", 1
@@ -286,14 +304,45 @@ async def test_equal_similarity_is_ordered_after_the_catalogue_lease(
         ("entity-z", "revision-1"),
         ("entity-a", "revision-2"),
     )
+    assert decoded_rows == len(rows)
     query = execute.await_args
     assert query is not None
     arguments: tuple[object, ...] = query.args
     statement, parameters = arguments
     assert isinstance(statement, str)
+    assert "gol_value::text" in statement
     assert "ORDER BY entity_id" in statement
     assert "LIMIT 4097" in statement
     assert parameters == ("tenant-a", "text")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("value", ['{"entity_id":', "null", "[]"])
+async def test_malformed_catalogue_values_fail_before_authorization(
+    mock_postgres_client: _ClientMock,
+    postgres_config: PostgresConnectorConfig,
+    value: str,
+) -> None:
+    store = VectorStore(mock_postgres_client.client, postgres_config)
+    connection, _ = _connection_mock(
+        [("entity-a", value, "receipt-a", "revision-a")]
+    )
+    authorize = MagicMock()
+
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.vector.authorized_gol_reads",
+            new=authorize,
+        ),
+        pytest.raises(
+            VectorSearchError, match="Identity provenance unavailable"
+        ),
+    ):
+        await store.discover_resolution_candidates(
+            [1.0, 0.0, 0.0, 0.0], "text", "tenant-a", 1, connection=connection
+        )
+
+    authorize.assert_not_called()
 
 
 @pytest.mark.anyio
@@ -329,8 +378,7 @@ async def test_identity_catalogue_overflow_fails_before_authorization(
     postgres_config: PostgresConnectorConfig,
 ) -> None:
     store = VectorStore(mock_postgres_client.client, postgres_config)
-    empty_value: dict[str, JsonValue] = {}
-    rows = [("entity-a", empty_value, "receipt-a", "revision-a")] * 4097
+    rows = [("entity-a", "{}", "receipt-a", "revision-a")] * 4097
     connection, _ = _connection_mock(rows)
 
     authorize = MagicMock()
@@ -361,13 +409,15 @@ async def test_prototype_reads_share_bounded_authorization_batches(
     rows = [
         (
             f"entity-{i}",
-            {
-                "entity_id": f"entity-{i}",
-                "licorne_identity_id": str(i + 1),
-                "modality": "text",
-                "embedding": [1.0, 0.0, 0.0, 0.0],
-                "observation_key": "test",
-            },
+            json.dumps(
+                {
+                    "entity_id": f"entity-{i}",
+                    "licorne_identity_id": str(i + 1),
+                    "modality": "text",
+                    "embedding": [1.0, 0.0, 0.0, 0.0],
+                    "observation_key": "test",
+                }
+            ),
             f"receipt-{i}",
             f"revision-{i}",
         )

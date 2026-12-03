@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from json import loads
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
@@ -51,6 +52,8 @@ _MAX_READ_BATCH = 32
 _MAX_SIMILARITY_RESULTS = 256
 # Leave room for the trusted runtime scope and permit metadata on the wire.
 _READ_BATCH_BYTES = 152 * 1024
+# Match psycopg's default JSONB decoder to preserve signed values.
+_decode_json: Callable[[str], object] = loads
 _PROTOTYPE_DOMAIN = """
     FROM identity_prototypes
     WHERE tenant_id = %s AND modality = %s
@@ -121,6 +124,41 @@ class _PrototypeValue(BaseModel):
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
     accuracy_meters: float = Field(default=0.0, ge=0)
+
+
+def _prototype_read_effect(
+    row: tuple[object, ...], target: str
+) -> tuple[GolEffect, tuple[str, str]]:
+    """Decode one SQL envelope and bind its revision to the signed read."""
+    match row:
+        case (
+            str() as entity_id,
+            str() as payload,
+            str() as receipt,
+            str() as revision,
+        ):
+            try:
+                effect = GolEffect.model_validate(
+                    {
+                        "operation": "read",
+                        "target": target,
+                        "destination": "identity_state",
+                        "purpose": "identity_resolution",
+                        "instanceId": entity_id,
+                        "proposal": _decode_json(payload),
+                        "receipt": receipt,
+                    }
+                )
+            except ValueError:
+                raise VectorSearchError(
+                    "Identity provenance unavailable"
+                ) from None
+        case _:
+            raise VectorSearchError("Identity provenance unavailable")
+
+    if effect.proposal is None:
+        raise VectorSearchError("Identity provenance unavailable")
+    return effect, (entity_id, revision)
 
 
 @dataclass(frozen=True, slots=True)
@@ -457,8 +495,9 @@ class VectorStore:
     ) -> CandidateSnapshot:
         """Ranks admitted prototypes and retains the backing catalogue revisions.
 
-        An owned SQL lease is released before Gateway receipt checks. A caller
-        supplying a connection retains responsibility for its transaction.
+        An owned SQL lease is released before decoding the signed proposals or
+        checking Gateway receipts. A caller supplying a connection retains
+        responsibility for its transaction.
 
         Args:
             embedding: Query vector matching the configured dimensions.
@@ -492,21 +531,18 @@ class VectorStore:
 
         async def read(
             connection: AsyncConnection[TupleRow],
-        ) -> list[tuple[object, JsonValue, object, object]]:
+        ) -> list[tuple[object, ...]]:
             with tracer.start_as_current_span(
                 "vision.identity.sql.discover",
                 record_exception=False,
                 set_status_on_exception=False,
             ) as span:
                 cursor = await connection.execute(
-                    "SELECT entity_id, gol_value, gol_receipt, prototype_revision::text "
+                    "SELECT entity_id, gol_value::text, gol_receipt, prototype_revision::text "
                     + _PROTOTYPE_DOMAIN,
                     (tenant_id, modality_key),
                 )
-                rows = cast(
-                    "list[tuple[object, JsonValue, object, object]]",
-                    await cursor.fetchall(),
-                )
+                rows: list[tuple[object, ...]] = await cursor.fetchall()
                 span.set_attribute("identity.prototype.count", len(rows))
                 return rows
 
@@ -549,24 +585,9 @@ class VectorStore:
                         if accepted
                     )
 
-        for entity_id, value, receipt, revision in rows:
-            if (
-                not isinstance(entity_id, str)
-                or not isinstance(value, dict)
-                or not isinstance(receipt, str)
-                or not isinstance(revision, str)
-            ):
-                raise VectorSearchError("Identity provenance unavailable")
-            revisions.append((entity_id, revision))
-            effect = GolEffect(
-                operation="read",
-                target=target,
-                destination="identity_state",
-                purpose="identity_resolution",
-                instanceId=entity_id,
-                proposal=value,
-                receipt=receipt,
-            )
+        for row in rows:
+            effect, revision = _prototype_read_effect(row, target)
+            revisions.append(revision)
             size = (
                 len(
                     orjson.dumps(
