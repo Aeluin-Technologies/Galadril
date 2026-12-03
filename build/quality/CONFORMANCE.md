@@ -946,6 +946,45 @@ with demonstrated independent owners retain their existing semantics.
 | Gateway streaming and PostgreSQL | The 256-item conversation queue stays bounded. Active readers receive complete synthetic bursts (384 instead of 256 items), while detached readers recover through replay. Timer and capacity contracts move `ask` to 26.18 and persistence to 23.32. Pengolo avoids an extra SELECT under lock. IAM database-only changes use transaction locks, keeping the session lock for ordered external projections. [Streaming](https://app.buildbuddy.io/invocation/ff21c525-b2fe-4760-993f-6dff01bea6b5) · [Pengolo](https://app.buildbuddy.io/invocation/f58136a3-a446-4c40-b0cf-49f45733ff8c) · [IAM](https://app.buildbuddy.io/invocation/f5bddf6c-28d6-4539-8f7a-114a851a78b3). |
 | GOL storage | A disk cache admits at most eight blocking operations and retains each permit until the I/O resolves. Under synthetic cancellation, 128 requested writes produce eight jobs and median drain falls from 25.54 to 1.78 ms. RustFS publication reuses one post-listing manifest snapshot and makes five reads into one for the fixture; provenance and CAS checks pass. [Disk cache](https://app.buildbuddy.io/invocation/61682465-aadc-468e-86fd-920fb70b1330) · [Publication](https://app.buildbuddy.io/invocation/9965b352-169d-47b8-9191-96fcb08996f1). |
 
+#### Consolidated strict checkpoint
+
+On `9981091af`, BasedPyright analyzed 577 files and reported 371 errors. The
+preceding 572-file checkpoint reported 541. Comparing repository-relative
+path, rule, and diagnostic message gives 170 removals and no new signatures.
+Rustfmt, Clippy, and Rust compilation passed on the same revision. The focused
+Scribe regression suite also passed. [Typing](https://app.buildbuddy.io/invocation/b5d3d82c-320c-4f79-9079-364c15381247) ·
+[Rust](https://app.buildbuddy.io/invocation/7d493383-7c74-49d4-b204-579b36fb1a26) ·
+[Scribe regressions](https://app.buildbuddy.io/invocation/73aa5a5c-8310-4dbf-ba7d-3bd49e7ec1c0).
+
+The preceding coverage collection ran 317 of 318 targets successfully and
+reported 424 scores above 30, 1,198 in the review band and 296 missing
+measurements. The failed dashboard target waited for a live draft request
+that completed after the locator deadline. The regression now synchronizes
+with the request for the exact authorized draft. The complete instrumented
+Chromium target passed 26 scenarios with one optional Tectonic scenario
+skipped. A new workspace coverage collection is pending. [Partial workspace
+coverage](https://app.buildbuddy.io/invocation/7b86d38e-48f5-4b40-9f56-5a44af189aa2) ·
+[Chromium coverage](https://app.buildbuddy.io/invocation/2574668b-2d7e-4bcf-911f-cb286c9eb91a).
+
+Python coverage exporters now use the same coverage.py 7.17 arc identities.
+The paired Pipeline and Vision probe keeps 222 logical arcs, 167 hit. Two
+uncached runs produced identical LCOV and the Vision coverage gate passed.
+The reader rejects mixed formats for a file. The Compiler RustFS object
+fixture is selected for workspace collection after targeted runs measured
+all ten adapter functions with a maximum CRAP of 8. [Python exporter
+probe](https://app.buildbuddy.io/invocation/d6f0c863-d541-479f-83a1-407b839d1293) ·
+[Compiler RustFS](https://app.buildbuddy.io/invocation/23b72440-5cf2-4bf8-922f-91f8f57d0997).
+
+| Additional Rust decision | Qualified evidence |
+| --- | --- |
+| Compiler host | Bind the listener before leasing work, then drain the Tonic server and worker under one 30-second budget. Native process cleanup and telemetry export run outside this drain budget. The first service error survives cleanup. Real Tonic watch, delayed worker cancellation and primary error tests passed. [Tests](https://app.buildbuddy.io/invocation/15cf0fbe-4c23-436b-84c7-e7d308d40257). |
+| Compiler object storage | Bound streamed artifacts to 16 MiB and verify replayed bytes. Purging 32 versions uses four RustFS requests instead of 35. Delete markers are removed individually to preserve partial-failure recovery. [Paired fixture](https://app.buildbuddy.io/invocation/572e345e-719a-4a50-9723-b0c53c25d798). |
+| Gateway state decoding | Consume SQLx rows as they are decoded after the tenant transaction commits. A PostgreSQL fixture confirms that cancelling a lock-blocked read releases both connections without residual tenant context. The isolated 50-row model reduces peak RSS from 27.52 to 15.75 MiB when each row has a separate block. The all-rows-shared case stays at 26.72 MiB. [PostgreSQL](https://app.buildbuddy.io/invocation/b8f662eb-4534-4dde-830f-f573026810a1). |
+
+The earlier single-run presubmit hit BuildBuddy's one-hour remote-run limit
+before returning a test verdict. Subsequent coverage and test checkpoints
+retain their own scope and receipts. [Runner timeout](https://app.buildbuddy.io/invocation/4459bf62-05bc-4834-ab78-b73df4e26754).
+
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |
