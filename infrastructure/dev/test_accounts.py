@@ -5,7 +5,8 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 from infrastructure.dev.galadril_dev import accounts as local_accounts
 from infrastructure.dev.galadril_dev.accounts import (
@@ -21,7 +22,9 @@ class LocalAccountTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with patch.dict(os.environ, {"SSO_PROVISIONING_KEY": ""}):
                 with patch.object(
-                    local_accounts, "_private_request", new_callable=AsyncMock
+                    local_accounts,
+                    "request_private_identity",
+                    new_callable=AsyncMock,
                 ) as request:
                     with self.assertRaisesRegex(
                         ValueError, "SSO_PROVISIONING_KEY"
@@ -38,15 +41,18 @@ class LocalAccountTest(unittest.TestCase):
                     request.assert_not_awaited()
 
     def test_private_identity_failures_keep_the_http_status(self) -> None:
-        process = AsyncMock()
-        process.communicate.return_value = (b'{"status":404,"body":null}', b"")
-        process.returncode = 0
+        process = SimpleNamespace(
+            returncode=0,
+            communicate=AsyncMock(
+                return_value=(b'{"status":404,"body":null}', b"")
+            ),
+        )
         with patch.object(
             asyncio, "create_subprocess_exec", return_value=process
         ):
             with self.assertRaisesRegex(RuntimeError, "HTTP 404"):
                 asyncio.run(
-                    local_accounts._private_request(
+                    local_accounts.request_private_identity(
                         "http://127.0.0.1:4434/admin/identities/missing",
                         None,
                         "GET",
@@ -54,20 +60,89 @@ class LocalAccountTest(unittest.TestCase):
                     )
                 )
 
+    def test_private_identity_status_rejects_boolean_instead_of_reporting_http_failure(
+        self,
+    ) -> None:
+        process = SimpleNamespace(
+            returncode=0,
+            communicate=AsyncMock(
+                return_value=(b'{"status":true,"body":null}', b"")
+            ),
+        )
+        with patch.object(
+            asyncio, "create_subprocess_exec", return_value=process
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "Invalid private identity API response"
+            ):
+                asyncio.run(
+                    local_accounts.request_private_identity(
+                        "http://127.0.0.1:4434/admin/identities/fixture",
+                        None,
+                        "GET",
+                        compose_command=("docker", "compose"),
+                    )
+                )
+
+    def test_cancelled_identity_request_terminates_and_reaps_the_command(
+        self,
+    ) -> None:
+        async def verify() -> None:
+            started = asyncio.Event()
+            blocked = asyncio.Event()
+            reaped = asyncio.Event()
+
+            async def communicate(
+                payload: bytes | None = None,
+            ) -> tuple[bytes, bytes]:
+                if payload is None:
+                    reaped.set()
+                else:
+                    started.set()
+                    await blocked.wait()
+                return b"", b""
+
+            kill = Mock(side_effect=ProcessLookupError)
+            process = SimpleNamespace(kill=kill, communicate=communicate)
+            with patch.object(
+                asyncio, "create_subprocess_exec", return_value=process
+            ):
+                request = asyncio.create_task(
+                    local_accounts.request_private_identity(
+                        "http://127.0.0.1:4434/admin/identities/fixture",
+                        None,
+                        "GET",
+                        compose_command=("docker", "compose"),
+                    )
+                )
+                await asyncio.wait_for(started.wait(), timeout=1)
+                request.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await request
+
+            kill.assert_called_once()
+            self.assertTrue(reaped.is_set())
+
+        asyncio.run(verify())
+
     def test_private_request_uses_managed_compose_and_retries_only_missing_node_binary(
         self,
     ) -> None:
-        missing = AsyncMock()
-        missing.returncode = 127
-        missing.communicate.return_value = (b"", b"not found")
-        success = AsyncMock()
-        success.returncode = 0
-        success.communicate.return_value = (b'{"status":200,"body":{}}', b"")
+        missing = SimpleNamespace(
+            returncode=127,
+            communicate=AsyncMock(return_value=(b"", b"not found")),
+        )
+        success = SimpleNamespace(
+            returncode=0,
+            communicate=AsyncMock(
+                return_value=(b'{"status":200,"body":{}}', b"")
+            ),
+        )
         with patch.object(
             asyncio, "create_subprocess_exec", side_effect=[missing, success]
         ) as spawn:
             asyncio.run(
-                local_accounts._private_request(
+                local_accounts.request_private_identity(
                     "http://127.0.0.1:4434/admin/identities",
                     {},
                     "POST",
@@ -88,15 +163,16 @@ class LocalAccountTest(unittest.TestCase):
             self.assertNotIn("password", str(first.args))
 
     def test_failed_identity_post_is_not_replayed(self) -> None:
-        failed = AsyncMock()
-        failed.returncode = 1
-        failed.communicate.return_value = (b"", b"request failed")
+        failed = SimpleNamespace(
+            returncode=1,
+            communicate=AsyncMock(return_value=(b"", b"request failed")),
+        )
         with patch.object(
             asyncio, "create_subprocess_exec", return_value=failed
         ) as spawn:
             with self.assertRaises(RuntimeError):
                 asyncio.run(
-                    local_accounts._private_request(
+                    local_accounts.request_private_identity(
                         "http://127.0.0.1:4434/admin/identities",
                         {},
                         "POST",
@@ -113,7 +189,7 @@ class LocalAccountTest(unittest.TestCase):
             state.write_text(original)
             with patch.object(
                 local_accounts,
-                "_private_request",
+                "request_private_identity",
                 side_effect=local_accounts.IdentityApiError(404),
             ):
                 with self.assertRaisesRegex(ValueError, "--recreate-missing"):
@@ -134,7 +210,7 @@ class LocalAccountTest(unittest.TestCase):
             state.write_text(original)
             with patch.object(
                 local_accounts,
-                "_private_request",
+                "request_private_identity",
                 side_effect=local_accounts.IdentityApiError(503),
             ):
                 with self.assertRaisesRegex(RuntimeError, "HTTP 503"):
