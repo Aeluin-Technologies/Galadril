@@ -4,6 +4,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -16,23 +17,32 @@ use nix::sys::signal::{Signal, killpg};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, getpid, getuid};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::sandbox_policy::WALL_SECONDS;
 
-struct Running {
+struct WorkerResources {
     pid: Option<Pid>,
     directory: Option<tempfile::TempDir>,
+    _permit: Option<OwnedSemaphorePermit>,
 }
-impl Running {
+impl WorkerResources {
     fn cleanup(&mut self) -> Result<()> {
         if let Some(pid) = self.pid {
             match killpg(pid, Signal::SIGKILL) {
                 Ok(()) | Err(Errno::ESRCH) => {},
                 Err(error) => return Err(error.into()),
             }
-            match waitpid(pid, None) {
-                Ok(_) | Err(Errno::ECHILD) => self.pid = None,
-                Err(error) => return Err(error.into()),
+            loop {
+                match waitpid(pid, None) {
+                    Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) |
+                    Err(Errno::ECHILD) => {
+                        self.pid = None;
+                        break;
+                    },
+                    Ok(_) | Err(Errno::EINTR) => {},
+                    Err(error) => return Err(error.into()),
+                }
             }
         }
         if let Some(directory) = self.directory.take() {
@@ -57,13 +67,13 @@ impl Running {
                     self.pid = None;
                     anyhow::bail!("Worker terminated");
                 },
-                Ok(_) => {},
+                Ok(_) | Err(Errno::EINTR) => {},
                 Err(error) => return Err(error.into()),
             }
         }
     }
 }
-impl Drop for Running {
+impl Drop for WorkerResources {
     fn drop(&mut self) {
         if self.cleanup().is_err() {
             tracing::error!(
@@ -73,13 +83,64 @@ impl Drop for Running {
     }
 }
 
+struct Running {
+    resources: Option<WorkerResources>,
+}
+
+impl Running {
+    async fn completed(&mut self) -> Result<()> {
+        self.resources
+            .as_mut()
+            .context("Worker resources already transferred")?
+            .completed()
+            .await
+    }
+
+    async fn finish<T>(mut self, result: Result<T>) -> Result<T> {
+        let mut resources = self
+            .resources
+            .take()
+            .context("Worker resources already transferred")?;
+        let cleanup = tokio::task::spawn_blocking(move || resources.cleanup())
+            .await
+            .context("Worker cleanup task failed")
+            .and_then(std::convert::identity);
+
+        match (result, cleanup) {
+            (Err(primary), Err(_)) => {
+                tracing::error!(
+                    event.name = "document_compiler.worker.cleanup_failed"
+                );
+                Err(primary)
+            },
+            (result, cleanup) => cleanup.and(result),
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(resources) = self.resources.take() &&
+            let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            // The finalizer retains its worker permit even after cancellation.
+            drop(runtime.spawn_blocking(move || drop(resources)));
+        }
+    }
+}
+
+enum WorkerMode {
+    Probe,
+    Compile(OwnedSemaphorePermit),
+}
+
 /// Only constant arguments and supervisor-owned public paths cross exec.
 fn start(
     runtime: &Path,
     state: &Path,
     input: OwnedFd,
     output: OwnedFd,
-    probe: bool,
+    mode: WorkerMode,
 ) -> Result<Running> {
     let directory = tempfile::Builder::new()
         .prefix("job-")
@@ -100,9 +161,13 @@ fn start(
     attributes.set_flags(PosixSpawnFlags::POSIX_SPAWN_SETPGROUP)?;
     let mut arguments =
         vec![CString::new(executable.as_os_str().as_encoded_bytes())?];
-    if probe {
-        arguments.push(CString::new("--probe")?);
-    }
+    let permit = match mode {
+        WorkerMode::Probe => {
+            arguments.push(CString::new("--probe")?);
+            None
+        },
+        WorkerMode::Compile(permit) => Some(permit),
+    };
     let triple = match std::env::consts::ARCH {
         "x86_64" => "x86_64-linux-gnu",
         "aarch64" => "aarch64-linux-gnu",
@@ -138,8 +203,11 @@ fn start(
         &environment,
     )?;
     Ok(Running {
-        pid: Some(pid),
-        directory: Some(directory),
+        resources: Some(WorkerResources {
+            pid: Some(pid),
+            directory: Some(directory),
+            _permit: permit,
+        }),
     })
 }
 
@@ -147,15 +215,21 @@ async fn compile(
     runtime: &Path,
     state: &Path,
     bytes: &[u8],
+    permit: OwnedSemaphorePermit,
 ) -> Result<Vec<u8>> {
     let (parent_in, child_in) = StdUnixStream::pair()?;
     let (parent_out, child_out) = StdUnixStream::pair()?;
-    let mut running =
-        start(runtime, state, child_in.into(), child_out.into(), false)?;
     parent_in.set_nonblocking(true)?;
     parent_out.set_nonblocking(true)?;
     let mut input = tokio::net::UnixStream::from_std(parent_in)?;
     let output = tokio::net::UnixStream::from_std(parent_out)?;
+    let mut running = start(
+        runtime,
+        state,
+        child_in.into(),
+        child_out.into(),
+        WorkerMode::Compile(permit),
+    )?;
     let operation = async {
         input.write_all(bytes).await?;
         input.shutdown().await?;
@@ -176,19 +250,23 @@ async fn compile(
             .await
             .context("Worker deadline exceeded")
             .and_then(std::convert::identity);
-    tokio::task::spawn_blocking(move || running.cleanup()).await??;
-    result
+    running.finish(result).await
 }
 
 /// Readiness requires a fresh worker to enforce the actual kernel policy.
 async fn probe(runtime: &Path, state: &Path) -> Result<()> {
     let (parent_in, child_in) = StdUnixStream::pair()?;
     let (parent_out, child_out) = StdUnixStream::pair()?;
-    let mut child =
-        start(runtime, state, child_in.into(), child_out.into(), true)?;
-    drop(parent_in);
     parent_out.set_nonblocking(true)?;
     let output = tokio::net::UnixStream::from_std(parent_out)?;
+    let mut child = start(
+        runtime,
+        state,
+        child_in.into(),
+        child_out.into(),
+        WorkerMode::Probe,
+    )?;
+    drop(parent_in);
     let result = tokio::time::timeout(Duration::from_secs(5), async {
         let mut bytes = Vec::new();
         output.take(64).read_to_end(&mut bytes).await?;
@@ -196,10 +274,10 @@ async fn probe(runtime: &Path, state: &Path) -> Result<()> {
         ensure!(bytes == b"ready\n", "Worker policy unavailable");
         Ok::<_, anyhow::Error>(())
     })
-    .await;
-    tokio::task::spawn_blocking(move || child.cleanup()).await??;
-    result??;
-    Ok(())
+    .await
+    .context("Worker probe deadline exceeded")
+    .and_then(std::convert::identity);
+    child.finish(result).await
 }
 
 /// Shares the API runtime while workers receive only public paths and project
@@ -207,7 +285,7 @@ async fn probe(runtime: &Path, state: &Path) -> Result<()> {
 pub struct Supervisor {
     runtime: PathBuf,
     state: PathBuf,
-    permits: tokio::sync::Semaphore,
+    permits: Arc<Semaphore>,
 }
 
 impl Supervisor {
@@ -241,12 +319,13 @@ impl Supervisor {
         Ok(Self {
             runtime,
             state,
-            permits: tokio::sync::Semaphore::new(2),
+            permits: Arc::new(Semaphore::new(2)),
         })
     }
 
-    /// Dropping this future kills and reaps its worker through the process
-    /// guard.
+    /// Dropping this future schedules process-group termination and workspace
+    /// removal on the blocking pool. The worker retains its capacity slot
+    /// until cleanup finishes.
     ///
     /// # Errors
     ///
@@ -258,11 +337,10 @@ impl Supervisor {
             !bytes.is_empty() && bytes.len() <= MAX_FRAME,
             "Worker request exceeds limit"
         );
-        let _permit = self
-            .permits
-            .try_acquire()
+        let permit = Arc::clone(&self.permits)
+            .try_acquire_owned()
             .context("Worker capacity exhausted")?;
-        compile(&self.runtime, &self.state, bytes).await
+        compile(&self.runtime, &self.state, bytes, permit).await
     }
 }
 
@@ -270,11 +348,48 @@ impl Supervisor {
 mod tests {
     use super::*;
 
+    #[test]
+    fn cancelled_workspace_cleanup_runs_on_the_blocking_pool() -> Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()?;
+        runtime.block_on(async {
+            let (release, blocker) = std::sync::mpsc::channel();
+            let blocked = tokio::task::spawn_blocking(move || blocker.recv());
+            let directory = tempfile::tempdir()?;
+            let path = directory.path().to_path_buf();
+            let permits = Arc::new(Semaphore::new(1));
+            let permit = Arc::clone(&permits).try_acquire_owned()?;
+
+            drop(Running {
+                resources: Some(WorkerResources {
+                    pid: None,
+                    directory: Some(directory),
+                    _permit: Some(permit),
+                }),
+            });
+            let queued = path.exists();
+            let unavailable = permits.available_permits() == 0;
+            release.send(())?;
+            blocked.await??;
+            let _slot = tokio::time::timeout(
+                Duration::from_secs(5),
+                permits.acquire(),
+            )
+            .await??;
+            assert!(queued, "Workspace cleanup blocked the async executor");
+            assert!(unavailable, "Cancelled work released its slot early");
+            assert!(!path.exists(), "Releasing the slot left a workspace");
+            Ok(())
+        })
+    }
+
     fn unavailable() -> Supervisor {
         Supervisor {
             runtime: PathBuf::from("/missing-runtime"),
             state: PathBuf::from("/missing-state"),
-            permits: tokio::sync::Semaphore::new(2),
+            permits: Arc::new(Semaphore::new(2)),
         }
     }
 
@@ -314,7 +429,7 @@ mod tests {
         let supervisor = Supervisor {
             runtime: PathBuf::from("/missing-runtime"),
             state: state.path().to_path_buf(),
-            permits: tokio::sync::Semaphore::new(2),
+            permits: Arc::new(Semaphore::new(2)),
         };
         assert!(supervisor.compile(b"{}").await.is_err());
         assert_eq!(supervisor.permits.available_permits(), 2);
