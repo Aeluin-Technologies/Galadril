@@ -1,7 +1,9 @@
 """Bind Bazel coverage artifacts to the sources and invocation that produced them."""
 
+import re
 from hashlib import sha256
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,9 +23,21 @@ class BazelFinish(BaseModel):
     exit: BazelExit = Field(validation_alias="exitCode")
 
 
+class BazelLog(BaseModel):
+    name: str = ""
+    uri: str | None = None
+
+
+class BazelToolLogs(BaseModel):
+    log: tuple[BazelLog, ...] = ()
+
+
 class BazelEvent(BaseModel):
     started: BazelStart | None = None
     finished: BazelFinish | None = None
+    tool_logs: BazelToolLogs | None = Field(
+        None, validation_alias="buildToolLogs"
+    )
     terminal: bool = Field(False, validation_alias="lastMessage")
 
 
@@ -52,6 +66,22 @@ def source_fingerprint(root: Path, paths: list[str]) -> str:
     return digest.hexdigest()
 
 
+def _verify_lcov_blob(uri: str, digest: str, size: int) -> None:
+    """Check the advertised SHA-256 identity of the uncompressed Bazel report."""
+    parsed = urlsplit(uri)
+    if parsed.scheme != "bytestream":
+        return
+
+    blob = re.fullmatch(
+        r".*/(?:blobs|compressed-blobs/[a-z][a-z0-9_]*)/([0-9a-f]{64})/([0-9]+)",
+        parsed.path,
+    )
+    if blob is None or not parsed.netloc or parsed.query or parsed.fragment:
+        raise ValueError("Invalid Bazel coverage CAS URI")
+    if blob.group(1) != digest or int(blob.group(2)) != size:
+        raise ValueError("LCOV does not match the Bazel coverage CAS identity")
+
+
 def capture(
     root: Path,
     paths: list[str],
@@ -61,10 +91,15 @@ def capture(
     artifact: Path,
     execution_roots: tuple[str, ...] = (),
 ) -> CoverageEvidence:
-    """Materialize evidence only after a stable Bazel coverage command finishes."""
+    """Materialize evidence after Bazel coverage finishes on stable sources.
+
+    A ByteStream report must match the uncompressed digest and byte length
+    advertised in the build events. Local file references have no CAS identity.
+    """
 
     started = None
     finished = None
+    coverage_log: BazelLog | None = None
     terminal = False
     for line in events.splitlines():
         if not line:
@@ -78,6 +113,13 @@ def capture(
             if finished is not None:
                 raise ValueError("Multiple Bazel finishes in coverage evidence")
             finished = event.finished
+        if event.tool_logs is not None:
+            for log in event.tool_logs.log:
+                if log.name != "coverage_report.lcov":
+                    continue
+                if coverage_log is not None:
+                    raise ValueError("Multiple Bazel coverage reports")
+                coverage_log = log
         terminal = event.terminal
     if (
         started is None
@@ -94,12 +136,16 @@ def capture(
     if not lcov or b"end_of_record" not in lcov:
         raise ValueError("Bazel coverage produced no complete LCOV records")
 
+    digest = sha256(lcov).hexdigest()
+    if coverage_log is not None and coverage_log.uri is not None:
+        _verify_lcov_blob(coverage_log.uri, digest, len(lcov))
+
     receipt = CoverageEvidence(
         invocation=started.invocation,
         bazel_version=started.version,
         exit_code=finished.exit.code,
         source_sha256=current,
-        lcov_sha256=sha256(lcov).hexdigest(),
+        lcov_sha256=digest,
         execution_roots=execution_roots,
     )
     artifact.mkdir(parents=True, exist_ok=True)
