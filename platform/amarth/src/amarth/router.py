@@ -118,8 +118,14 @@ class AmarthRouter:
     ) -> AnalysisResult:
         """Runs causal discovery over scalar, vector, and graph-derived signals.
 
-        Temporal discovery compares prior edges with discovered feature labels.
-        Static discovery normalizes prior labels to the scalar column names.
+        Temporal discovery aligns in stable timestamp order after parsing
+        timestamps as UTC. Static discovery normalizes prior labels to scalar
+        column names. The supplied frame and graph remain owned by the caller.
+
+        Raises:
+            ValueError: A temporal input lacks valid timestamps, a projected
+                embedding feature would overwrite a column, or the outcome
+                cannot be resolved.
         """
         logger.info("amarth_router_started", rows=len(df), cols=len(df.columns))
         vectors = tuple(
@@ -130,7 +136,8 @@ class AmarthRouter:
                 )
             )
         )
-        df_clean = self._preprocess_data(df, is_temporal=bool(time_col))
+        ordered = self._chronological_frame(df, time_col) if time_col else df
+        df_clean = self._preprocess_data(ordered, is_temporal=bool(time_col))
         params = self._infer_dynamic_parameters(
             df_clean, time_col, user_window_size=window_size
         )
@@ -191,6 +198,25 @@ class AmarthRouter:
                 "inferred_params": params,
             },
         }
+
+    @staticmethod
+    def _chronological_frame(df: pd.DataFrame, column: str) -> pd.DataFrame:
+        """Normalizes temporal order before imputation, discovery, and shifting."""
+        values = df.get(column)
+        if not isinstance(values, pd.Series) or values.empty:
+            raise ValueError(
+                "temporal analysis requires a non-empty timestamp column"
+            )
+        timestamps = pd.to_datetime(values, utc=True)
+        if timestamps.isna().any():
+            raise ValueError(
+                "temporal analysis requires a timestamp for every row"
+            )
+
+        normalized = df.assign(**{column: timestamps})
+        if timestamps.is_monotonic_increasing:
+            return normalized
+        return normalized.sort_values(column, kind="stable")
 
     def _infer_dynamic_parameters(
         self,
@@ -301,9 +327,18 @@ class AmarthRouter:
                     svd_solver="randomized",
                     random_state=0,
                 ).fit_transform(matrix)
+            component_names = [
+                f"{column}.pc{component}"
+                for component in range(matrix.shape[1])
+            ]
+            if not expanded.columns.intersection(component_names).empty:
+                raise ValueError(
+                    "embedding components overlap existing columns"
+                )
+
             expanded = expanded.drop(columns=[column])
-            for component in range(matrix.shape[1]):
-                expanded[f"{column}.pc{component}"] = matrix[:, component]
+            for component, name in enumerate(component_names):
+                expanded[name] = matrix[:, component]
             logger.info(
                 "embedding_projected",
                 feature=column,
@@ -540,7 +575,7 @@ class AmarthRouter:
                     "causal_effect_estimation_failed",
                     treatment=treatment,
                     outcome=target_outcome,
-                    error=str(exc),
+                    error_type=type(exc).__name__,
                 )
                 continue
             if result is not None and result.refutation_passed:
@@ -556,6 +591,7 @@ class AmarthRouter:
     ) -> list[CausalLink]:
         """Converts discovery edges into graph-store-ready causal contracts."""
         links: list[CausalLink] = []
+        supports_counterfactual = nx.is_directed_acyclic_graph(dag)
         for source, target, data in dag.edges(data=True):
             lag_steps = int(data.get("optimal_lag", 0))
             source_name = str(source)
@@ -578,20 +614,27 @@ class AmarthRouter:
                         np.clip(data.get("stability", 1.0), 0.0, 1.0)
                     ),
                     method=str(data.get("method", "eskg.prior")),
-                    source_node_ids=feature_node_ids.get(
-                        self._feature_family(source_name), ()
+                    source_node_ids=self._feature_provenance(
+                        source_name, feature_node_ids
                     ),
-                    target_node_ids=feature_node_ids.get(
-                        self._feature_family(target_name), ()
+                    target_node_ids=self._feature_provenance(
+                        target_name, feature_node_ids
                     ),
-                    supports_counterfactual=nx.is_directed_acyclic_graph(dag),
+                    supports_counterfactual=supports_counterfactual,
                 )
             )
         return links
 
     @staticmethod
-    def _feature_family(feature: str) -> str:
-        return feature.split(".", 1)[0]
+    def _feature_provenance(
+        feature: str, feature_node_ids: dict[str, tuple[str, ...]]
+    ) -> tuple[str, ...]:
+        """Looks up the most specific known family of a qualified feature."""
+        while feature:
+            if feature in feature_node_ids:
+                return feature_node_ids[feature]
+            feature, _, _ = feature.rpartition(".")
+        return ()
 
     @staticmethod
     def _optional_probability(value: object) -> float | None:

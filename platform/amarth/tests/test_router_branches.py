@@ -1,5 +1,7 @@
 """Branch-focused tests for causal analysis orchestration."""
 
+from __future__ import annotations
+
 from collections.abc import Hashable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -100,6 +102,87 @@ def test_analyze_temporal_data_aligns_and_infers_interval() -> None:
     assert result["metadata"]["samples_processed"] == 10
     assert result["metadata"]["sampling_interval_seconds"] == 3.0
     assert result["causal_links"][0].time_lag_seconds == 6.0
+
+
+def test_temporal_alignment_uses_chronological_order_without_mutating_input() -> (
+    None
+):
+    """Matches every outcome with its predecessor in timestamp order."""
+    frame = pd.DataFrame(
+        {
+            "timestamp": [
+                "2026-01-03T00:00:00Z",
+                "2026-01-01T00:00:00Z",
+                "2026-01-02T00:00:00Z",
+            ],
+            "cause": [30.0, 10.0, 20.0],
+            "outcome": [300.0, 100.0, 200.0],
+        }
+    )
+    dag: nx.DiGraph[Hashable] = nx.DiGraph()
+    dag.add_edge("cause", "outcome", optimal_lag=1)
+    captured: list[pd.DataFrame] = []
+
+    def estimate(*, df: pd.DataFrame, **_kwargs: object) -> list[object]:
+        captured.append(df)
+        return []
+
+    router = AmarthRouter()
+    with (
+        patch.object(router, "_windowed_temporal_discovery", return_value=dag),
+        patch.object(router, "_estimate_effects", side_effect=estimate),
+    ):
+        result = router.analyze(frame, "outcome", time_col="timestamp")
+
+    [aligned] = captured
+    assert aligned["cause"].to_list() == [10.0, 20.0]
+    assert aligned["outcome"].to_list() == [200.0, 300.0]
+    assert result["analysis_frame"]["cause"].to_list() == [10.0, 20.0, 30.0]
+    assert frame["cause"].to_list() == [30.0, 10.0, 20.0]
+
+
+def test_projection_rejects_an_existing_scalar_feature_name() -> None:
+    """Protects a scalar input from replacement by a projected component."""
+    frame = pd.DataFrame(
+        {
+            "embedding": [[1.0], [2.0]],
+            "embedding.pc0": [10.0, 20.0],
+            "outcome": [0.0, 1.0],
+        }
+    )
+    with pytest.raises(
+        ValueError, match="embedding components overlap existing columns"
+    ):
+        AmarthRouter().analyze(
+            frame,
+            "outcome",
+            embedding_col="embedding",
+            prior_graph=nx.DiGraph(),
+        )
+
+
+def test_router_keeps_most_specific_provenance_for_dotted_families() -> None:
+    """Resolves qualified feature labels to their longest matching ESKG family."""
+    frame = pd.DataFrame(
+        {"signal.camera.value": [1.0, 2.0], "outcome": [0.0, 1.0]}
+    )
+    prior: nx.DiGraph[Hashable] = nx.DiGraph(
+        [("signal.camera.value", "outcome")]
+    )
+    router = AmarthRouter()
+    with patch.object(router, "_estimate_effects", return_value=[]):
+        result = router.analyze(
+            frame,
+            "outcome",
+            prior_graph=prior,
+            feature_node_ids={
+                "signal": ("unrelated",),
+                "signal.camera": ("camera",),
+            },
+        )
+
+    [link] = result["causal_links"]
+    assert link.source_node_ids == ("camera",)
 
 
 @pytest.mark.parametrize(
