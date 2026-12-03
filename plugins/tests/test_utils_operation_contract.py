@@ -2,14 +2,20 @@
 
 import tempfile
 import unittest
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
+from galadril_plugins.utils.discovery import Discovery, DiscoveryResult
 from galadril_plugins.utils.models import (
     ConnectionInput,
     Credentials,
     Principal,
 )
+from galadril_plugins.utils.oauth import OAuthClient
 from galadril_plugins.utils.service import MailService, create_app
 from galadril_plugins.utils.store import MailStore
 from galadril_plugins.utils.transport import (
@@ -28,11 +34,17 @@ class _ConnectionTransport(MailTransport):
         super().__init__()
         self.fail_authentication = False
         self.connection_tests = 0
+        self.validated_servers: list[tuple[str, str, int]] = []
 
     def test(self, config: ConnectionInput, credentials: Credentials) -> None:
         self.connection_tests += 1
         if self.fail_authentication:
             raise SmtpAuthenticationError("AUTHENTICATION_FAILED")
+
+    def validate_servers(
+        self, imap_host: str, smtp_host: str, smtp_port: int
+    ) -> None:
+        self.validated_servers.append((imap_host, smtp_host, smtp_port))
 
 
 class OperationContract(unittest.IsolatedAsyncioTestCase):
@@ -63,6 +75,13 @@ class OperationContract(unittest.IsolatedAsyncioTestCase):
             "k" * 48,
             "http://scribe",
             {},
+            oauth_clients={
+                "google": OAuthClient(
+                    client_id="fixture-client",
+                    client_secret=SecretStr("fixture-client-secret"),
+                    redirect_uri="https://mail.example.org/settings/email",
+                )
+            },
             tracking_origin="https://mail.example.org",
             tracking_key="t" * 48,
         )
@@ -91,6 +110,130 @@ class OperationContract(unittest.IsolatedAsyncioTestCase):
                 "x-utils-delegated": "true" if delegated else "false",
             },
         )
+
+    async def test_enrollment_separates_discovery_from_provider_consent(
+        self,
+    ) -> None:
+        async def discover(
+            _discovery: Discovery, domain: str
+        ) -> DiscoveryResult:
+            return DiscoveryResult(
+                domain=domain,
+                imap=(),
+                smtp=(),
+                imap_status="absent",
+                smtp_status="absent",
+            )
+
+        with patch.object(Discovery, "discover", new=discover):
+            discovered = await self.operation(
+                self.owner, "discover", domain="EXAMPLE.ORG"
+            )
+        self.assertEqual(discovered.status_code, 200)
+        self.assertEqual(
+            json_at(_JSON.validate_json(discovered.content), "domain"),
+            "example.org",
+        )
+        providers = await self.operation(self.owner, "providers")
+        self.assertEqual(_JSON.validate_json(providers.content), ["google"])
+
+        servers: dict[str, JsonValue] = {
+            "imap_host": "imap.example.org",
+            "smtp_host": "smtp.example.org",
+            "smtp_port": 587,
+        }
+        validated = await self.operation(
+            self.owner, "validate_servers", servers=servers
+        )
+        self.assertEqual(validated.status_code, 200)
+        self.assertEqual(
+            self.transport.validated_servers,
+            [("imap.example.org", "smtp.example.org", 587)],
+        )
+        self.assertEqual(self.transport.connection_tests, 0)
+
+        config = _JSON.validate_json(self.config.model_dump_json())
+        imported = await self.operation(
+            self.owner,
+            "create",
+            config=config,
+            credentials={
+                "username": "fixture-user",
+                "password": "fixture-auth",
+                "auth": "google",
+            },
+        )
+        self.assertEqual(imported.status_code, 400)
+        self.assertEqual(len(self.store.accounts(self.owner)), 1)
+
+        started = await self.operation(
+            self.owner,
+            "oauth_start",
+            provider="google",
+            address="new@example.org",
+        )
+        self.assertEqual(started.status_code, 200)
+        url = urlsplit(
+            json_at(_JSON.validate_json(started.content), "url", expected=str)
+        )
+        query = parse_qs(url.query)
+        self.assertEqual(url.hostname, "accounts.google.com")
+        self.assertEqual(query["code_challenge_method"], ["S256"])
+        self.assertEqual(query["prompt"], ["consent"])
+        state = query["state"][0]
+
+        exchanges: list[str] = []
+
+        def token(request: httpx.Request) -> httpx.Response:
+            exchanges.append(request.url.host)
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "fixture-access",
+                    "refresh_token": "fixture-refresh",
+                },
+            )
+
+        @asynccontextmanager
+        async def provider(
+            _service: MailService,
+        ) -> AsyncGenerator[httpx.AsyncClient]:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(token)
+            ) as client:
+                yield client
+
+        with patch.object(MailService, "http", new=provider):
+            denied = await self.operation(
+                self.foreign_owner,
+                "oauth_finish",
+                state=state,
+                code="fixture-code",
+            )
+            self.assertEqual(denied.status_code, 400)
+            self.assertEqual(exchanges, [])
+
+            connected = await self.operation(
+                self.owner, "oauth_finish", state=state, code="fixture-code"
+            )
+            self.assertEqual(connected.status_code, 200)
+            result = _JSON.validate_json(connected.content)
+            self.assertEqual(
+                json_at(result, "config", "address"), "new@example.org"
+            )
+            self.assertEqual(
+                json_at(result, "config", "smtp_host"), "smtp.gmail.com"
+            )
+            self.assertNotIn("fixture-access", connected.text)
+            self.assertNotIn("fixture-refresh", connected.text)
+
+            replay = await self.operation(
+                self.owner, "oauth_finish", state=state, code="fixture-code"
+            )
+            self.assertEqual(replay.status_code, 400)
+
+        self.assertEqual(exchanges, ["oauth2.googleapis.com"])
+        self.assertEqual(self.transport.connection_tests, 1)
 
     async def test_delegation_minimizes_disclosure_and_does_not_grant_consent(
         self,
@@ -243,7 +386,7 @@ class OperationContract(unittest.IsolatedAsyncioTestCase):
         )
         accounts = self.store.accounts(self.owner)
         self.assertEqual(
-            json_at(accounts, 0, "sending_status"), "authentication_failed"
+            json_at(accounts[0], "sending_status"), "authentication_failed"
         )
 
         self.transport.fail_authentication = False
@@ -254,7 +397,7 @@ class OperationContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_JSON.validate_json(verified.content), {"ok": True})
         self.assertEqual(self.transport.connection_tests, 2)
         self.assertEqual(
-            json_at(self.store.accounts(self.owner), 0, "sending_status"),
+            json_at(self.store.accounts(self.owner)[0], "sending_status"),
             "verified",
         )
 
