@@ -883,6 +883,81 @@ def _specialist_consultation_program(
     )
 
 
+class _GenerationAccounting:
+    """Publish cumulative usage and record only the work of the current attempt."""
+
+    __slots__ = ("usage", "_emit", "_initial", "_elapsed_before", "_started_at")
+
+    def __init__(
+        self, resumed: ExecutionState | None, emit: ActivitySink
+    ) -> None:
+        if resumed is None:
+            self.usage = RunUsage()
+            self._elapsed_before = 0.0
+        else:
+            self.usage = RunUsage(
+                requests=resumed.requests,
+                cost=resumed.cost_usd,
+                tool_calls=resumed.tool_calls,
+                input_tokens=resumed.input_tokens,
+                output_tokens=resumed.output_tokens,
+            )
+            self._elapsed_before = resumed.elapsed_seconds
+        self._emit = emit
+        self._initial = (
+            self.usage.requests,
+            self.usage.tool_calls,
+            self.usage.input_tokens,
+            self.usage.output_tokens,
+            float(self.usage.cost or 0),
+        )
+        self._started_at = time.monotonic()
+
+    def elapsed_seconds(self) -> float:
+        return self._elapsed_before + (time.monotonic() - self._started_at)
+
+    async def publish(
+        self, reason: Literal["budget", "timeout", "error"] | None = None
+    ) -> None:
+        await self._emit(
+            UsageActivity(
+                requests=self.usage.requests,
+                tool_calls=self.usage.tool_calls,
+                input_tokens=self.usage.input_tokens,
+                output_tokens=self.usage.output_tokens,
+                elapsed_seconds=self.elapsed_seconds(),
+                cost_usd=float(self.usage.cost)
+                if self.usage.cost is not None
+                else None,
+                stop_reason=reason,
+            ).model_dump_json()
+        )
+
+    def record(self, runtime: "Runtime", alias: str, mode: str) -> None:
+        """Record attempt deltas, including when its consumer cancelled it."""
+        requests, tools, inputs, outputs, cost = self._initial
+        attributes = {"model_alias": alias, "execution_mode": mode}
+        runtime.iterations.add(
+            max(0, self.usage.requests - requests), attributes
+        )
+        runtime.tool_calls.add(
+            max(0, self.usage.tool_calls - tools), attributes
+        )
+        runtime.tokens.add(
+            max(0, self.usage.input_tokens - inputs),
+            {**attributes, "direction": "input"},
+        )
+        runtime.tokens.add(
+            max(0, self.usage.output_tokens - outputs),
+            {**attributes, "direction": "output"},
+        )
+        runtime.duration.record(time.monotonic() - self._started_at, attributes)
+        if self.usage.cost is not None:
+            runtime.cost.record(
+                max(0.0, float(self.usage.cost) - cost), attributes
+            )
+
+
 class Runtime:
     __slots__ = (
         "plugins",
@@ -1586,6 +1661,38 @@ class Runtime:
                 self.interactions.close(identifier)
             await asyncio.gather(producer, return_exceptions=True)
 
+    async def _prepare_generation_model(
+        self,
+        alias: str,
+        request: RunRequest,
+        policy: SecretPolicy,
+        emit: ActivitySink,
+    ) -> Model:
+        """Resolve the account-specific model inside the run lifetime."""
+        selected = self.models[alias]
+        if (
+            self.chatgpt is not None
+            and request.openai_owner_id is not None
+            and self.settings.models[alias].provider == "openai"
+        ):
+            from galadril_scribe.chatgpt_model import ChatGPTModel
+
+            config = self.settings.models[alias]
+            selected = ChatGPTModel(
+                config.model,
+                accounts=self.chatgpt,
+                owner=request.openai_owner_id,
+                api_key=config.api_key or self.settings.openai_api_key,
+                client=self.client,
+                emit=emit,
+                profile=openai_model_profile(config.model),
+                protect=policy.register_secret,
+            )
+            selected.api_only = (
+                await self.chatgpt.status(request.openai_owner_id)
+            ).quota_exhausted
+        return selected
+
     async def _generate(
         self,
         request: RunRequest,
@@ -1685,22 +1792,8 @@ class Runtime:
             or self.settings.web_search_provider != "openai"
         ):
             deps.public_search = None
-        usage = RunUsage(
-            requests=resumed.requests if resumed else 0,
-            cost=resumed.cost_usd if resumed else None,
-            tool_calls=resumed.tool_calls if resumed else 0,
-            input_tokens=resumed.input_tokens if resumed else 0,
-            output_tokens=resumed.output_tokens if resumed else 0,
-        )
-        initial_requests, initial_input, initial_output, initial_tools = (
-            usage.requests,
-            usage.input_tokens,
-            usage.output_tokens,
-            usage.tool_calls,
-        )
-        initial_cost = usage.cost
-        started_at = time.monotonic()
-        prior_elapsed = resumed.elapsed_seconds if resumed else 0.0
+        accounting = _GenerationAccounting(resumed, emit)
+        usage = accounting.usage
         saved_reports = resumed.team_reports if resumed else '{"reports":[]}'
         saved_report_ids = resumed.team_report_ids if resumed else ()
         memory = ResearchMemory()
@@ -1755,28 +1848,6 @@ class Runtime:
             if request.team is not None
             else self.teams.get(request.team_id)
         )
-        selected = self.models[alias]
-        if (
-            self.chatgpt is not None
-            and request.openai_owner_id is not None
-            and self.settings.models[alias].provider == "openai"
-        ):
-            from galadril_scribe.chatgpt_model import ChatGPTModel
-
-            config = self.settings.models[alias]
-            selected = ChatGPTModel(
-                config.model,
-                accounts=self.chatgpt,
-                owner=request.openai_owner_id,
-                api_key=config.api_key or self.settings.openai_api_key,
-                client=self.client,
-                emit=emit,
-                profile=openai_model_profile(config.model),
-                protect=policy.register_secret,
-            )
-            selected.api_only = (
-                await self.chatgpt.status(request.openai_owner_id)
-            ).quota_exhausted
         with trace.get_tracer("galadril.scribe").start_as_current_span(
             "scribe.run",
             attributes={
@@ -1787,9 +1858,15 @@ class Runtime:
             },
         ):
             try:
-                async with asyncio.timeout(
-                    max(0.001, budget.timeout_seconds - prior_elapsed)
-                ):
+                remaining = (
+                    budget.timeout_seconds - accounting.elapsed_seconds()
+                )
+                if remaining <= 0:
+                    raise TimeoutError("Generation time budget exhausted")
+                async with asyncio.timeout(remaining):
+                    selected = await self._prepare_generation_model(
+                        alias, request, policy, emit
+                    )
                     history = (
                         await _initial_message_history(
                             request.history, deps.media
@@ -2169,26 +2246,6 @@ class Runtime:
                         memory_capability.toolset(request_checkpoint)
                     )
 
-                    async def publish_usage(
-                        reason: Literal["budget", "timeout", "error"]
-                        | None = None,
-                    ) -> None:
-                        await emit(
-                            UsageActivity(
-                                requests=usage.requests,
-                                tool_calls=usage.tool_calls,
-                                input_tokens=usage.input_tokens,
-                                output_tokens=usage.output_tokens,
-                                elapsed_seconds=prior_elapsed
-                                + time.monotonic()
-                                - started_at,
-                                cost_usd=float(usage.cost)
-                                if usage.cost is not None
-                                else None,
-                                stop_reason=reason,
-                            ).model_dump_json()
-                        )
-
                     async def save_native_snapshot(
                         snapshot: ContinuableSnapshot,
                     ) -> None:
@@ -2215,9 +2272,7 @@ class Runtime:
                             tool_calls=usage.tool_calls,
                             input_tokens=usage.input_tokens,
                             output_tokens=usage.output_tokens,
-                            elapsed_seconds=prior_elapsed
-                            + time.monotonic()
-                            - started_at,
+                            elapsed_seconds=accounting.elapsed_seconds(),
                             safe=safe,
                             cost_usd=usage.cost,
                             mission=writing_mission,
@@ -2294,12 +2349,12 @@ class Runtime:
                     ) as run:
                         async with aclosing(
                             _publish_agent_text(
-                                run, policy, emit, publish_usage
+                                run, policy, emit, accounting.publish
                             )
                         ) as publication:
                             async for chunk in publication:
                                 yield chunk
-                await publish_usage()
+                await accounting.publish()
                 self.runs.add(1, {"status": "completed"})
                 yield Chunk(kind="completed")
             except Exception as error:
@@ -2328,51 +2383,16 @@ class Runtime:
                     model_request_limit=limits.request_limit,
                     tool_call_limit=limits.tool_calls_limit,
                 )
-                await emit(
-                    UsageActivity(
-                        requests=usage.requests,
-                        tool_calls=usage.tool_calls,
-                        input_tokens=usage.input_tokens,
-                        output_tokens=usage.output_tokens,
-                        elapsed_seconds=prior_elapsed
-                        + time.monotonic()
-                        - started_at,
-                        cost_usd=float(usage.cost)
-                        if usage.cost is not None
-                        else None,
-                        stop_reason="budget"
-                        if isinstance(error, UsageLimitExceeded)
-                        else "timeout"
-                        if isinstance(error, TimeoutError)
-                        else "error",
-                    ).model_dump_json()
+                await accounting.publish(
+                    "budget"
+                    if isinstance(error, UsageLimitExceeded)
+                    else "timeout"
+                    if isinstance(error, TimeoutError)
+                    else "error"
                 )
                 yield Chunk(kind="failed", content="Agent generation failed")
             finally:
-                attributes = {
-                    "model_alias": alias,
-                    "execution_mode": request.execution_mode,
-                }
-                self.iterations.add(
-                    max(0, usage.requests - initial_requests), attributes
-                )
-                self.tool_calls.add(
-                    max(0, usage.tool_calls - initial_tools), attributes
-                )
-                self.tokens.add(
-                    max(0, usage.input_tokens - initial_input),
-                    {**attributes, "direction": "input"},
-                )
-                self.tokens.add(
-                    max(0, usage.output_tokens - initial_output),
-                    {**attributes, "direction": "output"},
-                )
-                self.duration.record(time.monotonic() - started_at, attributes)
-                if usage.cost is not None:
-                    self.cost.record(
-                        max(0.0, float(usage.cost) - float(initial_cost or 0)),
-                        attributes,
-                    )
+                accounting.record(self, alias, request.execution_mode)
 
 
 def create_app(runtime: Runtime) -> FastAPI:

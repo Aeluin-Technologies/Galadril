@@ -2,6 +2,19 @@
 load("@rules_python//python:defs.bzl", "py_test")
 
 py_test(
+    name = "generation_lifecycle_test",
+    srcs = ["test_generation_lifecycle.py"],
+    main = "test_generation_lifecycle.py",
+    legacy_create_init = False,
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
     name = "specialist_consultation_test",
     srcs = ["test_specialist_consultation.py"],
     main = "test_specialist_consultation.py",
