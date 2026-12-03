@@ -98,6 +98,119 @@ def test_fixture_clearance_grant_is_public_and_preserves_existing_clearance(
     assert query.endswith("ON CONFLICT (tenant_id, user_id) DO NOTHING")
 
 
+def test_pipeline_probe_rejects_a_malformed_outbox_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a PostgreSQL integer zero proves that the outbox is drained."""
+    correlation_id = str(uuid4())
+
+    class Cursor:
+        def __init__(self, query: str) -> None:
+            self.query = query
+
+        async def fetchone(self) -> tuple[object, ...]:
+            if "authz_outbox" in self.query:
+                return (0.25,)
+            return ("entity", {"label": "example"})
+
+        async def fetchall(self) -> list[tuple[str, str, str, None]]:
+            return [
+                (step, "completed", correlation_id, None)
+                for step in ("infer", "resolve", "sink")
+            ]
+
+    class Connection:
+        async def __aenter__(self) -> Connection:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def execute(
+            self, query: str, _parameters: tuple[str, ...]
+        ) -> Cursor:
+            return Cursor(query)
+
+    async def connect(_dsn: str) -> Connection:
+        return Connection()
+
+    monkeypatch.setattr(e2e_clients.psycopg.AsyncConnection, "connect", connect)
+    with pytest.raises(
+        AssertionError, match="PostgreSQL count must be an integer"
+    ):
+        asyncio.run(e2e_clients.read_pipeline_state())
+
+
+@pytest.mark.parametrize("status", [200, 404, 403])
+def test_s3_probe_distinguishes_absence_from_denial(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """Close the SDK client on every path and propagate non-404 failures."""
+    calls: list[str] = []
+    key = f"{e2e_clients.TENANT_ID}/raw/default/nonce/source.txt"
+
+    class Client:
+        async def __aenter__(self) -> Client:
+            calls.append("open")
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            calls.append("close")
+
+        async def head_object(
+            self, *, Bucket: str, Key: str
+        ) -> dict[str, dict[str, str]]:
+            assert (Bucket, Key) == ("lake", key)
+            calls.append("head")
+            if status != 200:
+                raise e2e_clients.ClientError(
+                    {
+                        "Error": {"Code": str(status), "Message": "fixture"},
+                        "ResponseMetadata": {
+                            "HTTPStatusCode": status,
+                            "RequestId": "fixture",
+                            "HostId": "fixture",
+                            "HTTPHeaders": {},
+                            "RetryAttempts": 0,
+                        },
+                    },
+                    "HeadObject",
+                )
+            return {"Metadata": {"tenant-id": e2e_clients.TENANT_ID}}
+
+        async def get_object_tagging(
+            self, *, Bucket: str, Key: str
+        ) -> dict[str, list[dict[str, str]]]:
+            assert (Bucket, Key) == ("lake", key)
+            calls.append("tags")
+            return {"TagSet": [{"Key": "source", "Value": "fixture"}]}
+
+    class Session:
+        def client(self, service: str, **_configuration: object) -> Client:
+            assert service == "s3"
+            return Client()
+
+    monkeypatch.setattr(e2e_clients.aioboto3, "Session", Session)
+    if status == 403:
+        with pytest.raises(e2e_clients.ClientError):
+            asyncio.run(e2e_clients.read_s3_object(key))
+    else:
+        result = asyncio.run(e2e_clients.read_s3_object(key))
+        if status == 200:
+            assert result == e2e_clients.S3ObjectEvidence(
+                metadata={"tenant-id": e2e_clients.TENANT_ID},
+                tags={"source": "fixture"},
+            )
+        else:
+            assert result is None
+
+    assert calls == (
+        ["open", "head", "tags", "close"]
+        if status == 200
+        else ["open", "head", "close"]
+    )
+
+
 def test_causal_dispatch_continues_the_completed_sink_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -648,16 +761,19 @@ def test_ci_fails_on_the_first_test_failure() -> None:
     assert attempts == ["1"]
 
 
+@pytest.mark.parametrize("valid_members", [True, False])
 def test_vision_kafka_probe_has_a_transport_deadline(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, valid_members: bool
 ) -> None:
-    """Prevents librdkafka cleanup from trapping readiness diagnostics."""
+    """Bounds broker waits and rejects malformed readiness observations."""
     configuration: dict[str, object] = {}
 
     class Future:
         def result(self, timeout: float | None = None) -> object:
             assert timeout == 3.0
-            return SimpleNamespace(members=(object(),))
+            return SimpleNamespace(
+                members=[object()] if valid_members else "malformed"
+            )
 
     class Admin:
         def __init__(self, settings: dict[str, object]) -> None:
@@ -671,7 +787,13 @@ def test_vision_kafka_probe_has_a_transport_deadline(
 
     monkeypatch.setattr(e2e_clients, "AdminClient", Admin)
 
-    assert _vision_consumers_ready() is True
+    if valid_members:
+        assert _vision_consumers_ready() is True
+    else:
+        with pytest.raises(
+            AssertionError, match="Kafka group members must be a list"
+        ):
+            _vision_consumers_ready()
     assert configuration == {
         "bootstrap.servers": "127.0.0.1:19092",
         "request.timeout.ms": 3000,

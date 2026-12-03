@@ -310,14 +310,15 @@ py_library(
         "//infrastructure/envoy:testing",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/registry/python/galadril_registry_api",
+        "@pip//aioboto3",
         "@pip//authzed",
-        "@pip//boto3",
         "@pip//botocore",
         "@pip//confluent_kafka",
         "@pip//grpcio",
         "@pip//httpx",
         "@pip//protobuf",
         "@pip//psycopg",
+        "@pip//pydantic",
     ],
 )
 
