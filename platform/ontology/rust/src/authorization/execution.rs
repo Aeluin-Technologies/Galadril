@@ -111,6 +111,11 @@ impl ExecutionContext {
         {
             return Err(FlowError::Binding);
         }
+
+        // The checked effect owns this guard through authorization and its
+        // backend operation. Keep same-calculation waiters in FIFO order.
+        // The host bounds its work and cancels abandoned operations. Nested
+        // admission on this calculation cannot run while the effect is held.
         Ok(Arc::clone(&self.state).lock_owned().await)
     }
 }
