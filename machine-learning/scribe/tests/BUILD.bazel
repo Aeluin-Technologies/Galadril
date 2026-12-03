@@ -101,7 +101,7 @@ py_test(
     srcs = ["test_official_hipporag.py"],
     main = "test_official_hipporag.py",
     legacy_create_init = False,
-    deps = ["//machine-learning/scribe/python/galadril_scribe", "//third_party/hipporag/cpu:torch_cpu", "@pip//pytest"],
+    deps = ["//machine-learning/scribe/python/galadril_scribe", "//third_party/hipporag/cpu:torch_cpu", "@pip//pydantic", "@pip//pytest"],
 )
 
 py_test(
@@ -242,7 +242,7 @@ py_test(
     legacy_create_init = False,
     deps = [
         "//machine-learning/scribe/python/galadril_scribe",
-        "@pip//httpx", "@pip//pydantic_ai_slim", "@pip//pytest", "@pip//anyio",
+        "@pip//httpx", "@pip//pydantic", "@pip//pydantic_ai_slim", "@pip//pytest", "@pip//anyio",
     ],
 )
 

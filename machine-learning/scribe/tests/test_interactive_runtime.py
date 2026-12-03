@@ -3,21 +3,50 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from typing import Literal
 
 import httpx
 import pytest
+from galadril_scribe.activity import (
+    Activity,
+    PlanActivity,
+    QuestionActivity,
+    QuestionResolved,
+    WarningActivity,
+    activity_adapter,
+)
 from galadril_scribe.background import execute
 from galadril_scribe.contracts import (
     Attachment,
     GenerationRequest,
     HistoryMessage,
+    ModelConfig,
     RunRequest,
     Settings,
 )
 from galadril_scribe.runtime import Runtime, create_app
-from pydantic import SecretStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
 from pydantic_ai.messages import ModelMessage, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+
+
+class _GatewayEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    generation_id: str = Field(alias="generationId")
+    sequence: int
+    kind: Literal[
+        "heartbeat", "content", "tool", "activity", "completed", "failed"
+    ]
+    content: str
+
+
+class _AgentStateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    operation: Literal["agent_state"]
+    key: str
+    value: JsonValue
 
 
 @pytest.fixture
@@ -28,7 +57,9 @@ def anyio_backend() -> str:
 def settings() -> Settings:
     return Settings(
         gateway_tools_url="http://gateway/tools",
-        models={"local": {"model": "local", "base_url": "http://model/v1"}},
+        models={
+            "local": ModelConfig(model="local", base_url="http://model/v1")
+        },
         default_model="local",
     )
 
@@ -37,19 +68,21 @@ def settings() -> Settings:
 async def test_planning_question_answer_and_more_tools_after_initial_text() -> (
     None
 ):
-    persisted: list[dict[str, object]] = []
+    persisted: list[_GatewayEvent] = []
+    activities: list[Activity] = []
     questions: asyncio.Queue[str] = asyncio.Queue()
     terminal = asyncio.Event()
 
     def gateway(incoming: httpx.Request) -> httpx.Response:
-        data = json.loads(incoming.content)
-        if incoming.url.path.endswith("/events"):
+        if incoming.url.path == "/events":
+            data = _GatewayEvent.model_validate_json(incoming.content)
             persisted.append(data)
-            if data["kind"] == "activity":
-                activity = json.loads(data["content"])
-                if activity["type"] == "question":
-                    questions.put_nowait(activity["id"])
-            if data["kind"] in {"completed", "failed"}:
+            if data.kind == "activity":
+                activity = activity_adapter.validate_json(data.content)
+                activities.append(activity)
+                if isinstance(activity, QuestionActivity):
+                    questions.put_nowait(activity.id)
+            if data.kind in {"completed", "failed"}:
                 terminal.set()
         return httpx.Response(200, json={"ok": True})
 
@@ -162,39 +195,34 @@ async def test_planning_question_answer_and_more_tools_after_initial_text() -> (
                 assert accepted.status_code == 200
                 async with asyncio.timeout(5):
                     await terminal.wait()
-                assert persisted[-1]["kind"] == "completed"
+                assert persisted[-1].kind == "completed"
             finally:
-                for _, task in tuple(runtime.jobs.values()):
+                tasks = tuple(task for _, task in runtime.jobs.values())
+                for task in tasks:
                     task.cancel()
-                await asyncio.gather(
-                    *(task for _, task in tuple(runtime.jobs.values())),
-                    return_exceptions=True,
-                )
-    events = [event for event in persisted if event["kind"] != "heartbeat"]
-    assert [event["sequence"] for event in events] == list(
+                await asyncio.gather(*tasks, return_exceptions=True)
+                await runtime.documents.close()
+    events = [event for event in persisted if event.kind != "heartbeat"]
+    assert [event.sequence for event in events] == list(
         range(1, len(events) + 1)
     )
+    assert {event.generation_id for event in events} == {"a" * 32}
     assert (
-        "".join(
-            str(event["content"])
-            for event in events
-            if event["kind"] == "content"
-        )
+        "".join(event.content for event in events if event.kind == "content")
         == "I will investigate. \n\nI need your preference. \n\nFinal answer with official sources."
     )
-    activities = [
-        json.loads(str(event["content"]))
-        for event in events
-        if event["kind"] == "activity"
-    ]
     assert any(
-        activity["type"] == "plan" and activity["task"]["status"] == "completed"
+        isinstance(activity, PlanActivity)
+        and activity.task.status == "completed"
         for activity in activities
     )
     assert any(
-        activity["type"] == "question_resolved" for activity in activities
+        isinstance(activity, QuestionResolved)
+        and activity.id == question_id
+        and not activity.cancelled
+        for activity in activities
     )
-    assert "b" * 64 not in json.dumps(events)
+    assert all("b" * 64 not in event.model_dump_json() for event in events)
 
 
 @pytest.mark.anyio
@@ -257,17 +285,18 @@ async def test_background_batches_fit_gateway_http_body_limit() -> None:
         ensure_ascii=False,
     )
     bodies: list[bytes] = []
-    states: dict[str, object] = {}
+    states: dict[str, JsonValue] = {}
 
     def gateway(request: httpx.Request) -> httpx.Response:
-        payload = json.loads(request.content)
-        if payload.get("operation") == "agent_state":
-            if payload.get("value") is not None:
-                states[payload["key"]] = payload["value"]
+        if request.url.path == "/tools":
+            payload = _AgentStateRequest.model_validate_json(request.content)
+            if payload.value is not None:
+                states[payload.key] = payload.value
                 return httpx.Response(200, json=True)
             return httpx.Response(
-                200, content=json.dumps(states.get(payload["key"]))
+                200, content=json.dumps(states.get(payload.key))
             )
+        assert request.url.path == "/events"
         bodies.append(request.content)
         return httpx.Response(200 if len(request.content) <= 4096 else 413)
 
@@ -285,21 +314,21 @@ async def test_background_batches_fit_gateway_http_body_limit() -> None:
         await execute(
             runtime,
             GenerationRequest(
-                id="a" * 32, prompt="Explain", capability="b" * 64
+                id="a" * 32,
+                prompt="Explain",
+                capability=SecretStr("b" * 64),
             ),
         )
 
-    events = [json.loads(body) for body in bodies]
-    assert events[-1]["kind"] == "completed"
+    events = [_GatewayEvent.model_validate_json(body) for body in bodies]
+    assert events[-1].kind == "completed"
     assert all(len(body) <= 4096 for body in bodies)
     assert (
-        "".join(
-            event["content"] for event in events if event["kind"] == "content"
-        )
+        "".join(event.content for event in events if event.kind == "content")
         == text
     )
-    output = [event for event in events if event["kind"] != "heartbeat"]
-    assert [event["sequence"] for event in output] == list(
+    output = [event for event in events if event.kind != "heartbeat"]
+    assert [event.sequence for event in output] == list(
         range(1, len(output) + 1)
     )
 
@@ -394,15 +423,17 @@ async def test_unavailable_optional_source_can_be_explained(tool: str) -> None:
     assert "private storage detail" not in "".join(
         chunk.content for chunk in chunks
     )
-    warnings = [
-        json.loads(chunk.content)
+    activities = (
+        activity_adapter.validate_json(chunk.content)
         for chunk in chunks
         if chunk.kind == "activity"
-        and json.loads(chunk.content)["type"] == "warning"
+    )
+    warnings = [
+        activity.source
+        for activity in activities
+        if isinstance(activity, WarningActivity)
     ]
-    assert warnings == [
-        {"type": "warning", "source": "web" if tool == "web_search" else tool}
-    ]
+    assert warnings == ["web" if tool == "web_search" else tool]
 
 
 @pytest.mark.anyio
