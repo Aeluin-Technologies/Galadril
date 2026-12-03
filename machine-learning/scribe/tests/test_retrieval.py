@@ -693,40 +693,149 @@ def test_rank_fusion_is_deterministic_without_comparing_incompatible_scores() ->
 
 
 @pytest.mark.anyio
-async def test_cancelled_ocr_retains_admission_until_native_work_finishes() -> (
-    None
-):
+@pytest.mark.parametrize(
+    ("cancel_count", "native_error"), [(2, False), (1, True)]
+)
+async def test_cancelled_ocr_retains_admission_until_native_work_finishes(
+    cancel_count: int, native_error: bool
+) -> None:
     import asyncio
     import io
     import threading
 
+    import httpx
+    from fastapi import FastAPI
+    from galadril_scribe.retrieval_api import install_documents
     from galadril_scribe.retrieval_models import PdfParser
     from PIL import Image
 
-    started = threading.Event()
+    started = threading.Semaphore(0)
     finish = threading.Event()
 
     class Ocr:
         def read(self, image: bytes) -> str:
-            started.set()
+            started.release()
             if not finish.wait(timeout=5):
                 raise RuntimeError("Native OCR was not released")
+            if native_error:
+                raise ValueError("Synthetic OCR failure")
             return "Evidence"
 
     content = io.BytesIO()
     Image.new("RGB", (20, 20), "white").save(content, format="PNG")
-    worker = asyncio.create_task(
-        PdfParser(ocr=Ocr()).parse(content.getvalue(), "image/png")
-    )
-    try:
-        assert await asyncio.to_thread(started.wait, 2)
-        worker.cancel()
-        await asyncio.sleep(0.01)
-        assert not worker.done()
-    finally:
-        finish.set()
+    payload = {
+        "mime": "image/png",
+        "content": base64.b64encode(content.getvalue()).decode(),
+        "checksum": hashlib.sha256(content.getvalue()).hexdigest(),
+    }
+
+    app = FastAPI()
+    install_documents(app, DocumentRuntime(parser=PdfParser(ocr=Ocr())))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://scribe"
+    ) as client:
+        cancelled = asyncio.create_task(
+            client.post("/documents/parse", json=payload)
+        )
+        active = asyncio.create_task(
+            client.post("/documents/parse", json=payload)
+        )
+        try:
+            for _ in range(2):
+                assert await asyncio.to_thread(started.acquire, True, 2)
+            for _ in range(cancel_count):
+                cancelled.cancel()
+                await asyncio.sleep(0)
+            done, _ = await asyncio.wait((cancelled,), timeout=0.01)
+            assert not done
+            response = await client.post("/documents/parse", json=payload)
+            assert response.status_code == 429
+        finally:
+            finish.set()
+            admitted = await active
         with pytest.raises(asyncio.CancelledError):
-            await worker
+            await cancelled
+        assert admitted.status_code == (503 if native_error else 200)
+
+
+@pytest.mark.anyio
+async def test_ocr_rejects_an_image_under_the_wrong_declared_mime() -> None:
+    import io
+
+    from galadril_scribe.retrieval_models import PdfParser
+    from PIL import Image
+
+    class Ocr:
+        def read(self, image: bytes) -> str:
+            pytest.fail("A mismatched image format must never reach OCR")
+
+    with io.BytesIO() as content:
+        Image.new("RGB", (20, 20), "white").save(content, format="JPEG")
+        with pytest.raises(ValueError, match="Image decoding rejected"):
+            await PdfParser(ocr=Ocr()).parse(content.getvalue(), "image/png")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("invalid", ["invalid!", "à"])
+async def test_invalid_visual_embedding_encoding_never_loads_weights(
+    monkeypatch: pytest.MonkeyPatch, invalid: str
+) -> None:
+    from galadril_inference.models.embedding.qwen_vl import (
+        Qwen3VLEmbeddingModel,
+    )
+    from galadril_scribe.retrieval_models import LocalEmbeddings
+
+    def unexpected_load(_model: Qwen3VLEmbeddingModel, _path: str) -> None:
+        pytest.fail("Invalid visual input must never load embedding weights")
+
+    monkeypatch.setattr(Qwen3VLEmbeddingModel, "load", unexpected_load)
+    with pytest.raises(ValueError, match="Invalid visual embedding encoding"):
+        await LocalEmbeddings("unused").embed(
+            EmbedTexts(texts=("document", "image"), images=(None, invalid))
+        )
+
+
+@pytest.mark.anyio
+async def test_local_embeddings_preserve_sparse_image_alignment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    from galadril_inference.models.embedding.qwen_vl import (
+        Qwen3VLEmbeddingModel,
+    )
+    from galadril_scribe.retrieval_models import LocalEmbeddings
+    from PIL import Image
+
+    seen: list[tuple[str, bytes | None]] = []
+
+    def use_fixture_weights(_model: Qwen3VLEmbeddingModel, _path: str) -> None:
+        """Keep the test independent of downloaded weights."""
+
+    def record(
+        _model: Qwen3VLEmbeddingModel,
+        text: str,
+        *,
+        query: bool,
+        image: bytes | None,
+    ) -> tuple[float, ...]:
+        assert not query
+        seen.append((text, image))
+        return (1.0, 0.0)
+
+    monkeypatch.setattr(Qwen3VLEmbeddingModel, "load", use_fixture_weights)
+    monkeypatch.setattr(Qwen3VLEmbeddingModel, "embed", record)
+    with io.BytesIO() as content:
+        Image.new("RGB", (20, 20), "white").save(content, format="PNG")
+        image = content.getvalue()
+    result = await LocalEmbeddings("unused").embed(
+        EmbedTexts(
+            texts=("before", "image", "after"),
+            images=(None, base64.b64encode(image).decode(), None),
+        )
+    )
+    assert seen == [("before", None), ("image", image), ("after", None)]
+    assert result.vectors == ((1.0, 0.0),) * 3
 
 
 @pytest.mark.anyio

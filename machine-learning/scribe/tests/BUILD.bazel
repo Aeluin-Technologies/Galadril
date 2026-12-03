@@ -94,7 +94,12 @@ py_test(
     srcs = ["test_retrieval.py"],
     main = "test_retrieval.py",
     legacy_create_init = False,
-    deps = ["//machine-learning/scribe/python/galadril_scribe", "//machine-learning/eru/src/eru:documents", "@pip//pytest"],
+    deps = [
+        "//machine-learning/eru/src/eru:documents",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "@pip//pytest",
+    ],
 )
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
