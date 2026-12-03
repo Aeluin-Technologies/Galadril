@@ -140,9 +140,9 @@ the queue, shared contracts, lockfiles, workspace CI and this inventory.
 | Frontend | `front/dashboard` paginated search and its administration tests, with the active palette as a browser consumer. | Integrated. Further frontend lots are queued. |
 | Inference | Grounded SAM processor and ONNX tensor contracts, model regression tests, and their direct Bazel declarations. | Integrated. Further model lots are queued. |
 | Cross-cutting Python typing | Amarth graph node types and cascades in the router, estimators and simulator. Vision is a consumer for validation. | Active |
-| Vision | PostgreSQL test doubles in `tests/postgres/test_client.py` and `test_graph.py`. The last consolidated report found 94 diagnostics in these files. Streaming and actor tests and other production contracts remain queued. | Active |
+| Vision | PostgreSQL test doubles in `tests/postgres/test_client.py` and `test_graph.py`. Streaming and actor tests and other production contracts remain queued. | PostgreSQL test lot integrated. |
 | Gateway | `application/usecases/documents.rs` indexing state and job contracts, with `index_job` coverage and its tests. | Active |
-| Registry and GOL | Continue production contracts and coverage after the Registry Rustdoc and Cedar archive fixes. | Ready |
+| Registry and GOL | `platform/registry/src/gol_service.rs` compilation sources and preparation, with their direct integration tests. | Active |
 | MCP and plugins | Extend strict boundary coverage to remaining first-party plugins. Reuse verified MCP core and service evidence. | Ready |
 | Scribe and Pengolo | Continue runtime and tool contract remediation after the document tools and sandbox transport lots. | Ready |
 
@@ -392,6 +392,25 @@ unverified.
 [Failing regression](https://app.buildbuddy.io/invocation/d980b4bc-de11-4fc7-accc-dcdea5fef023),
 [consumer tests](https://app.buildbuddy.io/invocation/d2ad261a-7a3f-46b8-aafe-f80b90f6f3a1),
 [typing](https://app.buildbuddy.io/invocation/f737d20b-0300-4daf-b4cf-e52adf28a55e).
+
+### Vision PostgreSQL test typing
+
+`tests/postgres/test_client.py` exercises pool lifecycle through the public
+connection contract and verifies awaited operations on typed doubles.
+`tests/postgres/test_graph.py` verifies query construction at the same
+boundary as execution, including bound Cypher parameters, tenant checks
+and invariant failures. `tests/postgres/BUILD.bazel` declares the revised
+fixtures' dependencies. LibCST handled repeated fixture signatures and
+mock cursor bindings. The lot modifies test code only.
+
+The strict report on the isolated lot goes from 48 to zero diagnostics
+in the client tests and from 46 to zero in the graph tests. The two
+remaining Vision production diagnostics are present on both revisions.
+Ruff and Gazelle passed. The PostgreSQL client, graph and vector suites
+passed all 78 cases with the strict lockfile.
+[Typing](https://app.buildbuddy.io/invocation/e8d91109-964d-41ad-949f-89d6c6b10866),
+[tests](https://app.buildbuddy.io/invocation/042084a7-f3f3-48ab-9b60-5368d303a8fe),
+[Gazelle](https://app.buildbuddy.io/invocation/67d57cb5-07e6-4373-88cc-a7f17a535277).
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
