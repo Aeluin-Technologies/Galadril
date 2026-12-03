@@ -57,19 +57,21 @@ async def predict_with_admission(
     try:
         return await asyncio.shield(native)
     except asyncio.CancelledError:
-        while not native.cancelled():
+        while not native.done():
             try:
-                await asyncio.shield(native)
-                break
+                # Waiting for completion does not propagate the native outcome.
+                await asyncio.wait((native,))
             except asyncio.CancelledError:
                 continue
-            except Exception as error:
-                logger.warning(
-                    "ray_actor_cancelled_prediction_failed",
-                    model=request.model_name,
-                    error_type=type(error).__name__,
-                )
-                break
+
+        if not native.cancelled() and isinstance(
+            error := native.exception(), Exception
+        ):
+            logger.warning(
+                "ray_actor_cancelled_prediction_failed",
+                model=request.model_name,
+                error_type=type(error).__name__,
+            )
 
         raise
 
