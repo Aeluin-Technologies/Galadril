@@ -117,7 +117,7 @@ class ProxyIntegrationTest(unittest.TestCase):
         for profile in ("local", "gateway"):
             with (
                 self.proxy(profile, error_body=diagnostic) as ports,
-                httpx.Client(verify=self.context(), timeout=5) as client,
+                self.https_client(timeout=5) as client,
             ):
                 headers = {
                     "accept": "text/html",
@@ -142,7 +142,7 @@ class ProxyIntegrationTest(unittest.TestCase):
     ) -> None:
         with (
             self.proxy("local") as ports,
-            httpx.Client(verify=self.context(), timeout=5) as client,
+            self.https_client(timeout=5) as client,
         ):
             url = f"https://{ports[8080]}/login"
             response = client.get(url, headers={"accept": "text/html"})
@@ -192,7 +192,7 @@ class ProxyIntegrationTest(unittest.TestCase):
         for profile in ("local", "gateway"):
             with (
                 self.proxy(profile, probe_local=profile == "local") as ports,
-                httpx.Client(verify=self.context(), timeout=5) as client,
+                self.https_client(timeout=5) as client,
             ):
                 url = f"https://{ports[8080]}/graphql"
                 for headers, status in (
@@ -411,6 +411,14 @@ class ProxyIntegrationTest(unittest.TestCase):
             )
         return context
 
+    def https_client(
+        self, identity: str | None = None, *, timeout: float
+    ) -> httpx.Client:
+        """Connect to fixture listeners with their CA and no ambient proxy."""
+        return httpx.Client(
+            verify=self.context(identity), timeout=timeout, trust_env=False
+        )
+
     @contextmanager
     def proxy(
         self,
@@ -486,7 +494,7 @@ class ProxyIntegrationTest(unittest.TestCase):
                 for port in (8080, 8443, 50052, 50056, 9902)
             }
             deadline = time.monotonic() + 15
-            with httpx.Client(timeout=1) as client:
+            with httpx.Client(timeout=1, trust_env=False) as client:
                 while time.monotonic() < deadline:
                     try:
                         if (
@@ -604,7 +612,7 @@ class ProxyIntegrationTest(unittest.TestCase):
         self,
     ) -> None:
         with self.proxy("local", transient_studio=True) as ports:
-            with httpx.Client(verify=self.context(), timeout=10) as client:
+            with self.https_client(timeout=10) as client:
                 response = client.get(
                     f"https://{ports[8080]}/.well-known/oauth-authorization-server"
                 )
@@ -614,7 +622,7 @@ class ProxyIntegrationTest(unittest.TestCase):
     def test_static_asset_recovery_never_replays_authentication(self) -> None:
         with (
             self.proxy("local", transient_studio=True) as ports,
-            httpx.Client(verify=self.context(), timeout=10) as client,
+            self.https_client(timeout=10) as client,
         ):
             origin = f"https://{ports[8080]}"
             deadline = time.monotonic() + 10
@@ -645,9 +653,7 @@ class ProxyIntegrationTest(unittest.TestCase):
         self,
     ) -> None:
         with self.proxy("local", jwks_identity="registry") as ports:
-            with httpx.Client(
-                verify=self.context("gateway"), timeout=5
-            ) as client:
+            with self.https_client("gateway", timeout=5) as client:
                 response = client.post(
                     f"https://{ports[8080]}/graphql",
                     headers={"Authorization": "Bearer " + token()},
@@ -660,7 +666,7 @@ class ProxyIntegrationTest(unittest.TestCase):
     ) -> None:
         with (
             self.proxy("local", probe_local=True) as ports,
-            httpx.Client(verify=self.context(), timeout=5) as client,
+            self.https_client(timeout=5) as client,
         ):
             url = f"https://{ports[8080]}/graphql"
             self.assertEqual(
@@ -706,7 +712,7 @@ class ProxyIntegrationTest(unittest.TestCase):
     ) -> None:
         with (
             self.proxy("gateway") as ports,
-            httpx.Client(verify=self.context(), timeout=5) as client,
+            self.https_client(timeout=5) as client,
         ):
             url = f"https://{ports[8080]}/graphql"
             self.assertEqual(client.post(url).status_code, 401)
@@ -764,15 +770,11 @@ class ProxyIntegrationTest(unittest.TestCase):
         with self.proxy("registry") as ports:
             base = f"https://{ports[50052]}/galadril.registry.v1.Registry/"
             for identity in (None, "unknown", "scribe"):
-                with httpx.Client(
-                    verify=self.context(identity), timeout=5
-                ) as client:
+                with self.https_client(identity, timeout=5) as client:
                     with self.assertRaises(httpx.TransportError):
                         client.post(base + "GetTenant")
             for identity in ("intake", "vision", "gateway"):
-                with httpx.Client(
-                    verify=self.context(identity), timeout=5
-                ) as client:
+                with self.https_client(identity, timeout=5) as client:
                     self.assertEqual(
                         client.post(base + "GetTenant").status_code, 200
                     )
@@ -787,7 +789,7 @@ class ProxyIntegrationTest(unittest.TestCase):
                     self.assertEqual(
                         client.post(base + "UnexpectedRpc").status_code, 403
                     )
-            with httpx.Client(timeout=5) as client:
+            with httpx.Client(timeout=5, trust_env=False) as client:
                 with self.assertRaises(httpx.TransportError):
                     client.post(
                         base.replace("https://", "http://") + "GetTenant"
@@ -799,14 +801,10 @@ class ProxyIntegrationTest(unittest.TestCase):
         with self.proxy("document-compiler") as ports:
             url = f"https://{ports[50056]}/galadril.document_compiler.v1.DocumentCompiler/"
             for identity in (None, "unknown", "scribe", "registry"):
-                with httpx.Client(
-                    verify=self.context(identity), timeout=5
-                ) as client:
+                with self.https_client(identity, timeout=5) as client:
                     with self.assertRaises(httpx.TransportError):
                         client.post(url + "ReadTemplate")
-            with httpx.Client(
-                verify=self.context("gateway"), timeout=5
-            ) as client:
+            with self.https_client("gateway", timeout=5) as client:
                 for rpc in (
                     "ListTemplates",
                     "ReadTemplate",
@@ -827,9 +825,7 @@ class ProxyIntegrationTest(unittest.TestCase):
     def test_compiler_callback_requires_its_own_workload_identity(self) -> None:
         with self.proxy("gateway") as ports:
             url = f"https://{ports[8443]}/internal/document-compiler/authorize"
-            with httpx.Client(
-                verify=self.context("document-compiler"), timeout=5
-            ) as client:
+            with self.https_client("document-compiler", timeout=5) as client:
                 self.assertEqual(client.post(url).status_code, 200)
                 self.assertEqual(client.get(url).status_code, 403)
                 self.assertEqual(
@@ -838,17 +834,13 @@ class ProxyIntegrationTest(unittest.TestCase):
                     ).status_code,
                     403,
                 )
-            with httpx.Client(
-                verify=self.context("scribe"), timeout=5
-            ) as client:
+            with self.https_client("scribe", timeout=5) as client:
                 self.assertEqual(client.post(url).status_code, 403)
 
     def test_scribe_admits_only_gateway_workload(self) -> None:
         with self.proxy("scribe") as ports:
             url = f"https://{ports[8443]}"
-            with httpx.Client(
-                verify=self.context("gateway"), timeout=5
-            ) as client:
+            with self.https_client("gateway", timeout=5) as client:
                 self.assertEqual(client.post(url + "/runs").status_code, 200)
                 self.assertEqual(
                     client.post(url + "/openai/accounts").status_code, 200
@@ -894,9 +886,7 @@ class ProxyIntegrationTest(unittest.TestCase):
                 self.assertEqual(
                     client.post(url + "/unexpected").status_code, 403
                 )
-            with httpx.Client(
-                verify=self.context("intake"), timeout=5
-            ) as client:
+            with self.https_client("intake", timeout=5) as client:
                 with self.assertRaises(httpx.TransportError):
                     client.post(url + "/runs")
                 with self.assertRaises(httpx.TransportError):
@@ -950,9 +940,7 @@ class ProxyIntegrationTest(unittest.TestCase):
                 backend.reload()
                 public_endpoint = loopback_endpoint(backend, 8080)
                 registry_endpoint = loopback_endpoint(backend, 50052)
-                with httpx.Client(
-                    verify=self.context("gateway"), timeout=2
-                ) as client:
+                with self.https_client("gateway", timeout=2) as client:
                     deadline = time.monotonic() + 15
                     while time.monotonic() < deadline:
                         try:
@@ -968,7 +956,7 @@ class ProxyIntegrationTest(unittest.TestCase):
                         time.sleep(0.1)
                     else:
                         self.fail("Registry proxy did not become ready")
-                with httpx.Client(verify=self.context(), timeout=2) as client:
+                with self.https_client(timeout=2) as client:
                     deadline = time.monotonic() + 15
                     while time.monotonic() < deadline:
                         try:
@@ -1076,6 +1064,20 @@ class ProxyFixtureTest(unittest.TestCase):
             self.fail("An incomplete proxy fixture must not be yielded")
 
         release_echo.assert_called_once_with(force=True)
+
+    def test_https_client_uses_fixture_tls_without_ambient_proxy(self) -> None:
+        fixture = ProxyIntegrationTest()
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        with (
+            patch.object(fixture, "context", return_value=tls) as context,
+            patch.object(httpx, "Client") as http_client,
+        ):
+            fixture.https_client("gateway", timeout=5)
+
+        context.assert_called_once_with("gateway")
+        http_client.assert_called_once_with(
+            verify=tls, timeout=5, trust_env=False
+        )
 
     def test_error_route_keeps_other_routes_and_public_transport(self) -> None:
         container = _FixtureContainer()
