@@ -9,10 +9,12 @@ import tarfile
 import tempfile
 import time
 import unittest
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import Protocol, TypeGuard, cast
+from unittest.mock import patch
 
 import docker
 import httpx
@@ -28,13 +30,74 @@ NODE_IMAGE = "node:26.10.0-trixie@sha256:9965105b7a4e201d7f07268402bb4971670592b
 CURL_IMAGE = "curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777"
 
 
+class FixtureContainer(Protocol):
+    """Docker fixture operations with typed upload and raw port metadata."""
+
+    @property
+    def ports(self) -> object: ...
+
+    def put_archive(self, path: str, data: bytes) -> bool: ...
+
+
+def _is_mapping(value: object) -> TypeGuard[dict[object, object]]:
+    return isinstance(value, dict)
+
+
+def _has_configuration_keys(value: object) -> TypeGuard[dict[str, object]]:
+    return _is_mapping(value) and all(isinstance(key, str) for key in value)
+
+
 def mapping(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise TypeError("Expected a configuration mapping")
-    return cast(dict[str, object], value)
+    """Borrow a validated string-keyed fixture mapping for in-place edits."""
+    if not _has_configuration_keys(value):
+        raise TypeError("Expected a string-keyed fixture mapping")
+    return value
+
+
+def _is_list(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
+def records(value: object) -> list[dict[str, object]]:
+    """Read an ordered fixture sequence while borrowing its individual mappings."""
+    if not _is_list(value):
+        raise TypeError("Expected fixture records")
+    return [mapping(entry) for entry in value]
+
+
+def loopback_endpoint(container: FixtureContainer, container_port: int) -> str:
+    """Require one daemon-assigned IPv4 loopback endpoint for a fixture listener."""
+    bindings = records(mapping(container.ports).get(f"{container_port}/tcp"))
+    if len(bindings) != 1:
+        raise ValueError(
+            f"Expected one binding for container port {container_port}"
+        )
+
+    (binding,) = bindings
+    host_port = binding.get("HostPort")
+    if (
+        binding.get("HostIp") != "127.0.0.1"
+        or not isinstance(host_port, str)
+        or not host_port.isascii()
+        or not host_port.isdecimal()
+        or not 1 <= int(host_port) <= 65535
+    ):
+        raise ValueError(
+            f"Expected an IPv4 loopback binding for container port {container_port}"
+        )
+    return f"127.0.0.1:{host_port}"
+
+
+def upload_fixture(
+    container: FixtureContainer, destination: str, files: dict[str, bytes]
+) -> None:
+    """Stage an in-memory tar archive in a disposable container."""
+    if not container.put_archive(destination, archive(files)):
+        raise RuntimeError(f"Could not stage fixture files at {destination}")
 
 
 def archive(files: dict[str, bytes]) -> bytes:
+    """Pack read-only fixture files without touching the host filesystem."""
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w") as bundle:
         for path, content in files.items():
@@ -99,7 +162,7 @@ class ProxyIntegrationTest(unittest.TestCase):
             self.assertFalse(
                 any(
                     key.startswith("x-galadril-error-")
-                    for key in response.headers
+                    for key in response.headers.keys()
                 )
             )
             self.assertEqual(
@@ -131,21 +194,24 @@ class ProxyIntegrationTest(unittest.TestCase):
                 httpx.Client(verify=self.context(), timeout=5) as client,
             ):
                 url = f"https://{ports[8080]}/graphql"
-                for headers in ({}, {"authorization": "Bearer " + token()}):
+                for headers, status in (
+                    ({}, 401),
+                    ({"authorization": "Bearer " + token()}, 200),
+                ):
                     response = client.post(url, headers=headers)
-                    self.assertIn(
-                        "no-store", response.headers.get("cache-control", "")
-                    )
-                    self.assertIn(
-                        "private", response.headers.get("cache-control", "")
-                    )
-                    self.assertIn(
-                        "cookie", response.headers.get("vary", "").lower()
-                    )
-                    self.assertIn(
-                        "authorization",
-                        response.headers.get("vary", "").lower(),
-                    )
+                    self.assertEqual(response.status_code, status)
+                    cache_control = {
+                        value.strip().lower()
+                        for value in response.headers["cache-control"].split(
+                            ","
+                        )
+                    }
+                    vary = {
+                        name.strip().lower()
+                        for name in response.headers["vary"].split(",")
+                    }
+                    self.assertTrue({"private", "no-store"} <= cache_control)
+                    self.assertTrue({"cookie", "authorization"} <= vary)
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -187,7 +253,7 @@ class ProxyIntegrationTest(unittest.TestCase):
     @classmethod
     def install(
         cls,
-        container: Container,
+        container: FixtureContainer,
         profile: str,
         *,
         echo: bool,
@@ -195,33 +261,34 @@ class ProxyIntegrationTest(unittest.TestCase):
         server_identity: str | None = None,
         error_body: str | None = None,
     ) -> None:
+        """Stage a real profile, optionally replacing application upstreams with echo."""
         config = (ROOT / f"{profile}.yaml").read_text()
         files = {
             "config.yaml": config.encode(),
             "jwks.json": jwks_bytes(),
             "error-page.lua": (ROOT / "error-page.lua").read_bytes(),
         }
+        identity = server_identity or {
+            "local": "registry",
+            "egress": "intake",
+        }.get(profile, profile)
         for filename in ("ca.pem", "cert.pem", "key.pem"):
             files[f"identity/{filename}"] = cls.files[
-                f"identity/{server_identity or ('registry' if profile == 'local' else profile if profile != 'egress' else 'intake')}/{filename}"
+                f"identity/{identity}/{filename}"
             ]
         for filename in ("cert.pem", "key.pem"):
             files[f"public/{filename}"] = cls.files[
                 f"identity/gateway/{filename}"
             ]
         if echo:
-            parsed = mapping(yaml.safe_load(config))
+            parsed = mapping(cast(object, yaml.safe_load(config)))
+            resources = mapping(parsed["static_resources"])
+            listeners = records(resources["listeners"])
+            clusters = records(resources["clusters"])
             if error_body is not None:
-                public = next(
-                    item
-                    for item in parsed["static_resources"]["listeners"]
-                    if item["name"] == "public"
-                )
-                manager = public["filter_chains"][0]["filters"][0][
-                    "typed_config"
-                ]
-                manager["route_config"]["virtual_hosts"][0]["routes"].insert(
-                    0,
+                hosts = cls.public_virtual_hosts(listeners)
+                virtual_host = hosts[0]
+                virtual_host["routes"] = [
                     {
                         "match": {"path": "/_proxy-error-fixture"},
                         "direct_response": {
@@ -229,11 +296,8 @@ class ProxyIntegrationTest(unittest.TestCase):
                             "body": {"inline_string": error_body},
                         },
                     },
-                )
-            clusters = cast(
-                list[dict[str, object]],
-                mapping(parsed["static_resources"])["clusters"],
-            )
+                    *records(virtual_host["routes"]),
+                ]
             application = next(
                 item for item in clusters if item["name"] == "application"
             )
@@ -248,10 +312,8 @@ class ProxyIntegrationTest(unittest.TestCase):
                 }
             ]
             assignment = mapping(application["load_assignment"])
-            endpoints = cast(list[dict[str, object]], assignment["endpoints"])
-            hosts = cast(
-                list[dict[str, object]], next(iter(endpoints))["lb_endpoints"]
-            )
+            endpoints = records(assignment["endpoints"])
+            hosts = records(endpoints[0]["lb_endpoints"])
             address = mapping(
                 mapping(mapping(next(iter(hosts))["endpoint"])["address"])[
                     "socket_address"
@@ -259,10 +321,6 @@ class ProxyIntegrationTest(unittest.TestCase):
             )
             address["port_value"] = 8081
             if profile == "local":
-                listeners = cast(
-                    list[dict[str, object]],
-                    mapping(parsed["static_resources"])["listeners"],
-                )
                 health = next(
                     item for item in listeners if item["name"] == "health"
                 )
@@ -279,22 +337,14 @@ class ProxyIntegrationTest(unittest.TestCase):
                     upstream.pop("typed_extension_protocol_options", None)
                     upstream["health_checks"] = application["health_checks"]
                     assignment = mapping(upstream["load_assignment"])
-                    endpoints = cast(
-                        list[dict[str, object]], assignment["endpoints"]
-                    )
-                    hosts = cast(
-                        list[dict[str, object]], endpoints[0]["lb_endpoints"]
-                    )
+                    endpoints = records(assignment["endpoints"])
+                    hosts = records(endpoints[0]["lb_endpoints"])
                     mapping(
                         mapping(mapping(hosts[0]["endpoint"])["address"])[
                             "socket_address"
                         ]
                     )["port_value"] = 8081
             if upstream_test:
-                resources = mapping(parsed["static_resources"])
-                listeners = cast(
-                    list[dict[str, object]], resources["listeners"]
-                )
                 if profile == "registry":
                     mapping(
                         mapping(mapping(parsed["admin"])["address"])[
@@ -310,24 +360,8 @@ class ProxyIntegrationTest(unittest.TestCase):
                         for item in listeners
                         if item["name"] != "egress_registry"
                     ]
-                    public = next(
-                        item for item in listeners if item["name"] == "public"
-                    )
-                    chains = cast(
-                        list[dict[str, object]], public["filter_chains"]
-                    )
-                    filters = cast(
-                        list[dict[str, object]], next(iter(chains))["filters"]
-                    )
-                    manager = mapping(next(iter(filters))["typed_config"])
-                    route_config = mapping(manager["route_config"])
-                    hosts_config = cast(
-                        list[dict[str, object]], route_config["virtual_hosts"]
-                    )
-                    routes = cast(
-                        list[dict[str, object]],
-                        next(iter(hosts_config))["routes"],
-                    )
+                    virtual_host = cls.public_virtual_hosts(listeners)[0]
+                    routes = records(virtual_host["routes"])
                     graphql = next(
                         item
                         for item in routes
@@ -341,14 +375,9 @@ class ProxyIntegrationTest(unittest.TestCase):
                     registry = next(
                         item for item in clusters if item["name"] == "registry"
                     )
-                    endpoints = cast(
-                        list[dict[str, object]],
-                        mapping(registry["load_assignment"])["endpoints"],
-                    )
-                    hosts = cast(
-                        list[dict[str, object]],
-                        next(iter(endpoints))["lb_endpoints"],
-                    )
+                    assignment = mapping(registry["load_assignment"])
+                    endpoints = records(assignment["endpoints"])
+                    hosts = records(endpoints[0]["lb_endpoints"])
                     mapping(
                         mapping(
                             mapping(next(iter(hosts))["endpoint"])["address"]
@@ -357,8 +386,18 @@ class ProxyIntegrationTest(unittest.TestCase):
             files["config.yaml"] = yaml.safe_dump(
                 parsed, sort_keys=False
             ).encode()
-        if not container.put_archive("/etc/envoy", archive(files)):
-            raise RuntimeError("Envoy fixture upload failed")
+        upload_fixture(container, "/etc/envoy", files)
+
+    @staticmethod
+    def public_virtual_hosts(
+        listeners: list[dict[str, object]],
+    ) -> list[dict[str, object]]:
+        """Find the public HTTP routing table without altering its filters."""
+        public = next(item for item in listeners if item["name"] == "public")
+        chain = records(public["filter_chains"])[0]
+        network_filter = records(chain["filters"])[0]
+        manager = mapping(network_filter["typed_config"])
+        return records(mapping(manager["route_config"])["virtual_hosts"])
 
     def context(self, identity: str | None = None) -> ssl.SSLContext:
         context = ssl.create_default_context(
@@ -380,13 +419,13 @@ class ProxyIntegrationTest(unittest.TestCase):
         jwks_identity: str = "hydra",
         error_body: str | None = None,
         transient_studio: bool = False,
-    ) -> Iterator[dict[int, str]]:
+    ) -> Generator[dict[int, str]]:
         backend = self.client.containers.run(
             ECHO_IMAGE,
             command=["--port", "8081"],
             detach=True,
             ports={
-                f"{port}/tcp": ("127.0.0.1", None)
+                f"{port}/tcp": ("127.0.0.1", 0)
                 for port in (8080, 8443, 50052, 50056, 9902)
             },
         )
@@ -414,21 +453,19 @@ class ProxyIntegrationTest(unittest.TestCase):
                     ],
                     network_mode=f"container:{backend.id}",
                 )
-                if not keys.put_archive(
+                upload_fixture(
+                    keys,
                     "/etc",
-                    archive(
-                        {
-                            "cert.pem": self.files[
-                                f"identity/{jwks_identity}/cert.pem"
-                            ],
-                            "key.pem": self.files[
-                                f"identity/{jwks_identity}/key.pem"
-                            ],
-                            "jwks.json": jwks_bytes(),
-                        }
-                    ),
-                ):
-                    raise RuntimeError("JWKS fixture upload failed")
+                    {
+                        "cert.pem": self.files[
+                            f"identity/{jwks_identity}/cert.pem"
+                        ],
+                        "key.pem": self.files[
+                            f"identity/{jwks_identity}/key.pem"
+                        ],
+                        "jwks.json": jwks_bytes(),
+                    },
+                )
                 keys.start()
             if transient_studio:
                 assert keys is not None
@@ -440,7 +477,7 @@ class ProxyIntegrationTest(unittest.TestCase):
             proxy.start()
             backend.reload()
             ports = {
-                port: f"127.0.0.1:{backend.ports[f'{port}/tcp'][0]['HostPort']}"
+                port: loopback_endpoint(backend, port)
                 for port in (8080, 8443, 50052, 50056, 9902)
             }
             deadline = time.monotonic() + 15
@@ -876,9 +913,9 @@ class ProxyIntegrationTest(unittest.TestCase):
                 command=["--port", "8081"],
                 detach=True,
                 ports={
-                    "8080/tcp": ("127.0.0.1", None),
-                    "50052/tcp": ("127.0.0.1", None),
-                    "9902/tcp": ("127.0.0.1", None),
+                    "8080/tcp": ("127.0.0.1", 0),
+                    "50052/tcp": ("127.0.0.1", 0),
+                    "9902/tcp": ("127.0.0.1", 0),
                 },
             )
             containers: list[Container] = []
@@ -890,7 +927,7 @@ class ProxyIntegrationTest(unittest.TestCase):
                             "-c",
                             "/etc/envoy/config.yaml",
                             "--log-level",
-                            "debug" if profile == "local" else "warn",
+                            "warn",
                             "--concurrency",
                             "2",
                             "--disable-hot-restart",
@@ -909,8 +946,8 @@ class ProxyIntegrationTest(unittest.TestCase):
                     )
                     proxy.start()
                 backend.reload()
-                public_port = backend.ports["8080/tcp"][0]["HostPort"]
-                registry_port = backend.ports["50052/tcp"][0]["HostPort"]
+                public_endpoint = loopback_endpoint(backend, 8080)
+                registry_endpoint = loopback_endpoint(backend, 50052)
                 with httpx.Client(
                     verify=self.context("gateway"), timeout=2
                 ) as client:
@@ -918,7 +955,7 @@ class ProxyIntegrationTest(unittest.TestCase):
                     while time.monotonic() < deadline:
                         try:
                             response = client.post(
-                                f"https://127.0.0.1:{registry_port}"
+                                f"https://{registry_endpoint}"
                                 "/galadril.registry.v1.Registry/GetTenant"
                             )
                             if response.status_code == 200:
@@ -934,7 +971,7 @@ class ProxyIntegrationTest(unittest.TestCase):
                     while time.monotonic() < deadline:
                         try:
                             response = client.post(
-                                f"https://127.0.0.1:{public_port}/graphql",
+                                f"https://{public_endpoint}/graphql",
                                 headers={"authorization": "Bearer " + token()},
                             )
                             if response.status_code == expected:
@@ -957,6 +994,87 @@ class ProxyIntegrationTest(unittest.TestCase):
                 for proxy in reversed(containers):
                     proxy.remove(force=True)
                 backend.remove(force=True)
+
+
+@dataclass(slots=True)
+class _FixtureContainer:
+    ports: object = None
+    uploads: dict[str, bytes] = field(default_factory=dict)
+
+    def put_archive(self, path: str, data: bytes) -> bool:
+        self.uploads[path] = data
+        return True
+
+
+class ProxyFixtureTest(unittest.TestCase):
+    def test_published_port_must_have_one_ipv4_loopback_binding(self) -> None:
+        binding = {"HostIp": "127.0.0.1", "HostPort": "49152"}
+        self.assertEqual(
+            loopback_endpoint(_FixtureContainer({"8080/tcp": [binding]}), 8080),
+            "127.0.0.1:49152",
+        )
+        for invalid in (
+            [],
+            [binding, binding],
+            [{**binding, "HostIp": "0.0.0.0"}],
+            [{**binding, "HostPort": "0"}],
+            [{**binding, "HostPort": "65536"}],
+        ):
+            with self.subTest(binding=invalid), self.assertRaises(ValueError):
+                loopback_endpoint(
+                    _FixtureContainer({"8080/tcp": invalid}), 8080
+                )
+
+    def test_error_route_keeps_other_routes_and_public_transport(self) -> None:
+        container = _FixtureContainer()
+        with patch.object(
+            ProxyIntegrationTest, "files", new=identity_files(), create=True
+        ):
+            ProxyIntegrationTest.install(
+                container, "gateway", echo=True, error_body="fixture"
+            )
+
+        with tarfile.open(
+            fileobj=io.BytesIO(container.uploads["/etc/envoy"])
+        ) as bundle:
+            config = bundle.extractfile("config.yaml")
+            assert config is not None
+            with config:
+                staged = mapping(cast(object, yaml.safe_load(config)))
+
+        original = mapping(
+            cast(object, yaml.safe_load((ROOT / "gateway.yaml").read_text()))
+        )
+        original_listeners = records(
+            mapping(original["static_resources"])["listeners"]
+        )
+        staged_listeners = records(
+            mapping(staged["static_resources"])["listeners"]
+        )
+        original_public = next(
+            row for row in original_listeners if row["name"] == "public"
+        )
+        staged_public = next(
+            row for row in staged_listeners if row["name"] == "public"
+        )
+        original_chain = records(original_public["filter_chains"])[0]
+        staged_chain = records(staged_public["filter_chains"])[0]
+        self.assertEqual(
+            staged_chain["transport_socket"], original_chain["transport_socket"]
+        )
+
+        original_routes = ProxyIntegrationTest.public_virtual_hosts(
+            original_listeners
+        )[0]["routes"]
+        staged_routes = records(
+            ProxyIntegrationTest.public_virtual_hosts(staged_listeners)[0][
+                "routes"
+            ]
+        )
+        self.assertEqual(
+            staged_routes[0]["match"], {"path": "/_proxy-error-fixture"}
+        )
+        self.assertEqual(staged_routes[1:], original_routes)
 
 
 if __name__ == "__main__":
