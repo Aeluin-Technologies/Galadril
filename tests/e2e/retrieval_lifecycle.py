@@ -10,7 +10,6 @@ from typing import TypedDict
 
 import psycopg
 from assertions import eventually, require_mapping, require_sequence
-from chunking_benchmark import chunking_report, load_chunking
 from clients import (
     POSTGRES_DSN,
     TENANT_ID,
@@ -18,11 +17,8 @@ from clients import (
     GatewayClient,
     authenticated_token,
 )
-from hotpot_benchmark import evaluate_hotpot, load_hotpot
-from official_memory import compare_memory, load_memory
 from pengolo_library import execute_pengolo_mutation, upload_pengolo_file
 from retrieval_benchmark import Benchmark, Document, recall_at
-from upstream_retrieval import compare_upstream
 
 
 class _SearchSelection(TypedDict):
@@ -127,6 +123,29 @@ async def _bind_document_evidence(
             )
             assert len(await updated.fetchall()) == 1, "Missing source event"
     return bindings
+
+
+async def _reference_reports(
+    data: Benchmark,
+    identities: dict[tuple[int, int], str],
+    bindings: dict[tuple[int, int], tuple[str, str]],
+) -> dict[str, object]:
+    """Load the independent offline oracles when the live report needs them."""
+    from chunking_benchmark import chunking_report, load_chunking
+    from hotpot_benchmark import evaluate_hotpot, load_hotpot
+    from official_memory import compare_memory, load_memory
+    from upstream_retrieval import compare_upstream
+
+    return {
+        "upstream_graph_reference": compare_upstream(
+            data, eskg_bindings=identities
+        ),
+        "official_memory": await asyncio.to_thread(
+            compare_memory, data, load_memory()[1], bindings=bindings
+        ),
+        "chunking_reference": chunking_report(load_chunking()),
+        "hotpotqa_distractor_reference": evaluate_hotpot(load_hotpot()),
+    }
 
 
 async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
@@ -302,14 +321,7 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
         },
         "results": selections,
         "graph_queries": graph_queries,
-        "upstream_graph_reference": compare_upstream(
-            data, eskg_bindings=identities
-        ),
-        "official_memory": await asyncio.to_thread(
-            compare_memory, data, load_memory()[1], bindings=bindings
-        ),
-        "chunking_reference": chunking_report(load_chunking()),
-        "hotpotqa_distractor_reference": evaluate_hotpot(load_hotpot()),
+        **await _reference_reports(data, identities, bindings),
     }
     print("Retrieval benchmark:", json.dumps(report["recall_at_5"]), flush=True)
     assert totals["hipporag2"] + 1e-9 >= totals["semantic"], (

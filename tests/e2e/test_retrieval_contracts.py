@@ -150,15 +150,38 @@ def test_generator_preserves_cached_fixture_contract(
     assert data.recognition.queries[data.queries[0].id].facts == ()
 
 
-def test_snapshot_rejects_fractional_counts(
+@pytest.mark.parametrize(
+    ("observations", "counts", "error"),
+    [
+        (
+            [("fixture-entity", 21, 1), ("fixture-entity", 21, 1)],
+            (2, 1),
+            None,
+        ),
+        (
+            [("fixture-entity", 21, 1)],
+            (0.25, 1),
+            "ESKG counts must be non-negative integers",
+        ),
+        (
+            [("fixture-entity", 21, 1), ("another-entity", 21, 1)],
+            (2, 1),
+            "Ambiguous ESKG source identity",
+        ),
+    ],
+)
+def test_snapshot_requires_unambiguous_identity_and_integer_counts(
     monkeypatch: pytest.MonkeyPatch,
+    observations: list[tuple[str, int, int]],
+    counts: tuple[int | float, int],
+    error: str | None,
 ) -> None:
     class Cursor:
         async def fetchall(self) -> list[tuple[str, int, int]]:
-            return [("fixture-entity", 21, 1)]
+            return observations
 
-        async def fetchone(self) -> tuple[float, int]:
-            return (0.25, 1)
+        async def fetchone(self) -> tuple[int | float, int]:
+            return counts
 
     class Connection:
         async def __aenter__(self) -> "Connection":
@@ -179,10 +202,12 @@ def test_snapshot_rejects_fractional_counts(
         return Connection()
 
     monkeypatch.setattr(lifecycle.psycopg.AsyncConnection, "connect", connect)
-    with pytest.raises(
-        AssertionError, match="ESKG counts must be non-negative integers"
-    ):
-        asyncio.run(lifecycle.read_eskg_snapshot())
+    if error is not None:
+        with pytest.raises(AssertionError, match=error):
+            asyncio.run(lifecycle.read_eskg_snapshot())
+    else:
+        snapshot = asyncio.run(lifecycle.read_eskg_snapshot())
+        assert snapshot == ({(21, 1): "fixture-entity"}, counts)
 
 
 if __name__ == "__main__":
