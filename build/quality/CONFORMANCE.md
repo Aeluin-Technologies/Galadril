@@ -663,6 +663,45 @@ be refreshed against the final consolidated source.
 · [Architecture](https://app.buildbuddy.io/invocation/9e151491-a23f-4a03-81f3-c21dff936713)
 · [Database image](https://app.buildbuddy.io/invocation/7d5bccc4-2481-4d7c-8eea-cca705809217).
 
+The coverage replay at `cd00d59b7` completed 299 of 300 tests successfully.
+Pipeline Storage failed during Schema Registry setup before the transport
+assertions. The fixture now replaces only the Avro decoder at its factory,
+while keeping the real FastStream ingress and routing assertion. The final
+five-target rerun and Gazelle pass. The original workspace LCOV is partial.
+[Coverage replay](https://app.buildbuddy.io/invocation/5f377e18-c78b-4e33-884f-c2780a4744c6)
+· [Vision follow-up](https://app.buildbuddy.io/invocation/219d8a6f-b4bf-4aa5-a8f2-0f4a4e2fb266).
+
+At `06d00b3dd`, BasedPyright reports 2,863 errors across 549 files.
+Compared with `cd00d59b7`, 411 occurrences are gone and nine signatures
+were introduced in three files. The NumPy boundary, the Scribe stream
+fixture and the Utils content-coding parsing each have a targeted correction.
+The same checkpoint selects 304 coverage targets and includes its three
+new Docker contracts. The consolidated replay is separate from the probe.
+[Typing](https://app.buildbuddy.io/invocation/98b91cb2-a82f-4ec7-9203-855f76413b85)
+· [Coverage target selection](https://app.buildbuddy.io/invocation/3326d25f-75b1-4bc2-9e07-88e0036991dc)
+· [Coverage replay](https://app.buildbuddy.io/invocation/c070c2bf-2f92-4e1e-b521-fe6864b9e6fc).
+
+| Follow-up | Scoped result |
+| --- | --- |
+| Gateway document retrieval | Ranking now accepts only documents submitted to the ranker and revalidates the live publication revision. Scoped coverage reports CRAP 16 for search and 7 for graph view. The isolated Rust benchmark preserves output and reduces median composition time from 2,224 to 1,237 microseconds at 128 passages per side. It excludes SQL and RPC costs. [Coverage](https://app.buildbuddy.io/invocation/7bab4d4a-77fd-4ac3-a079-2bd7df2f96b3). |
+| Registry source loading | One pinned source read replaces two per dependency. The two-import fixture counts six total revision reads before and four after. Source digest, publication fence and retirement semantics remain tested. The lakeFS adapter still needs the consolidated E2E proof. [BuildBuddy](https://app.buildbuddy.io/invocation/78abd09d-ecd6-44db-ba68-5d58fb9dbf83). |
+| Vision PostgreSQL and actor lifecycles | The application pool verifies its effective role before use. BuildBuddy runs Apache AGE with the application role and checks tenant isolation. MemorySink creates HTTP sessions inside the owning actor and closes them after idle time. Streaming drains publishers and closes Kafka on early exit. A separate reviewer reproduced a remaining race at publication rotation, which has its own corrective lot. [PostgreSQL](https://app.buildbuddy.io/invocation/0eda1d00-d6f4-4a81-a9f5-4e5319e8e88b) · [Memory](https://app.buildbuddy.io/invocation/37c14c7c-39e7-4e82-ab8e-4135f47729f5) · [Streaming](https://app.buildbuddy.io/invocation/ca1b674d-58e9-4f3e-946b-1db1b3c5d406). |
+| Scribe, MCP and Utils | Closed consultations reuse checkpoint inputs without fetching discarded attachments or graph context. MCP and Utils bound Gateway response reads before decoding. The Utils writer lock covers setup and teardown. Scoped evidence leaves nine scores above 30 in Utils and substantial generation complexity in Scribe. [Scribe](https://app.buildbuddy.io/invocation/4588ac08-6195-4094-afe6-d01368c7b615) · [MCP](https://app.buildbuddy.io/invocation/835bbb3e-81b4-4d04-a3e6-3b65a623bc5f) · [Utils](https://app.buildbuddy.io/invocation/2ced021d-69ba-4b52-8516-e1eb0fe2fc31). |
+| Inference | Prithvi and GLM OCR have no blocking or missing functions on their targeted collections. Prithvi corrects window geometry and bounds mask allocation in the synthetic CPU benchmark. GLM validates page counts and extraction schemas with no remote code. Whisper preserves native resource ownership across a prediction and tests diarization and fallback contracts. Official weights and accelerator performance remain outside these measurements. [Prithvi](https://app.buildbuddy.io/invocation/d5e9eb23-3fe1-45f9-bb95-e9b81e8077b7) · [GLM OCR](https://app.buildbuddy.io/invocation/cfb02849-df12-45e8-967b-4f2e4498cf32) · [Whisper](https://app.buildbuddy.io/invocation/7819e348-3444-48a2-8d0a-fe3c45739a45). |
+| Pipeline and dashboard | Pipeline reports 97 measured functions, no missing measurement and no score above 30 in the scoped suite. Dashboard cursor ownership, keyboard operation and request isolation are covered. Nine frontend targets pass on `1242f7689`. [Pipeline](https://app.buildbuddy.io/invocation/8ce394dd-6eff-42cf-858c-77b14d3739b2) · [Frontend](https://app.buildbuddy.io/invocation/0911e06b-a24e-4f34-b783-c38f4d185c85). |
+| Compiler and delivery | Cancellation signals the worker group immediately, reaps it in the blocking pool and retains the capacity permit through cleanup. The Linux worker microVM and engineering checks pass. The same worker binary disables LLVM instrumentation because the profile writer conflicts with Landlock/seccomp. Coverage of the separable worker logic has its own lot and the missing measurements remain blocking. [Compiler](https://app.buildbuddy.io/invocation/0d9ab1cc-9a01-4f58-82c9-4a36483cdbb7). |
+
+The monorepo replay on `1242f7689` includes the core partition, four
+disjoint E2E partitions, the pipeline lifecycle, the database image, and
+the release image graph. Targeted results do not replace these jobs.
+[Core](https://app.buildbuddy.io/invocation/5714e8dd-e58b-4061-bd5c-e09580e84b29)
+· [E2E 1](https://app.buildbuddy.io/invocation/b8f4ea5d-fd59-4b12-abe3-89de6669c113)
+· [E2E 2](https://app.buildbuddy.io/invocation/49513b0a-1ca1-4b04-9e65-38adc9d8c73c)
+· [E2E 3](https://app.buildbuddy.io/invocation/79ef7898-f060-4844-b739-866cdfe48af2)
+· [E2E 4](https://app.buildbuddy.io/invocation/a5e5af47-d198-4ab5-80e9-d7fba8174609)
+· [Lifecycle](https://app.buildbuddy.io/invocation/6223d1ec-8717-490d-9b90-40abc1818832)
+· [OCI build](https://app.buildbuddy.io/invocation/d5c302ac-e3e8-44c1-9509-aaa4f99bca65).
+
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |
