@@ -4,7 +4,11 @@ import base64
 import contextlib
 import resource
 import sys
+from importlib import import_module
 from pathlib import Path
+from typing import Annotated, Literal, Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from galadril_scribe.private_names import pseudonymize
 from galadril_scribe.redaction_contracts import (
@@ -12,37 +16,134 @@ from galadril_scribe.redaction_contracts import (
     MAX_WIRE_BYTES,
     PRIVATE_BATCH,
     PRIVATE_RESULT,
+    PrivateBatch,
 )
 
 _MAX_CHARS = 192 * 1024
 _MAX_SOURCE_CHARS = 65536
 
 
-def _extract(value: str) -> str:
+@runtime_checkable
+class _GlinerLoader(Protocol):
+    def from_pretrained(
+        self,
+        model_id: str,
+        *,
+        local_files_only: bool,
+        map_location: str,
+        strict: bool,
+        low_cpu_mem_usage: bool,
+    ) -> object: ...
+
+
+@runtime_checkable
+class _EntityModel(Protocol):
+    def eval(self) -> object: ...
+    def predict_entities(
+        self, text: str, labels: list[str], *, threshold: float
+    ) -> object: ...
+
+
+class _PersonPrediction(BaseModel):
+    model_config = ConfigDict(
+        strict=True, hide_input_in_errors=True, frozen=True
+    )
+
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    text: str
+    label: Literal["person"]
+
+
+_PERSON_PREDICTIONS = TypeAdapter(
+    Annotated[list[_PersonPrediction], Field(max_length=1024)]
+)
+
+
+def _load_model(directory: Path) -> _EntityModel:
+    """Bind the pinned GLiNER loader to the deployment-owned CPU assets."""
+    wheel = Path(__file__).with_name("private_gliner.whl")
+    if wheel.is_file():
+        sys.path.insert(0, str(wheel))
+    loader: object = getattr(import_module("gliner"), "GLiNER", None)
+    if not isinstance(loader, _GlinerLoader):
+        raise ValueError("Private model loader is unavailable")
+
+    model = loader.from_pretrained(
+        str(directory),
+        local_files_only=True,
+        map_location="cpu",
+        strict=True,
+        low_cpu_mem_usage=True,
+    )
+    if not isinstance(model, _EntityModel):
+        raise ValueError("Private detector is unavailable")
+    model.eval()
+    return model
+
+
+def _detect(model: _EntityModel, window: str) -> list[tuple[int, int]]:
+    """Accept only person predictions that identify a slice of this window."""
+    predictions = _PERSON_PREDICTIONS.validate_python(
+        model.predict_entities(window, ["person"], threshold=0.7), strict=True
+    )
+    spans: list[tuple[int, int]] = []
+    for prediction in predictions:
+        start, end = prediction.start, prediction.end
+        if not (
+            start < end <= len(window) and window[start:end] == prediction.text
+        ):
+            raise ValueError("Private detector span is invalid")
+        spans.append((start, end))
+    return spans
+
+
+def _extract(value: str, remaining: int) -> str:
     import pypdfium2 as pdfium
 
+    if remaining <= 0:
+        raise ValueError("Private PDF text limit")
     data = base64.b64decode(value, validate=True)
     if not data.startswith(b"%PDF-") or len(data) > MAX_DOCUMENT_BYTES:
         raise ValueError("Private PDF exceeds limits")
     pages: list[str] = []
-    total = 0
     with pdfium.PdfDocument(data) as document:
-        if not 1 <= len(document) <= 128:
+        page_count = len(document)
+        if not 1 <= page_count <= 128:
             raise ValueError("Private PDF page limit")
-        for index in range(len(document)):
+        for index in range(page_count):
+            if index:
+                remaining -= 1
             page = document[index]
             with (
                 contextlib.closing(page),
                 contextlib.closing(page.get_textpage()) as text,
             ):
-                if text.count_chars() > _MAX_SOURCE_CHARS - total:
+                if not 0 <= text.count_chars() <= remaining:
                     raise ValueError("Private PDF text limit")
                 content = text.get_text_range().replace("\f", " ")
-                total += len(content) + 1
+                remaining -= len(content)
+                if remaining < 0:
+                    raise ValueError("Private PDF text limit")
                 pages.append(content)
     if not any(page.strip() for page in pages):
         raise ValueError("Private PDF requires a readable text layer")
     return "\f".join(pages)
+
+
+def _sources(batch: PrivateBatch) -> list[str]:
+    """Apply the remaining batch allowance before materializing each PDF."""
+    remaining = _MAX_CHARS
+    sources: list[str] = []
+    for kind, value in batch:
+        limit = min(remaining, _MAX_SOURCE_CHARS)
+        source = value if kind == "text" else _extract(value, limit)
+        length = len(source)
+        if length > limit:
+            raise ValueError("Private input exceeds text limit")
+        remaining -= length
+        sources.append(source)
+    return sources
 
 
 def _limit() -> None:
@@ -65,22 +166,11 @@ def main() -> None:
         _limit()
         directory = Path.cwd()
         with contextlib.redirect_stdout(sys.stderr):
-            wheel = Path(__file__).with_name("private_gliner.whl")
-            if wheel.is_file():
-                sys.path.insert(0, str(wheel))
             import torch
-            from gliner import GLiNER
 
             torch.set_num_threads(1)
             torch.set_num_interop_threads(1)
-            model = GLiNER.from_pretrained(
-                str(directory),
-                local_files_only=True,
-                map_location="cpu",
-                strict=True,
-                low_cpu_mem_usage=True,
-            )
-            model.eval()
+            model = _load_model(directory)
 
             # Torch needs temporary files during import, before private input is read.
             resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
@@ -89,23 +179,11 @@ def main() -> None:
                 raise ValueError("Private input exceeds limit")
             batch = PRIVATE_BATCH.validate_json(payload)
             del payload
-            sources = tuple(
-                value if kind == "text" else _extract(value)
-                for kind, value in batch
-            )
+            sources = _sources(batch)
             del batch
-            if sum(map(len, sources)) > _MAX_CHARS or any(
-                len(s) > _MAX_SOURCE_CHARS for s in sources
-            ):
-                raise ValueError("Private input exceeds text limit")
 
             def detect(text: str) -> list[tuple[int, int]]:
-                return [
-                    (item["start"], item["end"])
-                    for item in model.predict_entities(
-                        text, ["person"], threshold=0.7
-                    )
-                ]
+                return _detect(model, text)
 
             with torch.inference_mode():
                 result = tuple(
@@ -114,7 +192,8 @@ def main() -> None:
                     )
                     for text in sources
                 )
-        sys.stdout.buffer.write(PRIVATE_RESULT.dump_json(result))
+        validated = PRIVATE_RESULT.validate_python(result, strict=True)
+        sys.stdout.buffer.write(PRIVATE_RESULT.dump_json(validated))
     except Exception:
         sys.exit(1)
 

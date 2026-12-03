@@ -8,11 +8,12 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Protocol, runtime_checkable
 
 import pypdfium2 as pdfium
 import re2
 from pdf_oxide import PdfDocument
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galadril_scribe.redaction_contracts import (
     MAX_DOCUMENT_BYTES,
@@ -502,6 +503,40 @@ def _verify_pdf(output: bytes, pages: int, plan: _RedactionPlan) -> None:
             raise ValueError("Private PDF metadata remains")
 
 
+@runtime_checkable
+class _PdfSanitizer(Protocol):
+    def __call__(
+        self,
+        *,
+        scrub_metadata: bool,
+        remove_javascript: bool,
+        remove_embedded_files: bool,
+    ) -> object: ...
+
+
+class _PdfSanitizationReport(BaseModel):
+    model_config = ConfigDict(
+        strict=True, hide_input_in_errors=True, frozen=True
+    )
+
+    bytes_removed: int = Field(ge=0)
+
+
+def _sanitize_pdf(document: PdfDocument) -> None:
+    """Request all cleanup passes and validate the native report before saving."""
+    sanitize: object = getattr(document, "sanitize_document", None)
+    if not isinstance(sanitize, _PdfSanitizer):
+        raise ValueError("PDF sanitization unavailable")
+
+    report = sanitize(
+        scrub_metadata=True, remove_javascript=True, remove_embedded_files=True
+    )
+    try:
+        _PdfSanitizationReport.model_validate(report)
+    except ValidationError:
+        raise ValueError("Invalid PDF sanitization report") from None
+
+
 def _redact_pdf(
     source: bytes, rules: tuple[RedactionRule, ...]
 ) -> tuple[bytes, int, int, bool]:
@@ -519,7 +554,7 @@ def _redact_pdf(
         output, _ = _edit_pdf(output, plan.labels, False)
 
     cleaned = PdfDocument.from_bytes(output)
-    cleaned.sanitize_document()
+    _sanitize_pdf(cleaned)
     output = cleaned.to_bytes(compress=False, garbage_collect=True)
     _verify_pdf(output, pages, plan)
     return output, plan.match_count, pages, annotations_removed

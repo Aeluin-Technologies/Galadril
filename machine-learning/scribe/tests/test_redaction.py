@@ -311,15 +311,35 @@ def test_pdf_verification_refuses_metadata_left_by_sanitizer(
 ) -> None:
     source = Pdf.from_text("Durand reads.").to_bytes()
 
-    def retain_metadata(document: PdfDocument) -> None:
+    def retain_metadata(
+        document: PdfDocument, **_options: bool
+    ) -> dict[str, int]:
         """Return synthetic metadata to the final verifier."""
         document.set_author("Synthetic author")
+        return {"bytes_removed": 0}
 
     monkeypatch.setattr(PdfDocument, "sanitize_document", retain_metadata)
     with pytest.raises(ValueError, match="Private PDF metadata remains"):
         project_document(
             request(
                 source,
+                "application/pdf",
+                [{"kind": "literal", "pattern": "Durand"}],
+            )
+        )
+
+
+def test_pdf_verification_refuses_an_invalid_sanitization_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def invalid_report(_document: PdfDocument, **_options: bool) -> object:
+        return {"bytes_removed": False}
+
+    monkeypatch.setattr(PdfDocument, "sanitize_document", invalid_report)
+    with pytest.raises(ValueError, match="Invalid PDF sanitization report"):
+        project_document(
+            request(
+                Pdf.from_text("Durand reads.").to_bytes(),
                 "application/pdf",
                 [{"kind": "literal", "pattern": "Durand"}],
             )
