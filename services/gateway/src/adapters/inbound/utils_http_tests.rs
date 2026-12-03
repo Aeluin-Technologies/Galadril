@@ -36,6 +36,8 @@ const INGEST: &str = "/internal/utils/ingestion";
 struct Registry {
     replace_on_read: AtomicBool,
     replaced: AtomicBool,
+    fail_listing: AtomicUsize,
+    fail_revisions: AtomicBool,
     listings: AtomicUsize,
     revision_reads: AtomicUsize,
 }
@@ -100,7 +102,11 @@ impl PipelineStore for Registry {
         limit: usize,
     ) -> Result<Vec<PipelineDefinition>> {
         ensure!(tenant == "tenant_a" && limit == 100);
-        self.listings.fetch_add(1, Ordering::SeqCst);
+        let listing = self.listings.fetch_add(1, Ordering::SeqCst) + 1;
+        ensure!(
+            listing != self.fail_listing.load(Ordering::SeqCst),
+            "fixture Registry listing failure"
+        );
         let revision = self.current_revision();
         Ok(["mail", "followup"]
             .into_iter()
@@ -128,6 +134,10 @@ impl PipelineStore for Registry {
         );
         ensure!(matches!(revision, PUBLISHED | REPLACEMENT));
         self.revision_reads.fetch_add(1, Ordering::SeqCst);
+        ensure!(
+            !self.fail_revisions.load(Ordering::SeqCst),
+            "fixture Registry revision failure"
+        );
         if self.replace_on_read.load(Ordering::SeqCst) {
             self.replaced.store(true, Ordering::SeqCst);
         }
@@ -447,6 +457,39 @@ async fn mailbox_callback_omits_a_publication_replaced_during_policy_lookup()
 }
 
 #[tokio::test]
+async fn mailbox_callback_fails_closed_when_registry_cannot_confirm_policy()
+-> Result<()> {
+    let body =
+        json!({"tenant":"tenant_a", "user":"owner", "account_id":MAILBOX});
+    for (listing, revision_failure, history_reads, message) in [
+        (1, false, 0, "Mail pipelines unavailable"),
+        (0, true, 1, "Mail pipeline unavailable"),
+        (2, false, 2, "Mail pipelines unavailable"),
+    ] {
+        let fixture = Arc::new(Fixture::new()?);
+        fixture
+            .registry
+            .fail_listing
+            .store(listing, Ordering::SeqCst);
+        fixture
+            .registry
+            .fail_revisions
+            .store(revision_failure, Ordering::SeqCst);
+        let http = Http::new(&fixture).await?;
+
+        let refused =
+            http.post(AUTHORIZE, Some(BRIDGE_KEY), body.clone()).await?;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(refused.text().await?, message);
+        assert_eq!(
+            fixture.registry.revision_reads.load(Ordering::SeqCst),
+            history_reads
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn callback_http_requires_the_bridge_and_enforces_tenant_permissions()
 -> Result<()> {
     let fixture = Arc::new(Fixture::new()?);
@@ -469,6 +512,28 @@ async fn callback_http_requires_the_bridge_and_enforces_tenant_permissions()
     }
     assert_eq!(fixture.registry.revision_reads.load(Ordering::SeqCst), 0);
 
+    let malformed = http
+        .post(
+            AUTHORIZE,
+            Some(BRIDGE_KEY),
+            json!({
+                "tenant": "tenant_a", "user": "owner", "account_id": "mailbox",
+            }),
+        )
+        .await?;
+    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(malformed.text().await?, "Invalid mailbox");
+    assert_eq!(fixture.registry.listings.load(Ordering::SeqCst), 0);
+
+    for (pipeline, revision) in [("mail", REPLACEMENT), ("missing", PUBLISHED)]
+    {
+        let unconfirmed = http.post(AUTHORIZE, Some(BRIDGE_KEY), json!({
+            "tenant": "tenant_a", "user": "owner", "pipeline_id": pipeline, "revision_id": revision,
+        })).await?;
+        assert_eq!(unconfirmed.status(), StatusCode::FORBIDDEN);
+        assert_eq!(unconfirmed.text().await?, "Mail pipeline unavailable");
+    }
+
     let pin = json!({"tenant":"tenant_a", "user":"owner", "pipeline_id":"mail", "revision_id":PUBLISHED});
     assert_eq!(
         http.authorized(AUTHORIZE, pin.clone()).await?,
@@ -478,6 +543,18 @@ async fn callback_http_requires_the_bridge_and_enforces_tenant_permissions()
     let denied = http.post(AUTHORIZE, Some(BRIDGE_KEY), pin).await?;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     assert_eq!(denied.text().await?, "Mail pipeline unavailable");
+
+    assert_eq!(
+        http.authorized(
+            AUTHORIZE,
+            json!({
+                "tenant": "tenant_a", "user": "owner", "account_id": MAILBOX,
+            })
+        )
+        .await?,
+        json!({"active":true,"pipelines":[]})
+    );
+    assert_eq!(fixture.registry.revision_reads.load(Ordering::SeqCst), 0);
     Ok(())
 }
 
