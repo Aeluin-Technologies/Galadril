@@ -3400,6 +3400,20 @@ test targets passed and Ruff lint and formatting passed. The report contained
 701 removed and six new diagnostic signatures. Follow-up fixes were submitted
 with the SSO, plugin and GOL batches.
 
+The advisory lane passed with Ruff green across 543 files and retained all
+4,358 strict diagnostics in `python-quality.txt`. The follow-up ran 22 test
+targets and the architecture check successfully. Scoped Gazelle, 85 Rust
+engineering targets and the database image layout test also passed with
+`--lockfile_mode=error`. The full presubmit reported a failure in the Ambient
+integration test because its BuildBuddy runner could not reach a Docker daemon
+to start k3d.
+
 - [Strict JSON comparison](https://app.buildbuddy.io/invocation/405fa18d-6df7-4539-821d-09887da59b76)
 - [Targeted test results](https://app.buildbuddy.io/invocation/c9584f0f-80ca-4b60-be81-2af4133c343e)
 - [Follow-up strict report](https://app.buildbuddy.io/invocation/c4b2cb91-1b36-43ef-89ae-8e974d651c67)
+- [Follow-up tests and architecture check](https://app.buildbuddy.io/invocation/526329bd-2673-4bf7-ae67-847c7712ab69)
+- [Advisory lane and regression tests](https://app.buildbuddy.io/invocation/56b95bef-d5ba-4219-acf5-a917980a292a)
+- [Workspace Rust engineering checks](https://app.buildbuddy.io/invocation/db9d61de-59a2-4a28-919d-8c250f21f367)
+- [Database image layout test](https://app.buildbuddy.io/invocation/7e01139c-ed89-4beb-b62f-a53638f2dafb)
+- [Scoped Gazelle verification](https://app.buildbuddy.io/invocation/996512ae-1f4e-4806-bbf8-0e3f7413bf8d)
+- [Full presubmit and Ambient failure](https://app.buildbuddy.io/invocation/8c891ccf-6738-4c61-8b22-43697bc05a82)

@@ -1,5 +1,7 @@
 load("@rules_python//python:defs.bzl", "py_test")
 
+# gazelle:resolve py torch //third_party/hipporag/cpu:torch_cpu
+
 alias(
     name = "eru_contract_test",
     actual = ":test_eru_contract",
@@ -131,12 +133,14 @@ alias(
 py_test(
     name = "test_qwen_vl_embedding",
     srcs = ["test_qwen_vl_embedding.py"],
-    deps = [  # keep: Use the CPU wheel for this offline model test.
+    deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
         "//third_party/hipporag/cpu:torch_cpu",
+        "@pip//huggingface_hub",
         "@pip//pillow",
         "@pip//pytest",
         "@pip//torchao",
+        "@pip//transformers",
     ],
 )
 
