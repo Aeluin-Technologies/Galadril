@@ -2,6 +2,11 @@ global:
   platform: k3d
   # The Firecracker guest cannot initialize Ambient's legacy ipset backend.
   nativeNftables: true
+# The k3d test node provides IPv4 sockets only.
+ambient:
+  ipv6: false
+env:
+  IPV6_ENABLED: "false"
 cni:
   cniBinDir: /var/lib/rancher/k3s/data/cni
   cniConfDir: /var/lib/rancher/k3s/agent/etc/cni/net.d

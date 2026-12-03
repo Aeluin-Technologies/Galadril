@@ -3457,6 +3457,11 @@ binary. The Ambient test now pins all four charts to Istio 1.32.1, which
 includes the k3s process detection fix. The chart hashes match the published
 Istio index.
 
+With Istio 1.32.1, the CNI became ready and ztunnel reached its readiness
+listener. The BuildBuddy k3d guest rejected IPv6 sockets. The k3d test values
+now select IPv4 for both the CNI and ztunnel. BuildBuddy passed all five
+Ambient security scenarios and the scheduling test with `--lockfile_mode=error`.
+
 - [Docker and kernel capability probe](https://app.buildbuddy.io/invocation/2d40f8f2-94c4-4ad8-a78c-4fc4dc12783c)
 - [First Ambient run on Firecracker](https://app.buildbuddy.io/invocation/d33aedda-ea10-42e6-a83a-47ace5a1cc44)
 - [Ambient run with the shared E2E profile](https://app.buildbuddy.io/invocation/602b107c-cc8e-4918-9f25-be30b624618a)
@@ -3464,4 +3469,6 @@ Istio index.
 - [Istio k3s process detection change](https://github.com/istio/istio/commit/dc80b397c589de0ede802cd29b155e51758a893f)
 - [Ambient run with Istio 1.32.1](https://app.buildbuddy.io/invocation/56323b69-0541-468f-8eb9-9736a7aace59)
 - [Ambient scheduling with Istio 1.32.1](https://app.buildbuddy.io/invocation/c1ec9a37-3876-4299-837d-87a59e386594)
+- [Ambient integration scenarios with IPv4](https://app.buildbuddy.io/invocation/69b349be-dac0-4cd7-81eb-128e6ece5a1e)
+- [Ambient scheduling with IPv4](https://app.buildbuddy.io/invocation/811cae90-18ba-4956-99aa-015ef8aff34c)
 - [Coverage pilot for database, Envoy and SpiceDB contracts](https://app.buildbuddy.io/invocation/970f97cd-edc2-4e4c-bcab-c1d8cf5eca4a)
