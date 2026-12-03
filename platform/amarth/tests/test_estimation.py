@@ -607,6 +607,32 @@ def test_heterogeneous_estimator_rejects_invalid_effect_results(
         )
 
 
+def test_heterogeneous_estimator_fits_the_pinned_econml_backend() -> None:
+    """Exercises the real DML backend on a reproducible continuous treatment."""
+    generator = np.random.default_rng(108)
+    confounder = generator.normal(size=512)
+    treatment = 0.4 * confounder + generator.normal(size=512)
+    outcome = (
+        1.5 * treatment + confounder + generator.normal(scale=0.25, size=512)
+    )
+    frame = pd.DataFrame(
+        {
+            "embedding": [(value,) for value in confounder],
+            "treatment": treatment,
+            "outcome": outcome,
+        }
+    )
+
+    result = EmbeddingConfounderEstimator(
+        refutation_simulations=0
+    ).estimate_effect(frame, "treatment", "outcome", "embedding")
+
+    assert result is not None
+    assert result.ate == pytest.approx(1.5, abs=0.3)
+    assert result.p_value is not None
+    assert result.p_value < 0.05
+
+
 def test_embedding_boundary_rejects_an_existing_feature_column(
     embedding_frame: pd.DataFrame,
 ) -> None:
