@@ -26,4 +26,5 @@ tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+testcontainers = "0.27"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread"] }

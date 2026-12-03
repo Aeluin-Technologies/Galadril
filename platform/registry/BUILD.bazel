@@ -1,3 +1,4 @@
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
@@ -40,6 +41,30 @@ rust_test(
     srcs = ["tests/gol.rs", "tests/support/memory.rs"],
     crate_root = "tests/gol.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = [":registry", "//platform/ontology/rust:ontology"] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test(
+    name = "gol_remote_test",
+    size = "large",
+    srcs = [
+        "tests/gol_remote.rs",
+        "tests/support/memory.rs",
+        "//platform/ontology/rust:tests/support/rustfs.rs",
+    ],
+    compile_data = ["//infrastructure/gol:configuration"],
+    crate_root = "tests/gol_remote.rs",
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    tags = [
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
     deps = [":registry", "//platform/ontology/rust:ontology"] + all_crate_deps(
         normal = True,
         normal_dev = True,

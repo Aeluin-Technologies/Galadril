@@ -5,6 +5,11 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//build:rustdoc_lto_test.bzl", "rustdoc_lto_test")
 load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES")
 
+exports_files(
+    ["tests/support/rustfs.rs"],
+    visibility = ["//platform/registry:__pkg__"],
+)
+
 rust_library(
     name = "ontology",
     srcs = glob(["src/**/*.rs"]),
