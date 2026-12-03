@@ -11,6 +11,7 @@ import secrets
 import ssl
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Annotated, Literal
 from urllib.parse import parse_qs, urljoin, urlsplit
 
@@ -92,6 +93,12 @@ def password_form(
     return target, fields
 
 
+@dataclass(frozen=True, slots=True)
+class _BrowserLogin:
+    token: str
+    cookies: list[dict[str, object]]
+
+
 _browser_cookies: dict[tuple[str, str], list[dict[str, object]]] = {}
 
 
@@ -129,9 +136,11 @@ async def login_user(user: str, tenant: str = "debug_tenant") -> str:
     """Authenticates an existing canonical IAM user without granting rights."""
     if _sessions is None:
         raise RuntimeError("Authentication environment is not initialized")
-    token = await _sessions.login(user, tenant)
-    _tokens[(tenant, user)] = token
-    return token
+    session = await _sessions.login(user, tenant)
+    actor = (tenant, user)
+    _tokens[actor] = session.token
+    _browser_cookies[actor] = session.cookies
+    return session.token
 
 
 async def expired_token(user: str) -> str:
@@ -148,7 +157,7 @@ async def expired_token(user: str) -> str:
         "PUT",
     )
     try:
-        token = await sessions.login(user, "debug_tenant")
+        token = (await sessions.login(user, "debug_tenant")).token
     finally:
         await sessions.private(url, original, "PUT")
     claims = token_claims(token)
@@ -305,7 +314,8 @@ class AuthenticationSessions:
         self.identities[key] = (email, password)
         return email, password
 
-    async def login(self, user: str, tenant: str) -> str:
+    async def login(self, user: str, tenant: str) -> _BrowserLogin:
+        """Complete a login without publishing the browser credentials."""
         email, password = await self.provision(user, tenant)
         await self.rate_budget.reserve()
         async with httpx.AsyncClient(
@@ -383,7 +393,7 @@ class AuthenticationSessions:
                     )
                     session = await client.get(self.origin + "/auth/session")
                     session.raise_for_status()
-                    _browser_cookies[(tenant, user)] = [
+                    cookies: list[dict[str, object]] = [
                         {
                             "name": cookie.name,
                             "value": cookie.value,
@@ -394,7 +404,7 @@ class AuthenticationSessions:
                         }
                         for cookie in client.cookies.jar
                     ]
-                    return token
+                    return _BrowserLogin(token, cookies)
                 else:
                     response = await client.get(target)
         raise AssertionError("Login exceeded its redirect budget")

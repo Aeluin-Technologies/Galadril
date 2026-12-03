@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import ssl
 import sys
 from collections.abc import Mapping
 
+import authentication
+import httpx
 import pytest
-from authentication import password_form, token_claims
+from authentication import (
+    authenticated_token,
+    browser_cookie_snapshot,
+    expired_token,
+    initialize_authentication,
+    login_user,
+    password_form,
+    token_claims,
+)
 from gateway_scenario import gateway_scenario, provision_fixture_administrator
 from pipeline_authorization import (
     exercise_gateway_authorization,
@@ -50,6 +62,71 @@ def _fixture_access_token(claims: Mapping[str, object]) -> str:
 
 def _form_body(action: str, nodes: list[object]) -> bytes:
     return json.dumps({"action": action, "nodes": nodes}).encode()
+
+
+def test_expiration_contract_preserves_the_active_browser_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    active = _fixture_access_token(_ACCESS_CLAIMS)
+    expired = _fixture_access_token(_ACCESS_CLAIMS | {"exp": 1})
+    issued = iter((active, expired))
+    client_changes: list[Mapping[str, object] | None] = []
+
+    async def private_api(
+        url: str, body: Mapping[str, object] | None, method: str
+    ) -> Mapping[str, object]:
+        if method == "PUT":
+            client_changes.append(body)
+        return {"client_id": "galadril-studio"}
+
+    async def provision(
+        sessions: authentication.AuthenticationSessions, user: str, tenant: str
+    ) -> tuple[str, str]:
+        return "actor@fixture.invalid", "fixture-password"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/start":
+            return httpx.Response(
+                303,
+                headers={
+                    "Location": "/",
+                    "Set-Cookie": f"__Host-galadril-token={next(issued)}; Secure; Path=/",
+                },
+            )
+        assert request.url.path == "/auth/session"
+        return httpx.Response(200)
+
+    real_client = httpx.AsyncClient
+
+    def browser_client(**_options: object) -> httpx.AsyncClient:
+        return real_client(transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(
+        authentication.AuthenticationSessions, "provision", provision
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", browser_client)
+    monkeypatch.setattr(authentication, "_tokens", {})
+    monkeypatch.setattr(authentication, "_browser_cookies", {})
+    monkeypatch.setattr(authentication, "_sessions", None)
+
+    async def exercise() -> None:
+        initialize_authentication(
+            private_api, _STUDIO_ORIGIN, "fixture", ssl.create_default_context()
+        )
+        assert await login_user("actor") == active
+        snapshot = browser_cookie_snapshot("actor", "debug_tenant")
+        assert await expired_token("actor") == expired
+        assert browser_cookie_snapshot("actor", "debug_tenant") == snapshot
+        assert authenticated_token("actor") == active
+
+    asyncio.run(exercise())
+    assert client_changes == [
+        {
+            "client_id": "galadril-studio",
+            "authorization_code_grant_access_token_lifespan": "15s",
+        },
+        {"client_id": "galadril-studio"},
+    ]
 
 
 @pytest.mark.parametrize("audience", ("galadril", ["galadril"]))

@@ -11,6 +11,7 @@ import httpx
 from assertions import require_json_object
 from authentication import (
     authenticated_token,
+    browser_cookie_snapshot,
     expired_token,
     initialize_authentication,
     login_user,
@@ -80,7 +81,13 @@ class AuthenticationTest(SsoIntegrationTest):
                     "Gateway tenant does not match the issued actor",
                 )
 
+            active_cookies = browser_cookie_snapshot("actor", "debug_tenant")
             expired = await expired_token("actor")
+            self.assertTrue(
+                browser_cookie_snapshot("actor", "debug_tenant")
+                == active_cookies,
+                "Expiration probe replaced the active browser session",
+            )
             response = await client.post(
                 self.origin + "/graphql",
                 headers={"Authorization": "Bearer " + expired},

@@ -537,7 +537,7 @@ py_test(
     srcs = ["test_pipeline_authorization.py"],
     main = "test_pipeline_authorization.py",
     args = ["-k", "contract"],
-    deps = [":e2e_authentication", ":empirical_scenario_support", ":gateway_scenario", ":pipeline_authorization", "@pip//pytest"],
+    deps = [":e2e_authentication", ":empirical_scenario_support", ":gateway_scenario", ":pipeline_authorization", "@pip//httpx", "@pip//pytest"],
 )
 
 py_test(
@@ -736,7 +736,7 @@ pipeline_e2e_test(
 pipeline_e2e_test(
     name = "pipeline_authorization_test",
     src = "test_pipeline_authorization.py",
-    deps = [":e2e_authentication", ":empirical_scenario_support", ":gateway_scenario", ":pipeline_authorization"],
+    deps = [":e2e_authentication", ":empirical_scenario_support", ":gateway_scenario", ":pipeline_authorization", "@pip//httpx"],
 )
 
 pipeline_e2e_test(
