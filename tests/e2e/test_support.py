@@ -15,6 +15,7 @@ import sys
 import tarfile
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -1919,28 +1920,99 @@ def test_vision_database_probe_sets_transport_and_statement_deadlines(
     assert "graphid = namespace::oid" in query
 
 
-@pytest.mark.parametrize("closed_bucket", [False, True])
-def test_causal_cohort_waits_for_the_last_event_bucket_to_close(
-    monkeypatch: pytest.MonkeyPatch, closed_bucket: bool
+@dataclass(frozen=True, slots=True)
+class _CausalCohortEvidence:
+    rows: tuple[tuple[str, str, str | None, int], ...] = (
+        ("alpha", "alpha-entity", "1", 30),
+        ("decoy", "decoy-entity", "2", 6),
+    )
+    completed_sink_count: int = 36
+    pending_outbox_count: int = 0
+    alignment: tuple[int, float, bool] | None = (30, 0.0, True)
+
+
+@pytest.mark.parametrize(
+    ("evidence", "entity", "error"),
+    [
+        pytest.param(_CausalCohortEvidence(), "alpha-entity", None, id="ready"),
+        pytest.param(
+            _CausalCohortEvidence(alignment=(30, 0.0, False)),
+            None,
+            None,
+            id="open-event-bucket",
+        ),
+        pytest.param(
+            _CausalCohortEvidence(completed_sink_count=35),
+            None,
+            "incomplete sink results",
+            id="unfinished-sink",
+        ),
+        pytest.param(
+            _CausalCohortEvidence(pending_outbox_count=1),
+            None,
+            "authz outbox is pending",
+            id="pending-outbox",
+        ),
+        pytest.param(
+            _CausalCohortEvidence(alignment=None),
+            None,
+            "no embedding alignment",
+            id="missing-alignment",
+        ),
+        pytest.param(
+            _CausalCohortEvidence(alignment=(30, 0.002, True)),
+            None,
+            "not event-time aligned",
+            id="misaligned-event-time",
+        ),
+        pytest.param(
+            _CausalCohortEvidence(
+                rows=(
+                    ("alpha", "alpha-entity", "1", 29),
+                    ("alpha", "split-entity", "3", 1),
+                    ("decoy", "decoy-entity", "2", 6),
+                )
+            ),
+            None,
+            "split a deterministic cohort",
+            id="split-cohort",
+        ),
+        pytest.param(
+            _CausalCohortEvidence(
+                rows=(
+                    ("alpha", "alpha-entity", "1", 30),
+                    ("decoy", "decoy-entity", "1", 6),
+                )
+            ),
+            None,
+            "merged distinct cohorts",
+            id="shared-identity",
+        ),
+    ],
+)
+def test_causal_cohort_requires_complete_distinct_observations(
+    monkeypatch: pytest.MonkeyPatch,
+    evidence: _CausalCohortEvidence,
+    entity: str | None,
+    error: str | None,
 ) -> None:
+    """Wait for a complete and separately resolved cohort in a closed bucket."""
+
     class Cursor:
         def __init__(self, query: str) -> None:
             self.query = query
 
-        async def fetchall(self) -> list[tuple[str, str, str, int]]:
-            return [
-                ("alpha", "alpha-entity", "1", 30),
-                ("decoy", "decoy-entity", "2", 6),
-            ]
+        async def fetchall(self) -> list[tuple[str, str, str | None, int]]:
+            return list(evidence.rows)
 
         async def fetchone(self) -> tuple[object, ...] | None:
             if "status = 'failed'" in self.query:
                 return None
             if "pipeline_executions" in self.query:
-                return (36,)
+                return (evidence.completed_sink_count,)
             if "authz_outbox" in self.query:
-                return (0,)
-            return (30, 0.0, closed_bucket)
+                return (evidence.pending_outbox_count,)
+            return evidence.alignment
 
     class Connection:
         async def __aenter__(self) -> Connection:
@@ -1961,9 +2033,11 @@ def test_causal_cohort_waits_for_the_last_event_bucket_to_close(
         return Connection()
 
     monkeypatch.setattr(e2e_clients.psycopg.AsyncConnection, "connect", connect)
-    assert asyncio.run(e2e_clients.read_causal_cohort()) == (
-        "alpha-entity" if closed_bucket else None
-    )
+    if error is not None:
+        with pytest.raises(AssertionError, match=error):
+            asyncio.run(e2e_clients.read_causal_cohort())
+    else:
+        assert asyncio.run(e2e_clients.read_causal_cohort()) == entity
 
 
 def test_runfile_resolution_ignores_environment_roots(
