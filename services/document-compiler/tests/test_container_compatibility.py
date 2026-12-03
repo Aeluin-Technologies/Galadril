@@ -113,24 +113,25 @@ class ContainerPolicyTest(unittest.TestCase):
                 (bundle.parent / "bundle.sha256").write_text(
                     hashlib.sha256(bundle.read_bytes()).hexdigest() + "\n"
                 )
+                install_rootfs = [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "--read-only",
+                    "--cap-drop",
+                    "ALL",
+                    "-v",
+                    f"{volume}:/bundle-source",
+                    "-v",
+                    f"{volume}:/worker-root",
+                    "local/document-worker:test",
+                    "--install-rootfs",
+                    "/worker-root/runtime",
+                ]
                 installed = subprocess.run(
-                    [
-                        "docker",
-                        "run",
-                        "--rm",
-                        "--network",
-                        "none",
-                        "--read-only",
-                        "--cap-drop",
-                        "ALL",
-                        "-v",
-                        f"{volume}:/bundle-source",
-                        "-v",
-                        f"{volume}:/worker-root",
-                        "local/document-worker:test",
-                        "--install-rootfs",
-                        "/worker-root/runtime",
-                    ],
+                    install_rootfs,
                     check=False,
                     capture_output=True,
                     timeout=90,
@@ -139,7 +140,7 @@ class ContainerPolicyTest(unittest.TestCase):
                     installed.returncode, 0, installed.stderr.decode()
                 )
                 repeated = subprocess.run(
-                    installed.args,
+                    install_rootfs,
                     check=False,
                     capture_output=True,
                     timeout=90,

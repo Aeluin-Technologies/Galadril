@@ -2,19 +2,36 @@
 
 import gzip
 import hashlib
-import json
 import struct
 from pathlib import Path
 
+from pydantic import BaseModel, Field, RootModel
+
+
+class FixtureFile(BaseModel):
+    """Content digest for a file staged by the fixture repository rule."""
+
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class FixtureManifest(RootModel[dict[str, FixtureFile]]):
+    """Map staged filenames to the content digests used by the packer."""
+
 
 def offline_bundle(manifest_path: Path, destination: Path) -> None:
-    """TTB fixtures use reviewed upstream files without runtime downloads."""
-    manifest = json.loads(manifest_path.read_text())
+    """Build a TTB fixture from verified staged files without network access.
+
+    Raises:
+        ValueError: The manifest is invalid or a staged file has the wrong digest.
+        OSError: The manifest or a staged file cannot be read, or writing fails.
+    """
+    manifest = FixtureManifest.model_validate_json(manifest_path.read_bytes())
+
     payload = bytearray(70)
-    entries = []
-    for name, metadata in sorted(manifest.items()):
+    entries: list[str] = []
+    for name, metadata in sorted(manifest.root.items()):
         data = (manifest_path.parent / "content" / name).read_bytes()
-        if hashlib.sha256(data).hexdigest() != metadata["sha256"]:
+        if hashlib.sha256(data).hexdigest() != metadata.sha256:
             raise ValueError("Fixture digest mismatch")
         if name == "language.dat":
             data = b"english hyphen.tex\n"

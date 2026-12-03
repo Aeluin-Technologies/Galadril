@@ -303,6 +303,14 @@ py_library(
     testonly = True,
     srcs = ["tests/worker_fixture.py"],
     imports = ["tests"],
+    deps = ["@pip//pydantic"],
+)
+
+py_test(
+    name = "worker_fixture_test",
+    srcs = ["tests/test_worker_fixture.py"],
+    main = "tests/test_worker_fixture.py",
+    deps = [":worker_fixture"],
 )
 
 rust_binary(
