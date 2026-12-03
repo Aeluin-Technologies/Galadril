@@ -533,8 +533,7 @@ where
         let mut pending = crate::composition::references(definition)?;
         let mut definitions = std::collections::BTreeMap::new();
         while let Some(reference) = pending.pop() {
-            let key =
-                (reference.pipeline_id.clone(), reference.revision_id.clone());
+            let key = (reference.pipeline_id, reference.revision_id);
             if definitions.contains_key(&key) {
                 continue;
             }
@@ -542,28 +541,27 @@ where
                 definitions.len() < crate::composition::MAX_TRANSFERS,
                 "Composition exceeds three pipeline transfers"
             );
-            let snapshot = self
-                .store
-                .load(tenant_id, Some(&reference.revision_id))
-                .await?;
+            let (child_id, child_revision) = &key;
+            let mut snapshot =
+                self.store.load(tenant_id, Some(child_revision)).await?;
             let child = snapshot
                 .state
                 .pipelines
-                .get(&reference.pipeline_id)
+                .remove(child_id)
                 .filter(|record| record.deleted_at_ms.is_none())
                 .context("Referenced pipeline unavailable")?;
             if validation != PipelineValidation::Draft {
                 self.validate_pipeline_bindings(
                     tenant_id,
                     &snapshot.state,
-                    &reference.pipeline_id,
+                    child_id,
                     &child.definition,
                     validation,
                 )
                 .await?;
             }
             pending.extend(crate::composition::references(&child.definition)?);
-            definitions.insert(key, child.definition.clone());
+            definitions.insert(key, child.definition);
         }
         crate::composition::compile(
             pipeline_id,
