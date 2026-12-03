@@ -1,10 +1,12 @@
 """Opening signals remain opt-in, bounded, encrypted and account-authorized."""
 
 import asyncio
+import sqlite3
 import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from threading import Barrier
 
@@ -341,6 +343,22 @@ class OpeningTrackingTest(unittest.TestCase):
         self.store.grant(self.owner, self.account, self.other.user, ())
         with self.assertRaisesRegex(MailError, "^FORBIDDEN$"):
             self.tracking.prepare(self.other, self.account, draft)
+
+    def test_account_permission_reservation_lasts_until_operation_exits(
+        self,
+    ) -> None:
+        with closing(
+            sqlite3.connect(self.store.path, timeout=0, isolation_level=None)
+        ) as another:
+            with self.store.account_database(
+                self.owner, self.account, "send"
+            ) as authorized:
+                self.assertTrue(authorized.in_transaction)
+                with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                    another.execute("BEGIN IMMEDIATE")
+
+            another.execute("BEGIN IMMEDIATE")
+            another.rollback()
 
     def test_concurrent_capture_respects_the_per_draft_event_limit(
         self,
