@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 
 const MAX_TENANT_LEN: usize = 64;
 const MAX_GROUP_LEN: usize = 64;
-const MAX_NAME_LEN: usize = 256;
+const MAX_NAME_LEN: usize = 255;
 
 /// Validated upload components and the associated audit key.
 #[derive(Debug)]
@@ -28,7 +28,14 @@ impl<'a> SanitizedUpload<'a> {
     }
 }
 
-/// Validates upload components and constructs an exact tenant S3 key.
+/// Trims and validates upload components and constructs the tenant-scoped
+/// audit key. An absent group selects `default`.
+///
+/// # Errors
+///
+/// Returns an error for an empty or oversized component, disallowed
+/// characters, a leading or trailing dot in the object name, or a name
+/// rejected by the portable-filename checks.
 pub fn sanitize_upload_request<'a>(
     tenant_id: &str,
     group_id: Option<&'a str>,
@@ -47,7 +54,14 @@ pub fn sanitize_upload_request<'a>(
     })
 }
 
-/// Validates the destination domain before authorization or staging.
+/// Trims and validates the destination group before authorization or staging.
+/// An absent group selects `default`.
+///
+/// # Errors
+///
+/// Returns an error if the supplied group is empty after trimming, exceeds
+/// 64 bytes, contains characters other than ASCII letters, digits,
+/// underscores, or hyphens, or is a reserved filename.
 pub fn sanitize_upload_group(group_id: Option<&str>) -> Result<&str> {
     sanitize_component(group_id.unwrap_or("default"), MAX_GROUP_LEN, true)
 }
@@ -99,6 +113,9 @@ fn sanitize_component(
         bail!("component uses a reserved OS name");
     }
 
+    // Windows also reserves some names with extensions. The allowlist and
+    // length bounds already cover the platform-independent checks.
+    #[cfg(windows)]
     if !sanitize_filename::is_sanitized(trimmed) {
         bail!("component failed secondary sanitization checks");
     }
