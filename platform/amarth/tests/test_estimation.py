@@ -618,7 +618,7 @@ def test_heterogeneous_estimator_fits_the_pinned_econml_backend() -> None:
     )
     frame = pd.DataFrame(
         {
-            "embedding": [(value,) for value in confounder],
+            "embedding": list(np.column_stack((confounder,))),
             "treatment": treatment,
             "outcome": outcome,
         }
