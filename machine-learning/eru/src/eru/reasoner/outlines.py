@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import BaseModel, create_model
 from structlog.stdlib import get_logger
 
 from eru.common.types import CanonicalEntity, RelationCandidate
-from eru.llm.outlines_base import OutlinesGenerator
+from eru.llm.outlines_base import OutlinesGenerator, StructuredBackend
 from eru.schema import GraphSchema
 
 logger = get_logger(__name__)
@@ -22,7 +20,9 @@ class OutlinesReasoner(OutlinesGenerator):
         max_new_tokens: Maximum number of tokens permitted for each completion.
     """
 
-    def __init__(self, model: Any, max_new_tokens: int = 256):
+    def __init__(
+        self, model: StructuredBackend, max_new_tokens: int = 256
+    ) -> None:
         """Initializes the structured reasoner backend."""
         super().__init__(model=model, max_new_tokens=max_new_tokens)
 
