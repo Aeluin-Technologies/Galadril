@@ -313,6 +313,35 @@ ignoring line shifts. The initial reference was 4,358 errors. The strict
 workspace gate remains open.
 [BasedPyright report](https://app.buildbuddy.io/invocation/68811fd4-5f44-4494-a6f0-457243545ddd).
 
+### Ontology remote authorization and Scribe transport
+
+The Docker remote archive regression reproduced a Cedar evaluation recursion
+limit on the merged baseline in the debug profile. Increasing the test stack
+confirmed the cause. The production change in `authorization/decision.rs`
+gives the synchronous evaluation a bounded alternate stack when necessary,
+while retaining Cedar diagnostics and fail-closed authorization. `stacker`
+keeps the existing locked version and is declared directly for the
+authorization feature. The default-stack debug regression, all four release
+security and archive targets, and strict Clippy and Rustfmt passed.
+[Failing baseline](https://app.buildbuddy.io/invocation/1649aa34-b424-4881-801a-27070818c71c),
+[debug](https://app.buildbuddy.io/invocation/6d27830e-ee97-4af1-bb6b-0a59b064405d),
+[release](https://app.buildbuddy.io/invocation/43a67bdb-11d1-4c35-b9a4-50b6e243e215),
+[lint](https://app.buildbuddy.io/invocation/b1fba0d6-df08-4f45-a78a-5606be3a3981).
+
+Scribe `sandbox.py` enforces its response byte limit on the raw stream and
+rejects encoded worker responses before reading the body. The transport
+tests cover the exact byte limit, response validation, cancellation and
+stream closure. Both the transport and isolation tests passed, as did
+Gazelle. The combined module coverage puts `_remote` at CRAP 18.81 and
+77.78% branch coverage, against 210.00 and no exercised branches in the
+workspace reference. All seven measured functions are at most 30. The
+six transport tests score between 1 and 2. A pre-existing Monty typing
+diagnostic in the local backend remains.
+[Failing transport regression](https://app.buildbuddy.io/invocation/5c30d40b-9107-492c-9fee-cca766ade216),
+[passing tests](https://app.buildbuddy.io/invocation/fae87081-a75b-470b-bb11-bf33fda1f3ef),
+[combined coverage](https://app.buildbuddy.io/invocation/862eb011-e9cc-4d92-9fab-7e55b548d6ea),
+[Gazelle](https://app.buildbuddy.io/invocation/fde5a662-b0a6-4c5e-b89c-d17ec389e9c7).
+
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |
