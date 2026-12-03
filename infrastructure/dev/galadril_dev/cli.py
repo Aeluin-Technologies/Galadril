@@ -143,7 +143,7 @@ async def execute(arguments: Arguments, console: Console) -> None:
         )
         action = Prompt.ask(
             "Action",
-            choices=("up", "init", "doctor", "tenant", "down", "mcp-keys"),
+            choices=["up", "init", "doctor", "tenant", "down", "mcp-keys"],
             default="up",
             console=console,
         )
