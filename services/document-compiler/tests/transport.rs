@@ -1,7 +1,7 @@
 //! Real S3, libSQL, and gRPC boundaries; the engine fixture only controls
 //! timing.
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,10 +17,13 @@ use galadril_document_compiler::delegation::{
     Action, AuthorizationRequest, Grant,
 };
 use galadril_document_compiler::domain::{
-    Asset, Rendered, Scope, Template, Variable, VariableKind,
+    Asset, MAX_PROJECT_BYTES, Rendered, Scope, Template, Variable,
+    VariableKind,
 };
 use galadril_document_compiler::proto::document_compiler_client::DocumentCompilerClient;
-use galadril_document_compiler::proto::document_compiler_server::DocumentCompilerServer;
+use galadril_document_compiler::proto::document_compiler_server::{
+    DocumentCompiler as _, DocumentCompilerServer,
+};
 use galadril_document_compiler::proto::{self};
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
@@ -171,6 +174,95 @@ fn authorized<T>(body: T, actor: char) -> Result<Request<T>> {
 }
 fn draft() -> Template {
     Template { id: String::new(), version: String::new(), name: "Letter".into(), description: String::new(), scope: Scope::Personal, owner: "alice".into(), project: None, plugin: None, entrypoint: "main.tex".into(), assets: vec![Asset { path: "main.tex".into(), data: br"\documentclass{letter}\begin{document}Hello\end{document}".to_vec() }, Asset { path: "letter.cls".into(), data: br"\LoadClass{article}".to_vec() }], variables: BTreeMap::new() }
+}
+
+struct UnusedSandbox;
+
+#[tonic::async_trait]
+impl Sandbox for UnusedSandbox {
+    async fn compile(&self, _project: Rendered) -> Result<Vec<u8>> {
+        anyhow::bail!("Rejected submissions must never start a compilation")
+    }
+}
+
+#[derive(Default)]
+struct DeniedAuthority(AtomicUsize);
+
+#[tonic::async_trait]
+impl Authorizer for DeniedAuthority {
+    async fn authorize(
+        &self,
+        _capability: &str,
+        _request: AuthorizationRequest,
+    ) -> Result<Grant> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        anyhow::bail!("Synthetic authority detail")
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_checks_identity_syntax_and_submission_size_before_authority()
+-> Result<()> {
+    let authority = Arc::new(DeniedAuthority::default());
+    let directory = tempfile::tempdir()?;
+    let queue = Arc::new(QueueHandle::new(Queue::open(
+        directory.path().join("queue.db"),
+    )?));
+    let objects = Arc::new(S3Objects::new(
+        aws_sdk_s3::Client::from_conf(
+            aws_sdk_s3::config::Builder::new()
+                .behavior_version_latest()
+                .endpoint_url("http://127.0.0.1:1")
+                .region(Region::new("us-east-1"))
+                .credentials_provider(Credentials::new(
+                    "fixture", "fixture", None, None, "unused",
+                ))
+                .build(),
+        ),
+        "unused".into(),
+    )?);
+    let port = CompilerGrpc(Arc::new(Compiler::new(
+        queue,
+        objects,
+        authority.clone(),
+        Arc::new(UnusedSandbox),
+    )));
+    let submission = |length| proto::CompileRequest {
+        document_json: vec![b' '; length],
+        ..proto::CompileRequest::default()
+    };
+
+    let mut ambiguous =
+        authorized(submission(MAX_PROJECT_BYTES * 2 + 1), 'a')?;
+    ambiguous.metadata_mut().append(
+        "authorization",
+        format!("Bearer {}", "b".repeat(64)).parse()?,
+    );
+    let invalid = port
+        .submit(ambiguous)
+        .await
+        .err()
+        .context("Accepted duplicate delegation metadata")?;
+    assert_eq!(invalid.code(), tonic::Code::Unauthenticated);
+    assert_eq!(authority.0.load(Ordering::Relaxed), 0);
+
+    let too_large = port
+        .submit(authorized(submission(MAX_PROJECT_BYTES * 2 + 1), 'a')?)
+        .await
+        .err()
+        .context("Accepted an oversized document")?;
+    assert_eq!(too_large.code(), tonic::Code::ResourceExhausted);
+    assert_eq!(authority.0.load(Ordering::Relaxed), 0);
+
+    let denied = port
+        .submit(authorized(submission(MAX_PROJECT_BYTES * 2), 'a')?)
+        .await
+        .err()
+        .context("Accepted a denied delegation")?;
+    assert_eq!(denied.code(), tonic::Code::PermissionDenied);
+    assert_eq!(denied.message(), "Operation denied or unavailable");
+    assert_eq!(authority.0.load(Ordering::Relaxed), 1);
+    Ok(())
 }
 
 async fn claim_compilation_fixture(
