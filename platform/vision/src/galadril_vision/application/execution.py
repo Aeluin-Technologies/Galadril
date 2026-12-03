@@ -70,6 +70,29 @@ class _BoundRoute:
     steps: Mapping[str, _BoundStep]
 
 
+def _gol_failure(error: GolError, phase: VisionPhase) -> Failure:
+    """Translate the diagnostic while retaining upstream occurrence identity."""
+    if isinstance(error, GolUnavailable):
+        code = ErrorCode.UNAVAILABLE
+    elif isinstance(error, GolDenied):
+        code = ErrorCode.ACCESS_DENIED
+    else:
+        code = ErrorCode.INTERNAL
+
+    occurrence_id = error.occurrence_id
+    if occurrence_id is None:
+        return Failure(code=code, phase=phase)
+
+    if error.diagnostic_code is not None:
+        try:
+            code = ErrorCode(error.diagnostic_code)
+        except ValueError:
+            # A newer host can report a code this worker does not recognize.
+            pass
+
+    return Failure(code=code, phase=phase, occurrence_id=occurrence_id)
+
+
 class PipelineExecutor:
     """Compiles admission once so commands use constant-time lookups."""
 
@@ -128,7 +151,9 @@ class PipelineExecutor:
             )
         if self._ontology_runtime is None:
             raise CommandProcessingError(
-                "GOL runtime admission is required", code=ErrorCode.UNAVAILABLE
+                "GOL runtime admission is required",
+                code=ErrorCode.UNAVAILABLE,
+                phase=VisionPhase.RUNTIME_OPEN,
             )
         record = command.payload.get("record")
         if not isinstance(record, dict):
@@ -158,24 +183,7 @@ class PipelineExecutor:
                 phase = VisionPhase.HANDLER
                 return await binding.handler.execute(command, binding.step)
         except GolError as error:
-            if isinstance(error, GolUnavailable):
-                code = ErrorCode.UNAVAILABLE
-            elif isinstance(error, GolDenied):
-                code = ErrorCode.ACCESS_DENIED
-            else:
-                code = ErrorCode.INTERNAL
-            if (
-                error.diagnostic_code is not None
-                and error.occurrence_id is not None
-            ):
-                try:
-                    code = ErrorCode(error.diagnostic_code)
-                except ValueError:
-                    # An older worker can retain the occurrence when the host adds a code.
-                    pass
-                failure = Failure(
-                    code=code, phase=phase, occurrence_id=error.occurrence_id
-                )
-            else:
-                failure = Failure(code=code, phase=phase)
-            raise CommandProcessingError(code.value, failure=failure) from error
+            failure = _gol_failure(error, phase)
+            raise CommandProcessingError(
+                failure.code.value, failure=failure
+            ) from error
