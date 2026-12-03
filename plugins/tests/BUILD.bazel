@@ -76,7 +76,7 @@ py_test(
     srcs = ["test_utils_pipeline.py"],
     main = "test_utils_pipeline.py",
     legacy_create_init = False,
-    deps = [":json_assertions", "//plugins:galadril_plugins", "//platform/pipeline/src/galadril_pipeline/config", "//platform/pipeline/src/galadril_pipeline", "@pip//pydantic"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "//platform/pipeline/src/galadril_pipeline/config", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//pydantic"],
 )
 
 py_test(
@@ -248,7 +248,7 @@ py_test(
     main = "test_document_templates.py",
     data = [":fixture_bundle", "//plugins:law_latex_sources"],
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic"],
 )
 
 py_test(
