@@ -10,7 +10,7 @@ from typing import Protocol
 import httpx
 from openai import AsyncOpenAI
 from opentelemetry import metrics
-from pydantic import SecretStr
+from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models import (
@@ -48,6 +48,7 @@ _FORBIDDEN = frozenset(
     }
 )
 _QUOTA_CODE = "subscription_sharing_usage_limit_exceeded"
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
 class AccountAccess(Protocol):
@@ -85,8 +86,13 @@ class _PlanTransport(httpx.AsyncBaseTransport):
             raise ModelAPIError("openai", "Unsupported plan endpoint")
         if len(request.content) > 1024 * 1024:
             raise ModelAPIError("openai", "Model request exceeds limit")
-        payload = json.loads(request.content)
-        if not isinstance(payload, dict) or payload.get("stream") is not True:
+        try:
+            payload = _JSON_OBJECT.validate_json(request.content)
+        except ValidationError:
+            raise ModelAPIError(
+                "openai", "Plan requests require a JSON object"
+            ) from None
+        if payload.get("stream") is not True:
             raise ModelAPIError("openai", "Plan requests require streaming")
         for field in _FORBIDDEN:
             payload.pop(field, None)
@@ -99,13 +105,24 @@ class _PlanTransport(httpx.AsyncBaseTransport):
         for item in inputs:
             if isinstance(item, dict) and item.get("role") == "system":
                 item["role"] = "developer"
-        declarations: list[dict[str, object]] = []
-        native: list[dict[str, object]] = []
-        for tool in payload.pop("tools", []):
-            if tool.get("type") in {"function", "custom"}:
+        tools = payload.pop("tools", [])
+        if not isinstance(tools, list):
+            raise ModelAPIError(
+                "openai", "Plan requests require valid tool declarations"
+            )
+        declarations: list[dict[str, JsonValue]] = []
+        native: list[dict[str, JsonValue]] = []
+        for tool in tools:
+            if not isinstance(tool, dict) or not isinstance(
+                kind := tool.get("type"), str
+            ):
+                raise ModelAPIError(
+                    "openai", "Plan requests require valid tool declarations"
+                )
+            if kind in {"function", "custom"}:
                 tool.pop("defer_loading", None)
                 declarations.append(tool)
-            elif tool.get("type") == "web_search":
+            elif kind == "web_search":
                 native.append(tool)
             else:
                 raise ModelAPIError("openai", "Unsupported hosted plan tool")
@@ -135,8 +152,11 @@ class _PlanTransport(httpx.AsyncBaseTransport):
 
 def _quota(error: ModelAPIError) -> bool:
     if isinstance(error, ModelHTTPError):
-        body = error.body
-        if error.status_code != 429 or not isinstance(body, dict):
+        if error.status_code != 429:
+            return False
+        try:
+            body = _JSON_OBJECT.validate_python(error.body, strict=True)
+        except ValidationError:
             return False
         details = body.get("error", body)
         return isinstance(details, dict) and details.get("code") == _QUOTA_CODE
