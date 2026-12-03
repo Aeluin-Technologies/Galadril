@@ -225,12 +225,21 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         process = SimpleNamespace(
             returncode=17,
             communicate=AsyncMock(
-                return_value=(b"", b"synthetic-api-secret was denied")
+                return_value=(
+                    b"",
+                    b"synthetic-api-secret-inherited-suffix / synthetic-api-secret was denied",
+                )
             ),
         )
-        with patch.object(
-            asyncio, "create_subprocess_exec", return_value=process
-        ) as spawn:
+        with (
+            patch.dict(
+                "os.environ",
+                {"DEV_TEST_API_TOKEN": "synthetic-api-secret-inherited-suffix"},
+            ),
+            patch.object(
+                asyncio, "create_subprocess_exec", return_value=process
+            ) as spawn,
+        ):
             with self.assertRaises(CommandError) as failure:
                 await run(
                     ("docker", "info"),
@@ -238,7 +247,10 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "SCRIBE_OPENAI_API_KEY": "synthetic-api-secret"
                     },
                 )
-            self.assertNotIn("synthetic-api-secret", str(failure.exception))
+            self.assertIn(
+                "[redacted] / [redacted] was denied", str(failure.exception)
+            )
+            self.assertNotIn("inherited-suffix", str(failure.exception))
             self.assertEqual(failure.exception.status, 17)
             self.assertEqual(spawn.call_args.args, ("docker", "info"))
             self.assertNotIn("shell", spawn.call_args.kwargs)
@@ -254,6 +266,37 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
                 await run(("docker", "info"), environment={}, timeout=0.01)
         kill.assert_called_once()
         self.assertEqual(communicate.await_count, 2)
+
+    async def test_cancelled_command_reaps_a_process_that_has_already_exited(
+        self,
+    ) -> None:
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+        reaped = asyncio.Event()
+
+        async def communicate() -> tuple[bytes, bytes]:
+            if started.is_set():
+                reaped.set()
+            else:
+                started.set()
+                await stopped.wait()
+            return b"", b""
+
+        kill = Mock(side_effect=ProcessLookupError)
+        process = SimpleNamespace(kill=kill, communicate=communicate)
+        with patch.object(
+            asyncio, "create_subprocess_exec", return_value=process
+        ):
+            command = asyncio.create_task(
+                run(("docker", "info"), environment={})
+            )
+            await asyncio.wait_for(started.wait(), timeout=1)
+            command.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await command
+
+        kill.assert_called_once()
+        self.assertTrue(reaped.is_set())
 
     def test_trust_is_explicit_user_scoped_on_macos(self) -> None:
         command = trust_command("Darwin", "/trusted/ca.pem", "/home/test")

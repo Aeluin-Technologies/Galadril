@@ -9,6 +9,7 @@ import platform
 import re
 import shutil
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 
 from opentelemetry import trace
@@ -27,11 +28,14 @@ class CommandError(BootstrapError):
 
 
 def redact(text: str, environment: Mapping[str, str]) -> str:
-    for name, value in environment.items():
-        if value and any(
-            part in name for part in ("KEY", "SECRET", "PASSWORD", "TOKEN")
-        ):
-            text = text.replace(value, "[redacted]")
+    credentials = (
+        value
+        for name, value in environment.items()
+        if value
+        and any(part in name for part in ("KEY", "SECRET", "PASSWORD", "TOKEN"))
+    )
+    for value in sorted(credentials, key=len, reverse=True):
+        text = text.replace(value, "[redacted]")
     return text
 
 
@@ -42,10 +46,18 @@ async def run(
     root: Path | None = None,
     timeout: float = 600,
 ) -> str:
+    """Run a local command with bounded, credential-redacted failure details.
+
+    Raises:
+        CommandError: The command failed or exceeded its time limit.
+        OSError: The command could not be started or supervised.
+        asyncio.CancelledError: The caller cancelled the command.
+    """
+    child_environment = {**os.environ, **environment}
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=root,
-        env={**os.environ, **environment},
+        env=child_environment,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -53,7 +65,8 @@ async def run(
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
     except (TimeoutError, asyncio.CancelledError) as error:
-        process.kill()
+        with suppress(ProcessLookupError):
+            process.kill()
         await process.communicate()
         if isinstance(error, asyncio.CancelledError):
             raise
@@ -61,7 +74,9 @@ async def run(
             124, "Command timed out and was terminated"
         ) from None
     if process.returncode:
-        detail = redact(stderr.decode(errors="replace"), environment)[-4000:]
+        detail = redact(stderr.decode(errors="replace"), child_environment)[
+            -4000:
+        ]
         raise CommandError(
             process.returncode,
             f"{command[0]} failed (exit {process.returncode}): {detail}",
