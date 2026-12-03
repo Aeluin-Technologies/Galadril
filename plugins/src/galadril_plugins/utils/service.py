@@ -315,6 +315,9 @@ class PipelineDecision(PipelineMail, ReplyDecisionOptions):
     pass
 
 
+_SCRIBE_REPLY_SCHEMA = TypeAdapter(dict[str, JsonValue])
+
+
 def _pipeline_draft(draft: dict[str, JsonValue]) -> dict[str, JsonValue]:
     """Keeps binary attachments in the encrypted draft across pipeline replays."""
     content = draft.get("content")
@@ -910,34 +913,8 @@ class MailService:
         if composition is not None and composition.generation == "template":
             body = composition.render(message)
         else:
-            request = {
-                "model": composition.model_alias
-                if composition and composition.model_alias
-                else profile.model,
-                "fallbacks": profile.fallbacks,
-                "prompt": (
-                    composition.instructions
-                    if composition and composition.instructions
-                    else profile.prompt
-                )
-                + f"\nLanguage: {profile.language}. Tone: {profile.tone}.",
-                "message": context[:32768],
-                "allow_no_reply": bool(
-                    composition and composition.decide_reply
-                ),
-            }
-            async with self.http() as http:
-                response = await http.post(
-                    self.scribe + "/utils/draft",
-                    headers={"x-utils-key": self.key},
-                    json=request,
-                )
-            if response.status_code != 200 or len(response.content) > 65536:
-                raise MailError("Scribe email generation unavailable")
-            from pydantic import TypeAdapter
-
-            result = TypeAdapter(dict[str, JsonValue]).validate_json(
-                response.content
+            result = await self._request_scribe_draft(
+                profile, composition, context
             )
             if composition and composition.decide_reply:
                 choice = result.get("should_reply")
@@ -1018,6 +995,57 @@ class MailService:
             str(result.get("summary", "")),
         )
         return saved
+
+    async def _request_scribe_draft(
+        self,
+        profile: ResponseProfile,
+        composition: ReplyComposition | None,
+        context: str,
+    ) -> dict[str, JsonValue]:
+        """Read a complete reply result within the model service's byte budget."""
+        request = {
+            "model": composition.model_alias
+            if composition and composition.model_alias
+            else profile.model,
+            "fallbacks": profile.fallbacks,
+            "prompt": (
+                composition.instructions
+                if composition and composition.instructions
+                else profile.prompt
+            )
+            + f"\nLanguage: {profile.language}. Tone: {profile.tone}.",
+            "message": context[:32768],
+            "allow_no_reply": bool(composition and composition.decide_reply),
+        }
+        unavailable = "Scribe email generation unavailable"
+        body = bytearray()
+        async with self.http() as http:
+            async with http.stream(
+                "POST",
+                self.scribe + "/utils/draft",
+                headers={
+                    "x-utils-key": self.key,
+                    "accept-encoding": "identity",
+                },
+                json=request,
+                follow_redirects=False,
+            ) as response:
+                # A decoder could allocate beyond the limit before yielding.
+                if response.status_code != 200 or (
+                    "content-encoding" in response.headers
+                    and response.headers["content-encoding"].strip().lower()
+                    != "identity"
+                ):
+                    raise MailError(unavailable)
+                async for chunk in response.aiter_bytes():
+                    if len(body) + len(chunk) > 65536:
+                        raise MailError(unavailable)
+                    body.extend(chunk)
+
+        try:
+            return _SCRIBE_REPLY_SCHEMA.validate_json(body)
+        except ValidationError:
+            raise MailError(unavailable) from None
 
     async def send(
         self, actor: Principal, identifier: str, draft_id: str, revision: int
