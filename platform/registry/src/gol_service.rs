@@ -28,6 +28,8 @@ use crate::gol::{
 use crate::state::{GolBindingRecord, GolSourceRecord, TenantState};
 use crate::storage::{RevisionStore, valid_revision};
 
+const MAX_GOL_DEPENDENCIES: usize = 31;
+
 /// Trusted artifact dependencies, separate from authored source payloads.
 #[derive(Clone)]
 pub struct GolPublicationConfig {
@@ -647,7 +649,6 @@ impl<S: RevisionStore> Registry<S> {
         dependencies: &[GolDependency],
         approval: &GolCompileApproval,
     ) -> Result<()> {
-        validate_approved_owners(&approval.approved_owners)?;
         ensure!(
             approval.plan_pin.len() == 64 &&
                 approval.plan_pin ==
@@ -1033,9 +1034,6 @@ impl<S: RevisionStore> Registry<S> {
         let mut expected_pins = BTreeMap::<String, Generation>::new();
         let mut cyclic_publication = false;
         while let Some(import) = pending.pop_first() {
-            if loaded.contains(&import) {
-                continue;
-            }
             let id = import.parse::<OntologyId>().map_err(|_| {
                 vec![diagnostic(
                     "gol::module_identity",
@@ -1047,8 +1045,7 @@ impl<S: RevisionStore> Registry<S> {
                 .as_ref()
                 .and_then(|config| config.authority.module_owners.get(&id))
                 .map_or_else(|| import.clone(), ToString::to_string);
-            if !approved_owners.contains(&owner) {
-                required_owners.insert(owner);
+            if required_owners.contains(&owner) {
                 continue;
             }
             if dependencies.contains_key(&owner) {
@@ -1057,11 +1054,17 @@ impl<S: RevisionStore> Registry<S> {
                     "Published dependency does not declare the imported module",
                 )]);
             }
-            if dependencies.len() + required_owners.len() >= 31 {
+            if dependencies.len() + required_owners.len() >=
+                MAX_GOL_DEPENDENCIES
+            {
                 return Err(vec![diagnostic(
                     "gol::dependency_limit",
                     "GOL dependency package budget exceeded",
                 )]);
+            }
+            if !approved_owners.contains(&owner) {
+                required_owners.insert(owner);
+                continue;
             }
             let config = self.gol.as_ref().ok_or_else(|| {
                 vec![diagnostic(
@@ -1155,6 +1158,7 @@ impl<S: RevisionStore> Registry<S> {
                         "Published package does not own its declared modules",
                     )]);
                 }
+                pending.remove(module);
             }
             loaded.extend(local);
             pending.extend(
@@ -1196,44 +1200,33 @@ impl<S: RevisionStore> Registry<S> {
                 "Invalid dependency approval",
             )]
         })?;
-        let sources = match self
+        let sources = self
             .compilation_sources(
                 tenant,
                 ontology,
                 record,
                 &approval.approved_owners,
             )
-            .await
+            .await;
+        if sources
+            .as_ref()
+            .is_ok_and(|sources| !sources.required_owners.is_empty())
         {
-            Ok(sources) => sources,
-            Err(diagnostics) => {
-                self.require_compilation_plan(
-                    tenant,
-                    ontology,
-                    revision,
-                    &[],
-                    approval,
-                )
-                .map_err(|_| {
-                    vec![diagnostic(
-                        "gol::dependency_plan",
-                        "GOL dependency plan changed; authorize a new preview",
-                    )]
-                })?;
-                return Err(diagnostics);
-            },
-        };
-        if !sources.required_owners.is_empty() {
             return Err(vec![diagnostic(
                 "gol::dependency_plan",
                 "Imported source packages have not been admitted",
             )]);
         }
+
+        // A failed resolution has the empty plan pinned by dependency preview.
+        let dependencies: &[GolDependency] = sources
+            .as_ref()
+            .map_or(&[], |sources| sources.dependencies.as_slice());
         self.require_compilation_plan(
             tenant,
             ontology,
             revision,
-            &sources.dependencies,
+            dependencies,
             approval,
         )
         .map_err(|_| {
@@ -1248,7 +1241,7 @@ impl<S: RevisionStore> Registry<S> {
             dependencies,
             required_owners: _,
             cyclic_publication,
-        } = sources;
+        } = sources?;
         let empty = ExternalTypeRegistry::default();
         let external = self
             .gol
@@ -1685,7 +1678,7 @@ fn source_imports(
 
 fn validate_approved_owners(owners: &[String]) -> Result<()> {
     ensure!(
-        owners.len() <= 31,
+        owners.len() <= MAX_GOL_DEPENDENCIES,
         "GOL dependency approval budget exceeded"
     );
     let mut unique = BTreeSet::new();

@@ -73,15 +73,15 @@ const SOURCES: &[(&str, &str)] = &[
     ),
 ];
 
-#[tokio::test]
-async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
-{
+fn registry_with_deployment_approval()
+-> Result<galadril_registry::domain::Registry<memory::MemoryStore>> {
     use std::sync::Arc;
 
     use galadril_registry::domain::Registry;
     use galadril_registry::gol_service::{
-        GolPublicationConfig, MetadataProvisioner, SaveGolOntology,
+        GolPublicationConfig, MetadataProvisioner,
     };
+
     struct UnusedMetadata;
     #[async_trait::async_trait]
     impl MetadataProvisioner for UnusedMetadata {
@@ -108,8 +108,15 @@ async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
         registered_external_types()?,
         Arc::new(UnusedMetadata),
     )?;
-    let registry =
-        Registry::new(memory::MemoryStore::default()).with_gol(config);
+    Ok(Registry::new(memory::MemoryStore::default()).with_gol(config))
+}
+
+#[tokio::test]
+async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
+{
+    use galadril_registry::gol_service::SaveGolOntology;
+
+    let registry = registry_with_deployment_approval()?;
     let workspace=registry.save_gol_ontology(SaveGolOntology {tenant_id:"tenant_a",ontology_id:"workspace.shadow",display_name:"Shadow",files:vec![GolFile {path:"shadow.gol".into(),text:"ontology workspace.shadow version \"1.0.0\" {} ontology law.socle version \"0.4.0\" {}".into()}],author:"alice",expected_revision:None,origin:None}).await?;
     let preview = registry
         .preview_gol_dependencies(
@@ -138,7 +145,33 @@ async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
             ),
         "companion module shadowing was admitted"
     );
-    let consumer=registry.save_gol_ontology(SaveGolOntology {tenant_id:"tenant_a",ontology_id:"workspace.consumer",display_name:"Consumer",files:vec![GolFile {path:"consumer.gol".into(),text:"ontology workspace.consumer version \"1.0.0\" { import communication.people version \"1.0.0\"; }".into()}],author:"alice",expected_revision:None,origin:None}).await?;
+    let mut source =
+        String::from(r#"ontology workspace.consumer version "1.0.0" {"#);
+    for index in 0..30 {
+        use std::fmt::Write as _;
+        write!(
+            source,
+            r#"import budget.dependency{index} version "1.0.0";"#
+        )?;
+    }
+    source.push_str(
+        r#"import communication.mail version "1.0.0";
+           import communication.people version "1.0.0"; }"#,
+    );
+    let consumer = registry
+        .save_gol_ontology(SaveGolOntology {
+            tenant_id: "tenant_a",
+            ontology_id: "workspace.consumer",
+            display_name: "Consumer",
+            files: vec![GolFile {
+                path: "consumer.gol".into(),
+                text: source,
+            }],
+            author: "alice",
+            expected_revision: None,
+            origin: None,
+        })
+        .await?;
     let preview = registry
         .preview_gol_dependencies(
             "tenant_a",
@@ -148,9 +181,92 @@ async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
         )
         .await?;
     ensure!(
-        preview.required_owners == vec!["communication.mail"],
-        "a companion module did not require its approved source-package owner"
+        preview.required_owners.len() == 31 &&
+            preview
+                .required_owners
+                .iter()
+                .any(|owner| owner == "communication.mail") &&
+            preview
+                .required_owners
+                .iter()
+                .all(|owner| owner != "communication.people"),
+        "two modules of the same owner must consume one approval slot"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn registry_validation_applies_the_approved_authoring_floor()
+-> Result<()> {
+    use galadril_registry::gol_service::{
+        GolCompileApproval, SaveGolOntology,
+    };
+
+    let registry = registry_with_deployment_approval()?;
+    for (tenant, compartment) in [("tenant_a", "Legal"), ("tenant_b", "Audit")]
+    {
+        let text = format!(
+            r#"ontology workspace.authoring version "1.0.0" {{
+                security label Example {{ classification: Restricted; compartments: [{compartment}]; }}
+                entity Item {{ field title: String; }}
+                access Item {{
+                    resource: "gol_resource";
+                    permission read_access {{ relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }}
+                    permission write_access {{ relation: "write"; cedar: "Gol::Action::\"write\""; }}
+                    permission describe {{ relation: "describe"; cedar: "Gol::Action::\"describe\""; }}
+                    permission transfer {{ relation: "mailbox_owner_transfer"; cedar: "Gol::Action::\"transfer\""; }}
+                    permission execute {{ relation: "execute"; cedar: "Gol::Action::\"execute\""; }}
+                }}
+            }}"#
+        );
+        let saved = registry
+            .save_gol_ontology(SaveGolOntology {
+                tenant_id: tenant,
+                ontology_id: "workspace.authoring",
+                display_name: "Authoring",
+                files: vec![GolFile {
+                    path: "authoring.gol".into(),
+                    text,
+                }],
+                author: "alice",
+                expected_revision: None,
+                origin: None,
+            })
+            .await?;
+        let revision = &saved.summary.source_revision;
+        let approval = GolCompileApproval {
+            plan_pin: registry
+                .preview_gol_dependencies(
+                    tenant,
+                    "workspace.authoring",
+                    revision,
+                    &[],
+                )
+                .await?
+                .plan_pin
+                .context("missing plan pin")?,
+            approved_owners: Vec::new(),
+        };
+        let result = registry
+            .validate_gol_ontology(
+                tenant,
+                "workspace.authoring",
+                revision,
+                &approval,
+            )
+            .await?;
+        if compartment == "Legal" {
+            assert_eq!(result.status, "valid", "{:?}", result.diagnostics);
+        } else {
+            assert_eq!(result.status, "invalid");
+            assert!(
+                result
+                    .diagnostics
+                    .iter()
+                    .any(|issue| issue.code == "gol::authoring_floor")
+            );
+        }
+    }
     Ok(())
 }
 
