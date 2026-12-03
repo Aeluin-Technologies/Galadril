@@ -16,17 +16,22 @@ use galadril_registry::gol::{
     GolAuthorityConfig, GolFile, registered_external_types,
 };
 use galadril_registry::gol_service::{GolPublicationConfig, SaveGolOntology};
-use galadril_registry::grpc::{RegistryGrpc, registry_client_with_key};
+use galadril_registry::grpc::{
+    RegistryClient, RegistryGrpc, registry_client_with_key,
+};
 use galadril_registry::proto::registry_server::RegistryServer;
 use galadril_registry::proto::{self};
-use galadril_registry::storage::{LakeFsConfig, LakeFsStore, S3Config};
+use galadril_registry::storage::{
+    LakeFsConfig, LakeFsStore, RevisionStore, S3Config,
+};
 use reqwest::Client as HttpClient;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
-use testcontainers::{GenericImage, ImageExt};
+use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+use tokio::sync::Notify;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 
@@ -127,7 +132,6 @@ async fn concurrent_source_replacements_are_isolated(
     revision: &str,
     source: &str,
 ) -> Result<()> {
-    use galadril_registry::storage::RevisionStore;
     let left_store = source_store(lakefs, s3)?;
     let right_store = source_store(lakefs, s3)?;
     left_store.load("tenant_a", Some(revision)).await?;
@@ -173,79 +177,207 @@ async fn concurrent_source_replacements_are_isolated(
             .await
     };
     let (left_result, right_result) = tokio::join!(write_left, write_right);
-    let expected = match (left_result, right_result) {
-        (Ok(_), Err(error)) => {
-            ensure!(
+    let mut winner = None;
+    for (name, text, result) in [
+        ("Left", left_text, left_result),
+        ("Right", right_text, right_result),
+    ] {
+        match result {
+            Ok(_) => ensure!(
+                winner.replace((name, text)).is_none(),
+                "both source replacements committed"
+            ),
+            Err(error) => ensure!(
                 error.to_string().contains("changed"),
                 "unexpected losing writer error: {error}"
-            );
-            ("Left", left_text)
-        },
-        (Err(error), Ok(_)) => {
-            ensure!(
-                error.to_string().contains("changed"),
-                "unexpected losing writer error: {error}"
-            );
-            ("Right", right_text)
-        },
-        _ => anyhow::bail!(
-            "concurrent source replacements did not produce exactly one commit and one conflict"
-        ),
-    };
+            ),
+        }
+    }
+    let (name, text) =
+        winner.context("neither source replacement committed")?;
     let visible = left.gol_workspace("tenant_a", "people", None).await?;
     ensure!(
-        visible.summary.display_name == expected.0 &&
-            visible
-                .files
-                .first()
-                .is_some_and(|file| file.text == expected.1),
+        visible.summary.display_name == name &&
+            visible.files.first().is_some_and(|file| file.text == text),
         "source bytes and catalog from different writers were mixed"
     );
     Ok(())
 }
 
-#[tokio::test]
-async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
-{
-    let network = format!("galadril-registry-test-{}", std::process::id());
-    let minio_name = format!("galadril-rustfs-{}", std::process::id());
-    let minio = GenericImage::new(
-        "rustfs/rustfs",
-        "1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c",
-    )
-    .with_exposed_port(9000.tcp())
-    .with_wait_for(WaitFor::seconds(5))
-    .with_network(&network)
-    .with_container_name(&minio_name)
-    .with_cmd([
-        "rustfs",
-        "/data",
-    ])
-    .with_env_var("RUSTFS_ACCESS_KEY", "minioadmin")
-    .with_env_var("RUSTFS_SECRET_KEY", "minioadmin")
-    .with_env_var("RUSTFS_CONSOLE_ENABLE", "false")
-    .start()
-    .await
-    .context("RustFS test container failed")?;
-    let s3_endpoint =
-        format!("http://127.0.0.1:{}", minio.get_host_port_ipv4(9000).await?);
-    let s3_client = S3Client::from_conf(
-        aws_sdk_s3::config::Builder::new()
-            .behavior_version_latest()
-            .endpoint_url(&s3_endpoint)
-            .region(Region::new("us-east-1"))
-            .credentials_provider(Credentials::new(
+struct RegistryStorage {
+    lakefs: String,
+    s3: String,
+    s3_client: S3Client,
+    _lakefs: ContainerAsync<GenericImage>,
+    _rustfs: ContainerAsync<GenericImage>,
+}
+
+impl RegistryStorage {
+    async fn start(scenario: &str) -> Result<Self> {
+        let network =
+            format!("galadril-registry-{scenario}-{}", std::process::id());
+        let rustfs_name =
+            format!("galadril-rustfs-{scenario}-{}", std::process::id());
+        let rustfs = GenericImage::new(
+            "rustfs/rustfs",
+            "1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c",
+        )
+        .with_exposed_port(9000.tcp())
+        .with_wait_for(WaitFor::seconds(5))
+        .with_network(&network)
+        .with_container_name(&rustfs_name)
+        .with_cmd([
+            "rustfs",
+            "/data",
+        ])
+        .with_env_var("RUSTFS_ACCESS_KEY", "minioadmin")
+        .with_env_var("RUSTFS_SECRET_KEY", "minioadmin")
+        .with_env_var("RUSTFS_CONSOLE_ENABLE", "false")
+        .start()
+        .await
+        .context("RustFS test container failed")?;
+        let s3_endpoint = format!(
+            "http://127.0.0.1:{}",
+            rustfs.get_host_port_ipv4(9000).await?
+        );
+        let s3_client = S3Client::from_conf(
+            aws_sdk_s3::config::Builder::new()
+                .behavior_version_latest()
+                .endpoint_url(&s3_endpoint)
+                .region(Region::new("us-east-1"))
+                .credentials_provider(Credentials::new(
+                    "minioadmin",
+                    "minioadmin",
+                    None,
+                    None,
+                    "testcontainers",
+                ))
+                .force_path_style(true)
+                .build(),
+        );
+        s3_client.create_bucket().bucket("lake").send().await?;
+        let lakefs = GenericImage::new("treeverse/lakefs", "1.88.0")
+            .with_exposed_port(8000.tcp())
+            .with_wait_for(WaitFor::seconds(5))
+            .with_network(&network)
+            .with_env_var("LAKEFS_DATABASE_TYPE", "local")
+            .with_env_var("LAKEFS_BLOCKSTORE_TYPE", "s3")
+            .with_env_var(
+                "LAKEFS_BLOCKSTORE_S3_ENDPOINT",
+                format!("http://{rustfs_name}:9000"),
+            )
+            .with_env_var("LAKEFS_BLOCKSTORE_S3_FORCE_PATH_STYLE", "true")
+            .with_env_var("LAKEFS_BLOCKSTORE_S3_REGION", "us-east-1")
+            .with_env_var(
+                "LAKEFS_BLOCKSTORE_S3_CREDENTIALS_ACCESS_KEY_ID",
                 "minioadmin",
+            )
+            .with_env_var(
+                "LAKEFS_BLOCKSTORE_S3_CREDENTIALS_SECRET_ACCESS_KEY",
                 "minioadmin",
-                None,
-                None,
-                "testcontainers",
+            )
+            .with_env_var(
+                "LAKEFS_AUTH_ENCRYPT_SECRET_KEY",
+                "development-only-lakefs-encryption-key",
+            )
+            .with_env_var("LAKEFS_INSTALLATION_USER_NAME", "registry")
+            .with_env_var(
+                "LAKEFS_INSTALLATION_ACCESS_KEY_ID",
+                "registry-access",
+            )
+            .with_env_var(
+                "LAKEFS_INSTALLATION_SECRET_ACCESS_KEY",
+                "registry-secret",
+            )
+            .with_env_var("LAKEFS_STATS_ENABLED", "false")
+            .with_env_var("LAKEFS_USAGE_REPORT_ENABLED", "false")
+            .start()
+            .await
+            .context("lakeFS test container failed")?;
+        let lakefs_endpoint = format!(
+            "http://127.0.0.1:{}",
+            lakefs.get_host_port_ipv4(8000).await?
+        );
+        Ok(Self {
+            lakefs: lakefs_endpoint,
+            s3: s3_endpoint,
+            s3_client,
+            _lakefs: lakefs,
+            _rustfs: rustfs,
+        })
+    }
+
+    fn source_store(&self) -> Result<LakeFsStore> {
+        source_store(&self.lakefs, &self.s3)
+    }
+
+    async fn assert_artifact(&self, path: &str) -> Result<()> {
+        let repository =
+            self.source_store()?.repository_for_tenant("tenant_a")?;
+        let artifact = HttpClient::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()?
+            .get(format!(
+                "{}/api/v1/repositories/{repository}/refs/main/objects",
+                self.lakefs
             ))
-            .force_path_style(true)
-            .build(),
-    );
-    s3_client.create_bucket().bucket("lake").send().await?;
-    s3_client
+            .query(&[("path", path)])
+            .basic_auth("registry-access", Some("registry-secret"))
+            .send()
+            .await?;
+        ensure!(
+            artifact.status().is_success(),
+            "lakeFS logical artifact is missing: {path}"
+        );
+        Ok(())
+    }
+}
+
+async fn run_registry(
+    registry: Registry<LakeFsStore>,
+    exercise: impl AsyncFnOnce(RegistryClient) -> Result<()>,
+) -> Result<()> {
+    let service =
+        RegistryGrpc::new(Arc::new(registry)).with_gateway_key(&[9u8; 32])?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let client =
+        registry_client_with_key(&format!("http://{address}"), &[9u8; 32])?;
+    let shutdown = Notify::new();
+    let server = Server::builder()
+        .add_service(RegistryServer::new(service))
+        .serve_with_incoming_shutdown(
+            TcpListenerStream::new(listener),
+            shutdown.notified(),
+        );
+    let scenario = async {
+        let result = exercise(client).await;
+        shutdown.notify_one();
+        result
+    };
+    let (server_result, scenario_result) = tokio::join!(server, scenario);
+    server_result?;
+    scenario_result
+}
+
+const PEOPLE_SOURCE: &str = r#"ontology people version "1.0.0" {
+        entity Person { field name: String; }
+        access Person {
+            resource: "gol_resource";
+            permission read_access { relation: "read"; cedar: "Gol::Action::\"read\""; }
+            permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+            permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+            permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        }
+}"#;
+
+#[tokio::test]
+async fn grpc_gol_publication_retains_authority_and_generation_pins()
+-> Result<()> {
+    let storage = RegistryStorage::start("gol").await?;
+    storage
+        .s3_client
         .create_bucket()
         .bucket("ontology-artifacts")
         .send()
@@ -284,52 +416,11 @@ async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
     )
     .await?;
 
-    let lakefs = GenericImage::new("treeverse/lakefs", "1.88.0")
-        .with_exposed_port(8000.tcp())
-        .with_wait_for(WaitFor::seconds(5))
-        .with_network(&network)
-        .with_env_var("LAKEFS_DATABASE_TYPE", "local")
-        .with_env_var("LAKEFS_BLOCKSTORE_TYPE", "s3")
-        .with_env_var(
-            "LAKEFS_BLOCKSTORE_S3_ENDPOINT",
-            format!("http://{minio_name}:9000"),
-        )
-        .with_env_var("LAKEFS_BLOCKSTORE_S3_FORCE_PATH_STYLE", "true")
-        .with_env_var("LAKEFS_BLOCKSTORE_S3_REGION", "us-east-1")
-        .with_env_var(
-            "LAKEFS_BLOCKSTORE_S3_CREDENTIALS_ACCESS_KEY_ID",
-            "minioadmin",
-        )
-        .with_env_var(
-            "LAKEFS_BLOCKSTORE_S3_CREDENTIALS_SECRET_ACCESS_KEY",
-            "minioadmin",
-        )
-        .with_env_var(
-            "LAKEFS_AUTH_ENCRYPT_SECRET_KEY",
-            "development-only-lakefs-encryption-key",
-        )
-        .with_env_var("LAKEFS_INSTALLATION_USER_NAME", "registry")
-        .with_env_var("LAKEFS_INSTALLATION_ACCESS_KEY_ID", "registry-access")
-        .with_env_var(
-            "LAKEFS_INSTALLATION_SECRET_ACCESS_KEY",
-            "registry-secret",
-        )
-        .with_env_var("LAKEFS_STATS_ENABLED", "false")
-        .with_env_var("LAKEFS_USAGE_REPORT_ENABLED", "false")
-        .start()
-        .await
-        .context("lakeFS test container failed")?;
-    let lakefs_endpoint = format!(
-        "http://127.0.0.1:{}",
-        lakefs.get_host_port_ipv4(8000).await?
-    );
-    let store = source_store(&lakefs_endpoint, &s3_endpoint)?;
-    let source_probe = source_store(&lakefs_endpoint, &s3_endpoint)?;
-    let repository = store.repository_for_tenant("tenant_a")?;
     let approval: GolAuthorityConfig = serde_json::from_str(APPROVAL)?;
     let versioning = VersioningChecks::default();
     let publication_client = aws_sdk_s3::Client::from_conf(
-        s3_client
+        storage
+            .s3_client
             .config()
             .to_builder()
             .interceptor(versioning.clone())
@@ -342,88 +433,137 @@ async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
         registered_external_types()?,
         Arc::new(metadata),
     )?;
-    let service = RegistryGrpc::new(Arc::new(
-        Registry::new(store).with_gol(publication),
-    ))
-    .with_gateway_key(&[9u8; 32])?;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    let server = tokio::spawn(async move {
-        Server::builder()
-            .add_service(RegistryServer::new(service))
-            .serve_with_incoming(TcpListenerStream::new(listener))
-            .await
-    });
-    let mut client =
-        registry_client_with_key(&format!("http://{address}"), &[9u8; 32])?;
-    let source = r#"ontology people version "1.0.0" {
-        entity Person { field name: String; }
-        access Person {
-            resource: "gol_resource";
-            permission read_access { relation: "read"; cedar: "Gol::Action::\"read\""; }
-            permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
-            permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
-            permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
-        }
-    }"#;
-    let workspace = client
+    let registry =
+        Registry::new(storage.source_store()?).with_gol(publication);
+
+    run_registry(registry, async |mut client| {
+        let source_revision =
+            save_people(&mut client, PEOPLE_SOURCE.into(), None)
+                .await?
+                .source_revision;
+        verify_pinned_sources(
+            &storage,
+            &mut client,
+            &source_revision,
+            &versioning,
+        )
+        .await?;
+
+        let plan = PublicationPlan::preview(
+            &mut client,
+            "people",
+            source_revision,
+            &[],
+        )
+        .await?;
+        let validation = plan.validate(&mut client).await?;
+        ensure!(validation.status == "valid", "{:?}", validation.diagnostics);
+        let first = plan.publish(&mut client, None).await?;
+        let remote = RemoteStore::connect_namespace(
+            storage.s3_client.clone(),
+            "ontology-artifacts",
+            "tenant_a",
+            format!("t_{:x}", Sha256::digest(b"tenant_a")).parse()?,
+            "people".parse()?,
+            RemoteOptions::default(),
+        )
+        .await?;
+        let first_generation = first.generation.parse()?;
+        let snapshot = remote.open_generation(first_generation).await?;
+        assert_publication_grants(&spice_http, &snapshot, &plan.revision)
+            .await?;
+
+        assert_revoked_publication_fails(
+            &mut client,
+            &spice_http,
+            &remote,
+            &owner,
+            &plan,
+            first_generation,
+        )
+        .await?;
+        let second = replace_active_generation(
+            &mut client,
+            &remote,
+            &snapshot,
+            &plan,
+            first_generation,
+        )
+        .await?;
+        assert_publication_cycle_rejected(
+            &mut client,
+            &spice_http,
+            &remote,
+            second,
+        )
+        .await?;
+
+        assert_pinned_pipeline(&mut client).await?;
+        storage.assert_artifact("gol/sources.json").await
+    })
+    .await
+}
+
+async fn save_people(
+    client: &mut RegistryClient,
+    text: String,
+    expected_revision: Option<String>,
+) -> Result<proto::GolSummary> {
+    client
         .save_gol_ontology(proto::SaveGolOntologyRequest {
             tenant_id: "tenant_a".into(),
             ontology_id: "people".into(),
             display_name: "People".into(),
             files: vec![proto::GolFile {
                 path: "people.gol".into(),
-                text: source.into(),
+                text,
             }],
             author: "test".into(),
-            expected_revision: None,
+            expected_revision,
             origin: None,
         })
         .await?
-        .into_inner();
-    let source_revision = workspace
+        .into_inner()
         .summary
-        .context("missing workspace summary")?
-        .source_revision;
-    let metadata_only = galadril_registry::storage::RevisionStore::load(
-        &source_probe,
-        "tenant_a",
-        Some(&source_revision),
-    )
-    .await?;
-    ensure!(
-        metadata_only
-            .state
-            .ontologies
-            .get("people")
-            .is_some_and(|record| record.files.is_empty()),
-        "pipeline/catalog reads eagerly opened authored GOL sources"
+        .context("missing People source summary")
+}
+
+async fn verify_pinned_sources(
+    storage: &RegistryStorage,
+    client: &mut RegistryClient,
+    revision: &str,
+    versioning: &VersioningChecks,
+) -> Result<()> {
+    let metadata = storage
+        .source_store()?
+        .load("tenant_a", Some(revision))
+        .await?;
+    let record = metadata
+        .state
+        .ontologies
+        .get("people")
+        .context("source metadata")?;
+    assert!(
+        record.files.is_empty(),
+        "catalog reads eagerly opened source files"
+    );
+    assert_eq!(
+        record.source_digest.len(),
+        64,
+        "source digest must pin immutable content"
     );
     concurrent_source_replacements_are_isolated(
-        &lakefs_endpoint,
-        &s3_endpoint,
-        &source_revision,
-        source,
+        &storage.lakefs,
+        &storage.s3,
+        revision,
+        PEOPLE_SOURCE,
     )
     .await?;
-    let source_metadata = serde_json::to_value(
-        metadata_only
-            .state
-            .ontologies
-            .get("people")
-            .context("source metadata")?,
-    )?;
-    ensure!(
-        source_metadata
-            .get("source_digest")
-            .and_then(Value::as_str)
-            .is_some_and(|digest| digest.len() == 64),
-        "source catalog does not pin immutable content"
-    );
+
     let request = proto::GetGolWorkspaceRequest {
         tenant_id: "tenant_a".into(),
         ontology_id: "people".into(),
-        source_revision: Some(source_revision.clone()),
+        source_revision: Some(revision.into()),
     };
     let checks_before = versioning.0.load(Ordering::Relaxed);
     let mut reads = tokio::task::JoinSet::new();
@@ -438,7 +578,7 @@ async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
         });
     }
     while let Some(read) = reads.join_next().await {
-        ensure!(read??.into_inner().files.len() == 1, "missing source file");
+        assert_eq!(read??.into_inner().files.len(), 1, "missing source file");
     }
     let read = client.get_gol_workspace(request).await?.into_inner();
     assert_eq!(
@@ -446,111 +586,163 @@ async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
         1,
         "cold burst and warm read must share the same archive connection"
     );
-    ensure!(
-        read.files.first().is_some_and(
-            |file| file.path == "people.gol" && file.text == source
-        )
-    );
-    let preview = client
-        .preview_gol_dependencies(proto::PreviewGolDependenciesRequest {
-            tenant_id: "tenant_a".into(),
-            ontology_id: "people".into(),
-            source_revision: source_revision.clone(),
-            approved_owners: Vec::new(),
+    let file = read.files.first().context("missing pinned source")?;
+    assert_eq!(file.path, "people.gol");
+    assert_eq!(file.text, PEOPLE_SOURCE);
+    Ok(())
+}
+
+struct PublicationPlan {
+    ontology: &'static str,
+    revision: String,
+    pin: String,
+    owners: Vec<String>,
+}
+
+impl PublicationPlan {
+    async fn preview(
+        client: &mut RegistryClient,
+        ontology: &'static str,
+        revision: String,
+        owners: &[&str],
+    ) -> Result<Self> {
+        let owners = owners
+            .iter()
+            .map(|owner| (*owner).to_owned())
+            .collect::<Vec<_>>();
+        let preview = client
+            .preview_gol_dependencies(proto::PreviewGolDependenciesRequest {
+                tenant_id: "tenant_a".into(),
+                ontology_id: ontology.into(),
+                source_revision: revision.clone(),
+                approved_owners: owners.clone(),
+            })
+            .await?
+            .into_inner();
+        let pin = preview
+            .plan_pin
+            .context("missing complete dependency plan")?;
+        Ok(Self {
+            ontology,
+            revision,
+            pin,
+            owners,
         })
-        .await?
-        .into_inner();
-    let plan_pin = preview
-        .plan_pin
-        .context("missing complete dependency plan")?;
-    let validation = client
-        .validate_gol_ontology(proto::ValidateGolOntologyRequest {
-            tenant_id: "tenant_a".into(),
-            ontology_id: "people".into(),
-            source_revision: source_revision.clone(),
-            plan_pin: plan_pin.clone(),
-            approved_owners: Vec::new(),
-        })
-        .await?
-        .into_inner();
-    ensure!(validation.status == "valid", "{:?}", validation.diagnostics);
-    let published = client
-        .publish_gol_ontology(proto::PublishGolOntologyRequest {
-            tenant_id: "tenant_a".into(),
-            ontology_id: "people".into(),
-            source_revision: source_revision.clone(),
-            expected_generation: None,
-            author_id: "test".into(),
-            plan_pin: plan_pin.clone(),
-            approved_owners: Vec::new(),
-        })
-        .await?
-        .into_inner();
-    let namespace = format!("t_{:x}", Sha256::digest(b"tenant_a"));
-    let remote = RemoteStore::connect_namespace(
-        s3_client.clone(),
-        "ontology-artifacts",
-        "tenant_a",
-        namespace.parse()?,
-        "people".parse()?,
-        RemoteOptions::default(),
-    )
-    .await?;
-    let first: Generation = published.generation.parse()?;
-    let snapshot = remote.open_generation(first).await?;
+    }
+
+    async fn validate(
+        &self,
+        client: &mut RegistryClient,
+    ) -> Result<proto::GolValidation> {
+        Ok(client
+            .validate_gol_ontology(proto::ValidateGolOntologyRequest {
+                tenant_id: "tenant_a".into(),
+                ontology_id: self.ontology.into(),
+                source_revision: self.revision.clone(),
+                plan_pin: self.pin.clone(),
+                approved_owners: self.owners.clone(),
+            })
+            .await?
+            .into_inner())
+    }
+
+    async fn publish(
+        &self,
+        client: &mut RegistryClient,
+        expected_generation: Option<Generation>,
+    ) -> Result<proto::GolPublication, tonic::Status> {
+        Ok(client
+            .publish_gol_ontology(proto::PublishGolOntologyRequest {
+                tenant_id: "tenant_a".into(),
+                ontology_id: self.ontology.into(),
+                source_revision: self.revision.clone(),
+                expected_generation: expected_generation
+                    .map(|generation| generation.to_string()),
+                author_id: "test".into(),
+                plan_pin: self.pin.clone(),
+                approved_owners: self.owners.clone(),
+            })
+            .await?
+            .into_inner())
+    }
+}
+
+async fn assert_publication_grants(
+    spice: &str,
+    snapshot: &galadril_ontology::archive::remote::RemoteArchive,
+    revision: &str,
+) -> Result<()> {
     let provenance = snapshot
         .provenance()
         .context("missing active source provenance")?;
-    ensure!(provenance.source_revision.as_ref() == source_revision);
+    assert_eq!(provenance.source_revision.as_ref(), revision);
     let symbol = provenance
         .candidates
         .iter()
         .find(|symbol| symbol.key().name().as_str() == "Person")
         .context("missing Person symbol")?;
-    let schema_instance = Instance {
+    let schema = Instance {
         tenant: "tenant_a".into(),
         owner: symbol.clone(),
         id: "__schema".into(),
     }
     .object_id()
     .context("schema identity")?;
-    ensure!(check(&spice_http, &schema_instance, "describe").await?);
-    ensure!(
-        !check(&spice_http, &schema_instance, "mailbox_owner").await?,
+    assert!(check(spice, &schema, "describe").await?);
+    assert!(
+        !check(spice, &schema, "mailbox_owner").await?,
         "publishing must not grant mailbox ownership"
     );
-    let data_instance = Instance {
+    let data = Instance {
         tenant: "tenant_a".into(),
         owner: symbol.clone(),
         id: "real-data".into(),
     }
     .object_id()
     .context("data identity")?;
-    ensure!(
-        !check(&spice_http, &data_instance, "read").await?,
+    assert!(
+        !check(spice, &data, "read").await?,
         "publishing must not grant data access"
     );
-    spice_post(&spice_http,"/v1/relationships/write",json!({"updates":[{"operation":"OPERATION_DELETE","relationship":owner.clone()}]})).await?;
-    ensure!(
-        client
-            .publish_gol_ontology(proto::PublishGolOntologyRequest {
-                tenant_id: "tenant_a".into(),
-                ontology_id: "people".into(),
-                source_revision: source_revision.clone(),
-                expected_generation: Some(first.to_string()),
-                author_id: "test".into(),
-                plan_pin: plan_pin.clone(),
-                approved_owners: Vec::new(),
-            })
-            .await
-            .is_err(),
-        "revoked publisher activated a generation"
+    Ok(())
+}
+
+async fn assert_revoked_publication_fails(
+    client: &mut RegistryClient,
+    spice: &str,
+    remote: &RemoteStore,
+    owner: &Value,
+    plan: &PublicationPlan,
+    active: Generation,
+) -> Result<()> {
+    spice_post(spice, "/v1/relationships/write", json!({"updates":[{"operation":"OPERATION_DELETE","relationship":owner}]})).await?;
+    let rejected = plan
+        .publish(client, Some(active))
+        .await
+        .err()
+        .context("revoked publisher activated a generation")?;
+    assert!(
+        rejected
+            .message()
+            .contains("publisher permission is absent"),
+        "unexpected publication refusal: {rejected}"
     );
-    ensure!(
-        remote.active().await? == Some(first),
+    assert_eq!(
+        remote.active().await?,
+        Some(active),
         "failed provisioning changed the active manifest"
     );
-    spice_post(&spice_http,"/v1/relationships/write",json!({"updates":[{"operation":"OPERATION_TOUCH","relationship":owner}]})).await?;
+    spice_post(spice, "/v1/relationships/write", json!({"updates":[{"operation":"OPERATION_TOUCH","relationship":owner}]})).await?;
+    Ok(())
+}
+
+async fn replace_active_generation(
+    client: &mut RegistryClient,
+    remote: &RemoteStore,
+    snapshot: &galadril_ontology::archive::remote::RemoteArchive,
+    plan: &PublicationPlan,
+    first: Generation,
+) -> Result<Generation> {
     let head = client
         .get_gol_workspace(proto::GetGolWorkspaceRequest {
             tenant_id: "tenant_a".into(),
@@ -561,150 +753,121 @@ async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
         .into_inner()
         .summary
         .context("missing current workspace")?;
-    let draft = client
-        .save_gol_ontology(proto::SaveGolOntologyRequest {
-            tenant_id: "tenant_a".into(),
-            ontology_id: "people".into(),
-            display_name: "People".into(),
-            files: vec![proto::GolFile {
-                path: "people.gol".into(),
-                text: format!("{source}\n"),
-            }],
-            author: "test".into(),
-            expected_revision: Some(head.source_revision),
-            origin: None,
-        })
-        .await?
-        .into_inner()
-        .summary
-        .context("missing saved draft")?;
-    ensure!(
-        draft.active_generation.as_deref() ==
-            Some(published.generation.as_str()) &&
-            draft.active_source_revision.as_deref() ==
-                Some(source_revision.as_str()) &&
-            draft.source_revision != source_revision,
-        "saving a draft discarded the active publication baseline"
+    let draft = save_people(
+        client,
+        format!("{PEOPLE_SOURCE}\n"),
+        Some(head.source_revision),
+    )
+    .await?;
+    assert_eq!(draft.active_generation, Some(first.to_string()));
+    assert_eq!(
+        draft.active_source_revision.as_deref(),
+        Some(plan.revision.as_str())
     );
-    let second = client
-        .publish_gol_ontology(proto::PublishGolOntologyRequest {
-            tenant_id: "tenant_a".into(),
-            ontology_id: "people".into(),
-            source_revision: source_revision.clone(),
-            expected_generation: Some(first.to_string()),
-            author_id: "test".into(),
-            plan_pin: plan_pin.clone(),
-            approved_owners: Vec::new(),
-        })
+    assert_ne!(
+        draft.source_revision, plan.revision,
+        "saving a draft lost the publication baseline"
+    );
+
+    let second = plan
+        .publish(client, Some(first))
         .await?
-        .into_inner();
-    ensure!(second.generation != first.to_string());
-    ensure!(
-        snapshot.generation() == first &&
-            snapshot
-                .provenance()
-                .is_some_and(
-                    |value| value.source_revision.as_ref() == source_revision
-                ),
+        .generation
+        .parse()?;
+    assert_ne!(second, first);
+    assert_eq!(
+        snapshot.generation(),
+        first,
         "existing generation lease changed during activation"
     );
-    ensure!(
+    let provenance = snapshot
+        .provenance()
+        .context("existing generation lease lost its source provenance")?;
+    assert_eq!(provenance.source_revision.as_ref(), plan.revision);
+    assert!(
         remote.open_generation(first).await.is_err(),
         "retired generation was reopened"
     );
-    spice_post(&spice_http,"/v1/relationships/write",json!({"updates":[
+    Ok(second)
+}
+
+async fn assert_publication_cycle_rejected(
+    client: &mut RegistryClient,
+    spice: &str,
+    remote: &RemoteStore,
+    active: Generation,
+) -> Result<()> {
+    spice_post(spice, "/v1/relationships/write", json!({"updates":[
         {"operation":"OPERATION_TOUCH","relationship":relationship("ontology","tenant_a/workspace=2Econsumer","parent","tenant","tenant_a")},
         {"operation":"OPERATION_TOUCH","relationship":relationship("ontology","tenant_a/workspace=2Econsumer","owner","user","test")}
     ]})).await?;
-    let consumer=client.save_gol_ontology(proto::SaveGolOntologyRequest {tenant_id:"tenant_a".into(),ontology_id:"workspace.consumer".into(),display_name:"Consumer".into(),files:vec![proto::GolFile {path:"consumer.gol".into(),text:"ontology workspace.consumer version \"1.0.0\" { import people version \"1.0.0\"; }".into()}],author:"test".into(),expected_revision:None,origin:None}).await?.into_inner().summary.context("consumer summary")?;
-    let consumer_plan = client
-        .preview_gol_dependencies(proto::PreviewGolDependenciesRequest {
-            tenant_id: "tenant_a".into(),
-            ontology_id: "workspace.consumer".into(),
-            source_revision: consumer.source_revision.clone(),
-            approved_owners: vec!["people".into()],
-        })
-        .await?
-        .into_inner()
-        .plan_pin
-        .context("consumer plan")?;
-    client
-        .publish_gol_ontology(proto::PublishGolOntologyRequest {
-            tenant_id: "tenant_a".into(),
-            ontology_id: "workspace.consumer".into(),
-            source_revision: consumer.source_revision.clone(),
-            expected_generation: None,
-            author_id: "test".into(),
-            plan_pin: consumer_plan,
-            approved_owners: vec!["people".into()],
-        })
-        .await?;
-    let cyclic_source=source.replacen("ontology people version \"1.0.0\" {","ontology people version \"1.0.0\" { import workspace.consumer version \"1.0.0\";",1);
-    let cyclic = client
-        .save_gol_ontology(proto::SaveGolOntologyRequest {
-            tenant_id: "tenant_a".into(),
-            ontology_id: "people".into(),
-            display_name: "People".into(),
-            files: vec![proto::GolFile {
-                path: "people.gol".into(),
-                text: cyclic_source,
-            }],
-            author: "test".into(),
-            expected_revision: Some(consumer.source_revision),
-            origin: None,
-        })
-        .await?
-        .into_inner()
-        .summary
-        .context("cyclic source summary")?;
-    let cyclic_plan = client
-        .preview_gol_dependencies(proto::PreviewGolDependenciesRequest {
-            tenant_id: "tenant_a".into(),
-            ontology_id: "people".into(),
-            source_revision: cyclic.source_revision.clone(),
-            approved_owners: vec!["workspace.consumer".into()],
-        })
-        .await?
-        .into_inner()
-        .plan_pin
-        .context("cyclic publication plan")?;
-    let valid_cycle = client
-        .validate_gol_ontology(proto::ValidateGolOntologyRequest {
-            tenant_id: "tenant_a".into(),
-            ontology_id: "people".into(),
-            source_revision: cyclic.source_revision.clone(),
-            plan_pin: cyclic_plan.clone(),
-            approved_owners: vec!["workspace.consumer".into()],
-        })
-        .await?
-        .into_inner();
-    ensure!(
-        valid_cycle.status == "valid",
+    let consumer = client.save_gol_ontology(proto::SaveGolOntologyRequest {
+        tenant_id: "tenant_a".into(),
+        ontology_id: "workspace.consumer".into(),
+        display_name: "Consumer".into(),
+        files: vec![proto::GolFile {
+            path: "consumer.gol".into(),
+            text: "ontology workspace.consumer version \"1.0.0\" { import people version \"1.0.0\"; }".into(),
+        }],
+        author: "test".into(),
+        expected_revision: None,
+        origin: None,
+    }).await?.into_inner().summary.context("consumer summary")?;
+    let plan = PublicationPlan::preview(
+        client,
+        "workspace.consumer",
+        consumer.source_revision.clone(),
+        &["people"],
+    )
+    .await?;
+    plan.publish(client, None).await?;
+
+    let cyclic_source = PEOPLE_SOURCE.replacen("ontology people version \"1.0.0\" {", "ontology people version \"1.0.0\" { import workspace.consumer version \"1.0.0\";", 1);
+    let cyclic =
+        save_people(client, cyclic_source, Some(consumer.source_revision))
+            .await?;
+    let plan = PublicationPlan::preview(
+        client,
+        "people",
+        cyclic.source_revision,
+        &["workspace.consumer"],
+    )
+    .await?;
+    let validation = plan.validate(client).await?;
+    assert_eq!(
+        validation.status, "valid",
         "a publication cycle is not a GOL type error: {:?}",
-        valid_cycle.diagnostics
+        validation.diagnostics
     );
-    let rejected = client
-        .publish_gol_ontology(proto::PublishGolOntologyRequest {
-            tenant_id: "tenant_a".into(),
-            ontology_id: "people".into(),
-            source_revision: cyclic.source_revision,
-            expected_generation: Some(second.generation.clone()),
-            author_id: "test".into(),
-            plan_pin: cyclic_plan,
-            approved_owners: vec!["workspace.consumer".into()],
-        })
-        .await;
-    ensure!(
-        rejected.is_err_and(|error| error
-            .message()
-            .starts_with("gol::publication_cycle")),
-        "a dependency reintroduced an older root generation"
-    );
-    ensure!(
-        remote.active().await? == Some(second.generation.parse()?),
+    let rejected = plan
+        .publish(client, Some(active))
+        .await
+        .err()
+        .context("a dependency reintroduced an older root generation")?;
+    assert!(rejected.message().starts_with("gol::publication_cycle"));
+    assert_eq!(
+        remote.active().await?,
+        Some(active),
         "publication cycle changed active generation"
     );
+    Ok(())
+}
 
+#[tokio::test]
+async fn grpc_pipeline_workflow_and_tenant_catalog_persist_in_lakefs()
+-> Result<()> {
+    let storage = RegistryStorage::start("workflow").await?;
+    let registry = Registry::new(storage.source_store()?);
+    run_registry(registry, async |mut client| {
+        assert_pinned_pipeline(&mut client).await?;
+        assert_tenant_catalog(&storage, &mut client).await?;
+        assert_managed_release(&mut client).await?;
+        storage.assert_artifact("pipeline/state.json").await
+    })
+    .await
+}
+
+async fn assert_pinned_pipeline(client: &mut RegistryClient) -> Result<()> {
     let definition_json = serde_json::json!({
         "name": "daily",
         "sources": [{"id": "source"}],
@@ -742,6 +905,13 @@ async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
         .into_inner();
     assert_eq!(read.definition_json, definition_json);
 
+    Ok(())
+}
+
+async fn assert_tenant_catalog(
+    storage: &RegistryStorage,
+    client: &mut RegistryClient,
+) -> Result<()> {
     assert_eq!(client.discover_tenants().await?, ["tenant_a"]);
     client
         .put_tenant(proto::PutTenantRequest {
@@ -749,6 +919,17 @@ async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
         })
         .await?;
     assert_eq!(client.discover_tenants().await?, ["tenant_a", "tenant_b"]);
+    let mismatched_confirmation = client
+        .delete_tenant(proto::DeleteTenantRequest {
+            tenant_id: "tenant_b".into(),
+            confirmation_tenant_id: "tenant_a".into(),
+        })
+        .await
+        .err()
+        .context("mismatched confirmation deleted the tenant")?;
+    assert_eq!(mismatched_confirmation.code(), tonic::Code::InvalidArgument);
+    assert_eq!(client.discover_tenants().await?, ["tenant_a", "tenant_b"]);
+
     client
         .delete_tenant(proto::DeleteTenantRequest {
             tenant_id: "tenant_b".to_owned(),
@@ -772,16 +953,22 @@ async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
             .tenant_id,
         "tenant_a"
     );
-    let listed = s3_client
+    let listed = storage
+        .s3_client
         .list_objects_v2()
         .bucket("lake")
         .prefix("tenant_a/_registry/tenant.json")
         .send()
         .await?;
     assert_eq!(listed.contents().len(), 1);
-    let branch = HttpClient::new()
+    let repository =
+        storage.source_store()?.repository_for_tenant("tenant_a")?;
+    let branch = HttpClient::builder()
+        .no_proxy()
+        .build()?
         .get(format!(
-            "{lakefs_endpoint}/api/v1/repositories/{repository}/branches/main"
+            "{}/api/v1/repositories/{repository}/branches/main",
+            storage.lakefs
         ))
         .basic_auth("registry-access", Some("registry-secret"))
         .timeout(Duration::from_secs(5))
@@ -791,21 +978,10 @@ async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
         branch.status().is_success(),
         "lakeFS branch was not created"
     );
-    for path in ["gol/sources.json", "pipeline/state.json"] {
-        let artifact = HttpClient::new()
-            .get(format!(
-                "{lakefs_endpoint}/api/v1/repositories/{repository}/refs/main/objects"
-            ))
-            .query(&[("path", path)])
-            .basic_auth("registry-access", Some("registry-secret"))
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await?;
-        ensure!(
-            artifact.status().is_success(),
-            "lakeFS logical artifact is missing: {path}"
-        );
-    }
+    Ok(())
+}
+
+async fn assert_managed_release(client: &mut RegistryClient) -> Result<()> {
     let mut managed = client.put_pipeline(proto::PutPipelineRequest {
         tenant_id: "tenant_a".to_owned(), pipeline_id: "managed".to_owned(), name: "Managed".to_owned(), owner_id: "owner".to_owned(),
         definition_json: serde_json::to_vec(&serde_json::json!({"name":"Managed","sources":[],"pipeline":[]}))?,
@@ -886,6 +1062,5 @@ async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
             Some(&serde_json::json!(12))
     );
 
-    server.abort();
     Ok(())
 }
