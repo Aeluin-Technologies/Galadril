@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 from unittest.mock import patch
 
 import jwt
@@ -22,11 +23,32 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from pydantic import SecretStr
 from rich.console import Console
 
-from infrastructure.dev.galadril_dev.bootstrap import Bootstrap, BootstrapError
+from infrastructure.dev.galadril_dev.bootstrap import (
+    Bootstrap,
+    BootstrapError,
+    mapping,
+    records,
+)
 from infrastructure.dev.galadril_dev.cli import Arguments, execute, parser
 from infrastructure.dev.galadril_dev.identity import certificates
 
 SOURCE = Path(__file__).resolve().parents[2]
+
+
+def _yaml_mapping(path: Path) -> dict[str, object]:
+    return mapping(cast(object, yaml.safe_load(path.read_text())))
+
+
+def _mapping_at(value: object, *fields: str) -> dict[str, object]:
+    for field in fields:
+        value = mapping(value)[field]
+    return mapping(value)
+
+
+class ConfigurationMappingTest(unittest.TestCase):
+    def test_rejects_non_string_configuration_keys(self) -> None:
+        with self.assertRaisesRegex(BootstrapError, "configuration mapping"):
+            mapping({123: "invalid key"})
 
 
 class BootstrapTest(unittest.IsolatedAsyncioTestCase):
@@ -34,17 +56,17 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         await self.bootstrap.initialize()
-        overlay = yaml.safe_load(
-            (self.bootstrap.state / "compose.yaml").read_text()
-        )
-        name = overlay["volumes"]["document-worker-root"]["name"]
+        overlay = _yaml_mapping(self.bootstrap.state / "compose.yaml")
+        volumes = mapping(overlay["volumes"])
+        name = mapping(volumes["document-worker-root"])["name"]
+        assert isinstance(name, str)
         self.assertIn("${DOCUMENT_COMPILER_RUNTIME_REVISION:?", name)
         self.assertIn("${COMPOSE_PROJECT_NAME", name)
-        self.assertNotIn("document-compilation-queue", overlay["volumes"])
+        self.assertNotIn("document-compilation-queue", volumes)
 
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.directory.name)
+        self.root = Path(self.directory.name).resolve()
         for relative in (
             "infrastructure/docker/.env.example",
             "infrastructure/docker/connectors.yaml",
@@ -86,23 +108,25 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
         env = self.bootstrap.environment()
         self.assertEqual(env["SCRIBE_OPENAI_API_KEY"], "synthetic-provider-key")
-        models = json.loads(env["SCRIBE_MODELS"])
+        models = mapping(cast(object, json.loads(env["SCRIBE_MODELS"])))
         self.assertEqual(
-            models[env["SCRIBE_DEFAULT_MODEL"]]["provider"], "openai"
+            mapping(models[env["SCRIBE_DEFAULT_MODEL"]])["provider"], "openai"
         )
         self.assertNotEqual(env["MINIO_ROOT_PASSWORD"], "minioadmin")
         self.assertNotEqual(env["POSTGRES_PASSWORD"], "postgres")
-        connectors = yaml.safe_load((state / "connectors.yaml").read_text())[
-            "connectors"
-        ]
-        self.assertEqual(
-            connectors["s3"]["secret_key"], env["MINIO_ROOT_PASSWORD"]
+        connectors = _mapping_at(
+            _yaml_mapping(state / "connectors.yaml"), "connectors"
         )
         self.assertEqual(
-            connectors["postgres"]["password"], env["GALADRIL_APP_PASSWORD"]
+            mapping(connectors["s3"])["secret_key"], env["MINIO_ROOT_PASSWORD"]
         )
         self.assertEqual(
-            connectors["spicedb"]["token"], env["SPICEDB_GRPC_PRESHARED_KEY"]
+            mapping(connectors["postgres"])["password"],
+            env["GALADRIL_APP_PASSWORD"],
+        )
+        self.assertEqual(
+            mapping(connectors["spicedb"])["token"],
+            env["SPICEDB_GRPC_PRESHARED_KEY"],
         )
         self.assertFalse((state / "templates").exists())
 
@@ -146,15 +170,14 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         await self.bootstrap.initialize()
         local = self.bootstrap.environment()
         self.assertEqual(local["SCRIBE_DEFAULT_MODEL"], "")
-        self.assertEqual(json.loads(local["SCRIBE_MODELS"]), {})
+        self.assertEqual(cast(object, json.loads(local["SCRIBE_MODELS"])), {})
         await self.bootstrap.initialize(
             openai_key=SecretStr("synthetic-provider-key")
         )
         cloud = self.bootstrap.environment()
+        models = cast(object, json.loads(cloud["SCRIBE_MODELS"]))
         self.assertEqual(
-            json.loads(cloud["SCRIBE_MODELS"])[cloud["SCRIBE_DEFAULT_MODEL"]][
-                "provider"
-            ],
+            _mapping_at(models, cloud["SCRIBE_DEFAULT_MODEL"])["provider"],
             "openai",
         )
         custom = '{"custom":{"model":"custom","base_url":"http://model/v1"}}'
@@ -210,10 +233,12 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         key = serialization.load_pem_private_key(
             (state / "gateway/key.pem").read_bytes(), password=None
         )
-        self.assertIsInstance(key, ec.EllipticCurvePrivateKey)
+        public_key = leaf.public_key()
+        assert isinstance(key, ec.EllipticCurvePrivateKey)
+        assert isinstance(public_key, ec.EllipticCurvePublicKey)
         self.assertEqual(
             key.public_key().public_numbers(),
-            leaf.public_key().public_numbers(),
+            public_key.public_numbers(),
         )
 
     async def test_token_is_tenant_scoped_short_lived_and_signer_never_mounted(
@@ -222,19 +247,29 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         await self.bootstrap.initialize()
         token_path = self.bootstrap.token("existing-user", "existing-tenant")
         state = self.root / ".local/dev"
-        jwks = json.loads((state / "jwt/jwks.json").read_text())
-        self.assertNotIn("d", jwks["keys"][0])
-        key = jwt.PyJWK.from_dict(jwks["keys"][0]).key
-        claims = jwt.decode(
-            token_path.read_text().strip(),
-            key,
-            algorithms=["ES256"],
-            issuer="https://aeluin.gravitalia.com",
-            audience="galadril",
+        jwks = mapping(
+            cast(object, json.loads((state / "jwt/jwks.json").read_text()))
+        )
+        public_jwk = records(jwks["keys"])[0]
+        self.assertNotIn("d", public_jwk)
+        key = jwt.PyJWK.from_dict(public_jwk)
+        claims = mapping(
+            cast(
+                object,
+                jwt.decode(
+                    token_path.read_text().strip(),
+                    key,
+                    algorithms=["ES256"],
+                    issuer="https://aeluin.gravitalia.com",
+                    audience="galadril",
+                ),
+            )
         )
         self.assertEqual(claims["tenant_id"], "existing-tenant")
         self.assertEqual(claims["sub"], "existing-user")
-        self.assertEqual(claims["exp"] - claims["iat"], 900)
+        expiration, issued_at = claims["exp"], claims["iat"]
+        assert type(expiration) is int and type(issued_at) is int
+        self.assertEqual(expiration - issued_at, 900)
         self.assertNotIn("role", claims)
         self.assertEqual(stat.S_IMODE(token_path.stat().st_mode), 0o600)
         compose = (state / "compose.yaml").read_text()
@@ -289,33 +324,33 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         await self.bootstrap.initialize()
-        source = yaml.safe_load(
-            (self.root / ".local/dev/envoy.yaml").read_text()
-        )
+        config = _yaml_mapping(self.root / ".local/dev/envoy.yaml")
+        resources = mapping(config["static_resources"])
         matched = False
-        for listener in source["static_resources"]["listeners"]:
-            for chain in listener["filter_chains"]:
-                for network_filter in chain["filters"]:
-                    for item in network_filter["typed_config"].get(
-                        "http_filters", []
-                    ):
-                        if item["name"] == "envoy.filters.http.jwt_authn":
-                            for rule in item["typed_config"]["rules"]:
-                                if (
-                                    "workspace"
-                                    in item["typed_config"]["providers"]
-                                ):
-                                    self.assertEqual(
-                                        rule["requires"],
-                                        {"provider_name": "workspace"},
-                                    )
-                                    continue
-                                alternative = rule["requires"]["requires_any"]
-                                self.assertIsInstance(alternative, dict)
+
+        for listener in records(resources["listeners"]):
+            for chain in records(listener["filter_chains"]):
+                for network_filter in records(chain["filters"]):
+                    manager = mapping(network_filter["typed_config"])
+                    for item in records(manager.get("http_filters", [])):
+                        if item["name"] != "envoy.filters.http.jwt_authn":
+                            continue
+
+                        auth_filter = mapping(item["typed_config"])
+                        providers = mapping(auth_filter["providers"])
+                        for rule in records(auth_filter["rules"]):
+                            requirements = mapping(rule["requires"])
+                            if "workspace" in providers:
                                 self.assertEqual(
-                                    len(alternative["requirements"]), 2
+                                    requirements, {"provider_name": "workspace"}
                                 )
-                                matched = True
+                                continue
+
+                            alternative = mapping(requirements["requires_any"])
+                            self.assertEqual(
+                                len(records(alternative["requirements"])), 2
+                            )
+                            matched = True
         self.assertTrue(matched)
 
     async def test_explicit_import_updates_credentials_without_rotating_managed_keys(
@@ -389,61 +424,68 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
             self.bootstrap.environment()["AUTH_ISSUER"],
             "https://galadril.example/",
         )
-        config = yaml.safe_load(
-            (self.bootstrap.state / "envoy.yaml").read_text()
-        )
+        config = _yaml_mapping(self.bootstrap.state / "envoy.yaml")
+        resources = mapping(config["static_resources"])
+        listeners = records(resources["listeners"])
         tools = next(
+            item for item in listeners if item["name"] == "egress_tools"
+        )
+        tools_chain = records(tools["filter_chains"])[0]
+        tools_filter = records(tools_chain["filters"])[0]
+        tools_manager = mapping(tools_filter["typed_config"])
+        workspace_filter = next(
             item
-            for item in config["static_resources"]["listeners"]
-            if item["name"] == "egress_tools"
-        )["filter_chains"][0]["filters"][0]["typed_config"]
-        workspace_auth = next(
-            item["typed_config"]
-            for item in tools["http_filters"]
+            for item in records(tools_manager["http_filters"])
             if item["name"] == "envoy.filters.http.jwt_authn"
         )
-        self.assertEqual(set(workspace_auth["providers"]), {"workspace"})
+        workspace_providers = _mapping_at(
+            workspace_filter, "typed_config", "providers"
+        )
+        self.assertEqual(set(workspace_providers), {"workspace"})
         self.assertEqual(
-            workspace_auth["providers"]["workspace"]["issuer"],
+            mapping(workspace_providers["workspace"])["issuer"],
             "https://galadril.example/",
         )
+
         listener = next(
-            item
-            for item in config["static_resources"]["listeners"]
-            if item["name"] == "cloudflare_app"
+            item for item in listeners if item["name"] == "cloudflare_app"
         )
         self.assertEqual(
-            listener["address"]["socket_address"],
+            mapping(listener["address"])["socket_address"],
             {"address": "127.0.0.1", "port_value": 8099},
         )
-        chain = listener["filter_chains"][0]
+        chain = records(listener["filter_chains"])[0]
         self.assertNotIn("transport_socket", chain)
-        manager = chain["filters"][0]["typed_config"]
+        network_filter = records(chain["filters"])[0]
+        manager = mapping(network_filter["typed_config"])
+        route = mapping(manager["route_config"])
         self.assertEqual(
-            manager["route_config"]["virtual_hosts"][0]["domains"],
+            records(route["virtual_hosts"])[0]["domains"],
             ["galadril.example"],
         )
-        auth = next(
-            item["typed_config"]
-            for item in manager["http_filters"]
+        jwt_filter = next(
+            item
+            for item in records(manager["http_filters"])
             if item["name"] == "envoy.filters.http.jwt_authn"
         )
+        providers = _mapping_at(jwt_filter, "typed_config", "providers")
         self.assertEqual(
-            auth["providers"]["identity"]["issuer"], "https://galadril.example/"
-        )
-        self.assertEqual(
-            auth["providers"]["local_development"]["issuer"],
-            "https://aeluin.gravitalia.com",
-        )
-        overlay = yaml.safe_load(
-            (self.bootstrap.state / "compose.yaml").read_text()
-        )
-        self.assertEqual(
-            overlay["services"]["hydra"]["environment"]["URLS_SELF_ISSUER"],
+            mapping(providers["identity"])["issuer"],
             "https://galadril.example/",
         )
         self.assertEqual(
-            overlay["services"]["studio"]["environment"]["AUTH_ISSUER"],
+            mapping(providers["local_development"])["issuer"],
+            "https://aeluin.gravitalia.com",
+        )
+
+        overlay = _yaml_mapping(self.bootstrap.state / "compose.yaml")
+        services = mapping(overlay["services"])
+        self.assertEqual(
+            _mapping_at(services, "hydra", "environment")["URLS_SELF_ISSUER"],
+            "https://galadril.example/",
+        )
+        self.assertEqual(
+            _mapping_at(services, "studio", "environment")["AUTH_ISSUER"],
             "https://galadril.example/",
         )
 
@@ -508,33 +550,28 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
             source.write_text("synthetic-private-credential")
             source.chmod(0o600)
             await self.bootstrap.initialize()
-            overlay = yaml.safe_load(
-                (self.bootstrap.state / "compose.yaml").read_text()
-            )
-            service = overlay["services"]["mcp"]
+            overlay = _yaml_mapping(self.bootstrap.state / "compose.yaml")
+            service = _mapping_at(overlay, "services", "mcp")
             self.assertEqual(service["environment"], {variable: target})
             self.assertEqual(
-                [volume["target"] for volume in service["volumes"]], [target]
+                [volume["target"] for volume in records(service["volumes"])],
+                [target],
             )
             self.assertNotIn("synthetic-private-credential", str(overlay))
-            revision = service["labels"][
+            revision = mapping(service["labels"])[
                 "galadril.dev/mcp-credentials-revision"
             ]
             source.chmod(0o644)
             await self.bootstrap.initialize()
-            overlay = yaml.safe_load(
-                (self.bootstrap.state / "compose.yaml").read_text()
-            )
-            self.assertNotIn("volumes", overlay["services"]["mcp"])
+            overlay = _yaml_mapping(self.bootstrap.state / "compose.yaml")
+            self.assertNotIn("volumes", _mapping_at(overlay, "services", "mcp"))
             source.chmod(0o600)
             source.write_text("rotated-private-credential")
             await self.bootstrap.initialize()
-            overlay = yaml.safe_load(
-                (self.bootstrap.state / "compose.yaml").read_text()
-            )
+            overlay = _yaml_mapping(self.bootstrap.state / "compose.yaml")
             self.assertNotEqual(
                 revision,
-                overlay["services"]["mcp"]["labels"][
+                _mapping_at(overlay, "services", "mcp", "labels")[
                     "galadril.dev/mcp-credentials-revision"
                 ],
             )
