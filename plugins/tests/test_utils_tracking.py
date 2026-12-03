@@ -15,14 +15,40 @@ from galadril_plugins.utils.models import (
     Credentials,
     DraftInput,
     Principal,
+    ResponseProfile,
 )
 from galadril_plugins.utils.store import MailError, MailStore
 from galadril_plugins.utils.tracking import OpenTracking
-from pydantic import JsonValue, SecretStr, TypeAdapter
+from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 
 from plugins.tests.json_assertions import json_at
 
 _JSON = TypeAdapter(JsonValue)
+
+
+class TrackingProfileTest(unittest.TestCase):
+    def test_tracked_reply_profile_checks_senders_and_signature_fields(
+        self,
+    ) -> None:
+        profile = ResponseProfile(
+            model="local",
+            track_opens=True,
+            allowed_senders=("sender@example.org",),
+            signature="From {{ sender }}",
+        )
+        self.assertEqual(profile.allowed_senders, ("sender@example.org",))
+        self.assertEqual(profile.signature, "From {{ sender }}")
+        for invalid in (
+            {"allowed_senders": ["not a mailbox"]},
+            {"signature": "{{ unsupported_field }}"},
+        ):
+            with (
+                self.subTest(invalid=invalid),
+                self.assertRaises(ValidationError),
+            ):
+                ResponseProfile.model_validate(
+                    {"model": "local", "track_opens": True, **invalid}
+                )
 
 
 class OpeningTrackingTest(unittest.TestCase):
@@ -281,6 +307,40 @@ class OpeningTrackingTest(unittest.TestCase):
             self.tracking.history(self.owner, self.account, draft)["items"],
             [],
         )
+
+    def test_history_rejects_a_malformed_stored_timestamp(self) -> None:
+        draft = self.draft()
+        self.approve_and_claim(draft)
+        token = self.pixel_token(draft)
+        self.tracking.record(token, "203.0.113.7")
+        with self.store.database() as db:
+            db.execute(
+                "UPDATE email_open_events SET opened_at=?",
+                ("invalid fixture timestamp",),
+            )
+
+        with self.assertRaisesRegex(
+            MailError, "^Stored tracking record unavailable$"
+        ):
+            self.tracking.history(self.owner, self.account, draft)
+
+    def test_pixel_replay_rechecks_the_current_send_grant(self) -> None:
+        draft = self.draft()
+        self.approve_and_claim(draft)
+        self.store.grant(self.owner, self.account, self.other.user, ("read",))
+        with self.assertRaisesRegex(MailError, "^FORBIDDEN$"):
+            self.tracking.prepare(self.other, self.account, draft)
+
+        self.store.grant(self.owner, self.account, self.other.user, ("send",))
+        pixel = self.tracking.prepare(self.other, self.account, draft)
+        self.assertIsNotNone(pixel)
+        self.assertEqual(
+            self.tracking.prepare(self.owner, self.account, draft), pixel
+        )
+
+        self.store.grant(self.owner, self.account, self.other.user, ())
+        with self.assertRaisesRegex(MailError, "^FORBIDDEN$"):
+            self.tracking.prepare(self.other, self.account, draft)
 
     def test_concurrent_capture_respects_the_per_draft_event_limit(
         self,
