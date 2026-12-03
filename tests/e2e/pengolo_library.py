@@ -150,3 +150,7 @@ async def _upload(
     )
     assert _object(ready.get("data")).get("status") == "ready"
     return ready
+
+
+execute_pengolo_mutation = _mutation
+upload_pengolo_file = _upload

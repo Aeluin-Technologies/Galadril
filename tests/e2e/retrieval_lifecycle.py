@@ -4,7 +4,9 @@ import asyncio
 import hashlib
 import json
 import os
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TypedDict
 
 import psycopg
 from assertions import eventually, require_mapping, require_sequence
@@ -18,14 +20,48 @@ from clients import (
 )
 from hotpot_benchmark import evaluate_hotpot, load_hotpot
 from official_memory import compare_memory, load_memory
-from pengolo_library import _mutation, _upload
-from retrieval_benchmark import Benchmark, recall_at
+from pengolo_library import execute_pengolo_mutation, upload_pengolo_file
+from retrieval_benchmark import Benchmark, Document, recall_at
 from upstream_retrieval import compare_upstream
 
 
-async def _eskg_snapshot() -> tuple[
+class _SearchSelection(TypedDict):
+    query: str
+    mode: str
+    recall_at_5: float
+    sources: list[str]
+    graph_used: bool
+
+
+async def _rows(
+    cursor: psycopg.AsyncCursor[tuple[object, ...]],
+) -> Sequence[tuple[object, ...]]:
+    """Keep dynamic driver values opaque until the query-specific checks."""
+    return await cursor.fetchall()
+
+
+def _source_identity(
+    entity: object,
+    customer: object,
+    row: object,
+) -> tuple[tuple[int, int], str]:
+    if not isinstance(entity, str) or not entity:
+        raise AssertionError("Missing ESKG entity identity")
+    if type(customer) is not int or type(row) is not int:
+        raise AssertionError("ESKG customer and source row must be integers")
+    return (customer, row), entity
+
+
+def _count(value: object) -> int:
+    if type(value) is not int or value < 0:
+        raise AssertionError("ESKG counts must be non-negative integers")
+    return value
+
+
+async def read_eskg_snapshot() -> tuple[
     dict[tuple[int, int], str], tuple[int, int]
 ]:
+    """Capture tenant-scoped source identities and storage counts for comparison."""
     async with await psycopg.AsyncConnection.connect(
         POSTGRES_DSN
     ) as connection:
@@ -34,9 +70,8 @@ async def _eskg_snapshot() -> tuple[
             (TENANT_ID,),
         )
         identities: dict[tuple[int, int], str] = {}
-        for entity, customer, row in await rows.fetchall():
-            key = (int(customer), int(row))
-            resolved = str(entity)
+        for entity, customer, row in await _rows(rows):
+            key, resolved = _source_identity(entity, customer, row)
             previous = identities.get(key)
             assert previous is None or previous == resolved, (
                 "Ambiguous ESKG source identity"
@@ -46,10 +81,11 @@ async def _eskg_snapshot() -> tuple[
             "SELECT (SELECT count(*) FROM entity_states WHERE tenant_id=%s),(SELECT count(*) FROM entity_embeddings WHERE tenant_id=%s)",
             (TENANT_ID, TENANT_ID),
         )
-        count = await counts.fetchone()
+        count: tuple[object, ...] | None = await counts.fetchone()
         if count is None:
             raise AssertionError("Missing ESKG snapshot")
-        return identities, (int(count[0]), int(count[1]))
+        entity_count, embedding_count = count
+        return identities, (_count(entity_count), _count(embedding_count))
 
 
 async def _bind_document_evidence(
@@ -64,19 +100,18 @@ async def _bind_document_evidence(
             (TENANT_ID,),
         )
         bindings: dict[tuple[int, int], tuple[str, str]] = {}
-        for entity, event, customer, row in await cursor.fetchall():
-            key = (int(customer), int(row))
-            value = (str(entity), str(event))
+        for entity, event, customer, row in await _rows(cursor):
+            key, entity_id = _source_identity(entity, customer, row)
+            if not isinstance(event, str) or not event:
+                raise AssertionError("Missing ESKG source event identity")
+            value = (entity_id, event)
             assert key not in bindings or bindings[key] == value, (
                 "Ambiguous source observation"
             )
             bindings[key] = value
         events: dict[str, list[dict[str, str]]] = {}
         for document in data.documents:
-            entity, event = bindings[
-                (document.customer_id, document.source_row)
-            ]
-            assert entity
+            _, event = bindings[(document.customer_id, document.source_row)]
             events.setdefault(event, []).append(
                 {
                     "source_id": sources[document.id],
@@ -95,7 +130,8 @@ async def _bind_document_evidence(
 
 
 async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
-    identities, before = await _eskg_snapshot()
+    """Compare retrieval modes while preserving the original ESKG observations."""
+    identities, before = await read_eskg_snapshot()
     required_sources = {
         (document.customer_id, document.source_row)
         for document in data.documents
@@ -104,24 +140,30 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
     assert not missing_sources, (
         f"Missing ingested ESKG sources: {sorted(missing_sources)}"
     )
-    sources = {}
+    sources: dict[str, str] = {}
+    documents_by_source: dict[str, Document] = {}
     for document in data.documents:
-        file = await _upload(
+        file = await upload_pengolo_file(
             gateway,
             content=document.text.encode(),
             name=document.id.replace(":", "-") + ".txt",
         )
         identifier = file.get("id")
-        assert isinstance(identifier, str)
+        assert isinstance(identifier, str) and identifier
+        assert identifier not in documents_by_source, (
+            "Duplicate uploaded source"
+        )
         sources[document.id] = identifier
+        documents_by_source[identifier] = document
 
     bindings = await _bind_document_evidence(data, sources)
 
-    first_source = next(iter(sources.values()))
+    source_ids = list(sources.values())
+    allowed_sources = set(source_ids)
     submitted = await gateway.execute(
         authenticated_token(UPLOADER_ID),
         "mutation($id:String!){indexDocument(id:$id)}",
-        {"id": first_source},
+        {"id": source_ids[0]},
     )
     assert submitted.get("indexDocument") is True
 
@@ -131,19 +173,23 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
             "query { pengoloLibrary { items { id data { retrieval { status profileId } } } } }",
         )
         page = require_mapping(result.get("pengoloLibrary"), "library")
-        ready = set()
+        ready: set[str] = set()
         for value in require_sequence(page.get("items"), "files"):
             file = require_mapping(value, "file")
-            metadata = require_mapping(file.get("data"), "metadata").get(
+            raw_metadata = require_mapping(file.get("data"), "metadata").get(
                 "retrieval"
             )
+            if raw_metadata is None:
+                continue
+            metadata = require_mapping(raw_metadata, "retrieval metadata")
+            identifier = file.get("id")
             if (
-                isinstance(metadata, dict)
+                isinstance(identifier, str)
                 and metadata.get("status") == "ready"
                 and metadata.get("profileId") == data.embedding_profile
             ):
-                ready.add(file.get("id"))
-        return True if set(sources.values()) <= ready else None
+                ready.add(identifier)
+        return True if allowed_sources <= ready else None
 
     await eventually(
         indexed,
@@ -160,7 +206,7 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
             "hipporag2_eskg",
         )
     }
-    selections = []
+    selections: list[_SearchSelection] = []
     graph_queries = {"hipporag2": 0, "hipporag2_eskg": 0}
     for query in data.queries:
         relevant = {sources[identifier] for identifier in query.relevant}
@@ -176,7 +222,7 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
                         else mode,
                         "includeEskg": mode == "hipporag2_eskg",
                         "limit": 5,
-                        "fileIds": list(sources.values()),
+                        "fileIds": source_ids,
                     }
                 },
             )
@@ -190,13 +236,13 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
                 graph_queries[mode] += int(not dense_fallback)
             if mode != "lexical":
                 assert page.get("embeddingProfile") == data.embedding_profile
-            ranked = []
+            ranked: list[str] = []
             for value in require_sequence(page.get("hits"), "hits"):
                 hit = require_mapping(value, "hit")
                 identifier = hit.get("sourceId")
                 assert (
                     isinstance(identifier, str)
-                    and identifier in sources.values()
+                    and identifier in allowed_sources
                 )
                 ranked.append(identifier)
                 if mode.startswith("hipporag2"):
@@ -216,25 +262,17 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
                         "warnings": page.get("warnings"),
                         "engine": page.get("engine"),
                     }
-                    document = next(
-                        document
-                        for document in data.documents
-                        if sources[document.id] == identifier
-                    )
+                    document = documents_by_source[identifier]
                     expected = bindings[
                         (document.customer_id, document.source_row)
                     ]
-                    pairs = {
-                        (
-                            require_mapping(ref, "ESKG reference").get(
-                                "entityId"
-                            ),
-                            require_mapping(ref, "ESKG reference").get(
-                                "eventId"
-                            ),
-                        )
-                        for ref in refs
-                    }
+                    pairs: set[tuple[str, str]] = set()
+                    for value in refs:
+                        ref = require_mapping(value, "ESKG reference")
+                        entity, event = ref.get("entityId"), ref.get("eventId")
+                        assert isinstance(entity, str) and entity
+                        assert isinstance(event, str) and event
+                        pairs.add((entity, event))
                     assert expected in pairs
                     assert all(event == expected[1] for _, event in pairs)
             score = recall_at(ranked, relevant, 5)
@@ -252,7 +290,7 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
     assert all(count > 0 for count in graph_queries.values()), (
         "Both official modes must execute PPR on grounded query seeds"
     )
-    report = {
+    report: dict[str, object] = {
         "corpus": data.source,
         "queries": len(data.queries),
         "documents": len(data.documents),
@@ -284,7 +322,7 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
             "input": {
                 "query": data.queries[0].text,
                 "mode": "hipporag2",
-                "fileIds": list(sources.values()),
+                "fileIds": source_ids,
             }
         },
     )
@@ -294,7 +332,7 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
         )
         == []
     )
-    assert (await _eskg_snapshot()) == (identities, before), (
+    assert (await read_eskg_snapshot()) == (identities, before), (
         "Document indexing polluted ESKG state or entity vectors"
     )
     output = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
@@ -303,8 +341,10 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
             json.dumps(report, indent=2) + "\n"
         )
 
-    for identifier in sources.values():
+    for identifier in source_ids:
         assert (
-            await _mutation(gateway, "deletePengoloFile", {"id": identifier})
+            await execute_pengolo_mutation(
+                gateway, "deletePengoloFile", {"id": identifier}
+            )
             is True
         )

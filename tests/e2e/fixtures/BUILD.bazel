@@ -17,6 +17,19 @@ filegroup(
     visibility = ["//tests/e2e:__pkg__"],
 )
 
+py_library(
+    name = "retrieval_fixture_builder",
+    testonly = True,
+    srcs = ["build_retrieval_fixture.py"],
+    imports = ["."],
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//tests/e2e:retrieval_benchmark",
+        "@pip//pydantic",
+    ],
+)
+
 filegroup(
     name = "chunking_data",
     srcs = ["retail.csv", "retrieval_chunking.json"],
