@@ -7,7 +7,7 @@ embeddings (e.g., pgvector) as confounders while avoiding statistical bias.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Hashable
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from time import perf_counter
 from typing import TypedDict
@@ -111,6 +111,11 @@ class EmbeddingConfounderEstimator:
 
         When a graph is provided, its node keys identify additional dataframe
         columns that may confound the treatment and outcome.
+
+        Raises:
+            ValueError: The embedding column is absent or ambiguous, the
+                vectors are invalid, or the generated features overlap
+                existing columns.
         """
         n_samples = len(df)
         df_processed, emb_feature_names = self._unpack_embeddings(
@@ -288,18 +293,26 @@ class EmbeddingConfounderEstimator:
     def _unpack_embeddings(
         self, df: pd.DataFrame, col_name: str
     ) -> tuple[pd.DataFrame, list[str]]:
-        """Flattens a column of iterables into separate scalar columns."""
-        df_work = df.copy()
+        """Expands validated embeddings into scalar columns with the same index."""
+        column = df.get(col_name)
+        if not isinstance(column, pd.Series):
+            raise ValueError(
+                "embedding column must identify exactly one column"
+            )
 
-        emb_matrix = np.stack(df_work[col_name].values).astype(
-            np.float64, copy=False
-        )
+        emb_matrix = _embedding_matrix(column.to_list())
         dimension = emb_matrix.shape[1]
         retained_dimensions = min(
             dimension,
             self.max_embedding_components,
             len(emb_matrix),
         )
+        feature_names = [
+            f"{col_name}_{index}" for index in range(retained_dimensions)
+        ]
+        if not df.columns.intersection(feature_names).empty:
+            raise ValueError("embedding features overlap existing columns")
+
         if retained_dimensions < dimension:
             emb_matrix = PCA(
                 n_components=retained_dimensions,
@@ -308,14 +321,22 @@ class EmbeddingConfounderEstimator:
                 copy=False,
             ).fit_transform(emb_matrix)
 
-        feature_names = [
-            f"{col_name}_{index}" for index in range(retained_dimensions)
-        ]
-
-        df_emb = pd.DataFrame(
-            emb_matrix, columns=feature_names, index=df_work.index
+        features = pd.DataFrame(
+            emb_matrix, columns=feature_names, index=df.index
         )
-        df_work = pd.concat([df_work, df_emb], axis=1)
-        df_work = df_work.drop(columns=[col_name])
+        processed = pd.concat([df.drop(columns=[col_name]), features], axis=1)
+        return processed, feature_names
 
-        return df_work, feature_names
+
+def _embedding_matrix(
+    values: Sequence[object],
+) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
+    """Parses a non-empty matrix of finite, equally sized embedding vectors."""
+    problem = "embeddings must be non-empty, finite vectors of equal width"
+    try:
+        matrix = np.asarray(values, dtype=np.float64)
+    except (OverflowError, TypeError, ValueError) as error:
+        raise ValueError(problem) from error
+    if matrix.ndim != 2 or matrix.size == 0 or not np.isfinite(matrix).all():
+        raise ValueError(problem)
+    return matrix

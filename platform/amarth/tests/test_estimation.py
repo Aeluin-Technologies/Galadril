@@ -370,6 +370,53 @@ def test_continuous_treatment_uses_regression_nuisance_model() -> None:
     assert isinstance(model_t, lgb.LGBMRegressor)
 
 
+@pytest.mark.parametrize(
+    "embeddings",
+    [[], [[], []], [[1.0], [1.0, 2.0]], [[float("inf")]], [[[1.0]]]],
+    ids=["empty-frame", "empty-vectors", "ragged", "nonfinite", "nested"],
+)
+def test_embedding_boundary_rejects_invalid_vectors(
+    embeddings: list[object],
+) -> None:
+    """Rejects invalid numeric confounders before invoking a causal learner."""
+    frame = pd.DataFrame(
+        {
+            "embedding": embeddings,
+            "treatment": [1.0] * len(embeddings),
+            "outcome": [2.0] * len(embeddings),
+        }
+    )
+    with (
+        patch("amarth.estimation.heterogeneous.CausalModel") as model,
+        pytest.raises(
+            ValueError, match="non-empty, finite vectors of equal width"
+        ),
+    ):
+        EmbeddingConfounderEstimator().estimate_effect(
+            frame, "treatment", "outcome", "embedding"
+        )
+
+    model.assert_not_called()
+
+
+def test_embedding_boundary_rejects_an_existing_feature_column(
+    embedding_frame: pd.DataFrame,
+) -> None:
+    """Prevents a generated confounder from masking a pre-existing feature."""
+    frame = embedding_frame.assign(embedding_0=[1.0, 2.0, 3.0])
+    with (
+        patch("amarth.estimation.heterogeneous.CausalModel") as model,
+        pytest.raises(
+            ValueError, match="embedding features overlap existing columns"
+        ),
+    ):
+        EmbeddingConfounderEstimator().estimate_effect(
+            frame, "treatment", "outcome", "embedding"
+        )
+
+    model.assert_not_called()
+
+
 def test_unpack_embeddings_preserves_index_and_removes_vector_column(
     embedding_frame: pd.DataFrame,
 ) -> None:
