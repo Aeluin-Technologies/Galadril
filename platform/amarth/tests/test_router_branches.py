@@ -306,6 +306,39 @@ def test_windowed_discovery_uses_resampling_fallback_and_prior_support() -> (
     assert consensus["x"]["y"]["prior_supported"] is True
 
 
+def test_sparse_temporal_windows_only_group_observed_rows() -> None:
+    """Avoids allocating a fixed interval for every gap between observations."""
+    frame = pd.DataFrame(
+        {
+            "timestamp": [pd.Timestamp("2026-01-01", tz="UTC")] * 30
+            + [pd.Timestamp("2026-01-02", tz="UTC")] * 30,
+            "cause": np.arange(60, dtype=float),
+            "outcome": np.arange(60, dtype=float),
+        }
+    )
+    candidate_rows: list[int] = []
+
+    def discover(
+        window: pd.DataFrame, **_kwargs: object
+    ) -> nx.DiGraph[Hashable]:
+        candidate_rows.append(len(window))
+        return nx.DiGraph()
+
+    with (
+        patch.object(
+            pd.DataFrame,
+            "resample",
+            side_effect=AssertionError("allocated empty windows"),
+        ),
+        patch("amarth.router.discover_graph", side_effect=discover),
+    ):
+        AmarthRouter().analyze(
+            frame, "outcome", time_col="timestamp", window_size="1us"
+        )
+
+    assert candidate_rows == [30, 30]
+
+
 def test_pcmci_budget_prioritizes_target_neighborhood_and_limits_windows() -> (
     None
 ):

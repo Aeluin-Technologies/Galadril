@@ -254,7 +254,7 @@ class AmarthRouter:
             estimated_windows = max(
                 1, int(duration / pd.to_timedelta(analysis_window))
             )
-        except (TypeError, ValueError):
+        except (OverflowError, TypeError, ValueError, ZeroDivisionError):
             estimated_windows = 1
         return {
             "window_size": analysis_window,
@@ -364,15 +364,24 @@ class AmarthRouter:
             scalar, target_outcome, prior_graph
         )
         min_samples = max(30, (tau_max * 3) + 1)
-        # Interpret the configured duration as a fixed width, not a calendar offset.
-        # Wall-clock boundaries can split one causal cohort into weak slices.
-        candidate_windows = [
-            group
-            for _, group in scalar.resample(
-                pd.to_timedelta(window_size), origin=time_series.index[0]
-            )
-            if len(group) >= min_samples
-        ]
+        timestamps = time_series.index
+        if not isinstance(timestamps, pd.DatetimeIndex):
+            raise ValueError("temporal analysis requires a timestamp index")
+        duration = pd.Timedelta(window_size)
+        if pd.isna(duration) or duration <= pd.Timedelta(0):
+            raise ValueError("analysis window size must be a positive duration")
+
+        candidate_windows: list[pd.DataFrame] = []
+        if not timestamps.empty:
+            # Anchor fixed-width groups to the first observation. Group labels
+            # depend on occupied rows, so gaps never allocate empty windows.
+            elapsed = timestamps - timestamps[0]
+            groups = elapsed // duration
+            candidate_windows = [
+                grouped_rows[1]
+                for grouped_rows in scalar.groupby(groups)
+                if len(grouped_rows[1]) >= min_samples
+            ]
         if not candidate_windows and len(scalar) >= min_samples:
             candidate_windows = [scalar]
         if len(candidate_windows) > self.max_analysis_windows:
