@@ -109,6 +109,8 @@ Published files retain the existing IAM, checksum checks and retention policy.
 Publication returns both `resource_link` and a textual HTTPS download URL. The
 URL requires a Galadril browser session and current file access. Raw object-store
 keys, credentials and PDF bytes are not included in model results.
+If the MCP download origin is unavailable, the response retains the saved file's
+metadata and reports that it cannot provide a download link.
 
 ## Pengolo transport
 

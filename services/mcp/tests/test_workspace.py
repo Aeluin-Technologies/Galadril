@@ -1004,21 +1004,26 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 "mime": "application/pdf",
             }
         }
-        result = await self.request(
-            "tools/call",
-            {
-                "name": "document_job",
-                "arguments": {
-                    "request": {
-                        "action": "save",
-                        "job_id": "b" * 64,
-                        "name": "letter.pdf",
-                    }
+        with patch.dict(
+            os.environ,
+            {"MCP_DOWNLOAD_ORIGIN": "https://galadril.example:8080/"},
+        ):
+            result = await self.request(
+                "tools/call",
+                {
+                    "name": "document_job",
+                    "arguments": {
+                        "request": {
+                            "action": "save",
+                            "job_id": "b" * 64,
+                            "name": "letter.pdf",
+                        }
+                    },
                 },
-            },
-        )
+            )
+
         content = _json_array_at(result, "result", "content")
-        url = "https://galadril.example/pengolo/files/" + "a" * 32
+        url = "https://galadril.example:8080/pengolo/files/" + "a" * 32
         self.assertTrue(
             any(
                 _json_at(item, "type") == "resource_link"
@@ -1033,6 +1038,51 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 for item in content
             )
         )
+
+    async def test_published_pdf_result_survives_unavailable_download_link(
+        self,
+    ) -> None:
+        self.response = {"file": {"id": "a" * 32, "name": "letter.pdf"}}
+        origins = (
+            None,
+            "https://[",
+            "http://galadril.example",
+            "https://galadril.example:invalid",
+            "https://galadril.example/portal",
+            "https://galadril.example?preview",
+            "https://galadril.example#preview",
+        )
+        for origin in origins:
+            with self.subTest(origin=origin), patch.dict(os.environ):
+                if origin is None:
+                    del os.environ["MCP_DOWNLOAD_ORIGIN"]
+                else:
+                    os.environ["MCP_DOWNLOAD_ORIGIN"] = origin
+                result = await self.request(
+                    "tools/call",
+                    {
+                        "name": "document_job",
+                        "arguments": {
+                            "request": {"action": "save", "job_id": "b" * 64}
+                        },
+                    },
+                )
+                tool_result = _json_object_at(result, "result")
+                self.assertFalse(tool_result.get("isError", False))
+                self.assertEqual(
+                    tool_result["structuredContent"], self.response
+                )
+                content = _json_array_at(tool_result, "content")
+                self.assertEqual(
+                    [_json_at(item, "type") for item in content],
+                    ["text", "text"],
+                )
+                self.assertEqual(
+                    _json_at(content, 1, "text"),
+                    "Document download link unavailable.",
+                )
+
+        self.assertEqual(len(self.calls), len(origins))
 
 
 if __name__ == "__main__":
