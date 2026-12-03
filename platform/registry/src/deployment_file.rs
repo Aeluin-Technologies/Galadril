@@ -21,6 +21,11 @@ pub enum DeploymentFile {
 
 impl DeploymentFile {
     /// Returns an approved literal path for this input kind.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::PermissionDenied`] if the configured path
+    /// does not exactly match an approved mount for this input kind.
     pub fn approved_path(
         self,
         configured: &Path,
@@ -56,6 +61,12 @@ impl DeploymentFile {
     }
 
     /// Reads at most the approved byte budget, including if the file grows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidData`] for a non-regular file or a
+    /// file beyond this input's byte budget. Propagates the mount check and
+    /// filesystem errors from metadata, opening, and reading the file.
     pub fn read(self, configured: &Path) -> io::Result<Vec<u8>> {
         let path = self.approved_path(configured)?;
         let limit = match self {
@@ -92,6 +103,12 @@ impl DeploymentFile {
 
 impl DeploymentFile {
     /// Requires the exact key size regardless of the file's reported length.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] for a non-credential input
+    /// kind, or [`io::ErrorKind::InvalidData`] if the credential does not
+    /// contain exactly 32 bytes. Propagates the errors from [`Self::read`].
     pub fn read_key(self, configured: &Path) -> io::Result<[u8; 32]> {
         if matches!(self, Self::Authority | Self::Runtime) {
             return Err(io::Error::new(
