@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,7 +19,9 @@ from galadril_mcp_service.providers.piste_references import (
     Citation,
     verify_reference,
 )
-from pydantic import SecretStr
+from pydantic import JsonValue, SecretStr, TypeAdapter
+
+_REQUEST_BODY = TypeAdapter(dict[str, JsonValue])
 
 
 class PisteTest(unittest.IsolatedAsyncioTestCase):
@@ -41,10 +44,7 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
             ):
                 credentials = PisteCredentials.load()
             self.assertIsNone(credentials.judilibre_key)
-            self.assertIsNotNone(credentials.client_id)
-            self.assertEqual(
-                credentials.client_id.get_secret_value(), "fixture-client"
-            )
+            self.assertEqual(credentials.client_id, SecretStr("fixture-client"))
 
     async def test_empty_or_out_of_bounds_search_is_rejected_without_io(
         self,
@@ -91,8 +91,8 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
                 clear=True,
             ):
                 self.assertEqual(
-                    PisteCredentials.load().client_id.get_secret_value(),
-                    "fixture",
+                    PisteCredentials.load().client_id,
+                    SecretStr("fixture"),
                 )
             source.chmod(0o644)
             with self.assertRaises(PisteUnavailable):
@@ -124,7 +124,7 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
     async def test_official_consultation_uses_each_funds_identifier_field(
         self,
     ) -> None:
-        fields: list[tuple[str, dict[str, object]]] = []
+        fields: list[tuple[str, dict[str, JsonValue]]] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
             if request.url.host == "oauth.piste.gouv.fr":
@@ -139,7 +139,7 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
             fields.append(
                 (
                     request.url.path.rsplit("/", 1)[-1],
-                    json.loads(request.content),
+                    _REQUEST_BODY.validate_json(request.content),
                 )
             )
             return httpx.Response(200, json={"text": {}})
@@ -150,7 +150,8 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
             client = PisteClient(
                 http,
                 PisteCredentials(
-                    client_id="fixture", client_secret="fixture-secret"
+                    client_id=SecretStr("fixture"),
+                    client_secret=SecretStr("fixture-secret"),
                 ),
             )
             for identifier in (
@@ -181,12 +182,8 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
         ):
             credentials = PisteCredentials.load()
         self.assertEqual(credentials.environment, "sandbox")
-        self.assertEqual(
-            credentials.client_id.get_secret_value(), "fixture-client"
-        )
-        self.assertEqual(
-            credentials.judilibre_key.get_secret_value(), "fixture-api"
-        )
+        self.assertEqual(credentials.client_id, SecretStr("fixture-client"))
+        self.assertEqual(credentials.judilibre_key, SecretStr("fixture-api"))
         self.assertNotIn("fixture-oauth", repr(credentials))
 
     async def test_missing_normative_date_is_rejected_before_network_access(
@@ -207,7 +204,7 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
     def test_invented_identity_or_passage_cannot_be_marked_verified(
         self,
     ) -> None:
-        record = {
+        record: dict[str, JsonValue] = {
             "provider": "legifrance",
             "operation": "consult",
             "id": "CETATEXT000025041089",
@@ -227,7 +224,7 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
             identifier="CETATEXT000025041089",
             number="335033",
             court="Conseil d'État",
-            date="2011-12-23",
+            date=date(2011, 12, 23),
             passage="La procédure constitue une garantie.",
         )
         self.assertTrue(verify_reference(citation, record)["passage_verified"])
@@ -285,31 +282,35 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
             identifier="synthetic",
             number="20-12345",
             court="Cour de cassation",
-            date="2020-01-02",
+            date=date(2020, 1, 2),
             passage="Motif synthétique vérifiable.",
         )
-        record = {
+        decision_data: dict[str, JsonValue] = {
+            "id": "synthetic",
+            "number": "20-12345",
+            "jurisdiction": "Cour de cassation",
+            "decision_date": "2020-01-02",
+            "text": citation.passage,
+        }
+        record: dict[str, JsonValue] = {
             "provider": "judilibre",
             "operation": "consult",
             "id": "synthetic",
-            "data": {
-                "id": "synthetic",
-                "number": "20-12345",
-                "jurisdiction": "Cour de cassation",
-                "decision_date": "2020-01-02",
-                "text": citation.passage,
-            },
+            "data": decision_data,
         }
         self.assertTrue(verify_reference(citation, record)["passage_verified"])
-        for data in (
+        malformed_data: tuple[JsonValue, ...] = (
             None,
             [],
             "invalid",
             {},
-            record["data"] | {"jurisdiction": None},
-            record["data"] | {"decision_date": "not-a-date"},
-        ):
-            result = verify_reference(citation, record | {"data": data})
+            decision_data | {"jurisdiction": None},
+            decision_data | {"decision_date": "not-a-date"},
+        )
+        for data in malformed_data:
+            candidate = record.copy()
+            candidate["data"] = data
+            result = verify_reference(citation, candidate)
             self.assertFalse(result["identity_verified"])
             self.assertFalse(result["passage_verified"])
 
@@ -334,11 +335,9 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
                 },
             ):
                 credentials = PisteCredentials.load()
+            self.assertEqual(credentials.client_id, SecretStr("fixture-client"))
             self.assertEqual(
-                credentials.client_id.get_secret_value(), "fixture-client"
-            )
-            self.assertEqual(
-                credentials.judilibre_key.get_secret_value(), "fixture-api"
+                credentials.judilibre_key, SecretStr("fixture-api")
             )
             self.assertNotIn("fixture-oauth-secret", repr(credentials))
 
@@ -360,7 +359,8 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
             transport=httpx.MockTransport(handler)
         ) as http:
             client = PisteClient(
-                http, PisteCredentials(judilibre_key="fixture-secret")
+                http,
+                PisteCredentials(judilibre_key=SecretStr("fixture-secret")),
             )
             answer = await client.decision("judilibre", "synthetic")
             self.assertEqual(calls[0].headers["KeyId"], "fixture-secret")
@@ -426,7 +426,8 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
             client = PisteClient(
                 http,
                 PisteCredentials(
-                    client_id="fixture", client_secret="fixture-secret"
+                    client_id=SecretStr("fixture"),
+                    client_secret=SecretStr("fixture-secret"),
                 ),
             )
             for _ in range(2):
