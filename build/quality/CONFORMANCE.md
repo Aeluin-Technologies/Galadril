@@ -137,10 +137,10 @@ the queue, shared contracts, lockfiles, workspace CI and this inventory.
 
 | Scope | Implementation lot | State |
 | --- | --- | --- |
-| Frontend | `front/dashboard` paginated search and its administration tests, with the active palette as a browser consumer. | Active |
+| Frontend | `front/dashboard` paginated search and its administration tests, with the active palette as a browser consumer. | Integrated. Further frontend lots are queued. |
 | Inference | Grounded SAM processor and ONNX tensor contracts, model regression tests, and their direct Bazel declarations. | Active |
 | Cross-cutting Python typing | Amarth graph node types and cascades in the router, estimators and simulator. Vision is a consumer for validation. | Active |
-| Vision | Remaining streaming and actor typing, then compute contracts and PostgreSQL/GOL integration. Allocate test typing independently where file ownership permits. | Ready |
+| Vision | PostgreSQL test doubles in `tests/postgres/test_client.py` and `test_graph.py`. The last consolidated report found 94 diagnostics in these files. Streaming and actor tests and other production contracts remain queued. | Active |
 | Gateway | Continue production CRAP remediation and domain contract review beyond the documented Rustdoc and callback lots. | Ready |
 | Registry and GOL | Continue production contracts and coverage after the Registry Rustdoc and Cedar archive fixes. | Ready |
 | MCP and plugins | Extend strict boundary coverage to remaining first-party plugins. Reuse verified MCP core and service evidence. | Ready |
@@ -352,6 +352,27 @@ diagnostic in the local backend remains.
 [passing tests](https://app.buildbuddy.io/invocation/fae87081-a75b-470b-bb11-bf33fda1f3ef),
 [combined coverage](https://app.buildbuddy.io/invocation/862eb011-e9cc-4d92-9fab-7e55b548d6ea),
 [Gazelle](https://app.buildbuddy.io/invocation/fde5a662-b0a6-4c5e-b89c-d17ec389e9c7).
+
+### Dashboard search ownership
+
+`front/dashboard/app/utils/paged-search.ts` captures the query and its
+continuation before publishing loading state. A synchronous replacement
+cancels the old request before it can call the transport with the stale
+cursor. `front/dashboard/tests/admin.test.ts` exercises that transition,
+invalid pages and the cap on retained results. All 33 administration tests,
+the four dashboard engineering checks and the active palette's targeted
+browser scenario passed with the strict lockfile.
+[Failing regression](https://app.buildbuddy.io/invocation/1edaf3d3-45ec-463d-befc-5d3d62ed09f1),
+[tests](https://app.buildbuddy.io/invocation/da30d583-e23f-4c92-8f14-51a9d77c7d81),
+[engineering checks](https://app.buildbuddy.io/invocation/906eefbe-8db5-4d78-b372-61931deda624),
+[browser](https://app.buildbuddy.io/invocation/e3a17534-c5ec-41eb-a1e0-fd7de3485dc5).
+
+On the same coverage target, CRAP for `createPagedSearch` fell from 19.44
+to 16.13, with branch coverage rising from 89.29% to 92%. The baseline
+wrapper's optional summary failed after the coverage receipt and report
+had been produced. Those baseline artifacts were verified independently.
+[Baseline coverage](https://app.buildbuddy.io/invocation/6d5e7ed2-11e4-4ab1-8033-435b0463e458),
+[final coverage](https://app.buildbuddy.io/invocation/0e7d4478-ee1c-4951-b053-94a404df0313).
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
