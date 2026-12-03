@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Hashable
 from dataclasses import dataclass
 
 import networkx as nx
@@ -16,14 +17,22 @@ class WhatIfSimulator:
     _model: gcm.StructuralCausalModel
 
     @classmethod
-    def fit(cls, frame: pd.DataFrame, dag: nx.DiGraph) -> WhatIfSimulator:
-        """Fits additive-noise mechanisms for a discovered causal DAG."""
+    def fit[Node: Hashable](
+        cls, frame: pd.DataFrame, dag: nx.DiGraph[Node]
+    ) -> WhatIfSimulator:
+        """Fits additive-noise mechanisms for a discovered causal DAG.
+
+        The graph's node keys identify columns in the frame and are preserved.
+
+        Raises:
+            ValueError: The graph is cyclic or has nodes absent from the frame.
+        """
         if not nx.is_directed_acyclic_graph(dag):
             raise ValueError("counterfactual simulation requires a DAG")
         missing = set(dag.nodes).difference(frame.columns)
         if missing:
             raise ValueError(
-                f"causal graph variables are absent from data: {sorted(missing)}"
+                f"causal graph variables are absent from data: {sorted(missing, key=str)}"
             )
 
         model = gcm.StructuralCausalModel(dag.copy())

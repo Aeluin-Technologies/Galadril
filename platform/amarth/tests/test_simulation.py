@@ -36,6 +36,14 @@ def test_fit_rejects_cycles_and_missing_variables() -> None:
         WhatIfSimulator.fit(pd.DataFrame({"a": [1]}), nx.DiGraph([("a", "b")]))
 
 
+def test_fit_reports_missing_noncomparable_labels() -> None:
+    """Reports absent columns even when their labels cannot be compared."""
+    graph = nx.DiGraph([(10, "missing")])
+
+    with pytest.raises(ValueError, match=r"variables are absent.*10.*missing"):
+        WhatIfSimulator.fit(pd.DataFrame({"present": [1]}), graph)
+
+
 def test_fit_assigns_root_and_child_mechanisms() -> None:
     """Assigns distinct mechanisms to roots and causally dependent nodes."""
     graph = nx.DiGraph([("cause", "outcome")])
