@@ -509,6 +509,68 @@ def test_publication_retirement_uses_only_the_serving_task_to_close_kafka(
     asyncio.run(verify_lifecycle())
 
 
+@pytest.mark.parametrize("stop_failed", [False, True])
+def test_discovery_replaces_a_finished_serving_task_without_stopping_it_again(
+    stop_failed: bool,
+) -> None:
+    """Reaps a finished task and serves the same published revision again."""
+    from galadril_registry_api import PipelineArtifact
+    from galadril_vision.main import serve_publications
+
+    async def verify_lifecycle() -> None:
+        original_app = _DiscoveryApp(
+            stop_error=RuntimeError("fixture stop failed")
+            if stop_failed
+            else None
+        )
+        replacement_app = _DiscoveryApp()
+        config = _vision_config()
+        artifact = PipelineArtifact("mail", "a" * 32, b"{}")
+        close_registry = AsyncMock()
+        registry = MagicMock(
+            list_published_pipelines=AsyncMock(return_value=(artifact,)),
+            close=close_registry,
+        )
+        polls = 0
+
+        async def tick(_delay: float) -> None:
+            nonlocal polls
+            polls += 1
+            if polls == 1:
+                await original_app.started.wait()
+                original_app.exit()
+                await original_app.joined.wait()
+                return
+            await replacement_app.started.wait()
+            raise asyncio.CancelledError
+
+        with (
+            patch("galadril_vision.main.RegistryClient", return_value=registry),
+            patch(
+                "galadril_vision.main.pipeline_from_artifact",
+                return_value=config,
+            ),
+            patch(
+                "galadril_vision.main.build_stream_app",
+                side_effect=(original_app, replacement_app),
+            ) as build,
+            patch("galadril_vision.main.asyncio.sleep", side_effect=tick),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await asyncio.wait_for(
+                serve_publications(config, ServiceRole.INGRESS, ("tenant",)),
+                timeout=1,
+            )
+
+        assert build.call_count == 2
+        assert replacement_app.joined.is_set()
+        original_app.stop.assert_awaited_once()
+        replacement_app.stop.assert_awaited_once()
+        close_registry.assert_awaited_once()
+
+    asyncio.run(verify_lifecycle())
+
+
 def test_graphical_layout_is_accepted_without_changing_service_connectors() -> (
     None
 ):
