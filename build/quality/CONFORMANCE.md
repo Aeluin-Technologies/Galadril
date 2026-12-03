@@ -835,12 +835,16 @@ the two negative-case tenants before asserting the Pengolo refusals.
 update. Its strict report records 2,335 errors across 553 files, 90 fewer
 occurrences and zero new signatures since `17619107c`. Rust, frontend,
 architecture, the ten security regressions and the image layout check pass.
+The attested complete coverage run records 436 scores above 30, 1,198 in
+the review band, and 310 missing measurements. The strict CRAP gate fails.
 Core passed 304 of 305 tests. The Collector metrics listener answered before
 the trace receiver accepted traffic. The fixture correction checks the OTLP
 HTTP endpoint before sending the traced payloads. Its uncached Collector run
 passes with the presubmit profile. The consolidated core, coverage, and strict
-typing reruns use `f35539f3a`.
+typing reruns use `f35539f3a`. Its strict report records 2,271 errors across
+554 files, 64 fewer occurrences and zero new signatures since `0e267c2a6`.
 [Typing](https://app.buildbuddy.io/invocation/9fda78b1-2174-42dc-826b-7dd3dea114da)
+· [Complete coverage and CRAP](https://app.buildbuddy.io/invocation/f1a18afa-0290-4ffc-b846-5c6735045ce8)
 · [Core](https://app.buildbuddy.io/invocation/656e9ffe-fad0-4ff0-b27d-115f5b2d6389)
 · [Collector](https://app.buildbuddy.io/invocation/13ad1a12-7915-432f-bd5c-48e05659bf42)
 · [Core rerun](https://app.buildbuddy.io/invocation/47c85bea-af00-462a-9eca-8c0e6e43bbc2)
@@ -875,6 +879,42 @@ in the support and causal fixture files. All 152 support functions in the
 qualification report are measured and at or below CRAP 30. The coverage of the
 causal scenario depends on its separate E2E run.
 [BuildBuddy support qualification](https://app.buildbuddy.io/invocation/bc044b34-de2b-4201-8b57-222d519f0f94).
+
+Envoy's test fixture validates Docker and proxy response contracts, releases
+containers after incomplete setup, and uses an explicit TLS context without
+inheriting environmental proxies. The two instrumented Envoy targets pass,
+and BasedPyright drops from 40 to zero in `test_proxy.py`. All applicable
+functions in that file have a measurement and scores at or below 30.
+[Envoy qualification](https://app.buildbuddy.io/invocation/2e6ef072-dcee-4c6b-a0b6-ca1d756aa5f4).
+
+### Typing, complexity, and Rust concurrency work in progress
+
+The `f35539f3a` strict report lists 861 `reportAny` occurrences, followed by
+unknown member or variable types and argument mismatches. The largest areas
+are Scribe (584), E2E (421), inference (414), plugin tests (337), Amarth (150),
+and Vision (90). Agents own disjoint runtime, adapter, or test groups. A
+separate LibCST lot classifies reusable transformations and exercises the
+existing typing tool on repeated cases. Handwritten boundary contracts and
+typed test doubles establish what these transformations may safely apply.
+The largest measured CRAP concentrations are Gateway (152), Dashboard
+(97 across TypeScript and Vue), Vision (30), Scribe (28), Ontology (28),
+and Utils (27). Gateway GOL, chat tools, Dashboard permissions and
+administration, and Ontology export have separate qualification lots.
+
+| Rust scope | In-progress ownership and concurrency review |
+| --- | --- |
+| Gateway | GOL leases, chat-tool outcomes, Pengolo request ownership, database adapters, and bounded conversation streaming have separate owners. Review the remaining server setup and adapters after these lots. |
+| Registry | Review compilation snapshots, per-bucket locking, LakeFS visibility and deletion lifecycles, and shared caches. |
+| Document Compiler | Compare libSQL queue variants on the same workload. Review startup/teardown, worker I/O ownership, and template admission as separate lots. |
+| Ontology and Intake | Review local and remote publication state, and document Intake cache/snapshot ownership. Keep Intake changes proportionate to its replacement. |
+| Telemetry and tracker | Review resource shutdown on the single-thread Tokio runtime, bound signal admissions, and exercise saturation and drain. |
+
+The initial source scan covers 319 tracked Rust files. It identifies 99 files
+with at least one lexical reference to the selected ownership, synchronization,
+or runtime primitives. This is a worklist for reviewing ownership and lifetimes.
+Benchmarks compare identical loads and tests cover cancellation, replay,
+saturation, shutdown and tenant invariants as applicable. Shared primitives
+with demonstrated independent owners retain their existing semantics.
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
