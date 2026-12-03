@@ -443,7 +443,7 @@ class Bootstrap:
         if uid == 0:
             uid = gid = 1000
             for target in (root, *root.rglob("*")):
-                os.chown(target, uid, gid)
+                os.chown(target, uid, gid, follow_symlinks=False)
         for key, value in {
             "GALADRIL_UTILS_PRIVATE_DIR": str(root / "private"),
             "GALADRIL_UTILS_DATA_DIR": str(root / "data"),

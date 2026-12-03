@@ -94,6 +94,23 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(environment["GALADRIL_MCP_UID"], "1234")
         self.assertEqual(environment["GALADRIL_MCP_GID"], "5678")
 
+    async def test_root_transfers_utils_ownership_without_following_symlinks(
+        self,
+    ) -> None:
+        with (
+            patch("os.getuid", return_value=0),
+            patch("os.getgid", return_value=0),
+            patch("os.chown") as change_owner,
+        ):
+            await self.bootstrap.initialize()
+
+        managed_root = self.bootstrap.state / "utils-email"
+        change_owner.assert_any_call(
+            managed_root, 1000, 1000, follow_symlinks=False
+        )
+        for operation in change_owner.call_args_list:
+            self.assertFalse(operation.kwargs["follow_symlinks"])
+
     async def test_fresh_clone_creates_private_state_without_static_templates(
         self,
     ) -> None:
