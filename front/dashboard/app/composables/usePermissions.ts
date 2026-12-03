@@ -4,6 +4,7 @@ import {
   ArrowDownTrayIcon,
 } from "@heroicons/vue/24/outline";
 import { useDebounceFn, useEventListener } from "@vueuse/core";
+import type { Ref } from "vue";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { record, records } from "#shared/records.ts";
 import {
@@ -153,6 +154,283 @@ const accessMapNames = async (
   } finally {
     span.end();
   }
+};
+
+const peoplePageQuery =
+  "query($search: String, $after: String) { administration { users(search: $search, after: $after, limit: 20) { items { userId displayName email isActive } after } } }";
+const rolePageQuery =
+  "query($search: String, $after: String) { administration { roles(search: $search, after: $after, limit: 20) { items { roleName displayName } after } } }";
+
+type RunPermissionAction = (
+  action: () => Promise<void>,
+  success: string,
+  fallback: string,
+  scope?: AbortSignal,
+) => Promise<boolean>;
+
+/** Owns directory suggestions, configuration drafts and reviewed imports for one view activation. */
+const usePermissionImport = (
+  props: PermissionProps,
+  events: PermissionEvents,
+  perform: RunPermissionAction,
+  roleSearch: Readonly<Ref<string>>,
+) => {
+  const { t } = useI18n();
+  const people = shallowRef<DirectoryPage<Person>>({ items: [], after: null });
+  const roles = shallowRef<DirectoryPage<Role>>({ items: [], after: null });
+  const savedConfigurations = new Map<string, SyncConfiguration>();
+  const synchronization = ref<SyncConfiguration>(roleSyncDefaults());
+  const syncStep = ref(1);
+  const manifest = ref("");
+  const reviewImport = ref(false);
+  const confirmImportSettings = ref(false);
+  let reviewedManifest: ReturnType<typeof permissionImportInput> | undefined;
+  let scope = new AbortController();
+  let roleRequest = 0;
+  const rolesTerm = ref("");
+  const rolesAfter = computed(() =>
+    rolesTerm.value === roleSearch.value ? roles.value.after : null,
+  );
+
+  const discard = () => {
+    scope.abort();
+    scope = new AbortController();
+    people.value = { items: [], after: null };
+    roles.value = { items: [], after: null };
+    rolesTerm.value = "";
+    savedConfigurations.clear();
+    synchronization.value = roleSyncDefaults();
+    syncStep.value = 1;
+    manifest.value = "";
+    reviewImport.value = false;
+    confirmImportSettings.value = false;
+    reviewedManifest = undefined;
+  };
+
+  const load = () => {
+    const { signal } = scope;
+    const initialRoleRequest = roleRequest;
+    return perform(
+      async () => {
+        const data = await props.request<{
+          roleSyncConfigurations: SyncConfiguration[];
+          roles: DirectoryPage<Role>;
+          users: DirectoryPage<Person>;
+        }>(
+          "query { administration { roleSyncConfigurations { connectionId claim enabled mappings { externalGroup roleName } } users(limit: 20) { items { userId displayName email isActive } after } roles(limit: 20) { items { roleName displayName } after } } }",
+          {},
+          signal,
+        );
+        signal.throwIfAborted();
+
+        savedConfigurations.clear();
+        for (const configuration of data.roleSyncConfigurations)
+          savedConfigurations.set(configuration.connectionId, configuration);
+        people.value = data.users;
+        if (roleRequest === initialRoleRequest && !roleSearch.value)
+          roles.value = data.roles;
+      },
+      "",
+      t(
+        "administration.copy.company_role_synchronization_could_not_be_loaded_check",
+      ),
+      signal,
+    );
+  };
+
+  const morePeople = async () => {
+    const { signal } = scope;
+    const previous = people.value;
+    if (!previous.after) return;
+
+    const data = await props.request<{ users: DirectoryPage<Person> }>(
+      peoplePageQuery,
+      { search: null, after: previous.after },
+      signal,
+    );
+    signal.throwIfAborted();
+    people.value = {
+      items: [...previous.items, ...data.users.items],
+      after: data.users.after,
+    };
+  };
+
+  const loadRoles = async (append: boolean) => {
+    const { signal } = scope;
+    const term = roleSearch.value;
+    const previous = roles.value;
+    if (append && !rolesAfter.value) return;
+    if (!append) {
+      rolesTerm.value = term;
+      roles.value = { items: [], after: null };
+    }
+
+    const request = ++roleRequest;
+    const data = await props.request<{ roles: DirectoryPage<Role> }>(
+      rolePageQuery,
+      { search: term || null, after: append ? previous.after : null },
+      signal,
+    );
+    if (signal.aborted || request !== roleRequest || term !== roleSearch.value)
+      return;
+    roles.value = append
+      ? {
+          items: [...previous.items, ...data.roles.items],
+          after: data.roles.after,
+        }
+      : data.roles;
+  };
+
+  const copyConfiguration = (
+    configuration: SyncConfiguration,
+  ): SyncConfiguration => ({
+    ...configuration,
+    mappings: configuration.mappings.map((mapping) => ({ ...mapping })),
+  });
+
+  const selectConnection = () => {
+    const { connectionId } = synchronization.value;
+    const saved = savedConfigurations.get(connectionId);
+    synchronization.value = saved
+      ? copyConfiguration(saved)
+      : roleSyncDefaults(connectionId);
+  };
+
+  const saveSynchronization = async () => {
+    const configuration = copyConfiguration(synchronization.value);
+    if (!configuration.connectionId || !configuration.mappings.length) return;
+
+    const { signal } = scope;
+    await perform(
+      async () => {
+        await props.request(
+          "mutation($configuration: RoleSyncConfigurationInput!) { administration { configureRoleSync(configuration: $configuration) } }",
+          { configuration },
+          signal,
+        );
+        signal.throwIfAborted();
+        savedConfigurations.set(configuration.connectionId, configuration);
+        syncStep.value = 1;
+      },
+      t(
+        "administration.copy.company_role_synchronization_saved_mapped_access_is_reconciled",
+      ),
+      t("administration.copy.company_roles_could_not_be_synchronized_choose_a"),
+      signal,
+    );
+  };
+
+  const toggleImports = async () => {
+    const { signal } = scope;
+    const enabled = !props.settings.permission_import;
+    await perform(
+      async () => {
+        await props.request(
+          "mutation($enabled: Boolean!) { administration { setPermissionImport(enabled: $enabled) } }",
+          { enabled },
+          signal,
+        );
+        signal.throwIfAborted();
+        events.settingsChanged();
+      },
+      enabled
+        ? t(
+            "administration.copy.permission_import_enabled_for_your_organization",
+          )
+        : t(
+            "administration.copy.permission_import_disabled_existing_access_stays_in_place",
+          ),
+      t(
+        "administration.copy.permission_import_settings_could_not_be_saved_check",
+      ),
+      signal,
+    );
+  };
+
+  const reviewPermissions = () => {
+    try {
+      reviewedManifest = permissionImportInput({
+        version: 1,
+        operations: permissionBlocks(manifest.value),
+      });
+      reviewImport.value = true;
+    } catch {
+      events.failure(
+        t(
+          "administration.copy.complete_each_permission_change_or_correct_the_configuration",
+        ),
+      );
+    }
+  };
+
+  const applyPermissions = async () => {
+    const approved = reviewedManifest;
+    if (!reviewImport.value || !approved) return;
+
+    const { signal } = scope;
+    await perform(
+      async () => {
+        const data = await props.request<{
+          importPermissions: {
+            applied: number;
+            complete: boolean;
+            failedAt: number | null;
+          };
+        }>(
+          "mutation($manifest: PermissionManifestInput!) { administration { importPermissions(manifest: $manifest) { applied complete failedAt } } }",
+          { manifest: approved },
+          signal,
+        );
+        signal.throwIfAborted();
+
+        const result = data.importPermissions;
+        reviewImport.value = false;
+        reviewedManifest = undefined;
+        events.peopleChanged();
+        if (!result.complete) {
+          events.failure(
+            t(
+              "administration.copy.value0_changes_applied_change_value1_could_not_be",
+              { value0: result.applied, value1: (result.failedAt ?? 0) + 1 },
+            ),
+          );
+        } else
+          events.success(
+            t("administration.copy.value0_access_changes_applied", {
+              value0: result.applied,
+            }),
+          );
+      },
+      "",
+      t(
+        "administration.copy.the_permission_configuration_could_not_be_imported_review",
+      ),
+      signal,
+    );
+  };
+
+  return {
+    people,
+    roles,
+    rolesAfter,
+    signal: () => scope.signal,
+    load,
+    discard,
+    morePeople,
+    loadRoles,
+    workflow: {
+      manifest,
+      reviewImport,
+      confirmImportSettings,
+      synchronization,
+      syncStep,
+      selectConnection,
+      saveSynchronization,
+      toggleImports,
+      reviewPermissions,
+      applyPermissions,
+    },
+  };
 };
 
 export function usePermissions(
@@ -310,24 +588,20 @@ export function usePermissions(
     await nextTick();
     if (!signal.aborted) events.managePerson(person);
   }
-  const people = ref<Person[]>(props.users);
+  const graphPeople = ref<Person[]>(props.users);
   const roleOptions = ref<Role[]>(props.roles);
   const directoryContinuation = shallowRef<{
-    mode: "roles" | "sync";
-    search: string | null;
+    search: string;
     users: string | null;
     roles: string | null;
   }>();
   const activeDirectory = computed(() => {
     const continuation = directoryContinuation.value;
-    if (!continuation || continuation.mode !== mode.value) return undefined;
-    if (continuation.mode === "roles" && continuation.search !== search.value)
-      return undefined;
-    return continuation;
+    if (continuation?.search === search.value) return continuation;
+    return undefined;
   });
-  const peopleAfter = computed(() => activeDirectory.value?.users ?? null);
   const rolesAfter = computed(() => activeDirectory.value?.roles ?? null);
-  const ruleRolesAfter = ref<string | null>(null);
+  const policyRolesAfter = ref<string | null>(null);
   let directoryEpoch = 0;
   let ruleEpoch = 0;
   const newRole = ref("");
@@ -340,7 +614,7 @@ export function usePermissions(
   const ruleMode = ref("blocks");
   const ruleScope = ref("");
   const roleSearch = ref("");
-  const ruleRoles = ref<Role[]>(props.roles);
+  const policyRoles = ref<Role[]>(props.roles);
   const start = ref("08:00");
   const end = ref("18:00");
   const ruleDraft = ref<ReturnType<typeof generalAccessDraft>>();
@@ -355,12 +629,32 @@ export function usePermissions(
     loadPolicies,
     signal: policySignal,
   } = usePolicyView(props.request);
-  const manifest = ref("");
-  const reviewImport = ref(false);
-  const confirmImportSettings = ref(false);
-  const synchronization = ref<SyncConfiguration>(roleSyncDefaults());
-  const syncConfigurations = ref<SyncConfiguration[]>([]);
-  const syncStep = ref(1);
+  const permissionImport = usePermissionImport(
+    props,
+    events,
+    perform,
+    roleSearch,
+  );
+  const people = computed(() =>
+    mode.value === "sync"
+      ? permissionImport.people.value.items
+      : graphPeople.value,
+  );
+  const peopleAfter = computed(() =>
+    mode.value === "sync"
+      ? permissionImport.people.value.after
+      : (activeDirectory.value?.users ?? null),
+  );
+  const ruleRoles = computed(() =>
+    mode.value === "sync"
+      ? permissionImport.roles.value.items
+      : policyRoles.value,
+  );
+  const ruleRolesAfter = computed(() =>
+    mode.value === "sync"
+      ? permissionImport.rolesAfter.value
+      : policyRolesAfter.value,
+  );
   const choices = computed(
     () =>
       [
@@ -455,8 +749,8 @@ export function usePermissions(
   const discardRuleView = () => {
     discardPolicies();
     ruleEpoch++;
-    ruleRoles.value = [];
-    ruleRolesAfter.value = null;
+    policyRoles.value = [];
+    policyRolesAfter.value = null;
     ruleScope.value = "";
     ruleStep.value = 1;
     ruleMode.value = "blocks";
@@ -472,7 +766,7 @@ export function usePermissions(
     directoryEpoch++;
     graph.value = { nodes: [], edges: [], truncated: false };
     directoryContinuation.value = undefined;
-    people.value = [];
+    graphPeople.value = [];
     roleOptions.value = [];
     selectedNode.value = undefined;
     editorOpen.value = false;
@@ -486,7 +780,10 @@ export function usePermissions(
   watch(
     mode,
     (_view, previous) => {
-      if (previous === "rules") {
+      if (previous === "sync") {
+        permissionImport.discard();
+        roleSearch.value = "";
+      } else if (previous === "rules") {
         discardRuleView();
         roleSearch.value = "";
       } else if (previous === "roles") {
@@ -498,7 +795,7 @@ export function usePermissions(
   );
 
   const revokePermissionView = () => {
-    if (mode.value === "rules" || mode.value === "roles") mode.value = "";
+    mode.value = "";
   };
   watch(
     [() => session.value?.tenant, () => session.value?.subject, administrator],
@@ -509,6 +806,17 @@ export function usePermissions(
   onDeactivated(revokePermissionView);
   onBeforeUnmount(revokePermissionView);
 
+  const currentViewSignal = () => {
+    switch (mode.value) {
+      case "sync":
+        return permissionImport.signal();
+      case "rules":
+        return policySignal();
+      case "roles":
+        return graphScope.signal;
+    }
+  };
+
   async function perform(
     action: () => Promise<void>,
     success: string,
@@ -516,8 +824,7 @@ export function usePermissions(
     scope?: AbortSignal,
   ) {
     if (busy.value) return false;
-    const signal =
-      scope ?? (mode.value === "roles" ? graphScope.signal : undefined);
+    const signal = scope ?? currentViewSignal();
     busy.value = true;
     try {
       await action();
@@ -527,6 +834,7 @@ export function usePermissions(
     } catch (error) {
       if (signal?.aborted) return false;
       if (accessDenied(error)) {
+        if (mode.value === "sync") permissionImport.discard();
         if (mode.value === "rules") discardRuleView();
         if (mode.value === "roles") discardGraph();
       }
@@ -569,26 +877,25 @@ export function usePermissions(
     selectedNode.value = graph.value.nodes.find(
       (node: AccessNode) => node.id === selectedNode.value?.id,
     );
-    people.value = data.users.items;
+    graphPeople.value = data.users.items;
     roleOptions.value = data.roles.items;
     directoryContinuation.value = {
-      mode: "roles",
       search: term,
       users: data.users.after,
       roles: data.roles.after,
     };
   }
   async function moreDirectory(kind: "users" | "roles") {
+    if (mode.value === "sync") {
+      if (kind === "users") await permissionImport.morePeople();
+      return;
+    }
     const continuation = activeDirectory.value;
     const after = continuation?.[kind];
     if (!continuation || !after) return;
 
-    const signal =
-      continuation.mode === "roles" ? graphScope.signal : undefined;
-    const document =
-      kind === "users"
-        ? "query($search: String, $after: String) { administration { users(search: $search, after: $after, limit: 20) { items { userId displayName email isActive } after } } }"
-        : "query($search: String, $after: String) { administration { roles(search: $search, after: $after, limit: 20) { items { roleName displayName } after } } }";
+    const { signal } = graphScope;
+    const document = kind === "users" ? peoplePageQuery : rolePageQuery;
     const data = await props
       .request<{
         users?: DirectoryPage<Person>;
@@ -601,7 +908,7 @@ export function usePermissions(
     if (!data || continuation !== activeDirectory.value) return;
 
     if (kind === "users" && data.users) {
-      people.value.push(...data.users.items);
+      graphPeople.value.push(...data.users.items);
       directoryContinuation.value = {
         ...continuation,
         users: data.users.after,
@@ -615,33 +922,28 @@ export function usePermissions(
     }
   }
   async function loadRuleRoles(append = false) {
-    const view = mode.value;
-    if (view !== "rules" && view !== "sync") return;
+    if (mode.value === "sync") return permissionImport.loadRoles(append);
+    if (mode.value !== "rules") return;
 
-    const signal = view === "rules" ? policySignal() : undefined;
+    const signal = policySignal();
     const epoch = ++ruleEpoch;
     const term = roleSearch.value;
-    const after = append ? ruleRolesAfter.value : null;
+    const after = append ? policyRolesAfter.value : null;
     if (!append) {
-      ruleRoles.value = [];
-      ruleRolesAfter.value = null;
+      policyRoles.value = [];
+      policyRolesAfter.value = null;
     }
     const data = await props.request<{ roles: DirectoryPage<Role> }>(
-      "query($search: String, $after: String) { administration { roles(search: $search, after: $after, limit: 20) { items { roleName displayName } after } } }",
+      rolePageQuery,
       { search: term || null, after },
       signal,
     );
-    if (
-      epoch !== ruleEpoch ||
-      term !== roleSearch.value ||
-      mode.value !== view ||
-      signal?.aborted
-    )
+    if (epoch !== ruleEpoch || term !== roleSearch.value || signal.aborted)
       return;
-    ruleRoles.value = append
-      ? [...ruleRoles.value, ...data.roles.items]
+    policyRoles.value = append
+      ? [...policyRoles.value, ...data.roles.items]
       : data.roles.items;
-    ruleRolesAfter.value = data.roles.after;
+    policyRolesAfter.value = data.roles.after;
   }
   async function choose(next: typeof mode.value) {
     mode.value = next;
@@ -664,37 +966,7 @@ export function usePermissions(
         signal,
       );
     }
-    if (next === "sync")
-      await perform(
-        async () => {
-          const epoch = ++directoryEpoch;
-          directoryContinuation.value = undefined;
-
-          const data = await props.request<{
-            roleSyncConfigurations: SyncConfiguration[];
-            roles: DirectoryPage<Role>;
-            users: DirectoryPage<Person>;
-          }>(
-            "query { administration { roleSyncConfigurations { connectionId claim enabled mappings { externalGroup roleName } } users(limit: 20) { items { userId displayName email isActive } after } roles(limit: 20) { items { roleName displayName } after } } }",
-          );
-          if (epoch !== directoryEpoch || mode.value !== "sync") return;
-
-          syncConfigurations.value = data.roleSyncConfigurations;
-          ruleRoles.value = data.roles.items;
-          ruleRolesAfter.value = data.roles.after;
-          people.value = data.users.items;
-          directoryContinuation.value = {
-            mode: "sync",
-            search: null,
-            users: data.users.after,
-            roles: null,
-          };
-        },
-        "",
-        t(
-          "administration.copy.company_role_synchronization_could_not_be_loaded_check",
-        ),
-      );
+    if (next === "sync") await permissionImport.load();
   }
   const searchGraph = useDebounceFn((term: string, signal: AbortSignal) => {
     const current = () =>
@@ -722,13 +994,16 @@ export function usePermissions(
     { flush: "sync" },
   );
   const searchRoles = useDebounceFn(
-    (view: typeof mode.value, term: string, scope?: AbortSignal) => {
-      if (scope?.aborted || mode.value !== view || roleSearch.value !== term)
-        return;
-      return loadRuleRoles().catch((error) => {
-        if (scope?.aborted || mode.value !== view || roleSearch.value !== term)
-          return;
-        if (view === "rules" && accessDenied(error)) discardRuleView();
+    (view: "rules" | "sync", term: string, signal: AbortSignal) => {
+      const current = () =>
+        !signal.aborted && mode.value === view && roleSearch.value === term;
+      if (!current()) return;
+      return loadRuleRoles().catch((error: unknown) => {
+        if (!current()) return;
+        if (accessDenied(error)) {
+          if (view === "sync") permissionImport.discard();
+          else discardRuleView();
+        }
         events.failure(
           formatFailure(
             error,
@@ -745,22 +1020,12 @@ export function usePermissions(
     roleSearch,
     (term) => {
       const view = mode.value;
-      void searchRoles(
-        view,
-        term,
-        view === "rules" ? policySignal() : undefined,
-      );
+      if (view === "rules") void searchRoles(view, term, policySignal());
+      if (view === "sync")
+        void searchRoles(view, term, permissionImport.signal());
     },
     { flush: "sync" },
   );
-  function selectConnection() {
-    const saved = syncConfigurations.value.find(
-      (item) => item.connectionId === synchronization.value.connectionId,
-    );
-    synchronization.value = saved
-      ? structuredClone(saved)
-      : roleSyncDefaults(synchronization.value.connectionId);
-  }
   async function createRole() {
     const { signal } = graphScope;
     await perform(
@@ -922,95 +1187,6 @@ export function usePermissions(
     policyActive.value = policy.active;
     ruleMode.value = "code";
   }
-  async function toggleImports() {
-    await perform(
-      async () => {
-        await props.request(
-          "mutation($enabled: Boolean!) { administration { setPermissionImport(enabled: $enabled) } }",
-          { enabled: !props.settings.permission_import },
-        );
-        events.settingsChanged();
-      },
-      props.settings.permission_import
-        ? t(
-            "administration.copy.permission_import_disabled_existing_access_stays_in_place",
-          )
-        : t(
-            "administration.copy.permission_import_enabled_for_your_organization",
-          ),
-      t(
-        "administration.copy.permission_import_settings_could_not_be_saved_check",
-      ),
-    );
-  }
-  async function saveSynchronization() {
-    if (
-      !synchronization.value.connectionId ||
-      !synchronization.value.mappings.length
-    )
-      return;
-    await perform(
-      async () => {
-        await props.request(
-          "mutation($configuration: RoleSyncConfigurationInput!) { administration { configureRoleSync(configuration: $configuration) } }",
-          { configuration: synchronization.value },
-        );
-        syncStep.value = 1;
-      },
-      t(
-        "administration.copy.company_role_synchronization_saved_mapped_access_is_reconciled",
-      ),
-      t("administration.copy.company_roles_could_not_be_synchronized_choose_a"),
-    );
-  }
-  function reviewPermissions() {
-    try {
-      permissionBlocks(manifest.value);
-      reviewImport.value = true;
-    } catch {
-      events.failure(
-        t(
-          "administration.copy.complete_each_permission_change_or_correct_the_configuration",
-        ),
-      );
-    }
-  }
-  async function applyPermissions() {
-    await perform(
-      async () => {
-        const data = await props.request<{
-          importPermissions: {
-            applied: number;
-            complete: boolean;
-            failedAt: number | null;
-          };
-        }>(
-          "mutation($manifest: PermissionManifestInput!) { administration { importPermissions(manifest: $manifest) { applied complete failedAt } } }",
-          { manifest: permissionImportInput(JSON.parse(manifest.value)) },
-        );
-        const result = data.importPermissions;
-        reviewImport.value = false;
-        events.peopleChanged();
-        if (!result.complete) {
-          events.failure(
-            t(
-              "administration.copy.value0_changes_applied_change_value1_could_not_be",
-              { value0: result.applied, value1: (result.failedAt ?? 0) + 1 },
-            ),
-          );
-        } else
-          events.success(
-            t("administration.copy.value0_access_changes_applied", {
-              value0: result.applied,
-            }),
-          );
-      },
-      "",
-      t(
-        "administration.copy.the_permission_configuration_could_not_be_imported_review",
-      ),
-    );
-  }
   return {
     mode,
     editorOpen,
@@ -1031,8 +1207,6 @@ export function usePermissions(
     peopleAfter,
     rolesAfter,
     ruleRolesAfter,
-    directoryEpoch,
-    ruleEpoch,
     newRole,
     subject,
     selectedRole,
@@ -1053,12 +1227,7 @@ export function usePermissions(
     policyId,
     policyContent,
     policyActive,
-    manifest,
-    reviewImport,
-    confirmImportSettings,
-    synchronization,
-    syncConfigurations,
-    syncStep,
+    ...permissionImport.workflow,
     choices,
     resources,
     selectedResource,
@@ -1076,7 +1245,6 @@ export function usePermissions(
     loadRuleRoles,
     loadPolicies,
     choose,
-    selectConnection,
     createRole,
     assignRole,
     includeRole,
@@ -1085,10 +1253,6 @@ export function usePermissions(
     saveRule,
     savePolicy,
     editPolicy,
-    toggleImports,
-    saveSynchronization,
-    reviewPermissions,
-    applyPermissions,
     settings: computed(() => props.settings),
     users: computed(() => props.users),
     roles: computed(() => props.roles),

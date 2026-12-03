@@ -1121,6 +1121,265 @@ test("saved policies discard denied and superseded scope data", async ({
   ).toBeHidden();
 });
 
+const mockPermissionImport = async (page: Page) => {
+  await mockDashboard(page);
+  await page.route("**/graphql", (route) => {
+    const { query } = graphQL(route.request().postDataJSON());
+    if (!query.includes("permission_import: permissionImport"))
+      return route.fallback();
+    return route.fulfill({
+      json: {
+        data: {
+          administration: {
+            ssoSettings: {
+              organization_name: "Galadril",
+              passkey_mfa: false,
+              permission_import: true,
+              connections: [
+                {
+                  connection_id: "research",
+                  domain: "research.example.test",
+                  enabled: true,
+                },
+                {
+                  connection_id: "operations",
+                  domain: "operations.example.test",
+                  enabled: true,
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+  });
+};
+
+const openPermissionImport = async (page: Page) => {
+  await page.goto("/settings/sso#permissions");
+  await page
+    .getByRole("button", { name: /Import permissions automatically/ })
+    .click();
+};
+
+test("permission synchronization edits a saved connection without changing its saved draft", async ({
+  page,
+}) => {
+  await mockPermissionImport(page);
+  const saved = {
+    connectionId: "research",
+    claim: "raw.research_groups",
+    enabled: true,
+    mappings: [{ externalGroup: "Research team", roleName: "analyst" }],
+  };
+  const writes: unknown[] = [];
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("configureRoleSync")) {
+      writes.push(variables.configuration);
+      return route.fulfill({
+        json: { data: { administration: { configureRoleSync: true } } },
+      });
+    }
+    if (!query.includes("roleSyncConfigurations")) return route.fallback();
+    return route.fulfill({
+      json: {
+        data: {
+          administration: {
+            roleSyncConfigurations: [saved],
+            roles: {
+              items: [{ roleName: "analyst", displayName: "Analyst" }],
+              after: null,
+            },
+            users: { items: [], after: null },
+          },
+        },
+      },
+    });
+  });
+
+  await openPermissionImport(page);
+  const connection = page.getByRole("combobox", {
+    name: "Company sign-in connection",
+  });
+  const selectConnection = async (domain: string) => {
+    await connection.click();
+    await page.getByRole("option", { name: domain }).click();
+    await expect(page.getByRole("listbox")).toBeHidden({ timeout: 3_000 });
+  };
+  await selectConnection("research.example.test");
+  await page.getByText("Provider attribute · advanced").click();
+  const claim = page.getByRole("textbox", { name: "Group attribute" });
+  await expect(claim).toHaveValue("raw.research_groups");
+  await claim.fill("raw.unsaved");
+
+  await selectConnection("operations.example.test");
+  await expect(claim).toHaveValue("raw.groups");
+  await selectConnection("research.example.test");
+  await expect(claim).toHaveValue("raw.research_groups");
+
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Company group" }),
+  ).toHaveValue("Research team");
+  await page
+    .getByRole("textbox", { name: "Company group" })
+    .fill("Research leads");
+  await page.getByRole("button", { name: "Review matches" }).click();
+  await page.getByRole("button", { name: "Save synchronization" }).click();
+  await expect(
+    page.getByRole("status", { name: "Administration feedback" }),
+  ).toContainText("Company role synchronization saved.");
+  expect(writes).toEqual([
+    {
+      ...saved,
+      mappings: [{ externalGroup: "Research leads", roleName: "analyst" }],
+    },
+  ]);
+
+  await selectConnection("operations.example.test");
+  await selectConnection("research.example.test");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Company group" }),
+  ).toHaveValue("Research leads");
+});
+
+test("permission import reports a partial result and keeps the reviewed input for correction", async ({
+  page,
+}) => {
+  await mockPermissionImport(page);
+  const writes: unknown[] = [];
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("importPermissions(manifest:")) {
+      writes.push(variables.manifest);
+      return route.fulfill({
+        json: {
+          data: {
+            administration: {
+              importPermissions: { applied: 1, complete: false, failedAt: 1 },
+            },
+          },
+        },
+      });
+    }
+    if (!query.includes("roleSyncConfigurations")) return route.fallback();
+    return route.fulfill({
+      json: {
+        data: {
+          administration: {
+            roleSyncConfigurations: [],
+            roles: { items: [], after: null },
+            users: { items: [], after: null },
+          },
+        },
+      },
+    });
+  });
+  const changes = [
+    { user: "lex", role: "analyst", enabled: true },
+    { user: "blair", role: "analyst", enabled: false },
+  ];
+  const code = JSON.stringify({
+    version: 1,
+    operations: changes.map((change) => ({
+      kind: "role_assignment",
+      ...change,
+    })),
+  });
+  await openPermissionImport(page);
+  await page.getByRole("button", { name: "Code", exact: true }).click();
+  const manifest = page.getByRole("textbox", { name: "Permission manifest" });
+  await manifest.fill(code);
+  await page.getByRole("button", { name: "Review changes" }).click();
+  const review = page.getByRole("dialog", {
+    name: "Apply these access changes?",
+  });
+  await expect(review).toBeVisible();
+  expect(writes).toEqual([]);
+  await review.getByRole("button", { name: "Confirm" }).click();
+  await expect(review).toBeHidden();
+  await expect(page.getByRole("alert", { name: "Feedback" })).toContainText(
+    "1 changes applied; change 2 could not be applied. Earlier changes remain applied.",
+  );
+  await expect(manifest).toHaveValue(code);
+  expect(writes).toEqual([
+    {
+      version: 1,
+      operations: changes.map((roleAssignment) => ({ roleAssignment })),
+    },
+  ]);
+});
+
+test("permission import leaves an invalidated configuration and forgets its previous cursor", async ({
+  page,
+}) => {
+  await mockPermissionImport(page);
+  const loadStarted = Promise.withResolvers<undefined>();
+  const releaseLoad = Promise.withResolvers<undefined>();
+  const loadSettled = Promise.withResolvers<undefined>();
+  let pageCursor = "previous-people";
+  await page.route("**/graphql", async (route) => {
+    const { query } = graphQL(route.request().postDataJSON());
+    if (!query.includes("roleSyncConfigurations")) return route.fallback();
+
+    const cursor = pageCursor;
+    if (cursor === "previous-people") {
+      loadStarted.resolve(undefined);
+      await releaseLoad.promise;
+    }
+    try {
+      await route.fulfill({
+        json: {
+          data: {
+            administration: {
+              roleSyncConfigurations: [],
+              roles: { items: [], after: null },
+              users: { items: [], after: cursor || null },
+            },
+          },
+        },
+      });
+    } finally {
+      if (cursor === "previous-people") loadSettled.resolve(undefined);
+    }
+  });
+
+  await openPermissionImport(page);
+  const enter = page.getByRole("button", {
+    name: /Import permissions automatically/,
+  });
+  try {
+    await loadStarted.promise;
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("pengolo-access-invalidated")),
+    );
+    await expect(enter).toBeVisible({ timeout: 1_000 });
+  } finally {
+    releaseLoad.resolve(undefined);
+  }
+  await loadSettled.promise;
+
+  pageCursor = "";
+  await enter.click();
+  const code = page.getByRole("button", { name: "Code", exact: true });
+  await code.click();
+  const manifest = page.getByRole("textbox", { name: "Permission manifest" });
+  await manifest.fill("draft from the previous authority");
+  await expect(
+    page.getByRole("button", { name: "Load more people" }),
+  ).toBeHidden();
+
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("pengolo-access-invalidated")),
+  );
+  await expect(enter).toBeVisible();
+  await enter.click();
+  await code.click();
+  await expect(manifest).toHaveValue("");
+});
+
 test("Pengolo row actions, project editing and tool menus preserve their contracts", async ({
   page,
 }) => {
