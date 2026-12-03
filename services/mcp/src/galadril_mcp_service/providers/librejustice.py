@@ -5,23 +5,30 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+from collections.abc import Sequence, Set
 from datetime import date
 from time import monotonic
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
-from galadril_mcp_core.legal import NormRead
+from galadril_mcp_core.legal import DecisionSearch, NormRead, NormSearch
 from opentelemetry import metrics, trace
-from pydantic import BaseModel, JsonValue
+from pydantic import JsonValue
 
 from galadril_mcp_service.providers.piste_api import (
     Fund,
     PisteUnavailable,
-    _response_object,
     read_private_credential,
+)
+from galadril_mcp_service.providers.response import (
+    JSON_OBJECT,
+    LEGAL_RESPONSE_LIMIT,
+    read_json,
 )
 
 _ORIGIN = "https://librejustice.fr"
+_LIBREJUSTICE_HOSTS = frozenset({"librejustice.fr"})
+_LEGIFRANCE_HOSTS = frozenset({"www.legifrance.gouv.fr", "legifrance.gouv.fr"})
 _OFFICIAL_ID = re.compile(r"(?:CETATEXT|JURITEXT|LEGIARTI|JORFTEXT)\d{12}")
 _NORMS = frozenset({"CODE_DATE", "LODA_DATE", "JORF"})
 _COURTS = {"CETAT": ("CE", "CAA", "TA"), "JURI": ("CC", "CA", "TJ", "TCOM")}
@@ -66,12 +73,16 @@ def decision_path(url: str) -> str:
     return "/api/decision/" + _public_path(url, "decision").rsplit("/", 1)[-1]
 
 
-def search_params(request: BaseModel) -> list[tuple[str, str]]:
+def search_params(
+    request: DecisionSearch | NormSearch,
+) -> list[tuple[str, str]]:
     """Keep repeated filters separate so LibreJustice applies its native OR logic."""
+
+    filters = JSON_OBJECT.validate_python(
+        request.model_dump(mode="json", exclude_none=True), strict=True
+    )
     params: list[tuple[str, str]] = []
-    for key, value in request.model_dump(
-        mode="json", exclude_none=True
-    ).items():
+    for key, value in filters.items():
         if isinstance(value, list):
             params.extend((key, str(item)) for item in value)
         elif isinstance(value, bool):
@@ -95,7 +106,14 @@ async def read_public(
     *,
     operation: str,
 ) -> dict[str, JsonValue]:
-    """Read bounded public evidence without passing through any Galadril authority."""
+    """Read public evidence using only the fixed provider's credentials.
+
+    Follow at most one canonical article-to-norm redirect within the provider.
+    Cancellation propagates to the caller.
+
+    Returns:
+        A bounded evidence object or a stable provider status.
+    """
     started = monotonic()
     outcome = "unavailable"
     with trace.get_tracer("galadril.mcp").start_as_current_span(
@@ -112,7 +130,7 @@ async def read_public(
                         async with http.stream(
                             "GET",
                             _ORIGIN + path,
-                            params=params,
+                            params=tuple(params),
                             headers={"Authorization": "Bearer " + key},
                             timeout=12,
                             follow_redirects=False,
@@ -122,17 +140,23 @@ async def read_public(
                                 "http.response.status_code", status
                             )
                             if status == 200:
-                                result = await _response_object(response)
+                                result = await read_json(
+                                    response,
+                                    JSON_OBJECT,
+                                    limit=LEGAL_RESPONSE_LIMIT,
+                                )
                                 outcome = "ok"
                                 return result
                             if rejection := _REJECTIONS.get(status):
                                 outcome = rejection
                                 return {"status": rejection}
-                            location = response.headers.get("location", "")
                             if (
                                 status == 308
                                 and path.startswith("/api/article/")
-                                and location.startswith("/api/norm/")
+                                and "location" in response.headers
+                                and (
+                                    location := response.headers["location"]
+                                ).startswith("/api/norm/")
                             ):
                                 path = "/api/" + _public_path(
                                     urlsplit(location).path.removeprefix(
@@ -159,7 +183,14 @@ async def read_public(
 async def read_norm(
     http: httpx.AsyncClient, request: NormRead
 ) -> dict[str, JsonValue]:
-    """Resolve a dated norm using its canonical link or public source identifier."""
+    """Resolve a public norm and preserve its reference date across lookups.
+
+    A request for an article of an official text may need to resolve the
+    provider's canonical norm link before reading the requested article.
+
+    Raises:
+        ValueError: The request or canonical link does not identify a supported source.
+    """
     params = [("as_of", request.as_of.isoformat())] if request.as_of else []
     if request.url is not None:
         path = "/api/" + _public_path(request.url, "norm")
@@ -169,10 +200,7 @@ async def read_norm(
         identifier = request.text_id
         if identifier.startswith("https://"):
             parsed = urlsplit(identifier)
-            if parsed.netloc not in {
-                "www.legifrance.gouv.fr",
-                "legifrance.gouv.fr",
-            }:
+            if parsed.netloc not in _LEGIFRANCE_HOSTS:
                 raise ValueError("Expected a Légifrance permalink")
             identifier = parsed.path.rstrip("/").rsplit("/", 1)[-1]
         if identifier.startswith("BOI-"):
@@ -194,6 +222,16 @@ async def read_norm(
     return await read_public(http, path, params, operation="get_norm")
 
 
+def _has_https_origin(url: str, hosts: Set[str]) -> bool:
+    """Reject malformed provider links without discarding unrelated evidence."""
+
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and parsed.netloc in hosts
+
+
 def _candidate(value: JsonValue) -> dict[str, JsonValue] | None:
     """Keep search leads bounded and avoid treating generated summaries as evidence."""
     if not isinstance(value, dict):
@@ -205,11 +243,11 @@ def _candidate(value: JsonValue) -> dict[str, JsonValue] | None:
         or len(url) > 2048
     ):
         return None
-    parsed = urlsplit(url)
     if url.startswith("/") and not url.startswith("//"):
         url = _ORIGIN + url
-    elif parsed.netloc != "librejustice.fr" or parsed.scheme != "https":
+    elif not _has_https_origin(url, _LIBREJUSTICE_HOSTS):
         return None
+
     hit: dict[str, JsonValue] = {"title": title[:512], "url": url}
     for key, limit in (
         ("snippet", 1200),
@@ -228,13 +266,12 @@ def _candidate(value: JsonValue) -> dict[str, JsonValue] | None:
             number[:128] for number in numbers[:8] if isinstance(number, str)
         ]
     official = value.get("official_url")
-    if isinstance(official, str) and len(official) <= 2048:
-        target = urlsplit(official)
-        if target.scheme == "https" and target.netloc in {
-            "www.legifrance.gouv.fr",
-            "legifrance.gouv.fr",
-        }:
-            hit["official_url"] = official
+    if (
+        isinstance(official, str)
+        and len(official) <= 2048
+        and _has_https_origin(official, _LEGIFRANCE_HOSTS)
+    ):
+        hit["official_url"] = official
     if identifier := _identifier(hit):
         hit["legifrance_id"] = identifier
     return hit
@@ -295,7 +332,7 @@ async def search_librejustice(
                 http.stream(
                     "GET",
                     _ORIGIN + path,
-                    params=params,
+                    params=tuple(params),
                     headers={"Authorization": "Bearer " + key},
                     timeout=12,
                     follow_redirects=False,
@@ -306,7 +343,9 @@ async def search_librejustice(
                 )
                 if response.status_code != 200:
                     return None
-                payload = await _response_object(response)
+                payload = await read_json(
+                    response, JSON_OBJECT, limit=LEGAL_RESPONSE_LIMIT
+                )
             hits = payload.get("hits")
             if isinstance(hits, list):
                 return [
@@ -320,7 +359,10 @@ async def search_librejustice(
 
 
 def shortlist(
-    values: list[JsonValue], seen: set[str], *, overlap: list[str] | None = None
+    values: Sequence[JsonValue],
+    seen: set[str],
+    *,
+    overlap: list[str] | None = None,
 ) -> list[JsonValue]:
     """Keep provider order, replacing proven duplicates with the next ranked hit."""
     selected: list[JsonValue] = []

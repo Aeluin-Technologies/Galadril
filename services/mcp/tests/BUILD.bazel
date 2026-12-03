@@ -15,3 +15,16 @@ py_test(
         "@pip//starlette",
     ],
 )
+
+py_test(
+    name = "legal_providers_test",
+    srcs = ["test_legal_providers.py"],
+    main = "test_legal_providers.py",
+    legacy_create_init = False,
+    deps = [
+        "//platform/mcp:galadril_mcp_core",
+        "//services/mcp:lib",
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
+)

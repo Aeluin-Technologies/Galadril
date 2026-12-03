@@ -14,14 +14,21 @@ from mcp.server.apps import Apps, ResourceCsp
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult, ResourceLink, TextContent, ToolAnnotations
+from mcp.types import (
+    CallToolResult,
+    ContentBlock,
+    ResourceLink,
+    TextContent,
+    ToolAnnotations,
+)
 from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import (
     TraceContextTextMapPropagator,
 )
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from galadril_mcp_service.authorization import ToolScopeRequired
+from galadril_mcp_service.providers.response import ResponseTooLarge, read_json
 from galadril_mcp_service.providers.workspace_contracts import (
     Compilation,
     Identifier,
@@ -36,6 +43,8 @@ from galadril_mcp_service.providers.workspace_contracts import (
 
 FileIds = Annotated[tuple[Identifier, ...], Field(max_length=16)]
 _JOB_VIEW_URI = "ui://galadril/document-job.html"
+_JSON_VALUE = TypeAdapter(JsonValue)
+_MAX_RESPONSE_BYTES = 262144
 
 
 def document_apps() -> Apps:
@@ -54,7 +63,7 @@ def document_apps() -> Apps:
 
 def _result(value: dict[str, JsonValue]) -> CallToolResult:
     """Published files remain behind live Galadril authorization, never raw S3 paths."""
-    content: list[TextContent | ResourceLink] = [
+    content: list[ContentBlock] = [
         TextContent(type="text", text=json.dumps(value, ensure_ascii=False))
     ]
     file = value.get("file")
@@ -126,7 +135,7 @@ def register(
             attributes={"mcp.operation": operation},
             record_exception=False,
             set_status_on_exception=False,
-        ):
+        ) as span:
             try:
                 endpoint = (
                     "MCP_WORKSPACE_DELEGATED_URL"
@@ -135,7 +144,8 @@ def register(
                 )
                 headers = {"authorization": "Bearer " + identity.token}
                 propagator.inject(headers)
-                response = await http.post(
+                async with http.stream(
+                    "POST",
                     os.environ[endpoint],
                     headers=headers,
                     json={
@@ -144,20 +154,23 @@ def register(
                     },
                     timeout=90,
                     follow_redirects=False,
-                )
-                if (
-                    response.status_code != 200
-                    or len(response.content) > 262144
-                ):
-                    raise ToolError("Workspace operation unavailable")
-                value: JsonValue = response.json()
-                if envelope:
-                    return _result({"value": value})
-                if not isinstance(value, dict):
-                    value = {"result": value}
-                return _result(value)
-            except (httpx.HTTPError, json.JSONDecodeError):
+                ) as response:
+                    if response.status_code != 200:
+                        raise ToolError("Workspace operation unavailable")
+                    value = await read_json(
+                        response, _JSON_VALUE, limit=_MAX_RESPONSE_BYTES
+                    )
+            except ResponseTooLarge:
+                span.add_event("mcp.workspace.response_too_large")
+                raise ToolError("Workspace operation unavailable") from None
+            except (httpx.HTTPError, ValidationError):
                 raise ToolError("Workspace transport unavailable") from None
+
+            if envelope:
+                return _result({"value": value})
+            return _result(
+                value if isinstance(value, dict) else {"result": value}
+            )
 
     def annotations(
         read: bool, destructive: bool = False, external: bool = False
