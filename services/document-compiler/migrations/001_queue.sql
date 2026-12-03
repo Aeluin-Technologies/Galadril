@@ -1,5 +1,6 @@
-PRAGMA journal_mode=WAL;
+-- Wait for a previous connection's checkpoint when reopening the queue.
 PRAGMA busy_timeout=5000;
+PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS compilation_jobs (
     id TEXT PRIMARY KEY NOT NULL,
     tenant TEXT NOT NULL,
