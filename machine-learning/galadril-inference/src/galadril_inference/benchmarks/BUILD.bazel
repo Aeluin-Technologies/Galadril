@@ -8,4 +8,5 @@ py_library(
     ],
     imports = ["../.."],
     visibility = ["//visibility:public"],
+    deps = ["@pip//pydantic"],
 )

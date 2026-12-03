@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import gc
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -133,3 +136,114 @@ def test_compare_reports_rejects_different_workloads() -> None:
 
     with pytest.raises(ValueError, match="device_request"):
         compare_reports(baseline, candidate)
+
+
+@pytest.mark.parametrize("duration", [float("nan"), float("inf")])
+def test_rejects_nonfinite_workload_before_running_model(
+    duration: float,
+) -> None:
+    def operation() -> None:
+        raise AssertionError(
+            "Invalid benchmark metadata must fail before inference"
+        )
+
+    with pytest.raises(ValueError, match="workload_seconds"):
+        run_benchmark(
+            operation,
+            model_name="test_model",
+            model_version="1",
+            backend="onnxruntime",
+            workload_seconds=duration,
+        )
+
+
+def test_rejects_clock_with_no_measurable_elapsed_time() -> None:
+    with pytest.raises(ValueError, match="measurable elapsed time"):
+        run_benchmark(
+            lambda: None,
+            model_name="test_model",
+            model_version="1",
+            backend="onnxruntime",
+            warmup_iterations=0,
+            measured_iterations=1,
+            clock_ns=lambda: 0,
+        )
+
+
+def test_cancelled_operation_restores_previous_gc_state() -> None:
+    previous_gc = gc.isenabled()
+    gc.disable()
+
+    def cancelled_operation() -> None:
+        gc.enable()
+        raise asyncio.CancelledError
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            run_benchmark(
+                cancelled_operation,
+                model_name="test_model",
+                model_version="1",
+                backend="onnxruntime",
+                warmup_iterations=0,
+                measured_iterations=1,
+            )
+        assert not gc.isenabled()
+    finally:
+        if previous_gc:
+            gc.enable()
+        else:
+            gc.disable()
+
+
+@pytest.mark.parametrize("corrupted_count", ["true", "3"])
+def test_report_rejects_invalid_recorded_sample_counts(
+    tmp_path: Path, corrupted_count: str
+) -> None:
+    clock_values = iter((0, 2_000_000))
+    report = run_benchmark(
+        lambda: None,
+        model_name="test_model",
+        model_version="1",
+        backend="onnxruntime",
+        warmup_iterations=0,
+        measured_iterations=1,
+        clock_ns=lambda: next(clock_values),
+    )
+    output = tmp_path / "report.json"
+    output.write_text(
+        report.to_json().replace(
+            '"measured_iterations": 1',
+            f'"measured_iterations": {corrupted_count}',
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="measured_iterations"):
+        BenchmarkReport.read(output)
+
+
+@pytest.mark.parametrize("throughput", [0.0, float("inf")])
+def test_comparison_requires_finite_positive_throughput(
+    throughput: float,
+) -> None:
+    clock_values = iter((0, 2_000_000))
+    good = run_benchmark(
+        lambda: None,
+        model_name="test_model",
+        model_version="1",
+        backend="onnxruntime",
+        warmup_iterations=0,
+        measured_iterations=1,
+        clock_ns=lambda: next(clock_values),
+    )
+    bad = replace(
+        good, summary=replace(good.summary, throughput_per_second=throughput)
+    )
+
+    with pytest.raises(ValueError, match="throughput"):
+        compare_reports(bad, good)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))
