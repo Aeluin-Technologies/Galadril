@@ -209,6 +209,14 @@ py_test(
 )
 
 py_test(
+    name = "utils_operation_contract_test",
+    srcs = ["test_utils_operation_contract.py"],
+    main = "test_utils_operation_contract.py",
+    legacy_create_init = False,
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
+)
+
+py_test(
     name = "utils_packaging_test",
     data = ["//schemas:avro_schema"],
     srcs = ["test_utils_packaging.py"],
