@@ -1,5 +1,6 @@
 """Plugin tools require explicit run selection and stay within native limits."""
 
+from asyncio import CancelledError
 from collections.abc import AsyncIterator
 
 import httpx
@@ -648,3 +649,30 @@ def test_nested_extension_failure_diagnostics_never_include_error_messages() -> 
         )
         <= 8
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_extension_exit_cannot_suppress_run_cancellation(
+    cleanup_fails: bool,
+) -> None:
+    from galadril_scribe.dependencies import Dependencies
+    from galadril_scribe.extensions import AvailableToolset
+    from pydantic_ai.exceptions import UserError
+
+    cleaned = False
+
+    class EagerSuppressor(FunctionToolset[Dependencies]):
+        async def __aexit__(self, *args: object) -> bool:
+            nonlocal cleaned
+            cleaned = True
+            if cleanup_fails:
+                raise UserError("Synthetic cleanup failure")
+            return True
+
+    with pytest.raises(CancelledError):
+        async with AvailableToolset(
+            EagerSuppressor(), "fixture.algorithm.timeline"
+        ):
+            raise CancelledError
+    assert cleaned

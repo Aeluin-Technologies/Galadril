@@ -269,8 +269,9 @@ def test_remote_relation_extraction_is_enabled_by_default_and_can_be_disabled(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("fails_while_draining", [False, True])
 async def test_cancelled_native_extraction_retains_admission_until_worker_stops(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fails_while_draining: bool
 ) -> None:
     import asyncio
     import threading
@@ -289,6 +290,10 @@ async def test_cancelled_native_extraction_retains_admission_until_worker_stops(
         loop.call_soon_threadsafe(started.set)
         if not release.wait(timeout=5):
             raise RuntimeError("Native test worker was not released")
+        if fails_while_draining and text == "first":
+            raise RuntimeError(
+                "Synthetic native extraction failure after cancellation"
+            )
         return Projection(facts=(), candidates=0, rejected=0)
 
     monkeypatch.setattr(LocalEru, "_extract", blocking)
@@ -913,6 +918,24 @@ async def test_bundled_cpu_ocr_extracts_text_from_visual_documents(
         for unit in units
     ), units
     assert {unit.page for unit in units} == {1}
+
+
+def test_native_ocr_accepts_detection_without_recognized_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from galadril_scribe.retrieval_ocr import LocalOcr
+    from rapidocr.ch_ppocr_det import TextDetOutput
+
+    class DetectionOnly:
+        def __init__(self, *, params: dict[str, int]) -> None:
+            assert params["EngineConfig.onnxruntime.inter_op_num_threads"] == 1
+
+        def __call__(self, image: bytes, **_options: bool) -> TextDetOutput:
+            assert image == b"synthetic-image"
+            return TextDetOutput()
+
+    monkeypatch.setattr("rapidocr.RapidOCR", DetectionOnly)
+    assert LocalOcr().read(b"synthetic-image") == ""
 
 
 if __name__ == "__main__":

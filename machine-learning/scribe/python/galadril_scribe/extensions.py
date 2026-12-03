@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from time import monotonic
-from typing import Self
+from typing import Self, TypeIs
 
 from galadril_pipeline.capabilities import (
     Capability,
@@ -64,6 +64,12 @@ _TOOL_RECOVERY_SECONDS = 15.0
 logger = get_logger(__name__)
 
 
+def _is_exception_group(
+    error: BaseException,
+) -> TypeIs[BaseExceptionGroup[BaseException]]:
+    return isinstance(error, BaseExceptionGroup)
+
+
 def failure_types(error: BaseException) -> tuple[str, ...]:
     """Expose bounded leaf categories without logging private exception messages."""
     pending = [error]
@@ -72,7 +78,7 @@ def failure_types(error: BaseException) -> tuple[str, ...]:
     while pending and visits < 32 and len(result) < 8:
         current = pending.pop()
         visits += 1
-        if isinstance(current, BaseExceptionGroup):
+        if _is_exception_group(current):
             pending.extend(reversed(current.exceptions[: 32 - visits]))
         else:
             name = type(current).__name__
@@ -103,7 +109,8 @@ class AvailableToolset(WrapperToolset[Dependencies]):
     _state: _Availability = field(default_factory=_Availability)
     _factory: Callable[[], AbstractToolset[Dependencies]] | None = None
 
-    def _failed(self, error: Exception) -> None:
+    def record_discovery_failure(self, error: Exception) -> None:
+        """Mark this run's toolset unavailable while its recovery delay elapses."""
         self._state.unavailable = True
         self._state.retry_at = monotonic() + _TOOL_RECOVERY_SECONDS
         logger.warning(
@@ -129,18 +136,25 @@ class AvailableToolset(WrapperToolset[Dependencies]):
         except (AgentRunError, UserError):
             raise
         except Exception as error:
-            self._failed(error)
+            self.record_discovery_failure(error)
         return self
 
     async def __aexit__(self, *args: object) -> bool | None:
         if not self._state.entered:
             return False
+        cancelled = len(args) > 1 and isinstance(
+            args[1], asyncio.CancelledError
+        )
         try:
-            return await self.wrapped.__aexit__(*args)
-        except (AgentRunError, UserError):
-            raise
+            handled = await self.wrapped.__aexit__(*args)
+            return False if cancelled else handled
+        except (AgentRunError, UserError) as error:
+            if not cancelled:
+                raise
+            self.record_discovery_failure(error)
+            return False
         except Exception as error:
-            self._failed(error)
+            self.record_discovery_failure(error)
             return False
         finally:
             self._state.entered = False
@@ -171,7 +185,7 @@ class AvailableToolset(WrapperToolset[Dependencies]):
             except (AgentRunError, UserError):
                 raise
             except Exception as error:
-                self._failed(error)
+                self.record_discovery_failure(error)
         if ctx.deps.warning is not None:
             await ctx.deps.warning("tool")
         return {}
@@ -203,7 +217,7 @@ class AvailableToolset(WrapperToolset[Dependencies]):
                 async with asyncio.timeout(
                     self.timeout_seconds or _TOOL_TIMEOUT_SECONDS
                 ):
-                    result = await self.wrapped.call_tool(
+                    result: object = await self.wrapped.call_tool(
                         name, tool_args, ctx, tool
                     )
                     if isinstance(result, UnavailableToolResult):
@@ -301,7 +315,7 @@ class ToolRegistry:
                     is CapabilityKind.MCP,
                     _factory=factory,
                 )
-                bounded._failed(error)
+                bounded.record_discovery_failure(error)
             result.append(bounded.prefixed(_prefix(identifier)))
         return result
 
