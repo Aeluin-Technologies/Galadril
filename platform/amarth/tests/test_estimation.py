@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable, Mapping
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TypedDict
 from unittest.mock import Mock, patch
@@ -735,4 +736,11 @@ def test_heterogeneous_estimator_rejects_unbounded_configuration(
 
 
 if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
+    # Anchor importlib names below the repository's platform directory.
+    options = [
+        __file__,
+        "--import-mode=importlib",
+        "--rootdir",
+        str(Path(__file__).parent),
+    ]
+    raise SystemExit(pytest.main(options))
