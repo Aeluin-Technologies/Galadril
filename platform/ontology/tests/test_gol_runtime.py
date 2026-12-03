@@ -22,6 +22,7 @@ from galadril_ontology import (
     GolUnavailable,
     active_gol_lease,
     authorized_gol_reads,
+    make_gol_state_effect,
     protected_gol_effects,
 )
 from pydantic import JsonValue, TypeAdapter, ValidationError
@@ -373,6 +374,55 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(failure.exception.diagnostic_code)
                 self.assertIsNone(failure.exception.occurrence_id)
 
+    async def test_resume_requires_lineage_and_runs_outside_a_bound_scope(
+        self,
+    ) -> None:
+        command = uuid4()
+        request = WorkerCredential.request()
+        resume_requests: list[dict[str, JsonValue]] = []
+
+        def transport(outgoing: httpx.Request) -> httpx.Response:
+            self.assertEqual(outgoing.url.path, "/internal/gol/runtime")
+            body = _WIRE_OBJECT.validate_json(outgoing.content)
+            if "lineage" not in body:
+                return httpx.Response(
+                    200,
+                    json=lease().model_dump(mode="json", by_alias=True)
+                    | {"contextId": "admitted-context"},
+                )
+
+            resume_requests.append(body)
+            admission = "a" * 32 if len(resume_requests) == 1 else "incomplete"
+            return httpx.Response(200, json={"admission": admission})
+
+        async with mock_gateway(
+            transport, worker_key_path=self.worker_key_path
+        ) as client:
+            manager = GolRuntimeManager(client)
+            with self.assertRaises(GolDenied):
+                await manager.resume(request, "", command)
+            async with manager.bind(request, admission="server-admission"):
+                with self.assertRaises(GolDenied):
+                    await manager.resume(request, "lineage", command)
+            self.assertEqual(resume_requests, [])
+
+            self.assertEqual(
+                await manager.resume(request, "lineage", command), "a" * 32
+            )
+            with self.assertRaises(GolUnavailable):
+                await manager.resume(request, "lineage", command)
+
+        scoped_resume = {
+            "tenantId": "tenant-a",
+            "pipelineId": "p",
+            "pipelineRevisionId": "r",
+            "blockId": "b",
+            "sourceObjectId": "raw:tenant-a/source/object",
+            "lineage": "lineage",
+            "commandId": str(command),
+        }
+        self.assertEqual(resume_requests, [scoped_resume, scoped_resume])
+
     async def test_new_instance_ids_are_bound_to_the_admitted_source(
         self,
     ) -> None:
@@ -713,6 +763,39 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                     )
                 ):
                     self.fail("A missing proposal cannot reach I/O")
+
+    async def test_state_effect_requires_a_live_matching_ontology_selector(
+        self,
+    ) -> None:
+        gateway = Gateway()
+        manager = GolRuntimeManager(gateway)
+        request = WorkerCredential.request()
+        target = "communication.mail::Message"
+
+        def state_effect(tenant: str, *, derived: bool = False) -> GolEffect:
+            return make_gol_state_effect(
+                operation="write",
+                tenant_id=tenant,
+                destination="eskg",
+                purpose="persistence",
+                proposal={"length": 12},
+                instance_id="message",
+                derived=derived,
+            )
+
+        with self.assertRaises(GolDenied):
+            state_effect(request.tenant_id)
+        async with manager.bind(
+            request,
+            GolBlockContract(state_symbol_key=target),
+            admission="server-admission",
+        ):
+            self.assertEqual(state_effect(request.tenant_id).target, target)
+            with self.assertRaises(GolDenied):
+                state_effect("tenant-b")
+            with self.assertRaises(GolDenied):
+                state_effect(request.tenant_id, derived=True)
+        self.assertEqual(gateway.calls, 0)
 
     async def test_proposals_reject_non_json_or_excessive_values_before_network(
         self,
