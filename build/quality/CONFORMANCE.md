@@ -21,6 +21,56 @@ lot, preserving strict lockfile verification. Use the canonical Bazel LCOV and
 Crapper for workspace measurements at significant milestones. Run the complete
 presubmit before the conformance pull request.
 
+## Continuation from merged main
+
+The current review starts from `5a023f5b879148203c5ae2647e96e51d3f3610bf`,
+which includes PR #194. Earlier reviews remain evidence for their stated paths
+and revisions. Compare subsequent changes before reopening a reviewed scope.
+Current baseline collections use the merged source and `--lockfile_mode=error`.
+
+- [Strict BasedPyright baseline](https://app.buildbuddy.io/invocation/e4e92372-9b20-452f-91cc-afc365feefcf)
+- [Canonical coverage and strict CRAP baseline](https://app.buildbuddy.io/invocation/dcca8fb9-b09b-41e7-92ef-7c8d32131614)
+- [GitHub CI on merged main](https://github.com/Aeluin-Technologies/Galadril/actions/runs/47164369205)
+
+BasedPyright analyzed 543 files and reported 4,358 errors. The classification
+counts 1,617 production errors, 2,448 test errors and 293 in tools and
+examples. The coverage lane passed 295 tests with cache reuse. Its verified
+LCOV records 7,705 of 8,447 function entries. The strict metric report counts
+511 scores above 30, 1,151 in the review band and 379 missing measurements.
+The source and LCOV digests are recorded in the BuildBuddy receipt.
+
+The workflow calls the strict `python` and `crap` commands. The temporary
+advisory commands have been removed from the quality CLI. The gate tests
+reject the retired commands and verify that high CRAP scores and missing
+measurements each block the run. Intermediate scores still produce review
+warnings. On the changed workflow's commands, both the strict Python and
+CRAP executions returned exit 1 on existing findings. Coverage returned
+exit 0 on the CRAP execution.
+
+- [Strict quality gate tests](https://app.buildbuddy.io/invocation/1022fc24-cb66-439f-b930-4d24ab8a64f5)
+- [Blocking BasedPyright command](https://app.buildbuddy.io/invocation/0d17414d-cb0c-4877-89a8-fa077a6a5c6f)
+- [Blocking CRAP command after CI restoration](https://app.buildbuddy.io/invocation/d096d6f7-4e1f-46b7-8432-6754b2cfafb6)
+
+| Scope | Owner | Current state |
+| --- | --- | --- |
+| Gateway | Gateway agent | Assigned. Reuse the PostgreSQL and earlier production reviews below. |
+| Registry and ontologies | Queued | Reuse the Registry Python client and pipeline lifecycle evidence below. |
+| Vision streaming, actors, Kafka and runtime telemetry | Vision orchestration agent | Assigned. Owns the corresponding production files and tests, including startup and shutdown. |
+| Vision compute and inference | Queued | Owns production compute and inference adapters. |
+| Vision PostgreSQL and GOL persistence | Queued | Owns production persistence and corresponding contracts. |
+| Vision test typing | Queued | Owns tests outside the active Vision worktrees. Transfer overlapping files after their owner finishes. |
+| MCP service and core | MCP agent | Assigned. Core paths previously verified stay in scope for changes since verification. |
+| Scribe and Pengolo | Queued | Coordinate affected Gateway contracts with the Gateway owner. |
+| Frontend TypeScript and Vue | Queued | Reuse verified coverage tooling and follow the frontend guidance. |
+| Machine learning and inference libraries | Queued | Separate production packages from the Vision compute adapter. |
+| Plugins and remaining first-party packages | Queued | Resolve ownership using tracked paths and Bazel package boundaries. |
+| Workspace gates, lockfiles, shared contracts and this inventory | Integration owner | Owns CI restoration, baseline evidence and consumer verification. |
+
+Each active owner works in a separate checkout rooted at the merged revision.
+Record exact examined paths, changes, targeted validation and integration
+independently. Reconcile cross-component contracts in the integration checkout
+and verify the consolidated changes before marking a workspace gate complete.
+
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |

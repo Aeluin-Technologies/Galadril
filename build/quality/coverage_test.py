@@ -65,7 +65,7 @@ class CoverageContractTest(unittest.TestCase):
                         fingerprint,
                     ],
                     [
-                        "crap-ci",
+                        "crap",
                         "--artifact",
                         "artifact",
                         "--output",
@@ -93,7 +93,7 @@ class CoverageContractTest(unittest.TestCase):
                     patch.object(
                         sys,
                         "argv",
-                        ["check", "crap-ci", "--artifact", "artifact"],
+                        ["check", "crap", "--artifact", "artifact"],
                     ),
                     self.assertRaises(ValueError),
                 ):
