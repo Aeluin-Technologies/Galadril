@@ -8,6 +8,20 @@ alias(
 )
 
 py_test(
+    name = "test_got_ocr",
+    srcs = ["test_got_ocr.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/text",
+        "//third_party/hipporag/cpu:torch_cpu",
+        "@pip//numpy",
+        "@pip//pillow",
+        "@pip//pytest",
+        "@pip//transformers",
+    ],
+)
+
+py_test(
     name = "test_eru_contract",
     srcs = ["test_eru_contract.py"],
     deps = [
