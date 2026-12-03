@@ -182,7 +182,9 @@ async def delegated_call(
                     raise MCPUnavailable("MCP delegation unavailable")
                 if any(
                     encoding.lower() != "identity"
-                    for encoding in response.headers.get_list("content-encoding")
+                    for encoding in response.headers.get_list(
+                        "content-encoding"
+                    )
                 ):
                     reason = "delegation_rejected"
                     raise MCPUnavailable("MCP delegation unavailable")

@@ -2,6 +2,7 @@
 
 import unittest
 from collections.abc import AsyncIterator
+from contextlib import nullcontext
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -110,15 +111,23 @@ class MCPTransportTest(unittest.IsolatedAsyncioTestCase):
                         )
                     )
                 )
+                record_attribute = Mock()
+                record_status = Mock()
+                span = Mock(
+                    set_attribute=record_attribute, set_status=record_status
+                )
+                tracer = Mock(
+                    start_as_current_span=Mock(return_value=nullcontext(span))
+                )
                 with (
                     patch(
-                        "galadril_mcp_core.client.trace.get_tracer"
-                    ) as tracer,
+                        "galadril_mcp_core.client.trace.get_tracer",
+                        return_value=tracer,
+                    ),
                     patch(
                         "galadril_mcp_core.client._call", side_effect=failure
                     ),
                 ):
-                    span = tracer.return_value.start_as_current_span.return_value.__enter__.return_value
                     async with client:
                         with self.assertRaises(MCPUnavailable):
                             await delegated_call(
@@ -131,10 +140,10 @@ class MCPTransportTest(unittest.IsolatedAsyncioTestCase):
                                 tool="invoke_tool",
                                 arguments={},
                             )
-                    span.set_attribute.assert_any_call(
+                    record_attribute.assert_any_call(
                         "mcp.failure.reason", reason
                     )
-                    span.set_status.assert_called_once()
+                    record_status.assert_called_once()
 
     async def test_workspace_calls_use_mcp_and_keep_control_operations_local(
         self,
@@ -164,10 +173,20 @@ class MCPTransportTest(unittest.IsolatedAsyncioTestCase):
                     resource="https://mcp.example/workspace/mcp",
                 )
                 self.assertEqual(result.json(), [{"id": "account"}])
-                self.assertEqual(call.await_args.kwargs["tool"], "invoke_tool")
-                self.assertEqual(
-                    call.await_args.kwargs["capability_id"],
-                    "core.mcp.workspace",
+                call.assert_awaited_once_with(
+                    client,
+                    "http://gateway/internal/chat/tools",
+                    "parent",
+                    capability_id="core.mcp.workspace",
+                    resource="https://mcp.example/workspace/mcp",
+                    endpoint="http://mcp/workspace/mcp",
+                    tool="invoke_tool",
+                    arguments={
+                        "request": {
+                            "operation": "email",
+                            "request": {"operation": "accounts"},
+                        }
+                    },
                 )
                 await tool_request(
                     client,
