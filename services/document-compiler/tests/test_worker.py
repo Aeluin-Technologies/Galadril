@@ -64,8 +64,10 @@ def receive(connection: socket.socket, count: int) -> bytes:
 class WorkerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        # Stage the native runtime on Bazel's test volume, with a short
+        # directory name for the supervisor's Unix socket.
         cls.directory = tempfile.TemporaryDirectory(
-            prefix="document-native-", dir="/tmp"
+            prefix="doc-", dir=os.environ.get("TEST_TMPDIR", "/tmp")
         )
         cls.root = Path(cls.directory.name)
         cls.runtime = cls.root / "runtime"

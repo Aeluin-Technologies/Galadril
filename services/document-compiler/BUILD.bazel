@@ -16,6 +16,12 @@ load(
     "rust_clippy",
 )
 
+# These tests exercise the worker's Landlock policy against a real kernel.
+_KERNEL_TEST_EXEC_PROPERTIES = {
+    "test.network": "off",
+    "test.workload-isolation-type": "firecracker",
+}
+
 rust_library(
     name = "document_compiler_lib",
     crate_features = ["supervisor"],
@@ -229,6 +235,7 @@ rust_test(
     srcs = ["tests/kernel_available.rs"],
     crate_root = "tests/kernel_available.rs",
     deps = crate_deps(["anyhow", "landlock"]),
+    exec_properties = _KERNEL_TEST_EXEC_PROPERTIES,
 )
 
 rust_binary(
@@ -263,6 +270,11 @@ py_test(
         "//build/document_compiler:marker",
         "//build/document_compiler:runtime_files",
     ],
+    # The isolation test compiles two jobs concurrently under their per-job limits.
+    exec_properties = _KERNEL_TEST_EXEC_PROPERTIES | {
+        "test.EstimatedCPU": "2",
+        "test.EstimatedMemory": "3GB",
+    },
 )
 
 py_test(
