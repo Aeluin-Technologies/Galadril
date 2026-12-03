@@ -734,6 +734,59 @@ test("a failed people page keeps the existing results and can be retried", async
   expect(attemptedCursors).toEqual(["next-page", "next-page"]);
 });
 
+for (const protocol of ["HTTP", "GraphQL"]) {
+  test(`directory access refusal clears rendered people (${protocol})`, async ({
+    page,
+  }) => {
+    await mockDashboard(page);
+    await page.route("**/graphql", (route) => {
+      const { query, variables } = graphQL(route.request().postDataJSON());
+      if (!query.includes("users(search:")) return route.fallback();
+
+      if (variables.after)
+        return protocol === "HTTP"
+          ? route.fulfill({ status: 403 })
+          : route.fulfill({
+              json: {
+                errors: [
+                  {
+                    message: "Directory access no longer allowed",
+                    extensions: { code: "FORBIDDEN" },
+                  },
+                ],
+              },
+            });
+
+      return route.fulfill({
+        json: {
+          data: {
+            administration: {
+              users: {
+                items: [
+                  { userId: "alex", displayName: "Alex", isActive: true },
+                ],
+                after: "next-page",
+              },
+            },
+          },
+        },
+      });
+    });
+
+    await page.goto("/settings/sso#users");
+    const loadMore = page.getByRole("button", { name: "Load more people" });
+    const alex = page.getByRole("button", { name: "Manage Alex" });
+    await expect(alex).toBeVisible();
+    await loadMore.click();
+
+    await expect(
+      page.getByRole("alert", { name: "Administration feedback" }),
+    ).toBeVisible();
+    await expect(alex).toBeHidden({ timeout: 1_000 });
+    await expect(loadMore).toBeHidden();
+  });
+}
+
 test("access map connections expose names and actions to keyboard users", async ({
   page,
 }) => {

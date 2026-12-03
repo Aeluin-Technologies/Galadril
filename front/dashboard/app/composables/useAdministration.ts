@@ -1,4 +1,5 @@
-import { useDebounceFn, useEventListener } from "@vueuse/core";
+import { useEventListener } from "@vueuse/core";
+import { record, records } from "#shared/records.ts";
 import {
   administrationResult,
   administrationError,
@@ -7,6 +8,16 @@ import {
   normalizeDiscoveryAddress,
   providerFormValues,
 } from "~/utils/administration.ts";
+
+const directoryAccessDenied = (error: unknown): boolean => {
+  const failure = record(error);
+  const status = failure.statusCode ?? record(failure.response).status;
+  if (status === 401 || status === 403) return true;
+
+  const details = records(record(failure.data).errors)[0];
+  const code = failure.code ?? record(details?.extensions).code;
+  return code === "UNAUTHENTICATED" || code === "FORBIDDEN";
+};
 
 export function useAdministration() {
   const { t } = useI18n();
@@ -179,6 +190,7 @@ export function useAdministration() {
   const rolesRefreshing = ref(false);
   const rolesError = ref("");
   let peopleRequest: AbortController | undefined;
+  let peopleSearchTimer: ReturnType<typeof setTimeout> | undefined;
   let roleRequest: AbortController | undefined;
   let roleSearchTimer: ReturnType<typeof setTimeout> | undefined;
   const selectedUser = ref<Member>();
@@ -209,13 +221,17 @@ export function useAdministration() {
     peopleRequest = undefined;
     peopleRefreshing.value = false;
   };
+  const cancelPeopleSearch = () => {
+    clearTimeout(peopleSearchTimer);
+    peopleSearchTimer = undefined;
+  };
 
-  /** Loads a directory page for the current search and retains valid results on retry. */
+  /** Loads a directory page and retains it across retryable failures in the same search. */
   const refreshPeople = async (append = false): Promise<void> => {
     const after = append ? peopleAfter.value : null;
     if (append && (peopleRefreshing.value || !after)) return;
 
-    refreshPeopleSearch.cancel();
+    cancelPeopleSearch();
     cancelPeopleRequest();
     const request = new AbortController();
     peopleRequest = request;
@@ -243,7 +259,11 @@ export function useAdministration() {
     } catch (error) {
       if (peopleRequest !== request) return;
 
-      if (peoplePage.value?.search !== search) peoplePage.value = undefined;
+      if (directoryAccessDenied(error)) {
+        discardDirectory();
+      } else if (peoplePage.value?.search !== search) {
+        peoplePage.value = undefined;
+      }
       throw error;
     } finally {
       if (peopleRequest === request) {
@@ -252,7 +272,7 @@ export function useAdministration() {
       }
     }
   };
-  const refreshPeopleSearch = useDebounceFn(async () => {
+  const refreshPeopleSearch = async () => {
     try {
       await refreshPeople();
     } catch (error) {
@@ -262,13 +282,20 @@ export function useAdministration() {
         t("administration.copy.your_team_could_not_be_loaded_use_reload"),
       );
     }
-  }, 250);
+  };
+  const schedulePeopleSearch = () => {
+    cancelPeopleSearch();
+    peopleRefreshing.value = true;
+    peopleSearchTimer = setTimeout(() => {
+      peopleSearchTimer = undefined;
+      void refreshPeopleSearch();
+    }, 250);
+  };
   watch(
     userSearch,
     () => {
       cancelPeopleRequest();
-      peopleRefreshing.value = true;
-      void refreshPeopleSearch();
+      schedulePeopleSearch();
     },
     { flush: "sync" },
   );
@@ -375,10 +402,11 @@ export function useAdministration() {
   };
   const cancelDirectoryActivity = () => {
     closeUser();
-    refreshPeopleSearch.cancel();
+    cancelPeopleSearch();
     cancelPeopleRequest();
   };
   const discardDirectory = () => {
+    userSearch.value = "";
     cancelDirectoryActivity();
     peoplePage.value = undefined;
     pending.value = undefined;
@@ -395,7 +423,7 @@ export function useAdministration() {
   onBeforeUnmount(cancelDirectoryActivity);
   onActivated(() => {
     if (settings.value && peoplePage.value?.search !== userSearch.value)
-      void refreshPeopleSearch();
+      schedulePeopleSearch();
   });
   function label(user: Member) {
     return user.displayName || user.email || user.userId;
