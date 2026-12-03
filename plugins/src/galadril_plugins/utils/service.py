@@ -1951,6 +1951,8 @@ def _read_private_config[T](
 
 
 class Worker:
+    """Owns the mailbox database and supervises the HTTP server and poller."""
+
     __slots__ = ("service", "host", "port", "_lock")
 
     def __init__(self, environment: Mapping[str, str]) -> None:
@@ -1991,52 +1993,76 @@ class Worker:
                     raise MailError("Ingestion tenant mismatch")
                 ingestion[tenant] = (deployment.settings, deployment.token_file)
 
-        store = MailStore(path, keys, keyring.active)
-        self._lock = path.with_suffix(".lock").open("a")
-        try:
-            fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            self._lock.close()
-            raise MailError("Another mail service owns this database") from None
-        self.service = MailService(
-            store,
-            MailTransport(
-                tuple(
-                    filter(
-                        None,
-                        environment.get("UTILS_ALLOWED_NETWORKS", "").split(
-                            ","
-                        ),
-                    )
-                )
-            ),
-            Path(environment["UTILS_SERVICE_KEY_FILE"]).read_text().strip(),
-            environment["UTILS_SCRIBE_URL"],
-            ingestion,
-            oauth,
-            ingestion_origins=tuple(
-                filter(
-                    None,
-                    environment.get(
-                        "UTILS_INGESTION_STORAGE_ORIGINS", ""
-                    ).split(","),
-                )
-            ),
-            tracking_origin=environment.get("UTILS_TRACKING_PUBLIC_URL", ""),
-            tracking_key=(
-                Path(environment["UTILS_TRACKING_KEY_FILE"]).read_text().strip()
-                if environment.get("UTILS_TRACKING_KEY_FILE")
-                else ""
-            ),
+        networks = tuple(
+            filter(
+                None, environment.get("UTILS_ALLOWED_NETWORKS", "").split(",")
+            )
         )
-        self.service.gateway = environment["UTILS_GATEWAY_URL"]
-        self.host, self.port = (
-            environment.get("UTILS_HOST", "127.0.0.1"),
-            int(environment.get("UTILS_PORT", "8095")),
+        origins = tuple(
+            filter(
+                None,
+                environment.get("UTILS_INGESTION_STORAGE_ORIGINS", "").split(
+                    ","
+                ),
+            )
+        )
+        service_key = (
+            Path(environment["UTILS_SERVICE_KEY_FILE"]).read_text().strip()
+        )
+        tracking_key_path = environment.get("UTILS_TRACKING_KEY_FILE")
+        tracking_key = (
+            Path(tracking_key_path).read_text().strip()
+            if tracking_key_path
+            else ""
+        )
+        transport = MailTransport(networks)
+        host = environment.get("UTILS_HOST", "127.0.0.1")
+        port = int(environment.get("UTILS_PORT", "8095"))
+        gateway = environment["UTILS_GATEWAY_URL"]
+
+        # Acquire the process lock before SQLite creates or migrates the database.
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock = path.with_suffix(".lock").open("a")
+        try:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise MailError(
+                    "Another mail service owns this database"
+                ) from None
+
+            store = MailStore(path, keys, keyring.active)
+            service = MailService(
+                store,
+                transport,
+                service_key,
+                environment["UTILS_SCRIBE_URL"],
+                ingestion,
+                oauth,
+                ingestion_origins=origins,
+                tracking_origin=environment.get(
+                    "UTILS_TRACKING_PUBLIC_URL", ""
+                ),
+                tracking_key=tracking_key,
+            )
+        except BaseException:
+            lock.close()
+            raise
+
+        service.gateway = gateway
+        self.service, self.host, self.port, self._lock = (
+            service,
+            host,
+            port,
+            lock,
         )
 
     async def run(self, stop: asyncio.Event) -> None:
-        """Serve until stopped and release the database lock on every exit."""
+        """Stop the remaining child and release the database lock on exit.
+
+        Raises:
+            RuntimeError: A child returned before shutdown was requested.
+        """
         try:
             config = uvicorn.Config(
                 create_app(self.service),
@@ -2047,11 +2073,26 @@ class Worker:
                 timeout_graceful_shutdown=15,
             )
             server = uvicorn.Server(config)
+            unexpected_exit: str | None = None
             async with self.service.shared_http_session():
                 async with asyncio.TaskGroup() as tasks:
-                    tasks.create_task(server.serve())
-                    tasks.create_task(self.service.poll(stop))
-                    await stop.wait()
+                    serving = tasks.create_task(server.serve())
+                    polling = tasks.create_task(self.service.poll(stop))
+                    stopping = tasks.create_task(stop.wait())
+                    await asyncio.wait(
+                        (serving, polling, stopping),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+
+                    if not stop.is_set():
+                        unexpected_exit = (
+                            "Utils HTTP server stopped before shutdown"
+                            if serving.done()
+                            else "Utils mailbox poller stopped before shutdown"
+                        )
+                        stop.set()
                     server.should_exit = True
+            if unexpected_exit is not None:
+                raise RuntimeError(unexpected_exit)
         finally:
             self._lock.close()

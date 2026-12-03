@@ -73,6 +73,60 @@ class _ControlledServer:
 
 
 class WorkerResources(unittest.IsolatedAsyncioTestCase):
+    async def test_competing_worker_does_not_open_database(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            environment = _worker_environment(directory)
+
+            with (directory / "mail.lock").open("a") as owner:
+                fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaisesRegex(
+                    MailError, "^Another mail service owns this database$"
+                ):
+                    _ = Worker(environment)
+                self.assertFalse(
+                    Path(environment["UTILS_DATABASE_PATH"]).exists()
+                )
+
+    async def test_failed_service_construction_releases_database_lock(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            environment = _worker_environment(directory)
+            Path(environment["UTILS_SERVICE_KEY_FILE"]).write_text("short")
+
+            try:
+                _ = Worker(environment)
+            except MailError as error:
+                self.assertEqual(
+                    str(error), "Email service requires a private service key"
+                )
+                with (directory / "mail.lock").open("a") as competing:
+                    fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                self.fail("Worker accepted an invalid service key")
+
+    async def test_early_server_exit_stops_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            worker = Worker(_worker_environment(Path(temporary)))
+            server = _ControlledServer()
+            server.stopped.set()
+            stop = asyncio.Event()
+
+            with (
+                patch(
+                    "galadril_plugins.utils.service.uvicorn.Server",
+                    return_value=server,
+                ),
+                self.assertRaisesRegex(
+                    RuntimeError, "^Utils HTTP server stopped before shutdown$"
+                ),
+            ):
+                await asyncio.wait_for(worker.run(stop), timeout=1)
+
+            self.assertTrue(stop.is_set())
+
     async def test_server_setup_failure_releases_database_lock(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
