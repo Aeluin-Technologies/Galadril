@@ -5,7 +5,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import aiohttp
-from assertions import eventually, require_mapping, require_sequence
+from assertions import (
+    eventually,
+    require_json_object,
+    require_mapping,
+    require_sequence,
+)
 from clients import (
     GATEWAY_URL,
     OUTSIDER_ID,
@@ -35,16 +40,17 @@ def decode_generation(events: Sequence[object]) -> dict[str, object] | None:
     content: list[str] = []
     for index, item in enumerate(events, start=1):
         event = require_mapping(item, "generation event")
-        assert event.get("sequence") == index, (
+        sequence = event.get("sequence")
+        assert type(sequence) is int and sequence == index, (
             "Generation events are not contiguous"
         )
         kind = event.get("kind")
-        assert kind in {"content", "completed"}, f"Generation failed: {kind}"
+        assert kind in ("content", "completed"), (
+            "Unexpected generation event kind"
+        )
         if kind == "completed":
             assert index == len(events), "Content follows terminal event"
-            return require_mapping(
-                json.loads("".join(content)), "chatbot answer"
-            )
+            return require_json_object("".join(content), "chatbot answer")
         fragment = event.get("content")
         assert isinstance(fragment, str)
         content.append(fragment)
@@ -58,7 +64,7 @@ class Generation:
     response_message_id: str
 
 
-async def _disconnect_after_first_content(
+async def disconnect_after_first_content(
     token: str, conversation_id: str, plan: Mapping[str, object]
 ) -> Generation:
     """Closes the actual WebSocket while model streaming is still underway."""
@@ -75,8 +81,8 @@ async def _disconnect_after_first_content(
         ) as socket,
     ):
         await socket.send_json({"type": "connection_init"})
-        initialized = require_mapping(
-            await socket.receive_json(timeout=10), "WebSocket initialization"
+        initialized = require_json_object(
+            await socket.receive_str(timeout=10), "WebSocket initialization"
         )
         assert initialized.get("type") == "connection_ack"
         await socket.send_json(
@@ -93,21 +99,18 @@ async def _disconnect_after_first_content(
             }
         )
         while True:
-            frame = require_mapping(
-                await socket.receive_json(timeout=60), "chat frame"
+            frame = require_json_object(
+                await socket.receive_str(timeout=60), "chat frame"
             )
             if frame.get("type") == "pong":
                 continue
             if frame.get("type") == "ping":
                 await socket.send_json({"type": "pong"})
                 continue
-            assert frame.get("type") == "next", (
-                f"Unexpected chat frame: {frame}"
-            )
+            assert frame.get("type") == "next", "Unexpected chat frame"
+            assert frame.get("id") == "chat", "Unexpected chat subscription"
             payload = require_mapping(frame.get("payload"), "chat payload")
-            assert not payload.get("errors"), (
-                f"Chatbot failed: {payload.get('errors')}"
-            )
+            assert not payload.get("errors"), "Chatbot failed"
             event = require_mapping(
                 require_mapping(payload.get("data"), "chat data").get("ask"),
                 "chat event",
@@ -123,9 +126,10 @@ async def _disconnect_after_first_content(
                 return Generation(conversation_id, message_id, response_id)
 
 
-async def _events(
+async def replay_generation_events(
     gateway: GatewayClient, token: str, generation: Generation, after: int = 0
 ) -> Sequence[object]:
+    """Fetch at most 64 cursor pages of the chosen generation."""
     events: list[object] = []
     for _page in range(64):
         result = await gateway.execute(
@@ -145,9 +149,9 @@ async def _events(
             return events
         last = require_mapping(page[-1], "last generation event")
         sequence = last.get("sequence")
-        assert isinstance(sequence, int) and sequence > after
+        assert type(sequence) is int and sequence > after
         after = sequence
-        if last.get("kind") in {"completed", "failed"}:
+        if last.get("kind") in ("completed", "failed"):
             return events
     raise AssertionError(
         "Generation event history exceeds the bounded replay limit"
@@ -167,7 +171,7 @@ async def _ask(
     )
     conversation_id = conversation.get("conversationId")
     assert isinstance(conversation_id, str)
-    generation = await _disconnect_after_first_content(
+    generation = await disconnect_after_first_content(
         token,
         conversation_id,
         {
@@ -178,7 +182,9 @@ async def _ask(
     )
 
     async def completed() -> dict[str, object] | None:
-        return decode_generation(await _events(gateway, token, generation))
+        return decode_generation(
+            await replay_generation_events(gateway, token, generation)
+        )
 
     answer = await eventually(
         completed,
@@ -186,9 +192,12 @@ async def _ask(
         description=f"durable chatbot answer for {user_id} after disconnection",
         abort_on=(AssertionError,),
     )
-    events = await _events(gateway, token, generation)
+    events = await replay_generation_events(gateway, token, generation)
     assert len(events) >= 2
-    assert await _events(gateway, token, generation, 1) == events[1:]
+    assert (
+        await replay_generation_events(gateway, token, generation, 1)
+        == events[1:]
+    )
     stored = await gateway.execute(
         token,
         "query Conversation($id: String!) { conversation(conversationId: $id) { activeGenerationId messages { messageId role status content createdBy } } }",
@@ -212,7 +221,9 @@ async def _ask(
         and assistant.get("role") == "assistant"
     )
     assert assistant.get("createdBy") == user_id
-    assert json.loads(str(assistant.get("content"))) == answer
+    content = assistant.get("content")
+    assert isinstance(content, str), "Persisted answer must be text"
+    assert require_json_object(content, "persisted chatbot answer") == answer
     return generation, answer
 
 
@@ -263,6 +274,20 @@ async def _policy(
         )
     finally:
         await spicedb.delete(administrator)
+
+
+def require_denied_replay(
+    status: int, body: bytes, *, reasons: tuple[str, ...]
+) -> None:
+    """Require the Gateway replay field to report the expected denial."""
+    assert status == 200, "Expected a GraphQL replay field denial"
+    payload = require_json_object(body, "denied replay")
+    assert payload.get("data") is None, "Denied replay exposed response data"
+    errors = require_sequence(payload.get("errors"), "replay errors")
+    assert len(errors) == 1, "Expected one replay authorization error"
+    error = require_mapping(errors[0], "replay denial")
+    assert error.get("path") == ["generationEvents"], "Unrelated replay error"
+    assert error.get("message") in reasons, "Unexpected replay denial reason"
 
 
 async def exercise_chatbot(
@@ -316,12 +341,12 @@ async def exercise_chatbot(
 
     _, denied = await _ask(gateway, OUTSIDER_ID, state.entity_id, causal_entity)
     _empty(denied)
-    for token in (
-        authenticated_token(OUTSIDER_ID),
-        authenticated_token(UPLOADER_ID, tenant_id="other_tenant"),
+    for tenant, actor in (
+        (TENANT_ID, OUTSIDER_ID),
+        ("other_tenant", UPLOADER_ID),
     ):
         response = await gateway.request(
-            token,
+            authenticated_token(actor, tenant_id=tenant),
             _EVENTS,
             {
                 "conversation": generation.conversation_id,
@@ -329,9 +354,14 @@ async def exercise_chatbot(
                 "after": 0,
             },
         )
-        assert response.status_code in {401, 403} or require_mapping(
-            response.json(), "denied replay"
-        ).get("errors")
+        reasons = ("Authorization denied",)
+        if tenant != TENANT_ID:
+            if response.status_code in {401, 403}:
+                continue
+            reasons += ("User account not found",)
+        require_denied_replay(
+            response.status_code, response.content, reasons=reasons
+        )
 
     reader = RelationshipSpec(
         "entity_state",
@@ -380,6 +410,8 @@ async def exercise_chatbot(
             "after": 0,
         },
     )
-    assert require_mapping(revoked.json(), "revoked replay").get("errors"), (
-        "Revoked causal answer remains replayable"
+    require_denied_replay(
+        revoked.status_code,
+        revoked.content,
+        reasons=("Generation evidence access denied",),
     )

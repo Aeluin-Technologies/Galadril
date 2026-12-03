@@ -6,13 +6,22 @@ import json
 from pathlib import Path
 
 import pytest
+from assertions import require_json_object, require_mapping
 from retrieval_benchmark import load_benchmark
 from upstream_retrieval import compare_upstream, rank_upstream
 
 
 def test_vendored_graph_methods_are_unchanged() -> None:
     root = Path(__file__).parents[2] / "third_party" / "hipporag"
-    provenance = json.loads((root / "PROVENANCE.json").read_text())
+    provenance = require_json_object(
+        (root / "PROVENANCE.json").read_bytes(), "HippoRAG provenance"
+    )
+    methods = require_mapping(
+        provenance.get("methods"), "HippoRAG method digests"
+    )
+    functions = require_mapping(
+        provenance.get("functions"), "HippoRAG function digests"
+    )
     tree = ast.parse((root / "graph_reference.py").read_text())
     reference = next(
         node
@@ -26,7 +35,7 @@ def test_vendored_graph_methods_are_unchanged() -> None:
                 hashlib.sha256(
                     ast.dump(node, include_attributes=False).encode()
                 ).hexdigest()
-                == provenance["methods"][node.name]
+                == methods[node.name]
             )
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
@@ -34,7 +43,7 @@ def test_vendored_graph_methods_are_unchanged() -> None:
                 hashlib.sha256(
                     ast.dump(node, include_attributes=False).encode()
                 ).hexdigest()
-                == provenance["functions"][node.name]
+                == functions[node.name]
             )
 
 
@@ -67,6 +76,37 @@ def test_authorization_scope_precedes_reference_graph() -> None:
     assert set(plain) == allowed
     assert set(enriched) == allowed
     assert rank_upstream(data, query, allowed=frozenset(), eskg=True) == []
+
+
+def test_eskg_bridge_validates_only_authorized_source_observations() -> None:
+    data = load_benchmark()
+    document, hidden, *others = data.documents
+    restricted = data.model_copy(
+        update={
+            "documents": (
+                document,
+                hidden.model_copy(update={"source_row": -1}),
+                *others,
+            )
+        }
+    )
+    bindings = {(document.customer_id, document.source_row): "resolved-entity"}
+
+    assert rank_upstream(
+        restricted,
+        data.queries[0],
+        allowed=frozenset({document.id}),
+        eskg=True,
+        eskg_bindings=bindings,
+    ) == [document.id]
+    with pytest.raises(ValueError, match="ESKG source"):
+        rank_upstream(
+            restricted,
+            data.queries[0],
+            allowed=frozenset({hidden.id}),
+            eskg=True,
+            eskg_bindings=bindings,
+        )
 
 
 def test_eskg_bridge_rejects_invented_or_wrong_source_identity() -> None:

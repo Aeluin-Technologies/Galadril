@@ -62,7 +62,13 @@ py_library(
     testonly = True,
     srcs = ["upstream_retrieval.py"],
     imports = ["."],
-    deps = [":retrieval_benchmark", "//third_party/hipporag:graph_reference", "@pip//numpy", "@pip//igraph"],
+    deps = [
+        ":retrieval_benchmark",
+        "//third_party/hipporag:graph_reference",
+        "@pip//igraph",
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
 )
 
 py_test(
@@ -70,7 +76,7 @@ py_test(
     srcs = ["test_upstream_retrieval.py"],
     main = "test_upstream_retrieval.py",
     data = ["//third_party/hipporag:graph_reference"],
-    deps = [":upstream_retrieval", "@pip//pytest"],
+    deps = [":e2e_assertions", ":upstream_retrieval", "@pip//pytest"],
 )
 
 py_library(
@@ -251,7 +257,10 @@ py_library(
     testonly = True,
     srcs = ["assertions.py"],
     imports = ["."],
-    deps = ["//platform/pipeline/src/galadril_pipeline"],
+    deps = [
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pydantic",
+    ],
 )
 
 py_test(

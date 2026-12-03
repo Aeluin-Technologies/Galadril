@@ -12,7 +12,9 @@ from galadril_pipeline.telemetry_contract import (
     SPAN_VISION_STEP_DISPATCH,
     SPAN_VISION_STEP_EXECUTE,
 )
+from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 
+_JSON = TypeAdapter(JsonValue, config=ConfigDict(hide_input_in_errors=True))
 _SPAN_NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9._/-]{0,95}", re.ASCII)
 
 
@@ -83,6 +85,15 @@ def require_mapping(value: object, label: str) -> dict[str, object]:
     if not is_json_object(value):
         raise AssertionError(f"{label} contains a non-string key")
     return value
+
+
+def require_json_object(raw: str | bytes, label: str) -> dict[str, object]:
+    """Decode a transport body as a JSON object without reporting its data."""
+    try:
+        value = _JSON.validate_json(raw)
+    except ValidationError:
+        raise AssertionError(f"{label} is not valid JSON") from None
+    return require_mapping(value, label)
 
 
 def require_sequence(value: object, label: str) -> Sequence[object]:
