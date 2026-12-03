@@ -1081,26 +1081,29 @@ mod tests {
         sqlx::query("INSERT INTO eskg_events VALUES('tenant_a','event',to_timestamp(1),jsonb_build_object('document_evidence',$1::jsonb))").bind(json!([{"source_id":file.id,"checksum":"0".repeat(64)}])).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO entity_states VALUES('tenant_a','entity','event',to_timestamp(1),'legal'),('tenant_b','hidden','event',to_timestamp(1),'legal')").execute(&mut *tx).await?;
         tx.commit().await?;
-        let links = index.graph_links(read(), &["b".repeat(64)]).await?;
+        let passage_ids = ["b".repeat(64)];
+        let links = index.graph_links(read(), &passage_ids).await?;
         assert_eq!(links.len(), 1);
         assert_eq!(
             links.first().map(|link| link.entity_id.as_str()),
             Some("entity")
         );
         assert_eq!(index.graph_expand(read(), &links).await?.len(), 1);
-        assert!(
-            index
-                .graph_links(
-                    IndexScope {
-                        tenant: "tenant_a",
-                        owner: "bob",
-                        input: &input
-                    },
-                    &["b".repeat(64)]
-                )
-                .await?
-                .is_empty()
-        );
+        for (tenant, owner) in [("tenant_a", "bob"), ("tenant_b", "alice")] {
+            let other = IndexScope {
+                tenant,
+                owner,
+                input: &input,
+            };
+            assert!(index.graph_links(other, &passage_ids).await?.is_empty());
+            assert!(index.graph_expand(other, &links).await?.is_empty());
+        }
+
+        let unscoped_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM retrieval_units")
+                .fetch_one(index.database.system())
+                .await?;
+        assert_eq!(unscoped_rows, 0, "Tenant context leaked through the pool");
         let mut tx = index.database.tenant("tenant_a").await?;
         sqlx::query(
             "UPDATE eskg_events SET properties=jsonb_build_object('document_evidence',$1::jsonb)",
