@@ -74,7 +74,7 @@ py_test(
     name = "test_whisper_segmentation_runtime",
     srcs = ["test_whisper_segmentation_runtime.py"],
     deps = [
-        ":benchmarks",
+        "//machine-learning/galadril-inference/benchmarks",
         "@pip//numpy",
         "@pip//pydantic",
         "@pip//pytest",

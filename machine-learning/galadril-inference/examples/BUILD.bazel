@@ -2,7 +2,10 @@ load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 # gazelle:exclude *.py
 
-exports_files(["images/gazelle.png", "images/military_camp.png"])
+exports_files([
+    "images/gazelle.png",
+    "images/military_camp.png",
+])
 
 # keep: the example scripts are invoked directly outside of tests
 py_library(
