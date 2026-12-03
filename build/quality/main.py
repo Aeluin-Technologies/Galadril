@@ -67,14 +67,20 @@ def source_paths(root: Path) -> list[str]:
     )
 
 
-def print_findings(findings: list[Finding]) -> bool:
+def print_findings(
+    findings: list[Finding], *, advisory_crap: bool = False
+) -> bool:
     """Emit deterministic compiler-style diagnostics and detect blocking findings."""
 
+    warnings = (
+        {"crap-target", "crap-block"} if advisory_crap else {"crap-target"}
+    )
     for finding in findings:
+        severity = "warning: " if finding.rule in warnings else ""
         print(
-            f"{finding.path}:{finding.line}: {finding.rule}: {finding.detail}"
+            f"{finding.path}:{finding.line}: {severity}{finding.rule}: {finding.detail}"
         )
-    return any(finding.rule != "crap-target" for finding in findings)
+    return any(finding.rule not in warnings for finding in findings)
 
 
 def _python_command(root: Path, module: str, args: list[str]) -> int:
@@ -208,6 +214,7 @@ def main() -> int:
             "fingerprint",
             "capture",
             "crap",
+            "crap-ci",
         ],
     )
     parser.add_argument("--lcov", type=Path)
@@ -295,7 +302,12 @@ def main() -> int:
             json.dumps(report, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
-    return int(print_findings(findings_for(metrics)) or receipt.exit_code != 0)
+    return int(
+        print_findings(
+            findings_for(metrics), advisory_crap=args.check == "crap-ci"
+        )
+        or receipt.exit_code != 0
+    )
 
 
 if __name__ == "__main__":

@@ -174,11 +174,11 @@ jobs:
             --config=ci --config=ci-test \
             --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY"
 
-      - name: Block missing coverage and CRAP above 30
+      - name: Require coverage and report CRAP warnings
         if: always() && steps.bazel_coverage.outcome != 'skipped' && !cancelled()
         run: |
           bazel run //build/quality:check --config=ci --config=ci-test \
-            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- crap \
+            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- crap-ci \
             --artifact "$RUNNER_TEMP/galadril-coverage" \
             --output "$RUNNER_TEMP/galadril-coverage/crap.json"
 

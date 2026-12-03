@@ -6,14 +6,23 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check import architecture_violations
-from main import advisory_typing_succeeded
+from check import Finding, architecture_violations
+from main import advisory_typing_succeeded, print_findings
 from metrics import crap_violations
 from tools import tool_command
 
 
 class EngineeringGateTest(unittest.TestCase):
     """Use actual parsers and LCOV records to exercise rejection paths."""
+
+    def test_advisory_crap_still_requires_coverage(self) -> None:
+        high_score = Finding("rule.py", 1, "crap-block", "CRAP=31")
+        missing = Finding("rule.py", 9, "coverage-missing", "unmeasured")
+        self.assertTrue(print_findings([high_score]))
+        self.assertFalse(print_findings([high_score], advisory_crap=True))
+        self.assertTrue(
+            print_findings([high_score, missing], advisory_crap=True)
+        )
 
     def test_typing_advisory_requires_a_completed_diagnostic_report(
         self,

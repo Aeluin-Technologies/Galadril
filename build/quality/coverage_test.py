@@ -1,15 +1,104 @@
 """Prove coverage identity, provenance and classification independently of CI."""
 
+import os
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from coverage_records import read_lcov
 from evidence import capture, open_evidence, source_fingerprint
+from main import main
 from metrics import CoverageStatus, measure, summarize
 
 
 class CoverageContractTest(unittest.TestCase):
+    def test_quality_cli_checks_bazel_receipt_before_reporting(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "rule.py"
+            source.write_text(
+                "def run() -> bool:\n    return True\n", encoding="utf-8"
+            )
+            (root / "run.lcov").write_text(
+                "SF:rule.py\nDA:2,1\nend_of_record\n", encoding="utf-8"
+            )
+            (root / "events.json").write_text(
+                '{"started":{"uuid":"00000000-0000-4000-8000-000000000001",'
+                '"command":"coverage","buildToolVersion":"9.3.0"}}\n'
+                '{"finished":{"exitCode":{"code":0}},"lastMessage":true}\n',
+                encoding="utf-8",
+            )
+            fingerprint = source_fingerprint(root, ["rule.py"])
+            with (
+                patch.dict(
+                    os.environ, {"BUILD_WORKSPACE_DIRECTORY": directory}
+                ),
+                patch("main.source_paths", return_value=["rule.py"]),
+            ):
+                for args in (
+                    ["crap"],
+                    ["capture", "--artifact", "artifact"],
+                    ["crap", "--artifact", "artifact", "--lcov", "run.lcov"],
+                ):
+                    with (
+                        patch.object(sys, "argv", ["check", *args]),
+                        self.assertRaises(SystemExit) as failure,
+                    ):
+                        main()
+                    self.assertEqual(failure.exception.code, 2)
+
+                for args in (
+                    ["architecture"],
+                    ["fingerprint"],
+                    ["python-sources", "--output", "sources.txt"],
+                    [
+                        "capture",
+                        "--artifact",
+                        "artifact",
+                        "--lcov",
+                        "run.lcov",
+                        "--events",
+                        "events.json",
+                        "--before",
+                        fingerprint,
+                    ],
+                    [
+                        "crap-ci",
+                        "--artifact",
+                        "artifact",
+                        "--output",
+                        "result.json",
+                    ],
+                ):
+                    with (
+                        self.subTest(args=args),
+                        patch.object(sys, "argv", ["check", *args]),
+                    ):
+                        self.assertEqual(main(), 0)
+                self.assertEqual(
+                    (root / "sources.txt").read_text(encoding="utf-8"),
+                    "rule.py\n",
+                )
+                self.assertIn(
+                    '"name": "run"',
+                    (root / "result.json").read_text(encoding="utf-8"),
+                )
+
+                source.write_text(
+                    "def run() -> bool:\n    return False\n", encoding="utf-8"
+                )
+                with (
+                    patch.object(
+                        sys,
+                        "argv",
+                        ["check", "crap-ci", "--artifact", "artifact"],
+                    ),
+                    self.assertRaises(ValueError),
+                ):
+                    main()
+
     def test_explicit_executor_root_does_not_match_another_checkout(
         self,
     ) -> None:
