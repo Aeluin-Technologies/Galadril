@@ -3,7 +3,7 @@
 import asyncio
 import json
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import Literal
 
 import httpx
@@ -1426,6 +1426,51 @@ async def test_text_stream_is_visible_before_provider_response_finishes() -> (
         finally:
             released.set()
             await stream.aclose()
+
+
+@pytest.mark.anyio
+async def test_stream_closes_generation_in_its_producer_under_backpressure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from galadril_scribe.builtin import ActivitySink, Answerer, SecretPolicy
+    from galadril_scribe.contracts import Chunk
+
+    saturated = asyncio.Event()
+    opened_in: asyncio.Task[object] | None = None
+    closed_in: asyncio.Task[object] | None = None
+
+    async def generation(
+        _runtime: Runtime,
+        _request: RunRequest,
+        _policy: SecretPolicy,
+        _emit: ActivitySink,
+        _answerer: Answerer | None,
+        _progress: Callable[[str], Awaitable[None]],
+    ) -> AsyncGenerator[Chunk]:
+        nonlocal opened_in, closed_in
+        opened_in = asyncio.current_task()
+        try:
+            for index in range(64):
+                if index == 16:
+                    saturated.set()
+                yield Chunk(kind="content", content=str(index))
+        finally:
+            closed_in = asyncio.current_task()
+
+    monkeypatch.setattr(Runtime, "_generate", generation)
+    async with httpx.AsyncClient() as client:
+        runtime = Runtime(settings(), client, model=TestModel(call_tools=[]))
+        stream = runtime.stream(request())
+        try:
+            async with asyncio.timeout(3):
+                first = await anext(stream)
+                assert first.content == "0"
+                await saturated.wait()
+        finally:
+            await stream.aclose()
+
+    assert opened_in is not None
+    assert closed_in is opened_in
 
 
 def test_execution_budgets_distinguish_chat_from_research_without_tool_quotas() -> (

@@ -8,12 +8,14 @@ import time
 import unicodedata
 import uuid
 from collections.abc import (
+    AsyncGenerator,
     AsyncIterator,
     Awaitable,
     Callable,
     Mapping,
     Sequence,
 )
+from contextlib import aclosing
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -1279,7 +1281,7 @@ class Runtime:
             ),
         ]
 
-    async def stream(self, request: RunRequest) -> AsyncIterator[Chunk]:
+    async def stream(self, request: RunRequest) -> AsyncGenerator[Chunk]:
         """A bounded queue keeps human interactions visible while native tools await."""
         self.select_model(request)
         project_attachments = self.projects_attachments(request)
@@ -1325,13 +1327,16 @@ class Runtime:
                     if project_attachments
                     else request
                 )
-                async for chunk in self._generate(
-                    prepared, policy, emit, answerer, progress
-                ):
-                    if chunk.kind in {"completed", "failed"}:
-                        terminal_chunk = chunk
-                    else:
-                        await queue.put(chunk)
+                # Cancellation can interrupt delivery while generation is suspended.
+                # Close it in the producer task that owns the model stream and span.
+                async with aclosing(
+                    self._generate(prepared, policy, emit, answerer, progress)
+                ) as generation:
+                    async for chunk in generation:
+                        if chunk.kind in {"completed", "failed"}:
+                            terminal_chunk = chunk
+                        else:
+                            await queue.put(chunk)
                 if terminal_chunk is not None:
                     await queue.put(terminal_chunk)
             except asyncio.CancelledError:
@@ -1365,7 +1370,7 @@ class Runtime:
         emit: ActivitySink,
         answerer: Answerer | None,
         progress: Callable[[str], Awaitable[None]],
-    ) -> AsyncIterator[Chunk]:
+    ) -> AsyncGenerator[Chunk]:
         """Delegate the complete tool loop to PydanticAI and emit a terminal marker."""
         alias, model_settings = self.select_model(request)
 
