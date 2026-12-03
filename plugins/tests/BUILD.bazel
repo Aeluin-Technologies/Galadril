@@ -256,7 +256,7 @@ py_test(
     srcs = ["test_utils_packaging.py"],
     main = "test_utils_packaging.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic"],
 )
 
 py_test(

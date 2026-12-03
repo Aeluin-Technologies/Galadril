@@ -1,32 +1,44 @@
 """Official email capabilities must be available without importing clients."""
 
-import json
 import unittest
+from os import environ
 from pathlib import Path
+from unittest.mock import patch
 
 from galadril_plugins import PluginRegistry
+from pydantic import JsonValue, TypeAdapter
+
+from plugins.tests.json_assertions import json_at
+
+
+def _fields(record: JsonValue) -> dict[str, JsonValue]:
+    fields = json_at(record, "fields")
+    assert isinstance(fields, list)
+    indexed = {json_at(field, "name", expected=str): field for field in fields}
+    assert len(indexed) == len(fields)
+    return indexed
 
 
 class Packaging(unittest.TestCase):
     def test_email_schema_preserves_native_routing_metadata(self) -> None:
-        schema = json.loads(
-            (
-                Path(__file__).resolve().parents[2] / "schemas/avro/email.avsc"
-            ).read_text()
+        resource = (
+            Path(__file__).resolve().parents[2] / "schemas/avro/email.avsc"
         )
-        fields = {item["name"]: item["type"] for item in schema["fields"]}
-        self.assertEqual(fields["content"], "string")
-        reference = next(
-            field
-            for field in fields["metadata"]["fields"]
-            if field["name"] == "reference"
+        schema = TypeAdapter(JsonValue).validate_json(resource.read_bytes())
+        fields = _fields(schema)
+        self.assertEqual(json_at(fields["content"], "type"), "string")
+        self.assertEqual(
+            json_at(fields["authz"], "type"),
+            ["null", "com.galadril.auth.Authz"],
         )
-        self.assertEqual(reference["type"], "string")
-        self.assertEqual(reference["default"], "")
-        names = {item["name"] for item in fields["metadata"]["fields"]}
+        self.assertIsNone(json_at(fields["authz"], "default"))
+
+        metadata = _fields(json_at(fields["metadata"], "type"))
+        self.assertEqual(json_at(metadata["reference"], "type"), "string")
+        self.assertEqual(json_at(metadata["reference"], "default"), "")
         self.assertTrue(
             {"account_id", "sender", "subject", "date", "attachments"}.issubset(
-                names
+                metadata
             )
         )
 
@@ -46,12 +58,19 @@ class Packaging(unittest.TestCase):
             "utils.skill.email",
             {item.capability.id for item in registry.skills()},
         )
-        self.assertTrue(
-            any(
-                plugin == "utils" and service == "email"
-                for plugin, service in registry.services()
-            )
+        self.assertIn(("utils", "email"), registry.services())
+
+    def test_operator_can_exclude_email_inventory(self) -> None:
+        with patch.dict(environ, {"GALADRIL_PLUGIN_ALLOWLIST": "law"}):
+            registry = PluginRegistry.discover()
+
+        self.assertNotIn(("utils", "email"), registry.services())
+        self.assertNotIn(
+            "utils.input.email",
+            {item.id for item in registry.catalog.capabilities},
         )
+        with self.assertRaisesRegex(ValueError, "Unknown plugin service"):
+            registry.service("utils", "email")
 
 
 if __name__ == "__main__":
