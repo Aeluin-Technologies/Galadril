@@ -6,6 +6,7 @@ import json
 
 from structlog.stdlib import get_logger
 
+from eru.common.exceptions import ReferenceResolutionError
 from eru.common.types import ExtractedCandidate, ReferenceResolution
 from eru.llm.outlines_base import OutlinesGenerator
 
@@ -27,10 +28,13 @@ class OutlinesReferenceResolver(OutlinesGenerator):
             candidates: Initial raw entity candidates tracking internal mentions.
 
         Returns:
-            Cluster proposals validated against the response schema.
+            Cluster proposals whose representatives copy extracted spans and
+            whose members also occur in the source. The backend still proposes
+            the identity relationships within each cluster.
 
         Raises:
             ReasoningError: If generation fails or the payload violates the schema.
+            ReferenceResolutionError: If a proposed mention lacks source support.
         """
         log = logger.bind(
             text_length=len(text),
@@ -38,16 +42,20 @@ class OutlinesReferenceResolver(OutlinesGenerator):
         )
         log.info("coreference_resolution_started")
 
-        serialized_mentions = [
-            {
-                "text": mention.text,
-                "labels": candidate.labels,
-                "start_char": mention.start_char,
-                "end_char": mention.end_char,
-            }
-            for candidate in candidates
-            for mention in candidate.mentions
-        ]
+        serialized_mentions: list[dict[str, object]] = []
+        extracted_mentions: set[str] = set()
+        for candidate in candidates:
+            for mention in candidate.mentions:
+                if mention.matches_source(text):
+                    extracted_mentions.add(mention.text)
+                    serialized_mentions.append(
+                        {
+                            "text": mention.text,
+                            "labels": candidate.labels,
+                            "start_char": mention.start_char,
+                            "end_char": mention.end_char,
+                        }
+                    )
 
         log.debug(
             "flattened_mentions_for_payload",
@@ -71,5 +79,14 @@ class OutlinesReferenceResolver(OutlinesGenerator):
         prompt = self.system_user_prompt(system, user)
 
         resolution_result = self.generate(prompt, ReferenceResolution)
+        if (
+            resolution_result.grounded_mentions(text, extracted_mentions)
+            is None
+        ):
+            log.warning("coreference_mention_grounding_failed")
+            raise ReferenceResolutionError(
+                "A coreference proposal contains an ungrounded mention"
+            )
+
         log.info("coreference_resolution_completed")
         return resolution_result

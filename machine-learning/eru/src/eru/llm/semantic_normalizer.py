@@ -6,6 +6,7 @@ import json
 
 from structlog.stdlib import get_logger
 
+from eru.common.exceptions import SemanticNormalizationError
 from eru.common.types import (
     ExtractedCandidate,
     ReferenceResolution,
@@ -33,17 +34,35 @@ class OutlinesSemanticNormalizer(OutlinesGenerator):
             references: Coreference clusters tracking mentions of the same entity.
 
         Returns:
-            Proposed canonical names, aliases, and labels validated against
-            the response schema.
+            Proposed canonical names and labels tied to the source by the
+            canonical name itself or by verified aliases. Canonical names may
+            expand a source form and labels remain model proposals.
 
         Raises:
             ReasoningError: If generation fails or the payload violates the schema.
+            SemanticNormalizationError: If a supplied reference or a proposed
+                entity lacks source support.
         """
         log = logger.bind(
             text_length=len(text),
             candidates_count=len(candidates),
         )
         log.info("semantic_normalization_started")
+
+        extracted_mentions = {
+            mention.text
+            for candidate in candidates
+            for mention in candidate.mentions
+            if mention.matches_source(text)
+        }
+        grounded_mentions = references.grounded_mentions(
+            text, extracted_mentions
+        )
+        if grounded_mentions is None:
+            log.warning("semantic_normalization_reference_grounding_failed")
+            raise SemanticNormalizationError(
+                "A supplied coreference cluster contains an ungrounded mention"
+            )
 
         system = (
             "You are an expert ontology grounding system.\n\n"
@@ -74,5 +93,19 @@ class OutlinesSemanticNormalizer(OutlinesGenerator):
         prompt = self.system_user_prompt(system, user)
 
         normalization_result = self.generate(prompt, SemanticNormalization)
+        if any(
+            not entity.canonical_name.strip()
+            or (
+                not entity.aliases
+                and entity.canonical_name not in grounded_mentions
+            )
+            or any(alias not in grounded_mentions for alias in entity.aliases)
+            for entity in normalization_result.entities
+        ):
+            log.warning("semantic_normalization_alias_grounding_failed")
+            raise SemanticNormalizationError(
+                "A normalization proposal contains an ungrounded name or alias"
+            )
+
         log.info("semantic_normalization_completed")
         return normalization_result
