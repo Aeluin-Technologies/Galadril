@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -340,6 +341,28 @@ async def _check_embedding_transaction(
             return await cursor.fetchall()
 
     store = VectorStore(client, config)
+    monkeypatch.setattr(
+        "galadril_vision.connectors.postgres.vector.protected_gol_effects",
+        authorize,
+    )
+    monkeypatch.setattr(
+        "galadril_vision.connectors.postgres.vector.make_gol_state_effect",
+        make_state_effect,
+    )
+    # Cold pgvector registration uses its own savepoints to fetch type metadata.
+    # Prime both physical connections so the trace measures the batch writer.
+    async with (
+        tenant_connection("tenant-a") as first,
+        tenant_connection("tenant-a") as second,
+    ):
+        for index, connection in enumerate((first, second)):
+            await store.store_embeddings_batch_on_connection(
+                connection,
+                [(embedding(), f"vector-codec-warmup-{index}")],
+                "tenant-a",
+            )
+
+    trace_supported = sys.platform == "linux"
     transaction_commands: list[list[bytes]] = []
     for rejected in (True, False):
         with (tmp_path / "vector-transaction.trace").open("w+b") as trace:
@@ -350,8 +373,9 @@ async def _check_embedding_transaction(
                 try:
                     async with tenant_connection(tenant_id) as connection:
                         assert active
-                        connection.pgconn.trace(trace.fileno())
-                        traced_connection = connection
+                        if trace_supported:
+                            connection.pgconn.trace(trace.fileno())
+                            traced_connection = connection
                         yield connection
                 finally:
                     if traced_connection is not None:
@@ -369,14 +393,6 @@ async def _check_embedding_transaction(
             ]
             with monkeypatch.context() as scoped:
                 scoped.setattr(client, "tenant_connection", traced_lease)
-                scoped.setattr(
-                    "galadril_vision.connectors.postgres.vector.protected_gol_effects",
-                    authorize,
-                )
-                scoped.setattr(
-                    "galadril_vision.connectors.postgres.vector.make_gol_state_effect",
-                    make_state_effect,
-                )
                 if rejected:
                     with pytest.raises(
                         Exception, match="fixture_embedding_tx_check"
@@ -388,13 +404,14 @@ async def _check_embedding_transaction(
             trace.seek(0)
             protocol = trace.read()
         assert not active
-        transaction_commands.append(
-            re.findall(
-                rb'\bQuery[\t ]+"?(SAVEPOINT|RELEASE|ROLLBACK TO|ROLLBACK|COMMIT)\b',
-                protocol,
+        if trace_supported:
+            transaction_commands.append(
+                re.findall(
+                    rb'\bQuery[\t ]+"?(SAVEPOINT|RELEASE|ROLLBACK TO|ROLLBACK|COMMIT)\b',
+                    protocol,
+                )
             )
-        )
-        assert b"INSERT 0 1" in protocol
+            assert b"INSERT 0 1" in protocol
         if rejected:
             assert await stored_entities("tenant-a") == []
 
@@ -403,7 +420,8 @@ async def _check_embedding_transaction(
         ("fixture-embedding-second",),
     ]
     assert await stored_entities("tenant-b") == []
-    assert transaction_commands == [[b"ROLLBACK"], [b"COMMIT"]]
+    if trace_supported:
+        assert transaction_commands == [[b"ROLLBACK"], [b"COMMIT"]]
 
 
 if __name__ == "__main__":
