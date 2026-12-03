@@ -448,8 +448,9 @@ def build_stream_app(
         A FastStream app whose CPU outbox and cron publishers start after
         Kafka connects and drain before Kafka disconnects. An outbox startup
         failure attempts broker shutdown and propagates the original failure.
-        Resource cleanup also runs when the app exits before its normal
-        shutdown hooks.
+        When FastStream skips its normal shutdown hooks, the lifespan drains
+        background publishers, closes Kafka, then releases the decoder and
+        runtime.
     """
     topic_layout = topics or TopicLayout()
     registry = PipelineRuntimeRegistry(pipelines or (config,))
@@ -512,6 +513,7 @@ def build_stream_app(
         _register_command_worker(broker, config, runtime, resource)
 
     shutdown_errors: list[Exception] = []
+    broker_requires_stop = False
     timers = tuple(
         CronCommandPublisher(
             factory=ScheduledCommandFactory(
@@ -531,6 +533,35 @@ def build_stream_app(
     async def stop_timers() -> None:
         shutdown_errors.extend(await cron_publishers.stop())
 
+    async def stop_outbox() -> None:
+        try:
+            await runtime.stop_background()
+        except Exception as error:
+            shutdown_errors.append(error)
+
+    async def mark_broker_start_requested() -> None:
+        nonlocal broker_requires_stop
+        # Kafka startup can fail after opening only some of its resources.
+        broker_requires_stop = True
+
+    async def mark_broker_stopped() -> None:
+        nonlocal broker_requires_stop
+        broker_requires_stop = False
+
+    async def stop_owned_broker() -> None:
+        nonlocal broker_requires_stop
+        if not broker_requires_stop:
+            return
+        broker_requires_stop = False
+        try:
+            await broker.stop()
+        except Exception as error:
+            shutdown_errors.append(error)
+            logger.warning(
+                "streaming_broker_cleanup_failed",
+                error_type=type(error).__name__,
+            )
+
     @asynccontextmanager
     async def lifespan() -> AsyncGenerator[None]:
         shutdown_errors.clear()
@@ -539,7 +570,8 @@ def build_stream_app(
             cleanup.push_async_callback(runtime.close)
             if decoder is not None:
                 cleanup.push_async_callback(decoder.close)
-            cleanup.push_async_callback(runtime.stop_background)
+            cleanup.push_async_callback(stop_owned_broker)
+            cleanup.push_async_callback(stop_outbox)
             cleanup.push_async_callback(stop_timers)
 
             await runtime.start(publisher)
@@ -555,6 +587,8 @@ def build_stream_app(
         broker,
         logger=faststream_logger,
         lifespan=lifespan,
+        on_startup=(mark_broker_start_requested,),
+        after_shutdown=(mark_broker_stopped,),
     )
 
     if ResourceClass.CPU in resources:
@@ -565,22 +599,10 @@ def build_stream_app(
                 await runtime.start_background(publisher)
             except BaseException:
                 # FastStream leaves the broker open when a startup hook fails.
-                try:
-                    await broker.stop()
-                except Exception as error:
-                    logger.warning(
-                        "authz_outbox_broker_cleanup_failed",
-                        error_type=type(error).__name__,
-                    )
+                await stop_owned_broker()
                 raise
 
-        @app.on_shutdown
-        async def stop_outbox() -> None:
-            try:
-                await runtime.stop_background()
-            except Exception as error:
-                # Broker shutdown must still run before reporting this error.
-                shutdown_errors.append(error)
+        app.on_shutdown(stop_outbox)
 
     if role in {ServiceRole.ALL, ServiceRole.INGRESS} and timers:
         app.after_startup(cron_publishers.start)

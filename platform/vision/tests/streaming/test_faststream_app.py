@@ -461,6 +461,68 @@ async def test_failing_timer_does_not_skip_peer_drain_or_broker_shutdown(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("cancelled", "broker_cleanup_fails"),
+    [(False, False), (True, False), (True, True)],
+)
+async def test_app_run_stops_broker_once_after_cron_drains(
+    monkeypatch: pytest.MonkeyPatch,
+    cancelled: bool,
+    broker_cleanup_fails: bool,
+) -> None:
+    """Keeps Kafka available until cron drains, including caller cancellation."""
+    phases: list[str] = []
+    timer_started = asyncio.Event()
+
+    async def start_broker(_broker: KafkaBroker) -> None:
+        phases.append("broker started")
+
+    async def stop_broker(_broker: KafkaBroker) -> None:
+        phases.append("broker stopped")
+        if broker_cleanup_fails:
+            raise RuntimeError("fixture broker cleanup failed")
+
+    async def run_timer(_publisher: object, stopped: asyncio.Event) -> None:
+        phases.append("timer started")
+        timer_started.set()
+        try:
+            await stopped.wait()
+        finally:
+            phases.append("timer drained")
+
+    async def close_decoder(_decoder: AvroMessageDecoder) -> None:
+        phases.append("decoder closed")
+
+    monkeypatch.setattr("faststream.app.set_exit", MagicMock())
+    monkeypatch.setattr(KafkaBroker, "start", start_broker)
+    monkeypatch.setattr(KafkaBroker, "stop", stop_broker)
+    monkeypatch.setattr(
+        "galadril_vision.streaming.app.CronCommandPublisher.run", run_timer
+    )
+    monkeypatch.setattr(AvroMessageDecoder, "close", close_decoder)
+    app = build_stream_app(_config(scheduled=True), role=ServiceRole.INGRESS)
+
+    async with asyncio.TaskGroup() as serving_tasks:
+        serve = serving_tasks.create_task(app.run(sleep_time=0.01))
+        await asyncio.wait_for(timer_started.wait(), timeout=1)
+        if cancelled:
+            serve.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(serve, timeout=1)
+        else:
+            app.exit()
+            await asyncio.wait_for(serve, timeout=1)
+
+    assert phases == [
+        "broker started",
+        "timer started",
+        "timer drained",
+        "broker stopped",
+        "decoder closed",
+    ]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("exceptional_exit", [False, True])
 async def test_lifespan_drains_inflight_timer_before_releasing_resources(
     monkeypatch: pytest.MonkeyPatch,
@@ -515,10 +577,7 @@ async def test_lifespan_drains_inflight_timer_before_releasing_resources(
                 await asyncio.wait_for(run_lifespan(), timeout=1)
         else:
             await asyncio.wait_for(run_lifespan(), timeout=1)
-        expected = ["timer drained", "decoder closed"]
-        if not exceptional_exit:
-            expected.insert(1, "broker stopped")
-        assert phases == expected
+        assert phases == ["timer drained", "broker stopped", "decoder closed"]
     finally:
         release_timer.set()
 
@@ -558,11 +617,7 @@ async def test_app_lifespan_releases_resources_when_outbox_shutdown_fails(
             if run_shutdown_hooks:
                 await app.stop()
 
-    assert shutdown == (
-        ["outbox", "broker", "decoder", "database"]
-        if run_shutdown_hooks
-        else ["outbox", "decoder", "database"]
-    )
+    assert shutdown == ["outbox", "broker", "decoder", "database"]
 
 
 @pytest.mark.anyio
@@ -592,6 +647,25 @@ async def test_app_closes_started_broker_when_outbox_startup_fails(
 
     assert phases == ["broker started", "broker stopped"]
     dependencies.flush.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_lifespan_closes_a_partially_started_broker(
+    dependencies: _RuntimeDependencies,
+) -> None:
+    """Releases broker resources when Kafka raises during its own startup."""
+    dependencies.broker_start.side_effect = OSError(
+        "fixture Kafka startup failed"
+    )
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
+
+    with pytest.raises(OSError, match="fixture Kafka startup failed"):
+        async with _app_lifespan(app):
+            await app.start()
+
+    dependencies.broker_stop.assert_awaited_once_with()
+    dependencies.open_maintenance.assert_not_awaited()
+    dependencies.close.assert_awaited_once_with()
 
 
 @pytest.mark.anyio
