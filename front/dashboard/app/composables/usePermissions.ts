@@ -211,8 +211,21 @@ export function usePermissions(
   }
   const people = ref<Person[]>(props.users);
   const roleOptions = ref<Role[]>(props.roles);
-  const peopleAfter = ref<string | null>(null);
-  const rolesAfter = ref<string | null>(null);
+  const directoryContinuation = shallowRef<{
+    mode: "roles" | "sync";
+    search: string | null;
+    users: string | null;
+    roles: string | null;
+  }>();
+  const activeDirectory = computed(() => {
+    const continuation = directoryContinuation.value;
+    if (!continuation || continuation.mode !== mode.value) return undefined;
+    if (continuation.mode === "roles" && continuation.search !== search.value)
+      return undefined;
+    return continuation;
+  });
+  const peopleAfter = computed(() => activeDirectory.value?.users ?? null);
+  const rolesAfter = computed(() => activeDirectory.value?.roles ?? null);
   const ruleRolesAfter = ref<string | null>(null);
   let directoryEpoch = 0;
   let ruleEpoch = 0;
@@ -353,6 +366,8 @@ export function usePermissions(
   async function loadGraph() {
     const epoch = ++directoryEpoch;
     const term = search.value;
+    directoryContinuation.value = undefined;
+
     const namesRequest = async () => {
       const span = trace
         .getTracer("galadril.dashboard")
@@ -387,28 +402,31 @@ export function usePermissions(
       ),
       namesRequest(),
     ]);
-    if (epoch !== directoryEpoch || term !== search.value) return;
+    if (
+      epoch !== directoryEpoch ||
+      mode.value !== "roles" ||
+      term !== search.value
+    )
+      return;
+
     graph.value = accessGraphLayout(data.accessGraph, names);
     selectedNode.value = graph.value.nodes.find(
       (node: AccessNode) => node.id === selectedNode.value?.id,
     );
     people.value = data.users.items;
-    peopleAfter.value = data.users.after;
     roleOptions.value = data.roles.items;
-    rolesAfter.value = data.roles.after;
-    if (
-      selectedNode.value &&
-      !graph.value.nodes.some(
-        (node: AccessNode) => node.id === selectedNode.value?.id,
-      )
-    )
-      selectedNode.value = undefined;
+    directoryContinuation.value = {
+      mode: "roles",
+      search: term,
+      users: data.users.after,
+      roles: data.roles.after,
+    };
   }
   async function moreDirectory(kind: "users" | "roles") {
-    const epoch = directoryEpoch;
-    const term = search.value;
-    const after = kind === "users" ? peopleAfter.value : rolesAfter.value;
-    if (!after) return;
+    const continuation = activeDirectory.value;
+    const after = continuation?.[kind];
+    if (!continuation || !after) return;
+
     const document =
       kind === "users"
         ? "query($search: String, $after: String) { administration { users(search: $search, after: $after, limit: 20) { items { userId displayName email isActive } after } } }"
@@ -416,15 +434,21 @@ export function usePermissions(
     const data = await props.request<{
       users?: DirectoryPage<Person>;
       roles?: DirectoryPage<Role>;
-    }>(document, { search: term || null, after });
-    if (epoch !== directoryEpoch || term !== search.value) return;
-    if (data.users) {
+    }>(document, { search: continuation.search || null, after });
+    if (continuation !== activeDirectory.value) return;
+
+    if (kind === "users" && data.users) {
       people.value.push(...data.users.items);
-      peopleAfter.value = data.users.after;
-    }
-    if (data.roles) {
+      directoryContinuation.value = {
+        ...continuation,
+        users: data.users.after,
+      };
+    } else if (kind === "roles" && data.roles) {
       roleOptions.value.push(...data.roles.items);
-      rolesAfter.value = data.roles.after;
+      directoryContinuation.value = {
+        ...continuation,
+        roles: data.roles.after,
+      };
     }
   }
   async function loadRuleRoles(append = false) {
@@ -471,6 +495,9 @@ export function usePermissions(
     if (next === "sync")
       await perform(
         async () => {
+          const epoch = ++directoryEpoch;
+          directoryContinuation.value = undefined;
+
           const data = await props.request<{
             roleSyncConfigurations: SyncConfiguration[];
             roles: DirectoryPage<Role>;
@@ -478,11 +505,18 @@ export function usePermissions(
           }>(
             "query { administration { roleSyncConfigurations { connectionId claim enabled mappings { externalGroup roleName } } users(limit: 20) { items { userId displayName email isActive } after } roles(limit: 20) { items { roleName displayName } after } } }",
           );
+          if (epoch !== directoryEpoch || mode.value !== "sync") return;
+
           syncConfigurations.value = data.roleSyncConfigurations;
           ruleRoles.value = data.roles.items;
           ruleRolesAfter.value = data.roles.after;
           people.value = data.users.items;
-          peopleAfter.value = data.users.after;
+          directoryContinuation.value = {
+            mode: "sync",
+            search: null,
+            users: data.users.after,
+            roles: null,
+          };
         },
         "",
         t(

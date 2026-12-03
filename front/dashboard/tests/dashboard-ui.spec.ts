@@ -493,6 +493,92 @@ test("administration disclosures, spacing and graph selections remain actionable
   ).toBeVisible();
 });
 
+test("access map pagination uses the cursor returned for the current search", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  const searchStarted = Promise.withResolvers<void>();
+  const releaseSearch = Promise.withResolvers<void>();
+  const pages: Record<string, unknown>[] = [];
+  await page.route("**/graphql", async (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("accessGraph(search:")) {
+      const searched = variables.search === "report";
+      if (searched) {
+        searchStarted.resolve();
+        await releaseSearch.promise;
+      }
+
+      return route.fulfill({
+        json: {
+          data: {
+            administration: {
+              accessGraph: {
+                nodes: [
+                  {
+                    id: "document:report",
+                    label: "Quarterly report",
+                    kind: "document",
+                    resourceId: "report",
+                  },
+                ],
+                edges: [],
+                truncated: false,
+              },
+              users: {
+                items: [],
+                after: searched ? "report-users" : "all-users",
+              },
+              roles: {
+                items: [],
+                after: searched ? "report-roles" : "all-roles",
+              },
+            },
+          },
+        },
+      });
+    }
+
+    if (variables.after) {
+      pages.push(variables);
+      return route.fulfill({
+        json: {
+          data: {
+            administration: { users: { items: [], after: null } },
+          },
+        },
+      });
+    }
+
+    return route.fallback();
+  });
+
+  await page.goto("/settings/sso#permissions");
+  await page.getByRole("button", { name: /Manage roles and people/ }).click();
+  const morePeople = page.getByRole("button", { name: "Load more people" });
+  const moreRoles = page.getByRole("button", { name: "Load more roles" });
+  await expect(morePeople).toBeVisible();
+  await expect(moreRoles).toBeVisible();
+
+  await page
+    .getByRole("searchbox", { name: "Find people, roles or resources" })
+    .fill("report");
+  try {
+    await searchStarted.promise;
+    await expect(
+      page.getByText("Quarterly report", { exact: false }),
+    ).toBeVisible();
+    await expect(morePeople).toBeHidden({ timeout: 1_000 });
+    await expect(moreRoles).toBeHidden();
+  } finally {
+    releaseSearch.resolve();
+  }
+
+  await morePeople.click();
+  await expect(morePeople).toBeHidden();
+  expect(pages).toEqual([{ search: "report", after: "report-users" }]);
+});
+
 test("Pengolo row actions, project editing and tool menus preserve their contracts", async ({
   page,
 }) => {
