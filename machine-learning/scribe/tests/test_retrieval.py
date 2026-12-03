@@ -617,6 +617,33 @@ async def test_pdf_parser_preserves_native_text_and_uses_local_ocr_for_visual_pa
 
 
 @pytest.mark.anyio
+async def test_pdf_scan_encodes_a_bounded_rgb_image_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    from galadril_scribe.retrieval_models import PdfParser
+    from PIL import Image
+
+    decode = Image.open
+
+    class Ocr:
+        def read(self, image: bytes) -> str:
+            with decode(io.BytesIO(image), formats=("PNG",)) as normalized:
+                assert normalized.size == (400, 400)
+                assert normalized.mode == "RGB"
+                assert normalized.getpixel((0, 0)) == (255, 255, 255)
+            return "Visual evidence"
+
+    def unexpected_decode(*_args: object, **_kwargs: object) -> Image.Image:
+        pytest.fail("The native rendering must go directly to the OCR adapter")
+
+    monkeypatch.setattr(Image, "open", unexpected_decode)
+    units = await PdfParser(ocr=Ocr()).parse(_text_pdf(""), "application/pdf")
+    assert units[0].text == "Visual evidence"
+
+
+@pytest.mark.anyio
 async def test_index_parser_accepts_the_library_upload_size_without_unbounded_text() -> (
     None
 ):

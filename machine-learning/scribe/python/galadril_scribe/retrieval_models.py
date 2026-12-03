@@ -6,7 +6,7 @@ import hashlib
 import io
 import threading
 from collections.abc import Callable
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 from structlog.stdlib import get_logger
@@ -18,6 +18,9 @@ from galadril_scribe.retrieval_contracts import (
     EmbedTexts,
     TextUnit,
 )
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 _pdf_lock = threading.Lock()
 _log = get_logger(__name__)
@@ -223,6 +226,14 @@ class Ocr(Protocol):
     def read(self, image: bytes) -> str: ...
 
 
+def _ocr_png(image: "Image.Image") -> bytes:
+    """Encode the current frame at the OCR adapter's bounded RGB resolution."""
+    image.thumbnail((1600, 1600))
+    with io.BytesIO() as output, image.convert("RGB") as rgb:
+        rgb.save(output, format="PNG")
+        return output.getvalue()
+
+
 class PdfParser:
     __slots__ = ("_ocr",)
 
@@ -240,12 +251,10 @@ class PdfParser:
             ) as image:
                 if image.width * image.height > 16_000_000:
                     raise ValueError("Image pixel budget exceeded")
-                image.thumbnail((1600, 1600))
-                output = io.BytesIO()
-                image.convert("RGB").save(output, format="PNG")
+                png = _ocr_png(image)
         except (OSError, Image.DecompressionBombError):
             raise ValueError("Image decoding rejected") from None
-        return self._ocr.read(output.getvalue())
+        return self._ocr.read(png)
 
     def _parse(self, content: bytes, mime: str) -> tuple[TextUnit, ...]:
         import pypdfium2
@@ -297,16 +306,16 @@ class PdfParser:
                                 scale=min(2.0, 1600 / max(width, height))
                             )
                             try:
-                                image = bitmap.to_pil()
-                                output = io.BytesIO()
-                                image.save(output, format="PNG")
-                                image_content = output.getvalue()
+                                with bitmap.to_pil() as image:
+                                    image_content = _ocr_png(image)
                             finally:
                                 bitmap.close()
                     finally:
                         page.close()
                 if image_content is not None:
-                    text = self._image_text(image_content, "PNG")
+                    if self._ocr is None:
+                        raise ValueError("Local OCR is not configured")
+                    text = self._ocr.read(image_content)
                 remaining -= len(text.encode())
                 if remaining < 0:
                     raise ValueError("PDF text budget exceeded")
