@@ -91,17 +91,20 @@ impl GolPublicationConfig {
         }
         let namespace: Name =
             format!("t_{:x}", Sha256::digest(tenant.as_bytes())).parse()?;
-        let store = RemoteStore::connect_namespace(
-            self.client.clone(),
-            &self.bucket,
-            tenant,
-            namespace,
-            ontology.parse()?,
-            RemoteOptions::default(),
-        )
-        .await?;
-        self.stores.insert(key, store.clone()).await;
-        Ok(store)
+        self.stores
+            .try_get_with(
+                key,
+                RemoteStore::connect_namespace(
+                    self.client.clone(),
+                    &self.bucket,
+                    tenant,
+                    namespace,
+                    ontology.parse()?,
+                    RemoteOptions::default(),
+                ),
+            )
+            .await
+            .map_err(|error| anyhow::Error::new(*error))
     }
 }
 

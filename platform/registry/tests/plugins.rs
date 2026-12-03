@@ -75,6 +75,18 @@ const SOURCES: &[(&str, &str)] = &[
 
 fn registry_with_deployment_approval()
 -> Result<galadril_registry::domain::Registry<memory::MemoryStore>> {
+    let client = aws_sdk_s3::Client::from_conf(
+        aws_sdk_s3::config::Builder::new()
+            .behavior_version_latest()
+            .region(aws_sdk_s3::config::Region::new("us-east-1"))
+            .build(),
+    );
+    registry_with_artifact_client(client)
+}
+
+fn registry_with_artifact_client(
+    client: aws_sdk_s3::Client,
+) -> Result<galadril_registry::domain::Registry<memory::MemoryStore>> {
     use std::sync::Arc;
 
     use galadril_registry::domain::Registry;
@@ -95,12 +107,6 @@ fn registry_with_deployment_approval()
             anyhow::bail!("unexpected metadata provisioning")
         }
     }
-    let client = aws_sdk_s3::Client::from_conf(
-        aws_sdk_s3::config::Builder::new()
-            .behavior_version_latest()
-            .region(aws_sdk_s3::config::Region::new("us-east-1"))
-            .build(),
-    );
     let config = GolPublicationConfig::new(
         client,
         "ontology-artifacts",
@@ -109,6 +115,116 @@ fn registry_with_deployment_approval()
         Arc::new(UnusedMetadata),
     )?;
     Ok(Registry::new(memory::MemoryStore::default()).with_gol(config))
+}
+
+async fn versioning_request(
+    listener: &tokio::net::TcpListener,
+) -> Result<tokio::net::TcpStream> {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+    let (mut connection, _) = listener.accept().await?;
+    let mut line = String::new();
+    BufReader::new(&mut connection).read_line(&mut line).await?;
+    ensure!(
+        line.starts_with("GET ") && line.contains("?versioning"),
+        "expected a bucket versioning check"
+    );
+    Ok(connection)
+}
+
+async fn fail_versioning(listener: &tokio::net::TcpListener) -> Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut connection = versioning_request(listener).await?;
+    let body = "<Error><Code>ServiceUnavailable</Code><Message>try again</Message></Error>";
+    let response = format!(
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    connection.write_all(response.as_bytes()).await?;
+    connection.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancelled_store_initializer_releases_its_key_for_retry()
+-> Result<()> {
+    use std::time::Duration;
+
+    use galadril_registry::gol_service::SaveGolOntology;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let client = aws_sdk_s3::Client::from_conf(
+        aws_sdk_s3::config::Builder::new()
+            .behavior_version_latest()
+            .region(aws_sdk_s3::config::Region::new("us-east-1"))
+            .credentials_provider(aws_sdk_s3::config::Credentials::new(
+                "test", "test", None, None, "test",
+            ))
+            .retry_config(aws_sdk_s3::config::retry::RetryConfig::disabled())
+            .force_path_style(true)
+            .endpoint_url(endpoint)
+            .build(),
+    );
+    let registry = registry_with_artifact_client(client)?;
+    let package = "workspace.fixture";
+    for (tenant, package) in [
+        ("tenant_a", package),
+        ("tenant_b", package),
+        ("tenant_a", "workspace.other"),
+    ] {
+        registry
+            .save_gol_ontology(SaveGolOntology {
+                tenant_id: tenant,
+                ontology_id: package,
+                display_name: "Fixture",
+                files: vec![GolFile {
+                    path: "contract.gol".into(),
+                    text: format!(
+                        r#"ontology {package} version "1.0.0" {{}}"#
+                    ),
+                }],
+                author: "alice",
+                expected_revision: None,
+                origin: None,
+            })
+            .await?;
+    }
+
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let mut leader = Box::pin(registry.gol_workspace("tenant_a", package, None));
+        let leader_connection = tokio::select! {
+            result = versioning_request(&listener) => result?,
+            _ = &mut leader => anyhow::bail!("initializer completed before its versioning response"),
+        };
+
+        for (tenant, package) in [("tenant_b", package), ("tenant_a", "workspace.other")] {
+            let (response, read) = tokio::join!(fail_versioning(&listener), registry.gol_workspace(tenant, package, None));
+            response?;
+            assert!(read.is_err(), "independent initializer ignored its storage error");
+        }
+
+        let mut follower = Box::pin(registry.gol_workspace("tenant_a", package, None));
+        tokio::select! {
+            result = tokio::time::timeout(Duration::from_millis(80), versioning_request(&listener)) => {
+                assert!(result.is_err(), "a same-key follower issued a second versioning request");
+            }
+            _ = &mut follower => anyhow::bail!("follower completed while the initializer waited"),
+        }
+        drop(leader);
+        drop(leader_connection);
+
+        let (response, read) = tokio::join!(fail_versioning(&listener), follower);
+        response?;
+        assert!(read.is_err(), "restarted initializer ignored its storage error");
+
+        let (response, read) = tokio::join!(fail_versioning(&listener), registry.gol_workspace("tenant_a", package, None));
+        response?;
+        assert!(read.is_err(), "failed initialization was accepted");
+        Ok::<_, anyhow::Error>(())
+    }).await??;
+    Ok(())
 }
 
 #[tokio::test]

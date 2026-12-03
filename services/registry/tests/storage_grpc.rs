@@ -1,6 +1,7 @@
 //! Exercises Registry gRPC against real lakeFS and S3 test containers.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -36,6 +37,36 @@ const APPROVAL: &str =
     include_str!("../../../infrastructure/gol/authorities.json");
 const SCHEMA: &str = include_str!("../../../schemas/spicedb/schema.zed");
 const SPICE_TOKEN: &str = "registry-isolated-publication-test";
+
+#[derive(Clone, Debug, Default)]
+struct VersioningChecks(Arc<AtomicUsize>);
+
+impl aws_sdk_s3::config::Intercept for VersioningChecks {
+    fn name(&self) -> &'static str {
+        "RegistryVersioningChecks"
+    }
+
+    fn read_before_transmit(
+        &self,
+        context: &aws_sdk_s3::config::interceptors::BeforeTransmitInterceptorContextRef<'_>,
+        _runtime: &aws_sdk_s3::config::RuntimeComponents,
+        _config: &mut aws_sdk_s3::config::ConfigBag,
+    ) -> Result<(), aws_sdk_s3::error::BoxError> {
+        if context
+            .request()
+            .uri()
+            .split_once('?')
+            .is_some_and(|(_, query)| {
+                query.split('&').any(|parameter| {
+                    parameter.trim_end_matches('=') == "versioning"
+                })
+            })
+        {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
 
 async fn spice_post(base: &str, path: &str, body: Value) -> Result<Value> {
     Ok(HttpClient::builder()
@@ -296,8 +327,16 @@ async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
     let source_probe = source_store(&lakefs_endpoint, &s3_endpoint)?;
     let repository = store.repository_for_tenant("tenant_a")?;
     let approval: GolAuthorityConfig = serde_json::from_str(APPROVAL)?;
+    let versioning = VersioningChecks::default();
+    let publication_client = aws_sdk_s3::Client::from_conf(
+        s3_client
+            .config()
+            .to_builder()
+            .interceptor(versioning.clone())
+            .build(),
+    );
     let publication = GolPublicationConfig::new(
-        s3_client.clone(),
+        publication_client,
         "ontology-artifacts",
         approval,
         registered_external_types()?,
@@ -381,14 +420,32 @@ async fn grpc_ontology_pipeline_and_tenant_validation_use_lakefs() -> Result<()>
             .is_some_and(|digest| digest.len() == 64),
         "source catalog does not pin immutable content"
     );
-    let read = client
-        .get_gol_workspace(proto::GetGolWorkspaceRequest {
-            tenant_id: "tenant_a".into(),
-            ontology_id: "people".into(),
-            source_revision: Some(source_revision.clone()),
-        })
-        .await?
-        .into_inner();
+    let request = proto::GetGolWorkspaceRequest {
+        tenant_id: "tenant_a".into(),
+        ontology_id: "people".into(),
+        source_revision: Some(source_revision.clone()),
+    };
+    let checks_before = versioning.0.load(Ordering::Relaxed);
+    let mut reads = tokio::task::JoinSet::new();
+    let start = Arc::new(tokio::sync::Barrier::new(8));
+    for _ in 0..8 {
+        let mut reader = client.clone();
+        let request = request.clone();
+        let start = start.clone();
+        reads.spawn(async move {
+            start.wait().await;
+            reader.get_gol_workspace(request).await
+        });
+    }
+    while let Some(read) = reads.join_next().await {
+        ensure!(read??.into_inner().files.len() == 1, "missing source file");
+    }
+    let read = client.get_gol_workspace(request).await?.into_inner();
+    assert_eq!(
+        versioning.0.load(Ordering::Relaxed) - checks_before,
+        1,
+        "cold burst and warm read must share the same archive connection"
+    );
     ensure!(
         read.files.first().is_some_and(
             |file| file.path == "people.gol" && file.text == source
