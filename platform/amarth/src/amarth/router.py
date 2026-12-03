@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Sequence
+from collections.abc import Buffer, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TypedDict
+from math import isfinite
+from typing import (
+    Protocol,
+    SupportsFloat,
+    SupportsIndex,
+    SupportsInt,
+    TypedDict,
+)
 
 import networkx as nx
 import numpy as np
@@ -19,6 +26,23 @@ from amarth.observations import (
     ObservationWindow,
     prepare_observation_window,
 )
+
+type _EmbeddingMatrix = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
+
+
+class _EmbeddingProjector(Protocol):
+    """The numerical operation used from the scikit-learn projector."""
+
+    def fit_transform(self, values: _EmbeddingMatrix, /) -> object: ...
+
+
+class _DirectedCycleFinder(Protocol):
+    """NetworkX cycle traversal without orientation annotations."""
+
+    def __call__[Node: Hashable](
+        self, graph: nx.DiGraph[Node], /
+    ) -> Iterable[tuple[Node, Node]]: ...
+
 
 logger = get_logger(__name__)
 
@@ -298,43 +322,37 @@ class AmarthRouter:
         for column in embedding_columns:
             if column not in expanded.columns:
                 continue
-            vectors = expanded[column]
-            first = next(
-                (
-                    value
-                    for value in vectors
-                    if isinstance(value, (list, tuple, np.ndarray))
-                ),
-                None,
+            location = expanded.columns.get_loc(column)
+            if not isinstance(location, int):
+                raise ValueError(
+                    f"embedding '{column}' must identify one column"
+                )
+
+            matrix = _embedding_matrix(
+                expanded.iloc[:, location].to_list(), column
             )
-            if first is None:
+            if matrix is None:
                 expanded = expanded.drop(columns=[column])
                 continue
-            dimension = len(first)
-            matrix = np.empty((len(expanded), dimension), dtype=np.float64)
-            for row, value in enumerate(vectors):
-                vector = np.asarray(value, dtype=np.float64)
-                if vector.shape != (dimension,):
-                    raise ValueError(
-                        f"embedding '{column}' has inconsistent dimensions"
-                    )
-                matrix[row] = vector
 
+            dimension = matrix.shape[1]
             component_count = min(dimension, max(1, len(expanded) // 10), 16)
-            if component_count < dimension:
-                matrix = PCA(
-                    n_components=component_count,
-                    svd_solver="randomized",
-                    random_state=0,
-                ).fit_transform(matrix)
             component_names = [
                 f"{column}.pc{component}"
-                for component in range(matrix.shape[1])
+                for component in range(component_count)
             ]
             if not expanded.columns.intersection(component_names).empty:
                 raise ValueError(
                     "embedding components overlap existing columns"
                 )
+
+            if component_count < dimension:
+                projector = PCA(
+                    n_components=component_count,
+                    svd_solver="randomized",
+                    random_state=0,
+                )
+                matrix = _project_embeddings(projector, matrix, component_count)
 
             expanded = expanded.drop(columns=[column])
             for component, name in enumerate(component_names):
@@ -343,7 +361,7 @@ class AmarthRouter:
                 "embedding_projected",
                 feature=column,
                 original_dimensions=dimension,
-                retained_dimensions=matrix.shape[1],
+                retained_dimensions=component_count,
             )
         return expanded
 
@@ -486,7 +504,7 @@ class AmarthRouter:
                 edge = stats.setdefault(
                     (str(source), str(target)),
                     _EdgeStatistics(
-                        method=str(data.get("method", "tigramite.pcmci"))
+                        method=_edge_method(data, "tigramite.pcmci")
                     ),
                 )
                 edge.count += 1
@@ -521,9 +539,7 @@ class AmarthRouter:
                 weight=self._median_float(edge.effects),
                 p_value=self._median_optional(edge.p_values),
                 q_value=self._median_optional(edge.q_values),
-                confidence_score=float(
-                    np.clip(base_confidence * stability, 0.0, 1.0)
-                ),
+                confidence_score=_unit_interval(base_confidence * stability),
                 method=edge.method,
                 status="stable_temporal",
             )
@@ -554,7 +570,7 @@ class AmarthRouter:
         aligned = df.copy()
         max_shift = 0
         for predecessor in dag.predecessors(target):
-            lag = int(dag.edges[predecessor, target].get("optimal_lag", 0))
+            lag = _edge_lag(dag.edges[predecessor, target])
             if lag > 0:
                 aligned[predecessor] = aligned[predecessor].shift(lag)
                 max_shift = max(max_shift, lag)
@@ -599,40 +615,48 @@ class AmarthRouter:
         feature_node_ids: dict[str, tuple[str, ...]],
     ) -> list[CausalLink]:
         """Converts discovery edges into graph-store-ready causal contracts."""
-        links: list[CausalLink] = []
         supports_counterfactual = nx.is_directed_acyclic_graph(dag)
-        for source, target, data in dag.edges(data=True):
-            lag_steps = int(data.get("optimal_lag", 0))
-            source_name = str(source)
-            target_name = str(target)
-            links.append(
-                CausalLink(
-                    source_feature=source_name,
-                    target_feature=target_name,
-                    confidence_score=float(
-                        np.clip(data.get("confidence_score", 0.0), 0.0, 1.0)
-                    ),
-                    time_lag_seconds=lag_steps * sampling_interval_seconds,
-                    lag_steps=lag_steps,
-                    effect_size=float(
-                        data.get("effect_size", data.get("weight", 0.0))
-                    ),
-                    p_value=self._optional_probability(data.get("p_value")),
-                    q_value=self._optional_probability(data.get("q_value")),
-                    stability=float(
-                        np.clip(data.get("stability", 1.0), 0.0, 1.0)
-                    ),
-                    method=str(data.get("method", "eskg.prior")),
-                    source_node_ids=self._feature_provenance(
-                        source_name, feature_node_ids
-                    ),
-                    target_node_ids=self._feature_provenance(
-                        target_name, feature_node_ids
-                    ),
-                    supports_counterfactual=supports_counterfactual,
-                )
+        return [
+            self._causal_link(
+                str(source),
+                str(target),
+                attributes,
+                sampling_interval_seconds,
+                feature_node_ids,
+                supports_counterfactual,
             )
-        return links
+            for source, target, attributes in dag.edges(data=True)
+        ]
+
+    def _causal_link(
+        self,
+        source: str,
+        target: str,
+        attributes: Mapping[str, object],
+        interval: float,
+        feature_node_ids: dict[str, tuple[str, ...]],
+        supports_counterfactual: bool,
+    ) -> CausalLink:
+        """Validates numerical edge evidence before constructing a persisted link."""
+        lag = _edge_lag(attributes)
+        effect = attributes.get("effect_size", attributes.get("weight", 0.0))
+        return CausalLink(
+            source_feature=source,
+            target_feature=target,
+            confidence_score=_unit_interval(_edge_confidence(attributes)),
+            time_lag_seconds=lag * interval,
+            lag_steps=lag,
+            effect_size=_edge_number(effect, "effect_size"),
+            p_value=self._optional_probability(attributes.get("p_value")),
+            q_value=self._optional_probability(attributes.get("q_value")),
+            stability=_unit_interval(
+                _edge_number(attributes.get("stability", 1.0), "stability")
+            ),
+            method=_edge_method(attributes, "eskg.prior"),
+            source_node_ids=self._feature_provenance(source, feature_node_ids),
+            target_node_ids=self._feature_provenance(target, feature_node_ids),
+            supports_counterfactual=supports_counterfactual,
+        )
 
     @staticmethod
     def _feature_provenance(
@@ -647,8 +671,8 @@ class AmarthRouter:
 
     @staticmethod
     def _optional_probability(value: object) -> float | None:
-        if isinstance(value, (int, float)) and np.isfinite(value):
-            return float(np.clip(value, 0.0, 1.0))
+        if isinstance(value, (int, float)) and isfinite(value):
+            return _unit_interval(float(value))
         return None
 
     @staticmethod
@@ -681,10 +705,84 @@ class AmarthRouter:
         """Removes the least confident edge until DoWhy receives a valid DAG."""
         clean = dag.copy()
         while not nx.is_directed_acyclic_graph(clean):
-            cycle = nx.find_cycle(clean)
-            weakest = min(
-                cycle,
-                key=lambda edge: clean.edges[edge].get("confidence_score", 0.0),
-            )
-            clean.remove_edge(*weakest)
+            source, target = _weakest_cycle_edge(nx.find_cycle, clean)
+            clean.remove_edge(source, target)
         return clean
+
+
+def _embedding_matrix(
+    values: Sequence[object], feature: str
+) -> _EmbeddingMatrix | None:
+    """Parses a dense modality while preserving omission of scalar columns."""
+    if not any(
+        isinstance(value, (list, tuple, np.ndarray)) for value in values
+    ):
+        return None
+
+    problem = f"embedding '{feature}' has inconsistent dimensions or is not made of finite vectors of equal width"
+    try:
+        matrix = np.asarray(values, dtype=np.float64)
+    except (OverflowError, TypeError, ValueError) as error:
+        raise ValueError(problem) from error
+    if matrix.ndim != 2 or matrix.size == 0 or not np.isfinite(matrix).all():
+        raise ValueError(problem)
+    return matrix
+
+
+def _project_embeddings(
+    projector: _EmbeddingProjector, matrix: _EmbeddingMatrix, width: int
+) -> _EmbeddingMatrix:
+    """Checks the PCA output without copying its float64 buffer."""
+    projected = projector.fit_transform(matrix)
+    if not isinstance(projected, Buffer):
+        raise TypeError("PCA returned an invalid embedding projection")
+    reduced = np.asarray(memoryview(projected), dtype=np.float64)
+    if reduced.shape != (len(matrix), width):
+        raise ValueError("PCA returned an invalid embedding projection shape")
+    return reduced
+
+
+def _edge_method(attributes: Mapping[str, object], default: str) -> str:
+    return str(attributes.get("method", default))
+
+
+def _edge_lag(attributes: Mapping[str, object]) -> int:
+    value = attributes.get("optimal_lag", 0)
+    if isinstance(value, (str, SupportsInt, SupportsIndex)):
+        try:
+            return int(value)
+        except (OverflowError, TypeError, ValueError) as error:
+            raise ValueError(
+                "causal edge lag must be a finite integer"
+            ) from error
+    raise ValueError("causal edge lag must be a finite integer")
+
+
+def _edge_number(value: object, field: str) -> float:
+    if isinstance(value, (str, SupportsFloat, SupportsIndex)):
+        try:
+            number = float(value)
+        except (OverflowError, TypeError, ValueError) as error:
+            raise ValueError(f"causal edge {field} must be finite") from error
+        if isfinite(number):
+            return number
+    raise ValueError(f"causal edge {field} must be finite")
+
+
+def _edge_confidence(attributes: Mapping[str, object]) -> float:
+    return _edge_number(
+        attributes.get("confidence_score", 0.0), "confidence_score"
+    )
+
+
+def _unit_interval(value: float) -> float:
+    return min(1.0, max(0.0, value))
+
+
+def _weakest_cycle_edge[Node: Hashable](
+    find_cycle: _DirectedCycleFinder, graph: nx.DiGraph[Node]
+) -> tuple[Node, Node]:
+    """Ranks the edges of one directed cycle on validated confidence only."""
+    return min(
+        find_cycle(graph), key=lambda edge: _edge_confidence(graph.edges[edge])
+    )

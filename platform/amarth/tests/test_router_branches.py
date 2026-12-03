@@ -161,6 +161,27 @@ def test_projection_rejects_an_existing_scalar_feature_name() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "dense_values",
+    [([[], []]), ([[float("inf")], [1.0]]), ([[[1.0]], [[2.0]]])],
+    ids=["empty-vectors", "nonfinite-vectors", "nested-vectors"],
+)
+def test_router_rejects_malformed_dense_values(
+    dense_values: list[object],
+) -> None:
+    """Rejects invalid numeric embeddings before untrusted data reach PCMCI."""
+    frame = pd.DataFrame({"embedding": dense_values, "outcome": [1.0, 2.0]})
+    with pytest.raises(
+        ValueError, match="embedding.*finite vectors of equal width"
+    ):
+        AmarthRouter().analyze(
+            frame,
+            "outcome",
+            embedding_col="embedding",
+            prior_graph=nx.DiGraph(),
+        )
+
+
 def test_router_keeps_most_specific_provenance_for_dotted_families() -> None:
     """Resolves qualified feature labels to their longest matching ESKG family."""
     frame = pd.DataFrame(
