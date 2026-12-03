@@ -92,6 +92,30 @@ class HotpotQuestion(BaseModel):
             for title, sentences in self.context.items()
         }
 
+    def validate_supporting_sentences(self) -> None:
+        """Check that the labels reference original context sentences."""
+        for title, sentence in self.supporting_facts:
+            if title not in self.context or not 0 <= sentence < len(
+                self.context[title]
+            ):
+                raise ValueError("Invalid HotpotQA supporting sentence")
+
+
+def subset_digest(questions: tuple[HotpotQuestion, ...]) -> str:
+    """Hash the original subset format, independent of JSON object key order."""
+    return hashlib.sha256(
+        json.dumps(
+            [item.model_dump() for item in questions],
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+
+
+def vector_key(text: str, *, query: bool) -> str:
+    """Distinguish query from passage text in the embedding cache."""
+    return hashlib.sha256(f"{int(query)}:{text}".encode()).hexdigest()
+
 
 class HotpotCache(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -107,9 +131,7 @@ class HotpotCache(BaseModel):
     reranking: dict[str, dict[str, FiniteFloat]] = Field(default_factory=dict)
 
     def vector(self, text: str, query: bool = False) -> tuple[float, ...]:
-        return self.vectors[
-            hashlib.sha256(f"{int(query)}:{text}".encode()).hexdigest()
-        ]
+        return self.vectors[vector_key(text, query=query)]
 
 
 def load_hotpot() -> HotpotCache:
@@ -117,13 +139,7 @@ def load_hotpot() -> HotpotCache:
     data = HotpotCache.model_validate_json(
         (Path(__file__).parent / "fixtures" / "hotpotqa.json").read_bytes()
     )
-    digest = hashlib.sha256(
-        json.dumps(
-            [item.model_dump() for item in data.questions],
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode()
-    ).hexdigest()
+    digest = subset_digest(data.questions)
     if digest != data.subset_sha256 or len(
         {question.id for question in data.questions}
     ) != len(data.questions):
@@ -132,19 +148,20 @@ def load_hotpot() -> HotpotCache:
         data.vector(question.question, True)
         if set(data.reranking[question.id]) != set(question.context):
             raise ValueError("Incomplete HotpotQA reranking cache")
-        for title, sentence in question.supporting_facts:
-            if title not in question.context or not 0 <= sentence < len(
-                question.context[title]
-            ):
-                raise ValueError("Invalid HotpotQA supporting sentence")
+        question.validate_supporting_sentences()
         for text in question.texts().values():
             data.vector(text)
-    for vector in data.vectors.values():
+    validate_vectors(data.vectors)
+    return data
+
+
+def validate_vectors(vectors: dict[str, tuple[float, ...]]) -> None:
+    """Check that stored embeddings belong to the normalized 1024-dimension space."""
+    for vector in vectors.values():
         if len(vector) != 1024 or not math.isclose(
             math.fsum(value * value for value in vector), 1, abs_tol=1e-5
         ):
             raise ValueError("Invalid HotpotQA embedding")
-    return data
 
 
 class HotpotReport(TypedDict):

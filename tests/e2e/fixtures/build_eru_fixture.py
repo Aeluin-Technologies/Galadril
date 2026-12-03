@@ -3,125 +3,258 @@
 import argparse
 import asyncio
 import hashlib
-import json
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-from galadril_scribe.retrieval_contracts import RecognizeFacts
+from galadril_scribe.retrieval import Fact
+from galadril_scribe.retrieval_contracts import (
+    FactCandidate,
+    RecognizeFacts,
+    UnitId,
+)
 from galadril_scribe.retrieval_eru import LocalEru, recognition_prompt
-from retrieval_benchmark import load_benchmark
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from retrieval_benchmark import (
+    Benchmark,
+    KnowledgeCache,
+    RecognitionCache,
+    Recognized,
+    load_benchmark,
+)
+
+_PROGRESS_FILE = "eru-progress-v3.json"
 
 
-async def generate(cache: str) -> None:
-    root = Path(__file__).parent
-    data = load_benchmark()
-    path = root / "retrieval.json"
-    payload = json.loads(path.read_bytes())
-    knowledge = LocalEru(cache + "/eru")
-    progress_path = Path(cache) / "eru-progress-v2.json"
-    progress = (
-        json.loads(progress_path.read_bytes())
-        if progress_path.exists()
-        else {"documents": {}, "seconds": {}, "recognition": {}}
+class _Arguments(argparse.Namespace):
+    model_cache: str
+
+
+class _PassageMeasurement(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    facts: tuple[Fact, ...]
+    seconds: FiniteFloat = Field(ge=0)
+
+
+class _Progress(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    source_sha256: UnitId
+    profile_id: UnitId
+    documents: dict[UnitId, _PassageMeasurement] = Field(
+        default_factory=dict, max_length=32
     )
+    recognition: dict[UnitId, Recognized] = Field(
+        default_factory=dict, max_length=16
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _RecognitionJob:
+    query_id: str
+    prompt_sha256: str
+    request: RecognizeFacts
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _recognition_jobs(data: Benchmark) -> tuple[_RecognitionJob, ...]:
+    candidates = tuple(
+        FactCandidate(
+            passage_id=_digest(document.id),
+            ordinal=ordinal,
+            fact=fact,
+            similarity=1.0,
+        )
+        for document in data.documents
+        for ordinal, fact in enumerate(document.facts)
+    )
+    jobs: list[_RecognitionJob] = []
+    for query in data.queries:
+        request = RecognizeFacts(query=query.text, facts=candidates)
+        jobs.append(
+            _RecognitionJob(
+                query.id, _digest(recognition_prompt(request)), request
+            )
+        )
+    return tuple(jobs)
+
+
+def _read_progress(
+    path: Path,
+    source_sha256: str,
+    document_keys: dict[str, str],
+    jobs: tuple[_RecognitionJob, ...],
+) -> _Progress | None:
+    if not path.exists():
+        return None
+    progress = _Progress.model_validate_json(path.read_bytes())
+    if progress.source_sha256 != source_sha256:
+        raise ValueError("Eru progress source changed")
+    by_prompt = {job.prompt_sha256: job.request for job in jobs}
+    if not progress.documents.keys() <= set(document_keys.values()) or (
+        not progress.recognition.keys() <= by_prompt.keys()
+    ):
+        raise ValueError("Eru progress contains unknown evidence identities")
+    for key, result in progress.recognition.items():
+        candidates = tuple(candidate.fact for candidate in by_prompt[key].facts)
+        if result.prompt_sha256 != key or any(
+            fact not in candidates for fact in result.facts
+        ):
+            raise ValueError(
+                "Eru progress contains invalid recognition evidence"
+            )
+    return progress
+
+
+def _replace_text(path: Path, content: str) -> None:
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False
+    ) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+async def _extract(knowledge: LocalEru, text: str) -> _PassageMeasurement:
+    started = time.perf_counter()
+    projection = await knowledge.extract(text)
+    return _PassageMeasurement(
+        facts=tuple(
+            Fact(
+                subject=fact.subject,
+                predicate=fact.predicate,
+                object=fact.object,
+            )
+            for fact in projection.facts
+        ),
+        seconds=time.perf_counter() - started,
+    )
+
+
+async def _record_extraction(
+    data: Benchmark,
+    document_keys: dict[str, str],
+    path: Path,
+    knowledge: LocalEru,
+    progress: _Progress | None,
+) -> _Progress:
+    cached = progress.documents if progress is not None else {}
+    first = next(
+        (
+            document
+            for document in data.documents
+            if document_keys[document.id] not in cached
+        ),
+        data.documents[0],
+    )
+    # The loaded artifact determines the profile. Reuse this extraction as the
+    # first missing result, or only verify the profile for a complete checkpoint.
+    sample = await _extract(knowledge, first.text)
+    if progress is None:
+        progress = _Progress(
+            source_sha256=data.source_sha256, profile_id=knowledge.profile_id
+        )
+    elif knowledge.profile_id != progress.profile_id:
+        raise ValueError("Eru progress model profile changed")
+    first_key = document_keys[first.id]
+    if first_key not in progress.documents:
+        progress.documents[first_key] = sample
+        _replace_text(path, progress.model_dump_json())
+
     for document in data.documents:
-        key = hashlib.sha256(document.text.encode()).hexdigest()
-        if key not in progress["documents"]:
-            started = time.perf_counter()
-            result = await knowledge.extract(document.text)
-            progress["documents"][key] = result.model_dump(mode="json")
-            progress["seconds"][key] = time.perf_counter() - started
-            progress_path.write_text(json.dumps(progress, ensure_ascii=False))
+        key = document_keys[document.id]
+        if key not in progress.documents:
+            progress.documents[key] = await _extract(knowledge, document.text)
+            _replace_text(path, progress.model_dump_json())
         print(
             "extracted",
             document.id,
-            len(progress["documents"][key]["facts"]),
+            len(progress.documents[key].facts),
             flush=True,
         )
-    for query in data.queries:
-        request = RecognizeFacts(
-            query=query.text,
-            facts=tuple(
-                {
-                    "passage_id": hashlib.sha256(
-                        document.id.encode()
-                    ).hexdigest(),
-                    "ordinal": ordinal,
-                    "fact": fact,
-                    "similarity": 1.0,
-                }
-                for document in data.documents
-                for ordinal, fact in enumerate(document.facts)
-            ),
-        )
-        prompt = recognition_prompt(request)
-        key = hashlib.sha256(prompt.encode()).hexdigest()
-        if key not in progress["recognition"]:
-            result = await knowledge.recognize(request)
-            progress["recognition"][key] = {
-                "prompt_sha256": key,
-                "facts": [
-                    request.facts[index].fact.model_dump()
-                    for index in result.indices
-                ],
-            }
-            progress_path.write_text(json.dumps(progress, ensure_ascii=False))
+    return progress
+
+
+async def _record_recognition(
+    jobs: tuple[_RecognitionJob, ...],
+    path: Path,
+    knowledge: LocalEru,
+    progress: _Progress,
+) -> None:
+    for job in jobs:
+        key = job.prompt_sha256
+        if key not in progress.recognition:
+            result = await knowledge.recognize(job.request)
+            if any(index >= len(job.request.facts) for index in result.indices):
+                raise ValueError("Eru returned an unknown recognition index")
+            progress.recognition[key] = Recognized(
+                prompt_sha256=key,
+                facts=tuple(
+                    job.request.facts[index].fact for index in result.indices
+                ),
+            )
+            _replace_text(path, progress.model_dump_json())
         print(
             "recognized",
-            query.id,
-            len(progress["recognition"][key]["facts"]),
+            job.query_id,
+            len(progress.recognition[key].facts),
             flush=True,
         )
-    if not knowledge.profile_id:
-        await knowledge.extract(data.documents[0].text)
-    payload["knowledge"] = {
-        "profile": knowledge.profile_id,
-        "documents": {
-            document.id: progress["documents"][
-                hashlib.sha256(document.text.encode()).hexdigest()
-            ]["facts"]
-            for document in data.documents
-        },
-        "seconds_per_document": [
-            progress["seconds"][
-                hashlib.sha256(document.text.encode()).hexdigest()
-            ]
-            for document in data.documents
-        ],
+
+
+async def generate(cache: str) -> None:
+    """Refresh Eru outputs against the benchmark using a source- and profile-bound checkpoint."""
+    data = load_benchmark()
+    document_keys = {
+        document.id: _digest(document.text) for document in data.documents
     }
-    payload["recognition"] = {
-        "model": "local-eru:" + knowledge.profile_id,
-        "queries": {
-            query.id: progress["recognition"][
-                hashlib.sha256(
-                    recognition_prompt(
-                        RecognizeFacts(
-                            query=query.text,
-                            facts=tuple(
-                                {
-                                    "passage_id": hashlib.sha256(
-                                        document.id.encode()
-                                    ).hexdigest(),
-                                    "ordinal": ordinal,
-                                    "fact": fact,
-                                    "similarity": 1.0,
-                                }
-                                for document in data.documents
-                                for ordinal, fact in enumerate(document.facts)
-                            ),
-                        )
-                    ).encode()
-                ).hexdigest()
-            ]
-            for query in data.queries
-        },
-    }
-    path.write_text(
-        json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+    jobs = _recognition_jobs(data)
+    path = Path(cache) / _PROGRESS_FILE
+    progress = _read_progress(path, data.source_sha256, document_keys, jobs)
+    knowledge = LocalEru(str(Path(cache) / "eru"))
+    progress = await _record_extraction(
+        data, document_keys, path, knowledge, progress
     )
+    await _record_recognition(jobs, path, knowledge, progress)
+
+    measured = {
+        identity: progress.documents[key]
+        for identity, key in document_keys.items()
+    }
+    updated = data.model_copy(
+        update={
+            "knowledge": KnowledgeCache(
+                profile=progress.profile_id,
+                documents={
+                    identity: item.facts for identity, item in measured.items()
+                },
+                seconds_per_document=tuple(
+                    item.seconds for item in measured.values()
+                ),
+            ),
+            "recognition": RecognitionCache(
+                model="local-eru:" + progress.profile_id,
+                queries={
+                    job.query_id: progress.recognition[job.prompt_sha256]
+                    for job in jobs
+                },
+            ),
+        }
+    )
+    output = Path(__file__).with_name("retrieval.json")
+    _replace_text(output, updated.model_dump_json(exclude_unset=True) + "\n")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-cache", required=True)
-    asyncio.run(generate(parser.parse_args().model_cache))
+    arguments = _Arguments()
+    parser.parse_args(namespace=arguments)
+    asyncio.run(generate(arguments.model_cache))

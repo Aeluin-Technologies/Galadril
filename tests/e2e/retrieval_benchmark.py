@@ -252,7 +252,7 @@ def bm25_rank(documents: dict[str, str], query: str) -> list[str]:
     ]
 
 
-class _PhraseVectors(BaseModel):
+class PhraseVectors(BaseModel):
     profile_id: str
     vectors: dict[str, tuple[FiniteFloat, ...]]
 
@@ -264,7 +264,7 @@ class CachedEmbedder:
         self.data = data
         from galadril_scribe.official_hipporag import triple
 
-        phrases = _PhraseVectors.model_validate_json(
+        phrases = PhraseVectors.model_validate_json(
             (
                 Path(__file__).parent / "fixtures" / "retrieval_phrases.json"
             ).read_bytes()

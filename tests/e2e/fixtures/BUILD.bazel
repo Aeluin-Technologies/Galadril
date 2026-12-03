@@ -134,3 +134,23 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "retrieval_cache_builders_test",
+    srcs = [
+        "build_eru_fixture.py",
+        "build_hotpot_fixture.py",
+        "build_phrase_fixture.py",
+        "test_retrieval_cache_builders.py",
+    ],
+    main = "test_retrieval_cache_builders.py",
+    imports = ["."],
+    deps = [
+        "//machine-learning/eru/src/eru:documents",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//tests/e2e:hotpot_benchmark",
+        "//tests/e2e:retrieval_benchmark",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
