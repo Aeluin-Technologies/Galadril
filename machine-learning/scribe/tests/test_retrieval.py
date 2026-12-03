@@ -1327,8 +1327,12 @@ def test_private_worker_reads_admitted_pdf_text_within_the_batch_budget() -> (
 
     with pytest.raises(ValueError, match="Private PDF text limit"):
         read_private_sources(
-            (("text", "a" * 65536),) * 2
-            + (("text", "b" * (65536 - 8)), ("pdf", encoded))
+            (
+                ("text", "a" * 65536),
+                ("text", "a" * 65536),
+                ("text", "b" * (65536 - 8)),
+                ("pdf", encoded),
+            )
         )
     with pytest.raises(ValueError, match="Private PDF exceeds limits"):
         read_private_sources(
