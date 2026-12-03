@@ -112,6 +112,64 @@ fn registry_with_deployment_approval()
 }
 
 #[tokio::test]
+async fn a_missing_companion_cannot_be_admitted_as_an_external_dependency()
+-> Result<()> {
+    use galadril_registry::gol_service::{
+        GolCompileApproval, SaveGolOntology,
+    };
+
+    let registry = registry_with_deployment_approval()?;
+    let workspace = registry
+        .save_gol_ontology(SaveGolOntology {
+            tenant_id: "tenant_a",
+            ontology_id: "communication.mail",
+            display_name: "Mail",
+            files: vec![GolFile {
+                path: "mail.gol".into(),
+                text: r#"ontology communication.mail version "1.0.0" {
+                    import communication.people version "1.0.0";
+                }"#
+                .into(),
+            }],
+            author: "alice",
+            expected_revision: None,
+            origin: None,
+        })
+        .await?;
+    let revision = &workspace.summary.source_revision;
+    let preview = registry
+        .preview_gol_dependencies(
+            "tenant_a",
+            "communication.mail",
+            revision,
+            &[],
+        )
+        .await?;
+
+    assert!(preview.required_owners.is_empty());
+    assert!(preview.dependencies.is_empty());
+    let approval = GolCompileApproval {
+        plan_pin: preview.plan_pin.context("missing diagnostic plan pin")?,
+        approved_owners: Vec::new(),
+    };
+    let result = registry
+        .validate_gol_ontology(
+            "tenant_a",
+            "communication.mail",
+            revision,
+            &approval,
+        )
+        .await?;
+    assert_eq!(result.status, "invalid");
+    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(
+        result.diagnostics.first().map(|issue| issue.code.as_str()),
+        Some("gol::dependency_identity")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
 {
     use galadril_registry::gol_service::SaveGolOntology;

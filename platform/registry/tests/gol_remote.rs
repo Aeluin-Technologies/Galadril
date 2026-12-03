@@ -17,6 +17,7 @@ mod memory;
 mod rustfs;
 
 const TENANT: &str = "tenant_a";
+const UPDATED_MIDDLE: &str = "fixture.a_middle";
 const LEAF: &str = "fixture.leaf";
 const MIDDLE: &str = "fixture.middle";
 const ROOT: &str = "fixture.root";
@@ -282,6 +283,58 @@ async fn stale_transitive_generation_invalidates_the_root_plan() -> Result<()>
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     objects_after_validation.sort_unstable();
     assert_eq!(objects_after_validation, active_objects);
+
+    let updated_middle = publisher
+        .save_gol_ontology(draft(
+            UPDATED_MIDDLE,
+            "1.0.0",
+            "UpdatedMiddle",
+            r#"import fixture.leaf version "2.0.0";"#,
+            None,
+        ))
+        .await?;
+    let updated_middle = publish(
+        &publisher,
+        UPDATED_MIDDLE,
+        &updated_middle.summary.source_revision,
+        None,
+        &[LEAF.into()],
+    )
+    .await?;
+    let conflicting_root = publisher
+        .save_gol_ontology(draft(
+            ROOT,
+            "2.0.0",
+            "Root",
+            r#"import fixture.a_middle version "1.0.0";
+               import fixture.middle version "1.0.0";"#,
+            Some(&updated_middle.source_revision),
+        ))
+        .await?;
+    let conflicting_revision = &conflicting_root.summary.source_revision;
+    let conflicting_owners =
+        [UPDATED_MIDDLE.into(), LEAF.into(), MIDDLE.into()];
+    let conflicting_plan =
+        approve(&reader, ROOT, conflicting_revision, &conflicting_owners)
+            .await?;
+    let conflict = reader
+        .validate_gol_ontology(
+            TENANT,
+            ROOT,
+            conflicting_revision,
+            &conflicting_plan,
+        )
+        .await?;
+    assert_eq!(conflict.status, "invalid");
+    assert!(conflict.dependencies.is_empty());
+    assert_eq!(conflict.diagnostics.len(), 1);
+    assert_eq!(
+        conflict
+            .diagnostics
+            .first()
+            .map(|issue| issue.code.as_str()),
+        Some("gol::dependency_unavailable")
+    );
 
     fixture.container.stop().await?;
     Ok(())
