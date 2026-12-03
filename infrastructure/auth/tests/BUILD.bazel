@@ -62,3 +62,11 @@ py_library(
     visibility = ["//tests/e2e:__pkg__"],
     deps = ["@pip//cryptography", "@pip//fido2"],
 )
+
+py_test(
+    name = "webauthn_test",
+    srcs = ["test_webauthn.py"],
+    legacy_create_init = False,
+    main = "test_webauthn.py",
+    deps = [":webauthn", "@pip//fido2"],
+)
