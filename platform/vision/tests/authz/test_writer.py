@@ -167,6 +167,98 @@ async def test_write_rejects_malformed_and_foreign_relationships_before_connecti
     connect.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "raw:tenant_alpha",
+        "raw:tenant_alpha/",
+        "raw:tenant_alphabet/report",
+        "group:tenant_alpha/member",
+        "raw:tenant_alpha/report#member",
+    ],
+)
+@pytest.mark.anyio
+async def test_source_reference_must_identify_a_raw_object_in_its_tenant(
+    spicedb_config: SpiceDBConnectorConfig, subject: str
+) -> None:
+    """Reject unsupported source references before any transport call."""
+    writer = SpiceDBWriter(cfg=spicedb_config)
+    relationship = AuthzTuple(
+        "tenant_alpha", "event:tenant_alpha/observation", "source", subject
+    )
+    with (
+        patch(
+            "galadril_vision.connectors.authz.spicedb.grpc.aio.insecure_channel"
+        ) as connect,
+        patch(
+            "galadril_vision.connectors.authz.spicedb.PermissionsServiceStub"
+        ),
+        pytest.raises(TenantIsolationError, match="source relationship"),
+    ):
+        await writer.write_relationships("tenant_alpha", [relationship])
+
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("resource", "resource_type", "resource_id"),
+    [
+        ("event:tenant_alpha/observation", "event", "tenant_alpha/observation"),
+        (
+            "entity_state:tenant_alpha:state",
+            "entity_state",
+            "tenant_alpha=3Astate",
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_valid_source_preserves_a_tenant_scoped_raw_reference(
+    spicedb_config: SpiceDBConnectorConfig,
+    resource: str,
+    resource_type: str,
+    resource_id: str,
+) -> None:
+    """Write the schema's distinct resource kinds and a raw source reference."""
+    writer = SpiceDBWriter(cfg=spicedb_config)
+    relationship = AuthzTuple(
+        "tenant_alpha", resource, "source", "raw:tenant_alpha/docs/report.txt"
+    )
+    write = AsyncMock(return_value=WriteRelationshipsResponse())
+    with (
+        patch(
+            "galadril_vision.connectors.authz.spicedb.grpc.aio.insecure_channel"
+        ),
+        patch(
+            "galadril_vision.connectors.authz.spicedb.PermissionsServiceStub",
+            return_value=MagicMock(WriteRelationships=write),
+        ),
+    ):
+        await writer.write_relationships("tenant_alpha", [relationship])
+
+    write.assert_awaited_once_with(
+        WriteRelationshipsRequest(
+            updates=[
+                RelationshipUpdate(
+                    operation=RelationshipUpdate.Operation.OPERATION_TOUCH,
+                    relationship=Relationship(
+                        resource=ObjectReference(
+                            object_type=resource_type, object_id=resource_id
+                        ),
+                        relation="source",
+                        subject=SubjectReference(
+                            object=ObjectReference(
+                                object_type="raw",
+                                object_id="tenant_alpha/docs/report=2Etxt",
+                            ),
+                        ),
+                    ),
+                ),
+            ],
+        ),
+        metadata=(("authorization", "Bearer secret_grpc_token"),),
+    )
+
+
 def test_spicedb_object_ids_escape_unsupported_bytes_without_collisions() -> (
     None
 ):
