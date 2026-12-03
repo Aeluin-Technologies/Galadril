@@ -18,6 +18,9 @@ use super::flow::{Flow, SinkKind};
 use super::{Clearance, Computation, ExecutionContext, kernel};
 use crate::{Name, QualifiedName, SymbolRef};
 
+const CEDAR_STACK_HEADROOM: usize = 1024 * 1024;
+const CEDAR_STACK_SIZE: usize = 4 * CEDAR_STACK_HEADROOM;
+
 /// The tenant-qualified logical identity of a GOL instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
@@ -613,25 +616,36 @@ impl RequestCheck<'_> {
                 Some(&self.authority.schema),
             )
             .map_err(|_| Denial::CedarError)?;
-            for policies in std::iter::once(&self.authority.policies)
-                .chain(&permission.groups)
-            {
-                let result = Authorizer::new().is_authorized(
-                    &request,
-                    policies,
-                    self.entities,
-                );
-                if result.diagnostics().errors().next().is_some() {
-                    return Err(Denial::CedarError);
+            // Cedar reserves stack space during evaluation. Isolate that
+            // synchronous work when the caller's async frame is too deep.
+            let evaluate = || {
+                let authorizer = Authorizer::new();
+                for policies in std::iter::once(&self.authority.policies)
+                    .chain(&permission.groups)
+                {
+                    let result = authorizer.is_authorized(
+                        &request,
+                        policies,
+                        self.entities,
+                    );
+                    if result.diagnostics().errors().next().is_some() {
+                        return Err(Denial::CedarError);
+                    }
+                    if !kernel::obligations(
+                        relationship_allowed,
+                        result.decision() == CedarDecision::Allow,
+                        flow_allowed,
+                    ) {
+                        return Err(Denial::Cedar);
+                    }
                 }
-                if !kernel::obligations(
-                    relationship_allowed,
-                    result.decision() == CedarDecision::Allow,
-                    flow_allowed,
-                ) {
-                    return Err(Denial::Cedar);
-                }
-            }
+                Ok(())
+            };
+            stacker::maybe_grow(
+                CEDAR_STACK_HEADROOM,
+                CEDAR_STACK_SIZE,
+                evaluate,
+            )?;
         }
         if route.operation == Operation::Write {
             self.write(route, descriptor, evidence)?;
