@@ -1,20 +1,32 @@
 """Unit tests targeting the asynchronous PostgreSQL connection pool client."""
 
 import asyncio
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager, nullcontext
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from galadril_vision.common.config import PostgresConnectorConfig
 from galadril_vision.connectors.postgres.client import PostgresClient
 from galadril_vision.connectors.postgres.models import Base
 
 
-class FakeDSN:
-    """Stub to simulate a DSN object converting to string."""
+class _PoolDouble:
+    """Expose the awaited pool operations independently of the patched factory."""
 
-    def __str__(self) -> str:
-        return "postgresql://user:pass@localhost:5432/dbname"
+    def __init__(self) -> None:
+        self.open = AsyncMock()
+        self.close = AsyncMock()
+        self.connection = MagicMock()
+        self.pool = MagicMock(
+            open=self.open, close=self.close, connection=self.connection
+        )
+
+
+async def _assert_no_published_pool(client: PostgresClient) -> None:
+    with pytest.raises(RuntimeError, match="Pool not initialized"):
+        async with client.tenant_connection("tenant-test"):
+            pass
 
 
 @pytest.mark.anyio
@@ -25,21 +37,20 @@ async def test_sqlalchemy_async_runtime_can_enter_greenlet_context() -> None:
 
 
 @pytest.fixture
-def mock_config() -> MagicMock:
-    """Provides a mocked configuration object for the Postgres connector."""
-    config = MagicMock()
-    config.dsn = FakeDSN()
-    config.maintenance_dsn = "postgresql://user:pass@localhost:5432/dbname"
-    config.min_connections = 5
-    config.max_connections = 20
-    config.vector_dimensions = 1024
-    config.graph_name = "test_graph"
-    return config
+def postgres_config() -> PostgresConnectorConfig:
+    """Use production connection settings with a fixed test DSN."""
+    return PostgresConnectorConfig(
+        database="dbname",
+        host="localhost:5432",
+        user="user",
+        password="pass",
+        graph_name="test_graph",
+    )
 
 
 @pytest.mark.anyio
 async def test_connect_waits_until_schema_initialization_finishes(
-    mock_config: MagicMock, monkeypatch: pytest.MonkeyPatch
+    postgres_config: PostgresConnectorConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -55,11 +66,14 @@ async def test_connect_waits_until_schema_initialization_finishes(
         entered.set()
         await release.wait()
 
+    def create_pool(**_options: object) -> Pool:
+        return Pool()
+
     monkeypatch.setattr(
         "galadril_vision.connectors.postgres.client.AsyncConnectionPool",
-        lambda **_options: Pool(),
+        create_pool,
     )
-    client = PostgresClient(config=mock_config)
+    client = PostgresClient(config=postgres_config)
     monkeypatch.setattr(client, "_init_database_infrastructure", provision)
 
     async with asyncio.timeout(5), asyncio.TaskGroup() as connections:
@@ -78,7 +92,7 @@ async def test_connect_waits_until_schema_initialization_finishes(
 
 @pytest.mark.anyio
 async def test_cancelled_schema_initialization_closes_unpublished_pool(
-    mock_config: MagicMock, monkeypatch: pytest.MonkeyPatch
+    postgres_config: PostgresConnectorConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entered = asyncio.Event()
     calls: list[str] = []
@@ -96,11 +110,14 @@ async def test_cancelled_schema_initialization_closes_unpublished_pool(
             await asyncio.Event().wait()
         calls.append("provisioned")
 
+    def create_pool(**_options: object) -> Pool:
+        return Pool()
+
     monkeypatch.setattr(
         "galadril_vision.connectors.postgres.client.AsyncConnectionPool",
-        lambda **_options: Pool(),
+        create_pool,
     )
-    client = PostgresClient(config=mock_config)
+    client = PostgresClient(config=postgres_config)
     monkeypatch.setattr(client, "_init_database_infrastructure", provision)
 
     async with asyncio.timeout(5):
@@ -120,7 +137,7 @@ async def test_cancelled_schema_initialization_closes_unpublished_pool(
 
 @pytest.mark.anyio
 async def test_failed_provisioning_disposes_its_engine_and_pool(
-    mock_config: MagicMock, monkeypatch: pytest.MonkeyPatch
+    postgres_config: PostgresConnectorConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cleanup: list[str] = []
 
@@ -143,15 +160,22 @@ async def test_failed_provisioning_disposes_its_engine_and_pool(
         async def dispose(self) -> None:
             cleanup.append("engine")
 
+    def create_pool(**_options: object) -> Pool:
+        return Pool()
+
     monkeypatch.setattr(
         "galadril_vision.connectors.postgres.client.AsyncConnectionPool",
-        lambda **_options: Pool(),
+        create_pool,
     )
+
+    def create_engine(_dsn: str) -> MigrationEngine:
+        return MigrationEngine()
+
     monkeypatch.setattr(
         "galadril_vision.connectors.postgres.client.create_async_engine",
-        lambda _dsn: MigrationEngine(),
+        create_engine,
     )
-    client = PostgresClient(config=mock_config)
+    client = PostgresClient(config=postgres_config)
 
     with pytest.raises(RuntimeError, match="fixture provisioning failed"):
         await client.connect(initialize_database_infrastructure=True)
@@ -162,93 +186,103 @@ async def test_failed_provisioning_disposes_its_engine_and_pool(
 @pytest.mark.anyio
 @patch("galadril_vision.connectors.postgres.client.AsyncConnectionPool")
 async def test_postgres_client_lifecycle_and_context(
-    mock_pool_cls: MagicMock, mock_config: MagicMock
+    mock_pool_cls: MagicMock, postgres_config: PostgresConnectorConfig
 ) -> None:
     """Validates the standard initialization, explicit connect, and connection pool shutdown."""
-    mock_pool = MagicMock()
-    mock_pool.open = AsyncMock()
-    mock_pool.close = AsyncMock()
-    mock_pool_cls.return_value = mock_pool
+    pool = _PoolDouble()
+    mock_pool_cls.return_value = pool.pool
 
-    client = PostgresClient(config=mock_config)
+    client = PostgresClient(config=postgres_config)
 
     with patch.object(
         client, "_init_database_infrastructure", new_callable=AsyncMock
     ) as mock_init:
         await client.connect(initialize_database_infrastructure=True)
-        mock_init.assert_called_once()
-
-    assert client._pool is mock_pool
+        mock_init.assert_awaited_once()
     mock_pool_cls.assert_called_once_with(
         conninfo="postgresql://user:pass@localhost:5432/dbname",
         min_size=5,
         max_size=20,
         open=False,
-        configure=client._configure_pooled_connection,
+        configure=ANY,
     )
-    mock_pool.open.assert_called_once()
+    pool.open.assert_awaited_once()
 
     await client.connect()
     assert mock_pool_cls.call_count == 1
 
     await client.close()
-    mock_pool.close.assert_called_once()
-    assert client._pool is None
+    pool.close.assert_awaited_once()
+    await _assert_no_published_pool(client)
 
 
 @pytest.mark.anyio
 @patch("galadril_vision.connectors.postgres.client.AsyncConnectionPool")
 async def test_postgres_client_async_context_manager(
-    mock_pool_cls: MagicMock, mock_config: MagicMock
+    mock_pool_cls: MagicMock, postgres_config: PostgresConnectorConfig
 ) -> None:
     """Verifies correct behavior when wrapping the client inside an async context block."""
-    mock_pool = MagicMock()
-    mock_pool.open = AsyncMock()
-    mock_pool.close = AsyncMock()
-    mock_pool_cls.return_value = mock_pool
+    pool = _PoolDouble()
+    mock_pool_cls.return_value = pool.pool
 
     with patch.object(
         PostgresClient,
         "_init_database_infrastructure",
         new_callable=AsyncMock,
     ):
-        async with PostgresClient(config=mock_config) as client:
-            assert client._pool is mock_pool
+        async with PostgresClient(config=postgres_config):
+            pool.open.assert_awaited_once()
+            pool.close.assert_not_awaited()
 
-    mock_pool.close.assert_called_once()
+    pool.close.assert_awaited_once()
 
 
 @pytest.mark.anyio
-async def test_configure_pooled_connection_routines() -> None:
+async def test_configure_pooled_connection_routines(
+    postgres_config: PostgresConnectorConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Ensures sessions use preloaded AGE without privileged dynamic loading."""
-    mock_cursor = AsyncMock()
-    mock_cursor.execute = AsyncMock()
+    execute = AsyncMock()
+    commit = AsyncMock()
+    connection = MagicMock(
+        cursor=MagicMock(return_value=nullcontext(MagicMock(execute=execute))),
+        commit=commit,
+    )
 
-    mock_conn = MagicMock()
-    mock_conn.cursor = MagicMock()
-    mock_conn.cursor.return_value.__aenter__.return_value = mock_cursor
-    mock_conn.commit = AsyncMock()
+    def create_pool(
+        *,
+        configure: Callable[[MagicMock], Awaitable[None]],
+        **_options: object,
+    ) -> MagicMock:
+        async def open_pool() -> None:
+            await configure(connection)
 
-    await PostgresClient._configure_pooled_connection(mock_conn)
+        return MagicMock(open=open_pool, close=AsyncMock())
 
-    mock_cursor.execute.assert_awaited_once_with(
+    monkeypatch.setattr(
+        "galadril_vision.connectors.postgres.client.AsyncConnectionPool",
+        create_pool,
+    )
+    client = PostgresClient(config=postgres_config)
+    await client.connect()
+    await client.close()
+
+    execute.assert_awaited_once_with(
         "SET search_path = public, ag_catalog, '$user';"
     )
-    mock_conn.commit.assert_called_once()
+    commit.assert_awaited_once()
 
 
 @pytest.mark.anyio
 @patch("galadril_vision.connectors.postgres.client.AsyncConnectionPool")
 async def test_connect_infrastructure_failure_rollback(
-    mock_pool_cls: MagicMock, mock_config: MagicMock
+    mock_pool_cls: MagicMock, postgres_config: PostgresConnectorConfig
 ) -> None:
     """Verifies that failures during schema loading trigger automatic pool closure and variable resets."""
-    mock_pool = MagicMock()
-    mock_pool.open = AsyncMock()
-    mock_pool.close = AsyncMock()
-    mock_pool_cls.return_value = mock_pool
+    pool = _PoolDouble()
+    mock_pool_cls.return_value = pool.pool
 
-    client = PostgresClient(config=mock_config)
+    client = PostgresClient(config=postgres_config)
 
     with patch.object(
         client,
@@ -258,84 +292,89 @@ async def test_connect_infrastructure_failure_rollback(
         with pytest.raises(RuntimeError, match="DDL crash"):
             await client.connect(initialize_database_infrastructure=True)
 
-    mock_pool.close.assert_called_once()
-    assert client._pool is None
+    pool.close.assert_awaited_once()
+    await _assert_no_published_pool(client)
 
 
 @pytest.mark.anyio
 @patch("galadril_vision.connectors.postgres.client.create_async_engine")
+@patch("galadril_vision.connectors.postgres.client.AsyncConnectionPool")
 async def test_init_database_infrastructure_flow(
-    mock_create_engine: MagicMock, mock_config: MagicMock
+    mock_pool_cls: MagicMock,
+    mock_create_engine: MagicMock,
+    postgres_config: PostgresConnectorConfig,
 ) -> None:
     """Validates operational schema provisioning and graph creation."""
-    mock_sa_conn = AsyncMock()
-    mock_sa_conn.execute = AsyncMock()
-    mock_sa_conn.run_sync = AsyncMock()
+    empty_result = MagicMock(fetchone=MagicMock(return_value=None))
+    execute = AsyncMock(return_value=empty_result)
+    run_sync = AsyncMock()
+    connection = MagicMock(execute=execute, run_sync=run_sync)
+    dispose = AsyncMock()
+    mock_create_engine.return_value = MagicMock(
+        begin=MagicMock(return_value=nullcontext(connection)), dispose=dispose
+    )
+    mock_pool_cls.return_value = _PoolDouble().pool
 
-    empty_result = MagicMock()
-    empty_result.fetchone.return_value = None
-    mock_sa_conn.execute.return_value = empty_result
-
-    mock_engine = MagicMock()
-    mock_engine.begin.return_value.__aenter__.return_value = mock_sa_conn
-    mock_engine.dispose = AsyncMock()
-    mock_create_engine.return_value = mock_engine
-
-    client = PostgresClient(config=mock_config)
-    await client._init_database_infrastructure()
+    client = PostgresClient(config=postgres_config)
+    await client.connect(initialize_database_infrastructure=True)
+    await client.close()
 
     mock_create_engine.assert_called_once_with(
         "postgresql+psycopg://user:pass@localhost:5432/dbname"
     )
-
-    mock_sa_conn.execute.assert_any_call(ANY)
-    mock_sa_conn.run_sync.assert_awaited_once_with(Base.metadata.create_all)
-    mock_engine.dispose.assert_called_once()
+    execute.assert_any_await(ANY)
+    run_sync.assert_awaited_once_with(Base.metadata.create_all)
+    dispose.assert_awaited_once()
 
 
 @pytest.mark.anyio
+@patch("galadril_vision.connectors.postgres.client.AsyncConnectionPool")
 async def test_init_rejects_noncanonical_vector_dimensions(
-    mock_config: MagicMock,
+    mock_pool_cls: MagicMock, postgres_config: PostgresConnectorConfig
 ) -> None:
     """Prevents runtime mappings from drifting from the migrated vector type."""
-    mock_config.vector_dimensions = 128
-    client = PostgresClient(config=mock_config)
+    mock_pool_cls.return_value = _PoolDouble().pool
+    postgres_config.vector_dimensions = 128
+    client = PostgresClient(config=postgres_config)
 
     with pytest.raises(ValueError, match=r"VECTOR\(1024\)"):
-        await client._init_database_infrastructure()
+        await client.connect(initialize_database_infrastructure=True)
 
 
 @pytest.mark.anyio
+@patch("galadril_vision.connectors.postgres.client.AsyncConnectionPool")
 async def test_connection_context_delivery_success(
-    mock_config: MagicMock,
+    mock_pool_cls: MagicMock, postgres_config: PostgresConnectorConfig
 ) -> None:
-    """Verifies that connection pools yield active connection entities correctly under normal conditions."""
-    client = PostgresClient(config=mock_config)
-    mock_pool = MagicMock()
-    mock_conn = MagicMock()
-    mock_conn.execute = AsyncMock()
-    mock_conn.transaction = MagicMock()
-    mock_pool.connection.return_value.__aenter__.return_value = mock_conn
-    client._pool = mock_pool
+    """Verifies that a public lease sets the tenant before yielding the connection."""
+    execute = AsyncMock()
+    connection = MagicMock(
+        execute=execute, transaction=MagicMock(return_value=nullcontext())
+    )
+    pool = _PoolDouble()
+    pool.connection.return_value = nullcontext(connection)
+    mock_pool_cls.return_value = pool.pool
+    client = PostgresClient(config=postgres_config)
+    await client.connect()
 
     async with client.tenant_connection("tenant-test") as conn:
-        assert conn is mock_conn
-    mock_conn.execute.assert_awaited_once_with(
-        "SELECT set_config('app.tenant_id', %s, true)",
-        ("tenant-test",),
-    )
+        assert conn is connection
+        execute.assert_awaited_once_with(
+            "SELECT set_config('app.tenant_id', %s, true)",
+            ("tenant-test",),
+        )
+
+    await client.close()
 
 
 @pytest.mark.anyio
 async def test_connection_context_uninitialized_error(
-    mock_config: MagicMock,
+    postgres_config: PostgresConnectorConfig,
 ) -> None:
     """Ensures a RuntimeError is thrown if an acquisition is requested prior to calling connect."""
-    client = PostgresClient(config=mock_config)
+    client = PostgresClient(config=postgres_config)
 
-    with pytest.raises(RuntimeError, match="Pool not initialized"):
-        async with client.tenant_connection("tenant-test"):
-            pass
+    await _assert_no_published_pool(client)
 
 
 @pytest.fixture
