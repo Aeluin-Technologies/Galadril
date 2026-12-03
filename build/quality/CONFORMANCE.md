@@ -3428,6 +3428,24 @@ still blocks scores above 30; the workflow can return to it after remediation.
 The workspace LCOV capture completed successfully and reported 512 scores
 above 30 and 379 unmeasured applicable functions. Focused testing of the gate
 CLI improved `main` from CRAP 289.0045 at 2% coverage to 18.1837 at 84%.
+The advisory replay passed all 295 coverage test targets. It reported 511
+scores above 30 as warnings and still failed on 379 unmeasured functions.
 
 - [Workspace coverage and strict CRAP report](https://app.buildbuddy.io/invocation/e4425f7e-6cf5-4784-aa78-5403bd60e471)
 - [Focused quality CLI coverage](https://app.buildbuddy.io/invocation/7e1dcc7b-0794-44e5-8516-de306efa7f0c)
+- [Advisory-mode regression tests](https://app.buildbuddy.io/invocation/0250c22f-a9af-46ad-857b-cdfcf50bfb34)
+- [Workspace coverage with advisory scores](https://app.buildbuddy.io/invocation/2d0920eb-5168-4665-b343-d3094bab5f0b)
+
+### Ambient execution on BuildBuddy
+
+The current shared Firecracker pool booted Linux 6.18.57 with working keyring
+sysctls and Docker 24.0.9. The initial Ambient run created its k3s cluster
+and reached the Istio installation. Kubernetes reported insufficient memory
+for Istiod with the ordinary Docker test profile. Ambient now requests the
+shared Docker E2E profile, which reserves six Compute Units for the cluster
+and application workloads. The scheduling test checks the remote Docker
+configuration. Full integration evidence for the larger profile is pending.
+
+- [Docker and kernel capability probe](https://app.buildbuddy.io/invocation/2d40f8f2-94c4-4ad8-a78c-4fc4dc12783c)
+- [First Ambient run on Firecracker](https://app.buildbuddy.io/invocation/d33aedda-ea10-42e6-a83a-47ace5a1cc44)
+- [Ambient run with the shared E2E profile](https://app.buildbuddy.io/invocation/602b107c-cc8e-4918-9f25-be30b624618a)
