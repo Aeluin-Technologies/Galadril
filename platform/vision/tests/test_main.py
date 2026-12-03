@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -271,55 +272,108 @@ def test_discovery_requires_explicit_tenant_scope() -> None:
         discovery_tenants("../foreign")
 
 
-def test_discovery_reloads_changed_publications_and_stops_on_cancellation() -> (
-    None
-):
-    from galadril_registry_api import PipelineArtifact
+def test_discovery_joins_deactivated_consumer_before_reactivation() -> None:
+    """Joins the old revision on deactivation and closes the new one on cancellation."""
+    from galadril_registry_api import PipelineArtifact, RegistryClient
     from galadril_vision.main import serve_publications
 
-    config = _vision_config()
-    artifact = PipelineArtifact("mail", "a" * 32, b"{}")
-    client = MagicMock()
-    client.list_published_pipelines = AsyncMock(
-        side_effect=[(artifact,), (artifact,), ()]
-    )
-    close_client = AsyncMock()
-    client.close = close_client
-    app = MagicMock()
-    stop_app = AsyncMock()
-    app.stop = stop_app
+    async def verify_lifecycle() -> None:
+        bootstrap = _vision_config()
+        definition = b'{"name":"mail","sources":[],"pipeline":[]}'
+        original_artifact = PipelineArtifact("mail", "a" * 32, definition)
+        replacement_artifact = PipelineArtifact("mail", "b" * 32, definition)
+        close = AsyncMock()
+        registry = MagicMock(
+            spec=RegistryClient,
+            close=close,
+            list_published_pipelines=AsyncMock(
+                side_effect=[
+                    (original_artifact,),
+                    (original_artifact,),
+                    (),
+                    (replacement_artifact,),
+                ]
+            ),
+        )
+        started = (asyncio.Event(), asyncio.Event())
+        joined = (asyncio.Event(), asyncio.Event())
 
-    async def run() -> None:
-        await asyncio.Event().wait()
+        async def run(index: int) -> None:
+            started[index].set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                joined[index].set()
 
-    app.run = run
-    real_sleep = asyncio.sleep
-    polls = 0
+        stop_original = AsyncMock()
+        stop_replacement = AsyncMock()
+        original_app = MagicMock(run=partial(run, 0), stop=stop_original)
+        replacement_app = MagicMock(run=partial(run, 1), stop=stop_replacement)
+        apps = (original_app, replacement_app)
+        started_revisions: list[str] = []
 
-    async def tick(delay: float) -> None:
-        nonlocal polls
-        polls += 1
-        if polls == 3:
-            raise asyncio.CancelledError
-        await real_sleep(0)
+        def build_consumer(
+            config: VisionConfig,
+            *,
+            role: ServiceRole,
+            pipelines: tuple[VisionConfig, ...],
+        ) -> MagicMock:
+            assert config is bootstrap
+            assert role is ServiceRole.CPU
+            (pipeline,) = pipelines
+            assert pipeline.runtime_tenant_id == "tenant"
+            assert pipeline.runtime_pipeline_id == "mail"
+            assert pipeline.connectors is bootstrap.connectors
+            app = apps[len(started_revisions)]
+            started_revisions.append(pipeline.name)
+            return app
 
-    with (
-        patch("galadril_vision.main.RegistryClient", return_value=client),
-        patch(
-            "galadril_vision.main.pipeline_from_artifact", return_value=config
-        ),
-        patch(
-            "galadril_vision.main.build_stream_app", return_value=app
-        ) as build,
-        patch("galadril_vision.main.asyncio.sleep", side_effect=tick),
-        pytest.raises(asyncio.CancelledError),
-    ):
-        asyncio.run(serve_publications(config, ServiceRole.CPU, ("tenant",)))
-    build.assert_called_once_with(
-        config, role=ServiceRole.CPU, pipelines=(config,)
-    )
-    stop_app.assert_awaited_once()
-    close_client.assert_awaited_once()
+        polls = 0
+
+        async def tick(_delay: float) -> None:
+            nonlocal polls
+            polls += 1
+            if polls == 1:
+                await started[0].wait()
+            elif polls == 2:
+                stop_original.assert_not_awaited()
+                assert started_revisions == [
+                    f"tenant/mail/{original_artifact.revision_id}"
+                ]
+            elif polls == 3:
+                stop_original.assert_awaited_once()
+                assert joined[0].is_set()
+                assert started_revisions == [
+                    f"tenant/mail/{original_artifact.revision_id}"
+                ]
+                close.assert_not_awaited()
+            else:
+                await started[1].wait()
+                raise asyncio.CancelledError
+
+        with (
+            patch("galadril_vision.main.RegistryClient", return_value=registry),
+            patch(
+                "galadril_vision.main.build_stream_app",
+                side_effect=build_consumer,
+            ),
+            patch("galadril_vision.main.asyncio.sleep", side_effect=tick),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await asyncio.wait_for(
+                serve_publications(bootstrap, ServiceRole.CPU, ("tenant",)),
+                timeout=1.0,
+            )
+
+        assert started_revisions == [
+            f"tenant/mail/{original_artifact.revision_id}",
+            f"tenant/mail/{replacement_artifact.revision_id}",
+        ]
+        assert joined[1].is_set()
+        stop_replacement.assert_awaited_once()
+        close.assert_awaited_once()
+
+    asyncio.run(verify_lifecycle())
 
 
 def test_graphical_layout_is_accepted_without_changing_service_connectors() -> (

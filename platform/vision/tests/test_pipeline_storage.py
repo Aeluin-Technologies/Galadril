@@ -390,7 +390,12 @@ def test_runtime_registry_routes_each_tenant_without_cross_tenant_fallback() -> 
         registry.for_command("tenant_b", first.name)
 
 
-def test_shared_ingress_dispatches_only_matching_tenant_handlers() -> None:
+@pytest.mark.parametrize(
+    ("revision", "deployed"), [("a" * 32, True), ("b" * 32, False)]
+)
+def test_shared_ingress_dispatches_only_the_deployed_revision(
+    revision: str, deployed: bool
+) -> None:
     first = _published_config("tenant_a", "daily", "a" * 32, "camera")
     companion = _published_config("tenant_a", "archive", "c" * 32, "camera")
     second = _published_config("tenant_b", "daily", "b" * 32, "camera")
@@ -399,11 +404,13 @@ def test_shared_ingress_dispatches_only_matching_tenant_handlers() -> None:
         for pipeline in (first, companion, second)
     }
 
+    reject = AsyncMock(return_value=())
+
     def handler_for(*, pipeline: str, **_settings: object) -> MagicMock:
         return MagicMock(
             spec=IngressHandler,
             handle_record=handle_records[pipeline],
-            reject=AsyncMock(return_value=()),
+            reject=reject,
         )
 
     record = CanonicalRecord(
@@ -417,7 +424,7 @@ def test_shared_ingress_dispatches_only_matching_tenant_handlers() -> None:
         topic="raw",
         tenant_id="tenant_a",
         pipeline_id="daily",
-        revision_id="a" * 32,
+        revision_id=revision,
         payload={},
     )
 
@@ -450,9 +457,14 @@ def test_shared_ingress_dispatches_only_matching_tenant_handlers() -> None:
 
     asyncio.run(publish_to_ingress())
 
-    handle_records[first.name].assert_awaited_once_with(
-        envelope, record, started_at=ANY, source_id="camera"
-    )
+    if deployed:
+        handle_records[first.name].assert_awaited_once_with(
+            envelope, record, started_at=ANY, source_id="camera"
+        )
+        reject.assert_not_awaited()
+    else:
+        handle_records[first.name].assert_not_awaited()
+        reject.assert_awaited_once_with(envelope, ANY, started_at=ANY)
     handle_records[companion.name].assert_not_awaited()
     handle_records[second.name].assert_not_awaited()
 

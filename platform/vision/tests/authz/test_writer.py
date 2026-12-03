@@ -130,6 +130,11 @@ async def test_production_channel_uses_tls_and_token_credentials(
         ("123_invalid_type:id", "reader", "resource object type is invalid"),
         ("raw:", "reader", "resource object id is empty"),
         (
+            "folder:tenant_alpha/doc",
+            "reader",
+            "Vision does not own this relationship category",
+        ),
+        (
             "raw:tenant_alpha/doc",
             "invalid-relation-name!",
             "relation is invalid",

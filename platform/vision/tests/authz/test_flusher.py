@@ -276,6 +276,42 @@ async def test_terminal_failure_is_dead_lettered_and_rescheduled() -> None:
 
 
 @pytest.mark.anyio
+async def test_cancelled_write_leaves_the_row_leased_for_replay() -> None:
+    """A cancelled write leaves disposition to the next lease instead of the DLQ."""
+    flusher, write, produce = _flusher()
+    writing = asyncio.Event()
+    released = asyncio.Event()
+
+    async def hold_write(_tenant: str, _tuples: list[AuthzTuple]) -> None:
+        writing.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            released.set()
+
+    write.side_effect = hold_write
+    cursor = MagicMock(
+        fetchall=AsyncMock(return_value=[(1, "t1", "obj", _VALID_TUPLES, 0)])
+    )
+    execute = AsyncMock(return_value=cursor)
+    worker = asyncio.create_task(
+        flusher.run_forever(conn=_connection(execute), batch_size=1)
+    )
+
+    try:
+        await asyncio.wait_for(writing.wait(), timeout=1.0)
+    finally:
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+
+    assert released.is_set()
+    execute.assert_awaited_once_with(ANY, (ANY, 1, ANY))
+    write.assert_awaited_once_with("t1", [_EXPECTED_TUPLE])
+    produce.assert_not_awaited()
+
+
+@pytest.mark.anyio
 async def test_already_stopped_worker_does_not_claim_rows() -> None:
     """Leaves the database untouched when shutdown precedes startup."""
     execute = AsyncMock()
