@@ -54,13 +54,35 @@ _MAX_SIMILARITY_RESULTS = 256
 _READ_BATCH_BYTES = 152 * 1024
 # Match psycopg's default JSONB decoder to preserve signed values.
 _decode_json: Callable[[str], object] = loads
-_PROTOTYPE_DOMAIN = """
+_PROTOTYPE_DOMAIN = sql.SQL("""
     FROM identity_prototypes
     WHERE tenant_id = %s AND modality = %s
       AND gol_value IS NOT NULL AND gol_receipt IS NOT NULL
+""")
+_DISCOVER_PROTOTYPES = sql.SQL("""
+    WITH signed_domain AS NOT MATERIALIZED (
+        SELECT entity_id, gol_value, gol_receipt, prototype_revision
+        {domain}
+    ), budget AS MATERIALIZED (
+        SELECT EXISTS (
+            SELECT 1 FROM signed_domain
+            ORDER BY entity_id LIMIT 1 OFFSET {budget}
+        ) AS exceeded
+    )
+    SELECT entity_id, gol_value::text, gol_receipt, prototype_revision::text
+    FROM signed_domain
+    WHERE NOT (SELECT exceeded FROM budget)
+    UNION ALL SELECT NULL, NULL, NULL, NULL FROM budget WHERE exceeded
     ORDER BY entity_id
-    LIMIT 4097
-"""
+""").format(domain=_PROTOTYPE_DOMAIN, budget=sql.Literal(_MAX_PROTOTYPES))
+_CONFIRM_PROTOTYPES = sql.SQL("""
+    SELECT entity_id, prototype_revision::text
+    {domain}
+    ORDER BY entity_id
+    LIMIT {max_revisions}
+""").format(
+    domain=_PROTOTYPE_DOMAIN, max_revisions=sql.Literal(_MAX_PROTOTYPES + 1)
+)
 
 
 def _normalize_similarity_vector(vector: Sequence[float]) -> tuple[float, ...]:
@@ -497,7 +519,8 @@ class VectorStore:
 
         An owned SQL lease is released before decoding the signed proposals or
         checking Gateway receipts. A caller supplying a connection retains
-        responsibility for its transaction.
+        responsibility for its transaction. The SQL snapshot checks the catalogue
+        count before transferring proposals.
 
         Args:
             embedding: Query vector matching the configured dimensions.
@@ -531,18 +554,23 @@ class VectorStore:
 
         async def read(
             connection: AsyncConnection[TupleRow],
-        ) -> list[tuple[object, ...]]:
+        ) -> list[tuple[object, ...]] | None:
             with tracer.start_as_current_span(
                 "vision.identity.sql.discover",
                 record_exception=False,
                 set_status_on_exception=False,
             ) as span:
                 cursor = await connection.execute(
-                    "SELECT entity_id, gol_value::text, gol_receipt, prototype_revision::text "
-                    + _PROTOTYPE_DOMAIN,
+                    _DISCOVER_PROTOTYPES,
                     (tenant_id, modality_key),
                 )
                 rows: list[tuple[object, ...]] = await cursor.fetchall()
+                # Entity IDs and revisions are non-null on catalogue rows.
+                if rows == [(None, None, None, None)]:
+                    span.set_attribute(
+                        "identity.prototype.count", _MAX_PROTOTYPES + 1
+                    )
+                    return None
                 span.set_attribute("identity.prototype.count", len(rows))
                 return rows
 
@@ -551,7 +579,7 @@ class VectorStore:
                 rows = await read(conn)
         else:
             rows = await read(connection)
-        if len(rows) > _MAX_PROTOTYPES:
+        if rows is None or len(rows) > _MAX_PROTOTYPES:
             raise VectorSearchError("Identity candidate budget exceeded")
         revisions: list[tuple[str, str]] = []
         batches: list[GolEffect] = []
@@ -628,8 +656,7 @@ class VectorStore:
             set_status_on_exception=False,
         ) as span:
             cursor = await connection.execute(
-                "SELECT entity_id, prototype_revision::text "
-                + _PROTOTYPE_DOMAIN,
+                _CONFIRM_PROTOTYPES,
                 (
                     normalize_tenant_id(tenant_id),
                     normalize_embedding_modality(modality),

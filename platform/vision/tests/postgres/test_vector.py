@@ -21,7 +21,7 @@ from galadril_vision.connectors.postgres.vector import (
     VectorStore,
 )
 from galadril_vision.identity.contracts import ResolutionDecision
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow
 from pydantic import JsonValue, TypeAdapter
 
@@ -309,10 +309,11 @@ async def test_equal_similarity_is_ordered_after_the_catalogue_lease(
     assert query is not None
     arguments: tuple[object, ...] = query.args
     statement, parameters = arguments
-    assert isinstance(statement, str)
-    assert "gol_value::text" in statement
-    assert "ORDER BY entity_id" in statement
-    assert "LIMIT 4097" in statement
+    assert isinstance(statement, sql.Composable)
+    query_text = statement.as_string(None)
+    assert "gol_value::text" in query_text
+    assert "ORDER BY entity_id" in query_text
+    assert "LIMIT 1 OFFSET 4096" in query_text
     assert parameters == ("tenant-a", "text")
 
 
@@ -373,12 +374,19 @@ async def test_invalid_identity_queries_never_acquire_a_lease(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [(None, None, None, None)],
+        [("entity-a", "{}", "receipt-a", "revision-a")] * 4097,
+    ],
+)
 async def test_identity_catalogue_overflow_fails_before_authorization(
     mock_postgres_client: _ClientMock,
     postgres_config: PostgresConnectorConfig,
+    rows: list[tuple[object, ...]],
 ) -> None:
     store = VectorStore(mock_postgres_client.client, postgres_config)
-    rows = [("entity-a", "{}", "receipt-a", "revision-a")] * 4097
     connection, _ = _connection_mock(rows)
 
     authorize = MagicMock()
@@ -474,8 +482,14 @@ async def test_confirmation_detects_changes_to_even_denied_prototypes(
     )
     call = execute.await_args
     assert call is not None
-    statement, parameters = cast("tuple[str, tuple[str, str]]", call.args)
-    assert statement.startswith("SELECT entity_id, prototype_revision::text")
+    arguments: tuple[object, ...] = call.args
+    statement, parameters = arguments
+    assert isinstance(statement, sql.Composable)
+    assert (
+        statement.as_string(None)
+        .lstrip()
+        .startswith("SELECT entity_id, prototype_revision::text")
+    )
     assert parameters == ("tenant-a", "text")
 
 
@@ -662,7 +676,10 @@ async def test_find_resolution_candidates_ignores_unsigned_side_tables(
     )
     call = execute.await_args
     assert call is not None
-    query, params = cast("tuple[str, tuple[str, str]]", call.args)
+    arguments: tuple[object, ...] = call.args
+    statement, params = arguments
+    assert isinstance(statement, sql.Composable)
+    query = statement.as_string(None)
     assert "identity_prototypes" in query
     assert "gol_receipt IS NOT NULL" in query
     assert "identity_links" not in query
