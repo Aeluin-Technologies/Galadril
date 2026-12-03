@@ -205,7 +205,7 @@ async def pin_compiler_images(bootstrap: Bootstrap, *, pull: bool) -> None:
         updates["DOCUMENT_COMPILER_RUNTIME_REVISION"] = revision
         trace.get_current_span().add_event("compiler.runtime.selected")
     if updates:
-        bootstrap.update_environment(updates)
+        await asyncio.to_thread(bootstrap.update_environment, updates)
 
 
 def _runtime_revision(worker: str, bundle: str) -> str:

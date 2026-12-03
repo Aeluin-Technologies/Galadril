@@ -116,8 +116,9 @@ async def prepare_bundle(bootstrap: Bootstrap, console: Console) -> None:
         except tex_bundle.BundleError:
             pass
         raise
-    bootstrap.update_environment(
-        {"DOCUMENT_COMPILER_BUNDLE_SHA256": result.sha256}
+    await asyncio.to_thread(
+        bootstrap.update_environment,
+        {"DOCUMENT_COMPILER_BUNDLE_SHA256": result.sha256},
     )
     console.print(f"Bundle ready: {result.files} resources.")
 

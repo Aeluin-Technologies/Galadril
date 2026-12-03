@@ -24,6 +24,8 @@ from .identity import WORKLOADS, certificates
 from .jwt import initialize, issue_token
 from .mcp_credentials import CREDENTIALS, private_file
 
+_STATE_LOCK_FILENAME = ".initialize.lock"
+
 SECRET_NAMES = (
     "MINIO_ROOT_PASSWORD",
     "POSTGRES_PASSWORD",
@@ -188,7 +190,7 @@ class Bootstrap:
     ) -> State:
         private_directory(self.root / ".local")
         private_directory(self.state)
-        with locked(self.state / ".initialize.lock"):
+        with locked(self.state / _STATE_LOCK_FILENAME):
             return self._prepare(imported, openai_key)
 
     def _prepare(
@@ -335,9 +337,27 @@ class Bootstrap:
         return parse_environment(self.state / "compose.env")
 
     def update_environment(self, values: dict[str, str]) -> None:
-        env = self.environment()
-        env.update(values)
-        write(self.state / "compose.env", environment_text(env))
+        """Publish settings while serializing against initialization and other writers.
+
+        Args:
+            values: Settings to merge into the existing generated environment.
+
+        Raises:
+            BootstrapError: The generated environment is missing or redirected.
+        """
+        if (
+            self.state.parent.is_symlink()
+            or self.state.is_symlink()
+            or not self.state.is_dir()
+        ):
+            raise BootstrapError(
+                "Development environment is missing or symlinked"
+            )
+
+        with locked(self.state / _STATE_LOCK_FILENAME):
+            env = self.environment()
+            env.update(values)
+            write(self.state / "compose.env", environment_text(env))
 
     def token(self, subject: str, tenant: str) -> Path:
         if not subject or not tenant or max(len(subject), len(tenant)) > 128:

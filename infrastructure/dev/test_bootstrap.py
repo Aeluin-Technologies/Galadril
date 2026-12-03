@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import fcntl
 import io
 import json
 import shutil
@@ -220,6 +221,33 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
                 (state / name / "cert.pem").read_bytes()
             )
             certificate.verify_directly_issued_by(ca)
+
+    async def test_environment_updates_share_initialization_lock(self) -> None:
+        await self.bootstrap.initialize()
+        lock_path = self.bootstrap.state / ".initialize.lock"
+        read_environment = self.bootstrap.environment
+
+        def read_with_lock_held(_bootstrap: Bootstrap) -> dict[str, str]:
+            with (
+                lock_path.open("rb+") as lock,
+                self.assertRaises(BlockingIOError),
+            ):
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return read_environment()
+
+        with patch.object(Bootstrap, "environment", new=read_with_lock_held):
+            await asyncio.gather(
+                asyncio.to_thread(
+                    self.bootstrap.update_environment, {"EXAMPLE_A": "first"}
+                ),
+                asyncio.to_thread(
+                    self.bootstrap.update_environment, {"EXAMPLE_B": "second"}
+                ),
+            )
+
+        saved = self.bootstrap.environment()
+        self.assertEqual(saved["EXAMPLE_A"], "first")
+        self.assertEqual(saved["EXAMPLE_B"], "second")
 
     async def test_certificate_has_loopback_sans_workload_identity_and_valid_chain(
         self,
