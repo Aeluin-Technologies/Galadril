@@ -32,6 +32,56 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.toolsets import AbstractToolset
 
 
+def _settings(**updates: object) -> Settings:
+    return Settings.model_validate(
+        {
+            "gateway_tools_url": "http://gateway/tools",
+            "models": {
+                "local": ModelConfig(model="local", base_url="http://model/v1")
+            },
+            "default_model": "local",
+            **updates,
+        }
+    )
+
+
+def _resumed_request(
+    reports: tuple[AgentReport, ...], *, cost: Decimal | None = None
+) -> RunRequest:
+    return RunRequest(
+        prompt="Continue the research",
+        capability=SecretStr("a" * 64),
+        resume_state=ExecutionState(
+            messages=pack_text(
+                ModelMessagesTypeAdapter.dump_json(
+                    [
+                        ModelRequest(
+                            parts=[
+                                UserPromptPart("Continue from the checkpoint")
+                            ]
+                        ),
+                    ]
+                ).decode()
+            ),
+            requests=1,
+            tool_calls=0,
+            input_tokens=8,
+            output_tokens=2,
+            cost_usd=cost,
+            elapsed_seconds=1,
+            safe=True,
+            mission="Complete the synthesis",
+            team_reports=TeamReports(reports=reports).model_dump_json(),
+        ).model_dump_json(),
+        resume_source="b" * 32,
+        team=TeamDefinition(
+            id="user.team.research",
+            name="Research",
+            agents=(AgentDefinition(id="reviewer", mission="Verify evidence"),),
+        ),
+    )
+
+
 class ConsultationRuntime(Runtime):
     __slots__ = ()
 
@@ -42,10 +92,10 @@ class ConsultationRuntime(Runtime):
 
 
 @pytest.mark.parametrize(
-    "outcome", ["allowed", "exhausted", "retry", "cancelled"]
+    "outcome", ["allowed", "exhausted", "retry", "cancelled", "oversized"]
 )
 def test_resumed_team_consultation_admission(
-    outcome: Literal["allowed", "exhausted", "retry", "cancelled"],
+    outcome: Literal["allowed", "exhausted", "retry", "cancelled", "oversized"],
 ) -> None:
     async def scenario() -> None:
         specialist_calls = 0
@@ -62,6 +112,8 @@ def test_resumed_team_consultation_admission(
                     raise RuntimeError("Specialist unavailable")
                 if outcome == "cancelled":
                     await asyncio.Event().wait()
+                if outcome == "oversized":
+                    return "Evidence collected. " * 500
                 return "Verified the filing deadline."
             finally:
                 released.set()
@@ -102,59 +154,15 @@ def test_resumed_team_consultation_admission(
                 )
             }
 
-        state = ExecutionState(
-            messages=pack_text(
-                ModelMessagesTypeAdapter.dump_json(
-                    [
-                        ModelRequest(
-                            parts=[
-                                UserPromptPart("Continue from the checkpoint")
-                            ]
-                        ),
-                    ]
-                ).decode()
-            ),
-            requests=1,
-            tool_calls=0,
-            input_tokens=8,
-            output_tokens=2,
-            cost_usd=Decimal("1" if outcome == "exhausted" else "0.5"),
-            elapsed_seconds=1,
-            safe=True,
-            mission="Complete the synthesis",
-            team_reports=TeamReports(
-                reports=(AgentReport(agent_id="reviewer", content="A report."),)
-            ).model_dump_json(),
+        request = _resumed_request(
+            (AgentReport(agent_id="reviewer", content="A report."),),
+            cost=Decimal("1" if outcome == "exhausted" else "0.5"),
         )
         async with httpx.AsyncClient() as client:
             runtime = ConsultationRuntime(
-                Settings(
-                    gateway_tools_url="http://gateway/tools",
-                    models={
-                        "local": ModelConfig(
-                            model="local", base_url="http://model/v1"
-                        )
-                    },
-                    default_model="local",
-                    chat_cost_limit_usd=Decimal("1"),
-                ),
+                _settings(chat_cost_limit_usd="1"),
                 client,
                 model=FunctionModel(specialist, stream_function=synthesis),
-            )
-            request = RunRequest(
-                prompt="Continue the research",
-                capability=SecretStr("a" * 64),
-                resume_state=state.model_dump_json(),
-                resume_source="b" * 32,
-                team=TeamDefinition(
-                    id="user.team.research",
-                    name="Research",
-                    agents=(
-                        AgentDefinition(
-                            id="reviewer", mission="Verify evidence"
-                        ),
-                    ),
-                ),
             )
             chunks: list[Chunk] = []
 
@@ -195,9 +203,82 @@ def test_resumed_team_consultation_admission(
                     "Specialist could not complete this follow-up.",
                     unavailable,
                 ]
+            elif outcome == "oversized":
+                assert results == [
+                    "Specialist follow-up exceeded its report budget."
+                ]
             else:
                 assert len(results) == 1
                 assert "Verified the filing deadline." in results[0]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("request_limit", [4, 8])
+def test_isolated_archive_reports_reserve_disclosure_and_synthesis_turns(
+    request_limit: int,
+) -> None:
+    async def scenario() -> None:
+        archived_report = "Earlier independent review."
+        results: list[str] = []
+        reserved = request_limit == 4
+
+        async def synthesis(
+            messages: list[ModelMessage], info: AgentInfo
+        ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+            assert "Verify evidence" not in (info.instructions or "")
+            tools = {tool.name for tool in info.function_tools}
+            if reserved:
+                assert tools.isdisjoint(
+                    {"consult_specialist", "read_isolated_reports"}
+                )
+                yield "Synthesis complete."
+                return
+            last = messages[-1]
+            if isinstance(last, ModelRequest):
+                for part in last.parts:
+                    if isinstance(part, ToolReturnPart):
+                        assert isinstance(part.content, str)
+                        results.append(part.content)
+            if not results:
+                assert {"consult_specialist", "read_isolated_reports"} <= tools
+                assert archived_report not in str(messages)
+                yield {
+                    0: DeltaToolCall(
+                        name="read_isolated_reports", json_args="{}"
+                    )
+                }
+            elif len(results) == 1:
+                assert archived_report in results[0]
+                yield {
+                    0: DeltaToolCall(
+                        name="consult_specialist",
+                        json_args='{"agent_id":"reviewer","question":"Check the date."}',
+                    )
+                }
+            else:
+                yield "Synthesis complete."
+
+        request = _resumed_request(
+            (
+                AgentReport(agent_id="reviewer", content="Current report."),
+                AgentReport(agent_id="retired", content=archived_report),
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            runtime = ConsultationRuntime(
+                _settings(max_model_requests=request_limit),
+                client,
+                model=FunctionModel(stream_function=synthesis),
+            )
+            chunks = [chunk async for chunk in runtime.stream(request)]
+        assert chunks[-1].kind == "completed"
+        assert not any(chunk.kind == "tool" for chunk in chunks)
+        if reserved:
+            assert results == []
+        else:
+            assert len(results) == 2
+            assert results[1] == "Specialist unavailable for this follow-up."
 
     asyncio.run(scenario())
 
