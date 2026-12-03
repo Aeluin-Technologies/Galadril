@@ -217,6 +217,7 @@ class OAuthProvider:
         self.refreshes = 0
         self.revocations = 0
         self.invalid_refresh = False
+        self.invalid_key_catalog = False
         self.nonce_override: str | None = None
 
     async def transport(self, request: httpx.Request) -> httpx.Response:
@@ -241,6 +242,8 @@ class OAuthProvider:
             )
         assert request.url.host == "auth.openai.com"
         if request.url.path.endswith("jwks.json"):
+            if self.invalid_key_catalog:
+                return httpx.Response(200, json={"keys": {}})
             return httpx.Response(200, json={"keys": [self.public]})
         if request.url.path.endswith("openid-configuration"):
             return httpx.Response(
@@ -462,6 +465,29 @@ async def test_malformed_provider_nonce_leaves_the_account_disconnected(
             await provider.connect(broker)
         assert not (await broker.status("a" * 64)).connected
         assert await broker.access("a" * 64) is None
+
+
+@pytest.mark.anyio
+async def test_invalid_key_catalog_is_not_reused_by_the_next_sign_in(
+    tmp_path: Path,
+) -> None:
+    provider = OAuthProvider()
+    provider.invalid_key_catalog = True
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(provider.transport)
+    ) as client:
+        broker = ChatGPTAccounts(
+            tmp_path / "accounts.sqlite", b"k" * 32, client
+        )
+        with pytest.raises(
+            AccountFailure, match="Invalid provider signing keys"
+        ):
+            await provider.connect(broker)
+        assert not (await broker.status("a" * 64)).connected
+
+        provider.invalid_key_catalog = False
+        await provider.connect(broker)
+        assert (await broker.status("a" * 64)).connected
 
 
 @pytest.mark.anyio

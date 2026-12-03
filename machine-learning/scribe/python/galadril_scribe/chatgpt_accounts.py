@@ -480,6 +480,73 @@ class ChatGPTAccounts:
         except (httpx.HTTPError, ValueError) as error:
             raise AccountFailure("Provider unavailable") from error
 
+    async def _validate_callback_credentials(
+        self,
+        token_response: dict[str, JsonValue],
+        *,
+        client_id: str,
+        expected_nonce: str,
+        previous_subject: str | None,
+    ) -> tuple[_Tokens, _Identity]:
+        """Accept only a verified identity and cache the usable signing keys."""
+        try:
+            tokens = _Tokens.model_validate(token_response)
+            if tokens.id_token is None:
+                raise AccountFailure("Missing account identity")
+            refresh_keys = not self.jwks or time.monotonic() >= self.jwks_until
+            keys_response = (
+                await self._json("GET", ISSUER + "/.well-known/jwks.json")
+                if refresh_keys
+                else self.jwks
+            )
+            raw_header: object = jwt.get_unverified_header(
+                tokens.id_token.get_secret_value()
+            )
+            header = _PROVIDER_OBJECT.validate_python(raw_header, strict=True)
+            raw_keys = keys_response.get("keys")
+            if not isinstance(raw_keys, list) or len(raw_keys) > 16:
+                raise AccountFailure("Invalid provider signing keys")
+            keys = [
+                item
+                for item in raw_keys
+                if isinstance(item, dict)
+                and item.get("kid") == header.get("kid")
+                and item.get("kty") == "RSA"
+            ]
+            if len(keys) != 1:
+                raise AccountFailure("Unknown provider signing key")
+            key = jwt.PyJWK.from_dict(keys[0], algorithm="RS256")
+            claims = _Identity.model_validate(
+                jwt.decode(
+                    tokens.id_token.get_secret_value(),
+                    key,
+                    algorithms=["RS256"],
+                    issuer=ISSUER,
+                    audience=client_id,
+                    options={
+                        "require": ["iss", "aud", "sub", "exp", "iat", "nonce"]
+                    },
+                )
+            )
+            if not claims.nonce.isascii() or not expected_nonce.isascii():
+                raise AccountFailure("Invalid account identity")
+            if not hmac.compare_digest(claims.nonce, expected_nonce) or (
+                previous_subject is not None and claims.sub != previous_subject
+            ):
+                raise AccountFailure("Account identity changed")
+            if refresh_keys:
+                self.jwks = keys_response
+                self.jwks_until = time.monotonic() + 300
+            return tokens, claims
+        except (
+            jwt.PyJWTError,
+            ValidationError,
+            ValueError,
+        ) as validation_error:
+            raise AccountFailure(
+                "Invalid account identity"
+            ) from validation_error
+
     async def complete(
         self,
         state: str,
@@ -531,58 +598,12 @@ class ChatGPTAccounts:
                 "resource": RESOURCE,
             },
         )
-        try:
-            tokens = _Tokens.model_validate(token_response)
-            if tokens.id_token is None:
-                raise AccountFailure("Missing account identity")
-            if not self.jwks or time.monotonic() >= self.jwks_until:
-                self.jwks = await self._json(
-                    "GET", ISSUER + "/.well-known/jwks.json"
-                )
-                self.jwks_until = time.monotonic() + 300
-            raw_header: object = jwt.get_unverified_header(
-                tokens.id_token.get_secret_value()
-            )
-            header = _PROVIDER_OBJECT.validate_python(raw_header, strict=True)
-            raw_keys = self.jwks.get("keys")
-            if not isinstance(raw_keys, list) or len(raw_keys) > 16:
-                raise AccountFailure("Invalid provider signing keys")
-            keys = [
-                item
-                for item in raw_keys
-                if isinstance(item, dict)
-                and item.get("kid") == header.get("kid")
-                and item.get("kty") == "RSA"
-            ]
-            if len(keys) != 1:
-                raise AccountFailure("Unknown provider signing key")
-            key = jwt.PyJWK.from_dict(keys[0], algorithm="RS256")
-            claims = _Identity.model_validate(
-                jwt.decode(
-                    tokens.id_token.get_secret_value(),
-                    key,
-                    algorithms=["RS256"],
-                    issuer=ISSUER,
-                    audience=issued,
-                    options={
-                        "require": ["iss", "aud", "sub", "exp", "iat", "nonce"]
-                    },
-                )
-            )
-            if not claims.nonce.isascii() or not pending.nonce.isascii():
-                raise AccountFailure("Invalid account identity")
-            if not hmac.compare_digest(claims.nonce, pending.nonce) or (
-                saved and claims.sub != saved.subject
-            ):
-                raise AccountFailure("Account identity changed")
-        except (
-            jwt.PyJWTError,
-            ValidationError,
-            ValueError,
-        ) as validation_error:
-            raise AccountFailure(
-                "Invalid account identity"
-            ) from validation_error
+        tokens, claims = await self._validate_callback_credentials(
+            token_response,
+            client_id=issued,
+            expected_nonce=pending.nonce,
+            previous_subject=saved.subject if saved else None,
+        )
         registration = _Registration(
             id=saved.id if saved else uuid.uuid4().hex,
             client_id=issued,
@@ -684,52 +705,58 @@ class ChatGPTAccounts:
                     if saved.tokens
                     else None
                 )
-            if saved.tokens is None or saved.tokens.refresh_token is None:
-                await self._end_lease(owner, saved, lease, clear=True)
-                raise AccountFailure("Account requires reconnection")
-            try:
-                response = await self._json(
-                    "POST",
-                    ISSUER + "/api/accounts/oauth/token",
-                    data={
-                        "grant_type": "refresh_token",
-                        "client_id": saved.client_id,
-                        "refresh_token": saved.tokens.refresh_token.get_secret_value(),
-                        "resource": RESOURCE,
-                    },
-                )
-                tokens = _Tokens.model_validate(
-                    {
-                        "scope": saved.tokens.scope,
-                        "id_token": saved.tokens.id_token,
-                        **response,
-                    }
-                )
-                if (
-                    tokens.refresh_token is None
-                    or _DIRECT_SCOPE not in tokens.scope.split()
-                ):
-                    raise _InvalidGrant("Account requires reconnection")
-                renewed = saved.model_copy(
-                    update={
-                        "tokens": tokens,
-                        "expires_at": int(time.time()) + tokens.expires_in,
-                    }
-                )
-                await self._end_lease(owner, renewed, lease)
-                self.outcomes.add(
-                    1, {"operation": "refresh", "outcome": "completed"}
-                )
-                return AccessCredential(
-                    token=tokens.access_token, registration=saved.id
-                )
-            except _InvalidGrant:
-                await self._end_lease(owner, saved, lease, clear=True)
-                raise
-            except (AccountFailure, ValidationError):
-                await self._end_lease(owner, saved, lease)
-                raise AccountFailure("Account renewal unavailable") from None
+            return await self._renew_access(owner, saved, lease)
         raise AccountFailure("Account renewal is busy")
+
+    async def _renew_access(
+        self, owner: str, saved: _Registration, lease: str
+    ) -> AccessCredential:
+        """Exchange a leased credential and replace it only while the lease is owned."""
+        if saved.tokens is None or saved.tokens.refresh_token is None:
+            await self._end_lease(owner, saved, lease, clear=True)
+            raise AccountFailure("Account requires reconnection")
+        try:
+            response = await self._json(
+                "POST",
+                ISSUER + "/api/accounts/oauth/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": saved.client_id,
+                    "refresh_token": saved.tokens.refresh_token.get_secret_value(),
+                    "resource": RESOURCE,
+                },
+            )
+            tokens = _Tokens.model_validate(
+                {
+                    "scope": saved.tokens.scope,
+                    "id_token": saved.tokens.id_token,
+                    **response,
+                }
+            )
+            if (
+                tokens.refresh_token is None
+                or _DIRECT_SCOPE not in tokens.scope.split()
+            ):
+                raise _InvalidGrant("Account requires reconnection")
+            renewed = saved.model_copy(
+                update={
+                    "tokens": tokens,
+                    "expires_at": int(time.time()) + tokens.expires_in,
+                }
+            )
+            await self._end_lease(owner, renewed, lease)
+            self.outcomes.add(
+                1, {"operation": "refresh", "outcome": "completed"}
+            )
+            return AccessCredential(
+                token=tokens.access_token, registration=saved.id
+            )
+        except _InvalidGrant:
+            await self._end_lease(owner, saved, lease, clear=True)
+            raise
+        except (AccountFailure, ValidationError):
+            await self._end_lease(owner, saved, lease)
+            raise AccountFailure("Account renewal unavailable") from None
 
     async def _end_lease(
         self,
