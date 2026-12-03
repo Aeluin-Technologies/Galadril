@@ -207,7 +207,7 @@ py_test(
     srcs = ["test_utils_oauth.py"],
     main = "test_utils_oauth.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins"],
+    deps = ["//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
 )
 
 py_test(
