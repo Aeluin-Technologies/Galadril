@@ -45,6 +45,13 @@ class EngineeringGateTest(unittest.TestCase):
                 basedpyright_command(root, [name])[-1], str(root / name)
             )
 
+    def test_basedpyright_uses_safe_module_search_path(self) -> None:
+        """Launching the pinned analyzer cannot prepend the checkout."""
+        self.assertEqual(
+            tool_command("basedpyright"),
+            [sys.executable, "-B", "-P", "-m", "basedpyright"],
+        )
+
     def test_high_scores_and_missing_coverage_each_block_the_gate(self) -> None:
         high_score = Finding("rule.py", 1, "crap-block", "CRAP=31")
         missing = Finding("rule.py", 9, "coverage-missing", "unmeasured")

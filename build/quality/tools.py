@@ -6,10 +6,13 @@ from pathlib import Path
 
 
 def tool_command(tool: str) -> list[str]:
-    """Resolve Ruff from its wheel install tree before launching it."""
+    """Resolve quality tools from the Bazel Python environment.
+
+    Module launches keep the Bazel import paths and omit the working directory.
+    """
 
     if tool != "ruff":
-        return [sys.executable, "-B", "-m", tool]
+        return [sys.executable, "-B", "-P", "-m", tool]
 
     package = find_spec("ruff")
     if package is None or package.origin is None:
