@@ -17,7 +17,7 @@ from galadril_scribe.contracts import (
     Settings,
 )
 from galadril_scribe.dependencies import Dependencies
-from galadril_scribe.execution import safe_to_replay
+from galadril_scribe.execution import StreamingText, safe_to_replay
 from galadril_scribe.media import StorageMedia
 from galadril_scribe.runtime import Runtime
 from galadril_scribe.teams import AgentDefinition, TeamDefinition
@@ -40,6 +40,24 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 
 
 class ToolExecutionPolicyTest(unittest.IsolatedAsyncioTestCase):
+    def test_rotated_credentials_never_cross_the_stream_boundary(self) -> None:
+        policy = SecretPolicy(())
+        stream = StreamingText(policy)
+        secret = "fixture-rotated-grant"
+        policy.register_secret(secret)
+
+        self.assertEqual(stream.feed("Public " + secret[:6]), "Public ")
+        self.assertEqual(
+            stream.feed(secret[6:] + " evidence", final=True),
+            "[REDACTED] evidence",
+        )
+
+        for index in range(15):
+            policy.register_secret(f"spare-fixture-{index}")
+        policy.register_secret(secret)
+        with self.assertRaises(PolicyFailure):
+            policy.register_secret("over-budget-fixture")
+
     def test_a_transport_result_cannot_rename_a_pending_tool(self) -> None:
         effect = ModelResponse(
             parts=[ToolCallPart("publish_report", {}, "pending-report")]
