@@ -364,7 +364,12 @@ def shortlist(
     *,
     overlap: list[str] | None = None,
 ) -> list[JsonValue]:
-    """Keep provider order, replacing proven duplicates with the next ranked hit."""
+    """Keep up to five distinct leads in provider order.
+
+    Update the caller's seen identities with the selected leads. Report an
+    official ID as an overlap only when a previous provider selected it.
+    """
+    previous_identities = seen.copy()
     selected: list[JsonValue] = []
     for value in values:
         if not isinstance(value, dict):
@@ -372,16 +377,18 @@ def shortlist(
         key = _identifier(value)
         url = value.get("url")
         identity = key or (url if isinstance(url, str) else None)
+        if identity is not None and identity in seen:
+            if (
+                overlap is not None
+                and key is not None
+                and key in previous_identities
+                and key not in overlap
+            ):
+                overlap.append(key)
+            continue
         if identity is not None:
-            if identity in seen:
-                if (
-                    overlap is not None
-                    and key is not None
-                    and key not in overlap
-                ):
-                    overlap.append(key)
-                continue
             seen.add(identity)
+
         selected.append(value)
         if len(selected) == 5:
             break

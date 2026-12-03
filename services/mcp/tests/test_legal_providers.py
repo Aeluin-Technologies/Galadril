@@ -12,6 +12,7 @@ from galadril_mcp_service.providers.librejustice import (
     read_norm,
     read_public,
     search_librejustice,
+    shortlist,
 )
 from galadril_mcp_service.providers.piste_references import (
     Citation,
@@ -254,6 +255,32 @@ class LegalProviderTest(unittest.IsolatedAsyncioTestCase):
                 verification = verify_reference(citation, record)
                 self.assertIs(verification["identity_verified"], verified)
                 self.assertIs(verification["passage_verified"], verified)
+
+    def test_shortlist_reports_only_cross_provider_official_ids(self) -> None:
+        shared = "CETATEXT000000000001"
+        libre_only = "CETATEXT000000000002"
+        first: dict[str, JsonValue] = {"id": libre_only, "title": "First lead"}
+        next_ranked: dict[str, JsonValue] = {
+            "url": "https://librejustice.fr/decision/ce/next",
+        }
+        seen: set[str] = set()
+        official: dict[str, JsonValue] = {"titles": [{"id": shared}]}
+        self.assertEqual(shortlist([official], seen), [official])
+
+        duplicates: list[str] = []
+        hits: list[JsonValue] = [
+            {"id": shared},
+            first,
+            None,
+            {"id": libre_only, "title": "Repeated lead"},
+            {"id": shared, "title": "Repeated overlap"},
+            next_ranked,
+            next_ranked,
+        ]
+        self.assertEqual(
+            shortlist(hits, seen, overlap=duplicates), [first, next_ranked]
+        )
+        self.assertEqual(duplicates, [shared])
 
 
 if __name__ == "__main__":
