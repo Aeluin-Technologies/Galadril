@@ -1899,6 +1899,8 @@ def create_app(service: MailService) -> FastAPI:
                 result,
                 headers={"cache-control": "no-store", "pragma": "no-cache"},
             )
+        except HTTPException:
+            raise
         except ValidationError:
             raise HTTPException(422, "Invalid email request") from None
         except MailError as error:
