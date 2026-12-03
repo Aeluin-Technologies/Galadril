@@ -497,15 +497,15 @@ test("access map pagination uses the cursor returned for the current search", as
   page,
 }) => {
   await mockDashboard(page);
-  const searchStarted = Promise.withResolvers<void>();
-  const releaseSearch = Promise.withResolvers<void>();
+  const searchStarted = Promise.withResolvers<undefined>();
+  const releaseSearch = Promise.withResolvers<undefined>();
   const pages: Record<string, unknown>[] = [];
   await page.route("**/graphql", async (route) => {
     const { query, variables } = graphQL(route.request().postDataJSON());
     if (query.includes("accessGraph(search:")) {
       const searched = variables.search === "report";
       if (searched) {
-        searchStarted.resolve();
+        searchStarted.resolve(undefined);
         await releaseSearch.promise;
       }
 
@@ -571,7 +571,7 @@ test("access map pagination uses the cursor returned for the current search", as
     await expect(morePeople).toBeHidden({ timeout: 1_000 });
     await expect(moreRoles).toBeHidden();
   } finally {
-    releaseSearch.resolve();
+    releaseSearch.resolve(undefined);
   }
 
   await morePeople.click();
