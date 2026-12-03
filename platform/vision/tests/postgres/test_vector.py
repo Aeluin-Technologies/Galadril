@@ -724,11 +724,15 @@ async def test_store_embeddings_batch_processing(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("fails", [False, True])
 async def test_batch_keeps_one_permit_through_the_tenant_transaction(
-    mock_postgres_client: _ClientMock, postgres_config: PostgresConnectorConfig
+    mock_postgres_client: _ClientMock,
+    postgres_config: PostgresConnectorConfig,
+    fails: bool,
 ) -> None:
     entries = 0
     active = 0
+    completion: list[str] = []
 
     @asynccontextmanager
     async def authorize(
@@ -751,6 +755,8 @@ async def test_batch_keeps_one_permit_through_the_tenant_transaction(
         (row,) = rows
         assert row[2:5] == ("text", [0.1, 0.2, 0.3, 0.4], "tenant-a")
         assert '"gol_receipt":"batch-receipt"' in row[5]
+        if fails:
+            raise RuntimeError("fixture insert failed")
 
     execute = AsyncMock(side_effect=write)
     conn, _ = _connection_mock(cursor=MagicMock(executemany=execute))
@@ -758,8 +764,15 @@ async def test_batch_keeps_one_permit_through_the_tenant_transaction(
     @asynccontextmanager
     async def lease() -> AsyncGenerator[AsyncConnection[TupleRow]]:
         assert active == 1
-        yield conn
-        assert active == 1
+        try:
+            yield conn
+        except RuntimeError:
+            assert active == 1
+            completion.append("rollback")
+            raise
+        else:
+            assert active == 1
+            completion.append("commit")
 
     mock_postgres_client.tenant_connection.return_value = lease()
     store = VectorStore(mock_postgres_client.client, postgres_config)
@@ -769,13 +782,27 @@ async def test_batch_keeps_one_permit_through_the_tenant_transaction(
         vector=[0.1, 0.2, 0.3, 0.4],
     )
 
-    with patch(
-        "galadril_vision.connectors.postgres.vector.protected_gol_effects",
-        new=authorize,
+    outcome = (
+        pytest.raises(RuntimeError, match="fixture insert failed")
+        if fails
+        else nullcontext()
+    )
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.vector.protected_gol_effects",
+            new=authorize,
+        ),
+        patch.object(
+            conn,
+            "transaction",
+            side_effect=AssertionError("The tenant lease owns the transaction"),
+        ),
+        outcome,
     ):
         await store.store_embeddings_batch([(embedding, "entity-a")])
 
     execute.assert_awaited_once()
+    assert completion == ["rollback" if fails else "commit"]
     assert entries == 1
     assert active == 0
 

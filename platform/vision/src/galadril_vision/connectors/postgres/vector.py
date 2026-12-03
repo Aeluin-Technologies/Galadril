@@ -880,7 +880,9 @@ class VectorStore:
     async def store_embeddings_batch(
         self, records: list[tuple[EntityEmbedding, str]]
     ) -> None:
-        """Inserts a batch of embeddings inside a new transaction block.
+        """Insert a batch in the tenant lease's transaction.
+
+        The GOL permit remains active through commit or rollback.
 
         Args:
             records: A list of tuples containing the EntityEmbedding and entity ID.
@@ -897,10 +899,9 @@ class VectorStore:
             effects, tenant_id=tenant_id
         ) as receipts:
             async with self._client.tenant_connection(tenant_id) as conn:
-                async with conn.transaction():
-                    await self._store_prepared_embeddings(
-                        conn, prepared, receipts, tenant_id
-                    )
+                await self._store_prepared_embeddings(
+                    conn, prepared, receipts, tenant_id
+                )
 
         logger.debug(
             "embeddings_batch_inserted", tenant_id=tenant_id, count=len(records)
