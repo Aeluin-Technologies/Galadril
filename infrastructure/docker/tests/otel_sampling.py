@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -85,12 +86,14 @@ def _endpoint(container: DockerContainer, port: int) -> str:
 
 
 def _eventually(
-    client: httpx.Client, path: str, expected_span: str = ""
+    request: Callable[[str], httpx.Response],
+    path: str,
+    expected_span: str = "",
 ) -> str:
     deadline = time.monotonic() + 40
     while time.monotonic() < deadline:
         try:
-            response = client.get(path)
+            response = request(path)
             if response.is_success and (
                 not expected_span
                 or base64.b64encode(bytes.fromhex(expected_span)).decode()
@@ -119,6 +122,16 @@ def _wait_for_export_failure(health: httpx.Client) -> None:
     raise AssertionError(
         "Collector did not account for the failed trace export"
     )
+
+
+def wait_for_collector(health: httpx.Client, ingest: httpx.Client) -> None:
+    """Wait for both collector listeners without inserting a sampled trace."""
+
+    def probe(path: str) -> httpx.Response:
+        return ingest.post(path, json={"resourceSpans": []})
+
+    _eventually(health.get, "/metrics")
+    _eventually(probe, "/v1/traces")
 
 
 def check_tail_sampling() -> None:
@@ -161,9 +174,9 @@ def check_tail_sampling() -> None:
                 base_url=_endpoint(collector, 8888), timeout=3
             ) as health,
         ):
-            _eventually(traces, "/ready")
+            _eventually(traces.get, "/ready")
             try:
-                _eventually(health, "/metrics")
+                wait_for_collector(health, ingest)
             except AssertionError as error:
                 logs = (
                     collector.get_wrapped_container()
@@ -188,12 +201,12 @@ def check_tail_sampling() -> None:
             _send_span(ingest, success, root)
             _send_span(ingest, denied, root, code="access_denied")
             for trace_id in (failed, slow, security):
-                _eventually(traces, f"/api/traces/{trace_id}")
-            retained = _eventually(traces, f"/api/traces/{failed}", child)
+                _eventually(traces.get, f"/api/traces/{trace_id}")
+            retained = _eventually(traces.get, f"/api/traces/{failed}", child)
             assert "must-not-reach-tempo" not in retained
-            _eventually(traces, f"/api/traces/{failed}", root)
+            _eventually(traces.get, f"/api/traces/{failed}", root)
             _send_span(ingest, failed, late, parent=root)
-            _eventually(traces, f"/api/traces/{failed}", late)
+            _eventually(traces.get, f"/api/traces/{failed}", late)
             for trace_id in (success, denied):
                 assert traces.get(f"/api/traces/{trace_id}").status_code == 404
             tempo.get_wrapped_container().stop(timeout=1)
