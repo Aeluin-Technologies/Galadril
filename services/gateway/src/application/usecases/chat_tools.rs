@@ -100,6 +100,11 @@ impl Drop for CapabilityLease {
 
 impl Capabilities {
     /// Binds a token to the authenticated actor rather than tool arguments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the live capability registry cannot admit the
+    /// lease.
     pub fn delegate(
         self: &Arc<Self>,
         request: &crate::application::ports::conversation_agent::AgentRequest<
@@ -119,6 +124,13 @@ impl Capabilities {
         })
     }
 
+    /// Registers a capability until its lease is revoked or the scope expires.
+    /// Workspace callers may share an existing capability for the same scope.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the scope has expired, the registry is full, or
+    /// its lock is unavailable.
     pub fn issue(self: &Arc<Self>, scope: Scope) -> Result<CapabilityLease> {
         let mut scopes = self
             .scopes
@@ -159,6 +171,12 @@ impl Capabilities {
         })
     }
 
+    /// Obtains the live authority snapshot without holding the registry lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the token is unknown, its deadline has elapsed,
+    /// or the registry lock is unavailable.
     pub fn resolve(&self, token: &str) -> Result<Arc<Scope>> {
         let scopes = self
             .scopes
@@ -272,6 +290,11 @@ pub struct ChatTools {
 }
 
 impl ChatTools {
+    /// Installs the compiler port used by document tools.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a compiler has already been installed.
     pub fn set_document_compiler(
         &self,
         compiler: Arc<
@@ -287,6 +310,12 @@ impl ChatTools {
         self.compiler.get().is_some()
     }
 
+    /// Connects persisted generation tools without retaining their owning
+    /// service.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the generation service has already been registered.
     pub fn set_pengolo(
         &self,
         service: Weak<crate::application::usecases::pengolo::PengoloService>,
@@ -373,6 +402,11 @@ impl ChatTools {
         }
     }
 
+    /// Installs the email port used by delegated tools.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the email service has already been installed.
     pub fn set_email(
         &self,
         service: Arc<dyn crate::application::ports::email::EmailService>,
@@ -383,6 +417,11 @@ impl ChatTools {
     }
 
     /// Rechecks the parent generation before exposing delegated MCP scopes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the grant or parent is unavailable, live access is
+    /// denied, or no full second remains when releasing the response.
     async fn authorize_mcp_delegation(
         &self,
         token: &str,
@@ -525,6 +564,12 @@ impl ChatTools {
 
     /// Rechecks live access for every call, including concurrent framework
     /// tools.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the capability or live authorization is invalid,
+    /// execution or audit recording fails, or the result exceeds its output
+    /// limit.
     pub async fn execute(
         &self,
         token: &str,
@@ -585,8 +630,17 @@ impl ChatTools {
                     } else {
                         ensure!(scope.workspace.is_none() && capability_id == crate::domain::mcp_workspace::CAPABILITY && resource == crate::domain::mcp_workspace::resource(), "MCP delegation denied");
                     }
-                    let token = self.mcp.issue(super::mcp_delegation::McpContext {tenant:scope.tenant_id.clone(),user:scope.user_id.clone(),generation:scope.generation_id.clone(),temporary:scope.temporary,capability:capability_id,resource,expires:Instant::now()+Duration::from_secs(60),parent:token.into()})?;
-                    Ok(json!({"token":token,"expires_in":60}))
+                    let issued = self.mcp.issue(super::mcp_delegation::McpContext {
+                        tenant: scope.tenant_id.clone(),
+                        user: scope.user_id.clone(),
+                        generation: scope.generation_id.clone(),
+                        temporary: scope.temporary,
+                        capability: capability_id,
+                        resource,
+                        expires: Instant::now() + Duration::from_secs(60),
+                        parent: token.into(),
+                    })?;
+                    Ok(json!({"token": issued.token, "expires_in": issued.expires_in}))
                 },
                 ToolRequest::McpAuthorize { .. } => anyhow::bail!("MCP delegation denied"),
                 ToolRequest::ConversationMemory { id } => {
@@ -755,12 +809,16 @@ fn tool_output_fits(value: &Value, limit: usize) -> Result<bool> {
 }
 
 /// Rechecks expiry after live authorization, which can outlast the grant.
+///
+/// # Errors
+///
+/// Returns an error when the response would report a zero-second lifetime.
 fn mcp_authorization_response(
     grant: &super::mcp_delegation::McpContext,
     scopes: impl IntoIterator<Item = String>,
     now: Instant,
 ) -> Result<Value> {
-    let remaining = grant.remaining_at(now)?;
+    let expires_in = grant.remaining_seconds_at(now)?;
     let scopes = Value::Array(scopes.into_iter().map(Value::String).collect());
     Ok(json!({
         "active": true,
@@ -769,7 +827,7 @@ fn mcp_authorization_response(
         "generation": grant.generation,
         "resource": grant.resource,
         "scopes": scopes,
-        "expires_in": remaining.as_secs(),
+        "expires_in": expires_in,
     }))
 }
 
@@ -879,6 +937,14 @@ mod tests {
         assert!(response.get("parent").is_none());
         assert!(
             mcp_authorization_response(&grant, [], grant.expires).is_err()
+        );
+        assert!(
+            mcp_authorization_response(
+                &grant,
+                [],
+                grant.expires - Duration::from_millis(1),
+            )
+            .is_err()
         );
         Ok(())
     }

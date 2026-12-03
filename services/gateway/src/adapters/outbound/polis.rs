@@ -1,5 +1,6 @@
 //! Private Polis management and authenticated public OIDC discovery.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -25,6 +26,11 @@ pub struct PolisBroker {
 impl PolisBroker {
     /// Disables redirects so trusted API credentials never follow another
     /// host.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the private broker or public origin URL is invalid
+    /// or the HTTP client cannot be constructed.
     pub fn new(
         private: &str,
         key: SecretString,
@@ -292,7 +298,7 @@ impl PolisBroker {
             {
                 if let ProviderDiscovery::Saml { endpoints, .. } = &preview {
                     for endpoint in endpoints {
-                        Self::public_url(endpoint).await?;
+                        Self::resolve_public_endpoint(endpoint).await?;
                     }
                 }
                 return Ok(preview);
@@ -316,9 +322,16 @@ impl PolisBroker {
         Self::oidc_preview(&self.metadata(address).await?)
     }
 
-    /// Restricts discovery and every advertised endpoint to public HTTPS
-    /// hosts.
-    async fn public_url(value: &str) -> Result<Url> {
+    /// Validates public HTTPS endpoints and resolves the addresses to pin.
+    /// Rejects the entire answer if any address falls outside the policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a malformed or disallowed URL, a failed or
+    /// timed-out DNS lookup, or an empty or disallowed DNS answer.
+    async fn resolve_public_endpoint(
+        value: &str,
+    ) -> Result<(Url, Vec<SocketAddr>)> {
         let url = Url::parse(value)?;
         ensure!(
             url.scheme() == "https" &&
@@ -330,6 +343,7 @@ impl PolisBroker {
         );
         let host = url.host_str().context("Missing OIDC host")?;
         crate::domain::sso::validate_domain(host)?;
+
         let addresses = tokio::time::timeout(
             Duration::from_secs(3),
             tokio::net::lookup_host((host, 443)),
@@ -343,11 +357,11 @@ impl PolisBroker {
                     .all(|address| public_address(address.ip())),
             "OIDC endpoint must resolve publicly"
         );
-        Ok(url)
+        Ok((url, addresses))
     }
 
     async fn metadata(&self, issuer: &str) -> Result<Value> {
-        let issuer_url = Self::public_url(issuer).await?;
+        let (issuer_url, _) = Self::resolve_public_endpoint(issuer).await?;
         ensure!(
             issuer_url.query().is_none(),
             "OIDC issuer cannot contain a query"
@@ -368,7 +382,7 @@ impl PolisBroker {
             "jwks_uri",
             "userinfo_endpoint",
         ] {
-            Self::public_url(
+            Self::resolve_public_endpoint(
                 value
                     .get(field)
                     .and_then(Value::as_str)
@@ -380,22 +394,14 @@ impl PolisBroker {
     }
 
     /// Pins discovery DNS answers while preserving TLS hostname verification.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint cannot be resolved under the public
+    /// HTTPS policy or the restricted HTTP client cannot be constructed.
     async fn public_client(value: &str) -> Result<(Client, Url)> {
-        let url = Self::public_url(value).await?;
+        let (url, addresses) = Self::resolve_public_endpoint(value).await?;
         let host = url.host_str().context("Missing public host")?;
-        let addresses = tokio::time::timeout(
-            Duration::from_secs(3),
-            tokio::net::lookup_host((host, 443)),
-        )
-        .await??
-        .collect::<Vec<_>>();
-        ensure!(
-            !addresses.is_empty() &&
-                addresses
-                    .iter()
-                    .all(|address| public_address(address.ip())),
-            "Endpoint changed to a private address"
-        );
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -479,8 +485,6 @@ fn public_address(address: std::net::IpAddr) -> bool {
             !ip.is_private() &&
                 !ip.is_loopback() &&
                 !ip.is_link_local() &&
-                !ip.is_unspecified() &&
-                !ip.is_broadcast() &&
                 !ip.is_documentation() &&
                 !ip.is_multicast() &&
                 !matches!(
@@ -492,12 +496,17 @@ fn public_address(address: std::net::IpAddr) -> bool {
                 )
         },
         std::net::IpAddr::V6(ip) => {
-            !ip.is_loopback() &&
-                !ip.is_unspecified() &&
-                !ip.is_multicast() &&
-                (ip.segments().first().copied().unwrap_or(0) & 0xe000) ==
-                    0x2000 &&
-                ip.to_ipv4_mapped().is_none()
+            let [first, second, ..] = ip.segments();
+
+            // Global unicast contains the Teredo, 6to4 and documentation
+            // ranges.
+            (first & 0xe000) == 0x2000 &&
+                !matches!(
+                    [first, second],
+                    [0x2001, 0x0000 | 0x0db8] |
+                        [0x2002, _] |
+                        [0x3fff, 0x0000..=0x0fff]
+                )
         },
     }
 }
@@ -877,11 +886,16 @@ mod tests {
             "::1",
             "::ffff:127.0.0.1",
             "64:ff9b::a00:1",
+            "2001::1",
+            "2001:db8::1",
+            "2002::1",
+            "3fff:fff::1",
             "fc00::1",
         ] {
-            assert!(!public_address(value.parse()?));
+            assert!(!public_address(value.parse()?), "accepted {value}");
         }
         assert!(public_address("1.1.1.1".parse()?));
+        assert!(public_address("2606:4700:4700::1111".parse()?));
         Ok(())
     }
 }
