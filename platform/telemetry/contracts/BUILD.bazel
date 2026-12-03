@@ -49,6 +49,7 @@ genrule(
         "@otel_semconv//:model",
         "@otel_semconv//:model/version.properties",
         "registry/manifest.yaml",
+        "//:rustfmt.toml",
     ],
     outs = [
         "generated/catalog.json",
@@ -68,8 +69,11 @@ genrule(
         cd "$$stage"
         "$$action_root/$(execpath :weaver)" registry generate --v2 --quiet -r registry -t templates \
           contracts "$$action_root/$(@D)/generated"
+        "$$action_root/$(execpath @rules_rust//tools/upstream_wrapper:rustfmt)" \
+          --edition 2024 --config-path "$$action_root/$(location //:rustfmt.toml)" \
+          "$$action_root/$(@D)/generated/contracts.rs"
     """,
-    tools = [":weaver"],
+    tools = [":weaver", "@rules_rust//tools/upstream_wrapper:rustfmt"],
 )
 
 sh_test(
@@ -103,6 +107,8 @@ sh_test(
         "$(rootpath //platform/pipeline/src/galadril_pipeline:telemetry_contract.py)",
         "$(rootpath //platform/telemetry/src/generated:contract.rs)",
         "$(rootpath //front/dashboard:server/auth/telemetry-contract.ts)",
+        "$(rootpath @rules_rust//tools/upstream_wrapper:rustfmt)",
+        "$(rootpath //:rustfmt.toml)",
     ],
     data = [
         "generated/contracts.py",
@@ -116,6 +122,8 @@ sh_test(
         "//front/dashboard:server/auth/telemetry-contract.ts",
         "//platform/pipeline/src/galadril_pipeline:telemetry_contract.py",
         "//platform/telemetry/src/generated:contract.rs",
+        "//:rustfmt.toml",
+        "@rules_rust//tools/upstream_wrapper:rustfmt",
         "@otel_semconv//:model",
         "@otel_semconv//:model/version.properties",
         "registry/manifest.yaml",
@@ -135,7 +143,10 @@ py_test(
         "error-codes-v1.json",
         "generated/catalog.json",
     ],
-    deps = ["@pip//pyyaml"],
+    deps = [
+        "@pip//pydantic",
+        "@pip//pyyaml",
+    ],
 )
 
 py_test(

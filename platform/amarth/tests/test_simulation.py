@@ -113,3 +113,7 @@ def test_intervention_and_removal_reject_unknown_or_invalid_input() -> None:
         simulator.intervene({"missing": 1.0})
     with pytest.raises(ValueError, match="unknown antecedent node"):
         simulator.remove_antecedent(pd.DataFrame(), "missing")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

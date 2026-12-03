@@ -9,6 +9,7 @@ from galadril_plugins import PluginRegistry
 from galadril_plugins.registry import Binding, PluginManifest
 from galadril_scribe.contracts import Settings
 from galadril_scribe.runtime import Runtime, create_app
+from pydantic import SecretStr
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import FunctionToolset
 
@@ -417,7 +418,7 @@ async def test_pengolo_exposes_mail_and_public_legal_research_without_a_team(
         )
         request = RunRequest(
             prompt="List my recent email and find the relevant public law.",
-            capability="a" * 64,
+            capability=SecretStr("a" * 64),
             execution_context=context,
         )
         chunks = [chunk async for chunk in runtime.stream(request)]

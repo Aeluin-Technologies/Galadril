@@ -1,14 +1,17 @@
 /** Protocol fields must reject control bytes without allocating a character array. */
-export function hasAsciiControl(value: string, includeDelete = true): boolean {
+export const hasAsciiControl = (
+  value: string,
+  includeDelete = true,
+): boolean => {
   for (let index = 0; index < value.length; index++) {
     const code = value.charCodeAt(index);
     if (code < 32 || (includeDelete && code === 127)) return true;
   }
   return false;
-}
+};
 
-/** Archive entries cannot inherit separators or control bytes from untrusted filenames. */
-export function archiveFilename(value: string): string {
+/** Replaces path separators and C0 controls before inclusion in an archive. */
+export const archiveFilename = (value: string): string => {
   let start = 0;
   let output = "";
   for (let index = 0; index < value.length; index++) {
@@ -19,4 +22,4 @@ export function archiveFilename(value: string): string {
     }
   }
   return start === 0 ? value : output + value.slice(start);
-}
+};

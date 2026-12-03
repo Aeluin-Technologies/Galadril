@@ -1007,22 +1007,17 @@ impl PengoloStore for PgPengoloStore {
             tx.commit().await?;
             return Ok(());
         }
-        let allocated;
-        let event = if event.sequence < 0 {
+        let event_sequence = if event.sequence < 0 {
             ensure!(
                 matches!(event.kind.as_str(), "failed" | "cancelled"),
                 "Invalid terminal command"
             );
-            allocated = OutputEvent {
-                sequence: i32::try_from(sequence + 1)?,
-                ..event.clone()
-            };
-            &allocated
+            i32::try_from(sequence + 1)?
         } else {
-            event
+            event.sequence
         };
-        if event.sequence > 0 && i64::from(event.sequence) <= sequence {
-            let stored: Option<(String,String)> = sqlx::query_as(AssertSqlSafe(format!("SELECT kind,content FROM {} WHERE tenant_id=$1 AND generation_id=$2 AND sequence=$3", output_table(temporary)))).bind(tenant).bind(id).bind(event.sequence).fetch_optional(&mut *tx).await?;
+        if event_sequence > 0 && i64::from(event_sequence) <= sequence {
+            let stored: Option<(String,String)> = sqlx::query_as(AssertSqlSafe(format!("SELECT kind,content FROM {} WHERE tenant_id=$1 AND generation_id=$2 AND sequence=$3", output_table(temporary)))).bind(tenant).bind(id).bind(event_sequence).fetch_optional(&mut *tx).await?;
             ensure!(
                 stored
                     .as_ref()
@@ -1049,7 +1044,7 @@ impl PengoloStore for PgPengoloStore {
         data.insert("leaseExpires".into(), json!(now() + 45000));
         if event.kind != "heartbeat" {
             ensure!(
-                i64::from(event.sequence) == sequence + 1,
+                i64::from(event_sequence) == sequence + 1,
                 "Output cursor gap"
             );
             ensure!(
@@ -1064,7 +1059,7 @@ impl PengoloStore for PgPengoloStore {
                 ),
                 "Invalid output event"
             );
-            data.insert("sequence".into(), json!(event.sequence));
+            data.insert("sequence".into(), json!(event_sequence));
             if event.kind == "tool" {
                 event.validate_tool_progress()?;
                 let offset = data
@@ -1089,11 +1084,13 @@ impl PengoloStore for PgPengoloStore {
                     crate::domain::agent_activity::AgentActivity::parse(
                         &event.content,
                     )?;
+                use crate::domain::agent_activity::AgentActivity;
+
                 let kind = match activity {
-                    crate::domain::agent_activity::AgentActivity::WebResearch { .. } => Some("web_research"),
-                    crate::domain::agent_activity::AgentActivity::Warning { .. } => Some("warning"),
-                    crate::domain::agent_activity::AgentActivity::Python { .. } => Some("python"),
-                    crate::domain::agent_activity::AgentActivity::Question { .. } => Some("question"),
+                    AgentActivity::WebResearch { .. } => Some("web_research"),
+                    AgentActivity::Warning { .. } => Some("warning"),
+                    AgentActivity::Python { .. } => Some("python"),
+                    AgentActivity::Question { .. } => Some("question"),
                     _ => None,
                 };
                 if let Some(kind) = kind {
@@ -1107,39 +1104,30 @@ impl PengoloStore for PgPengoloStore {
                         kinds.push(json!(kind));
                     }
                 }
-            }
-            if event.kind == "activity" &&
-                matches!(
-                    crate::domain::agent_activity::AgentActivity::parse(
-                        &event.content
-                    )?,
-                    crate::domain::agent_activity::AgentActivity::EmailDraft { .. }
-                )
-            {
-                let drafts = data
-                    .entry("emailDrafts")
-                    .or_insert_with(|| json!([]))
-                    .as_array_mut()
-                    .context("Invalid email drafts")?;
-                ensure!(drafts.len() < 8, "Too many email proposals");
-                drafts.push(json!(event.content));
+                if matches!(activity, AgentActivity::EmailDraft { .. }) {
+                    let drafts = data
+                        .entry("emailDrafts")
+                        .or_insert_with(|| json!([]))
+                        .as_array_mut()
+                        .context("Invalid email drafts")?;
+                    ensure!(drafts.len() < 8, "Too many email proposals");
+                    drafts.push(json!(event.content));
+                }
             }
             if event.kind == "content" {
                 let response = data
                     .get_mut("response")
                     .context("Missing generation output")?;
-                let mut text = response
-                    .as_str()
-                    .context("Invalid generation output")?
-                    .to_owned();
+                let Value::String(text) = response else {
+                    anyhow::bail!("Invalid generation output");
+                };
                 ensure!(
                     text.len() + event.content.len() <= 1048576,
                     "Output exceeds limit"
                 );
                 text.push_str(&event.content);
-                *response = json!(text);
             }
-            sqlx::query(AssertSqlSafe(format!("INSERT INTO {}(tenant_id,generation_id,sequence,kind,content) VALUES($1,$2,$3,$4,$5)", output_table(temporary)))).bind(tenant).bind(id).bind(event.sequence).bind(&event.kind).bind(&event.content).execute(&mut *tx).await?;
+            sqlx::query(AssertSqlSafe(format!("INSERT INTO {}(tenant_id,generation_id,sequence,kind,content) VALUES($1,$2,$3,$4,$5)", output_table(temporary)))).bind(tenant).bind(id).bind(event_sequence).bind(&event.kind).bind(&event.content).execute(&mut *tx).await?;
         }
         let terminal = matches!(
             event.kind.as_str(),
@@ -1213,7 +1201,22 @@ impl PengoloStore for PgPengoloStore {
         after: i32,
     ) -> Result<Vec<OutputEvent>> {
         let mut tx = self.database.tenant(tenant).await?;
-        let rows: Vec<(i32,String,String)> = sqlx::query_as(AssertSqlSafe(format!("SELECT sequence,kind,content FROM {} WHERE tenant_id=$1 AND generation_id=$2 AND sequence>$3 ORDER BY sequence LIMIT 64", output_table(temporary)))).bind(tenant).bind(generation).bind(after.max(0)).fetch_all(&mut *tx).await?;
+        let table = output_table(temporary);
+        let rows: Vec<(i32, String, String)> = sqlx::query_as(AssertSqlSafe(
+            format!(
+                "SELECT sequence,kind,content FROM {table}
+             WHERE tenant_id=$1 AND generation_id=$2 AND sequence>$3
+             ORDER BY sequence LIMIT $4"
+            ),
+        ))
+        .bind(tenant)
+        .bind(generation)
+        .bind(after.max(0))
+        .bind(i64::from(
+            crate::application::ports::pengolo_store::OUTPUT_REPLAY_PAGE_SIZE,
+        ))
+        .fetch_all(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(rows
             .into_iter()
@@ -1354,7 +1357,23 @@ impl PengoloStore for PgPengoloStore {
     async fn expire_leases(&self, tenant: &str) -> Result<()> {
         for temporary in [false, true] {
             let mut tx = self.database.tenant(tenant).await?;
-            let ids: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!("SELECT id FROM {} WHERE kind='generation' AND data->>'status' IN ('pending','running') AND (data->>'leaseExpires')::bigint<$1 LIMIT 100",table(temporary)))).bind(now()).fetch_all(&mut *tx).await?;
+            let query = format!(
+                r#"
+                SELECT id
+                FROM {}
+                WHERE tenant_id = $1 AND kind = 'generation'
+                  AND data->>'status' IN ('pending', 'running')
+                  AND (data->>'leaseExpires')::bigint < $2
+                ORDER BY (data->>'leaseExpires')::bigint, id
+                LIMIT 100
+                "#,
+                table(temporary)
+            );
+            let ids: Vec<String> = sqlx::query_scalar(AssertSqlSafe(query))
+                .bind(tenant)
+                .bind(now())
+                .fetch_all(&mut *tx)
+                .await?;
             tx.commit().await?;
             for id in ids {
                 if self
@@ -1391,7 +1410,20 @@ impl PengoloStore for PgPengoloStore {
         tenant: &str,
     ) -> Result<Vec<ObjectExpiry>> {
         let mut tx = self.database.tenant(tenant).await?;
-        let rows:Vec<(String,String,bool)>=sqlx::query_as("SELECT kind,id,temporary FROM pengolo_retention WHERE tenant_id=$1 AND kind IN ('file','staging') AND expires_at<=$2 ORDER BY expires_at LIMIT 100").bind(tenant).bind(now()).fetch_all(&mut *tx).await?;
+        let rows: Vec<(String, String, bool)> = sqlx::query_as(
+            r#"
+            SELECT kind, id, temporary
+            FROM pengolo_retention
+            WHERE tenant_id = $1 AND kind IN ('file', 'staging')
+              AND expires_at <= $2
+            ORDER BY expires_at, kind, id, temporary
+            LIMIT 100
+            "#,
+        )
+        .bind(tenant)
+        .bind(now())
+        .fetch_all(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(rows
             .into_iter()
@@ -1414,7 +1446,27 @@ impl PengoloStore for PgPengoloStore {
         let mut result = Vec::new();
         for temporary in [false, true] {
             let mut tx = self.database.tenant(tenant).await?;
-            let rows: Vec<(String,Value)> = sqlx::query_as(AssertSqlSafe(format!("SELECT kind,jsonb_build_object('id',id,'ownerId',owner_id,'projectId',project_id,'expiresAt',expires_at,'revision',revision,'updatedAt',updated_at,'data',data) FROM {} WHERE expires_at<=$1 LIMIT 100",table(temporary)))).bind(now()).fetch_all(&mut *tx).await?;
+            let query = format!(
+                r#"
+                SELECT kind, jsonb_build_object(
+                    'id', id, 'ownerId', owner_id, 'projectId', project_id,
+                    'expiresAt', expires_at, 'revision', revision, 'updatedAt', updated_at,
+                    'data', data
+                )
+                FROM {}
+                WHERE tenant_id = $1 AND expires_at <= $2
+                  AND kind IN ('file', 'chat', 'generation', 'agent_state')
+                ORDER BY expires_at, kind, id
+                LIMIT 100
+                "#,
+                table(temporary)
+            );
+            let rows: Vec<(String, Value)> =
+                sqlx::query_as(AssertSqlSafe(query))
+                    .bind(tenant)
+                    .bind(now())
+                    .fetch_all(&mut *tx)
+                    .await?;
             tx.commit().await?;
             for (kind, value) in rows {
                 let collection = match kind.as_str() {
@@ -1639,7 +1691,10 @@ mod tests {
         let second = second?;
         assert_eq!(first.data, second.data);
         let mut conflicting = record.clone();
-        conflicting.data["checksum"] = json!("changed");
+        *conflicting
+            .data
+            .get_mut("checksum")
+            .context("Missing fixture checksum")? = json!("changed");
         assert!(
             store
                 .reserve_file("tenant_a", &conflicting, false)
@@ -2115,10 +2170,51 @@ mod tests {
             .save("tenant_a", Collection::File, &file, false, None)
             .await?;
         let mut tx = store.database.tenant("tenant_a").await?;
-        sqlx::query("UPDATE pengolo_retention SET expires_at=$1 WHERE tenant_id=$2 AND kind='file' AND id=$3").bind(now()-1).bind("tenant_a").bind(&file.id).execute(&mut *tx).await?;
+        let deadline = now() - 1;
+        sqlx::query("UPDATE pengolo_retention SET expires_at=$1 WHERE tenant_id=$2 AND kind='file' AND id=$3").bind(deadline).bind("tenant_a").bind(&file.id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO pengolo_retention(tenant_id,kind,id,temporary,expires_at) VALUES ('tenant_a','staging','fixture',true,$1),('tenant_a','staging','fixture',false,$1)")
+            .bind(deadline).execute(&mut *tx).await?;
         tx.commit().await?;
         let stale_cleanup = store.expired_objects("tenant_a").await?;
-        assert!(stale_cleanup.iter().any(|expiry| expiry.id == file.id));
+        assert_eq!(
+            stale_cleanup
+                .iter()
+                .map(|expiry| (
+                    expiry.id.as_str(),
+                    expiry.staging,
+                    expiry.temporary
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (file.id.as_str(), false, false),
+                ("fixture", true, false),
+                ("fixture", true, true)
+            ]
+        );
+        let mut tx = store.database.tenant("tenant_a").await?;
+        sqlx::query("DELETE FROM pengolo_retention WHERE tenant_id='tenant_a' AND kind='staging' AND id='fixture'")
+            .execute(&mut *tx).await?;
+        sqlx::query(r#"
+            INSERT INTO pengolo_records (tenant_id, kind, id, owner_id, expires_at, updated_at, data)
+            VALUES ('tenant_a','file',repeat('c',32),'alice',2,0,'{}'),
+                   ('tenant_a','file',repeat('b',32),'alice',2,0,'{}'),
+                   ('tenant_a','file',repeat('d',32),'alice',1,0,'{}')
+        "#).execute(&mut *tx).await?;
+        tx.commit().await?;
+        let expired_ids: Vec<String> = store
+            .expired("tenant_a")
+            .await?
+            .into_iter()
+            .map(|(_, record, _)| record.id)
+            .collect();
+        assert_eq!(
+            expired_ids,
+            ["d".repeat(32), "b".repeat(32), "c".repeat(32)]
+        );
+        let mut tx = store.database.tenant("tenant_a").await?;
+        sqlx::query("DELETE FROM pengolo_records WHERE tenant_id='tenant_a' AND kind='file' AND expires_at IN (1, 2)")
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
         let before = now();
         let renewed = store
             .refresh_file_retention("tenant_a", &file, false)
@@ -2468,10 +2564,26 @@ mod tests {
             assert!(replay.first().is_some_and(|event| {
                 event.kind == "activity" && event.content == progress.content
             }));
+            let page_size = i32::from(
+                crate::application::ports::pengolo_store::OUTPUT_REPLAY_PAGE_SIZE,
+            );
+            for sequence in 2..page_size {
+                store
+                    .append(
+                        "tenant_a",
+                        &generation.generation.id,
+                        temporary,
+                        &OutputEvent {
+                            sequence,
+                            ..progress.clone()
+                        },
+                    )
+                    .await?;
+            }
             for (sequence, kind, content) in [
-                (2, "content", "🔎 Base"),
-                (3, "tool", "date_interval"),
-                (4, "completed", ""),
+                (page_size, "content", "🔎 Base"),
+                (page_size + 1, "tool", "date_interval"),
+                (page_size + 2, "completed", ""),
             ] {
                 store
                     .append(
@@ -2486,6 +2598,47 @@ mod tests {
                     )
                     .await?;
             }
+            let first_page = store
+                .events("tenant_a", &generation.generation.id, temporary, 0)
+                .await?;
+            assert!(
+                first_page
+                    .iter()
+                    .map(|event| event.sequence)
+                    .eq(1..=page_size)
+            );
+            let last_sequence =
+                first_page.last().context("Missing first page")?.sequence;
+
+            let second_page = store
+                .events(
+                    "tenant_a",
+                    &generation.generation.id,
+                    temporary,
+                    last_sequence,
+                )
+                .await?;
+            assert!(
+                second_page
+                    .iter()
+                    .map(|event| (event.sequence, event.kind.as_str()))
+                    .eq([
+                        (page_size + 1, "tool"),
+                        (page_size + 2, "completed")
+                    ])
+            );
+            assert!(
+                store
+                    .events(
+                        "tenant_b",
+                        &generation.generation.id,
+                        temporary,
+                        last_sequence
+                    )
+                    .await?
+                    .is_empty()
+            );
+
             let persisted = store
                 .get(
                     "tenant_a",

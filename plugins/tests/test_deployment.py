@@ -7,6 +7,8 @@ import pytest
 from galadril_plugins import PluginRegistry
 from galadril_plugins.deployment import compose_service, service_deployment
 
+from plugins.tests.json_assertions import json_at
+
 
 def test_oversized_digest_pinned_image_is_rejected() -> None:
     registry = PluginRegistry.from_manifests(
@@ -55,13 +57,17 @@ def test_selected_service_produces_a_scoped_hardened_deployment() -> None:
         secret="plugin-fixture",
         namespace="galadril",
     )
-    pod = deployment["spec"]["template"]["spec"]
-    container = pod["containers"][0]
-    assert container["args"] == ["fixture", "listener"]
-    assert container["securityContext"]["readOnlyRootFilesystem"] is True
-    assert pod["automountServiceAccountToken"] is False
-    assert container["envFrom"] == [{"secretRef": {"name": "plugin-fixture"}}]
-    assert pod["terminationGracePeriodSeconds"] == 30
+    pod = json_at(deployment["spec"], "template", "spec")
+    container = json_at(pod, "containers", 0)
+    assert json_at(container, "args") == ["fixture", "listener"]
+    assert (
+        json_at(container, "securityContext", "readOnlyRootFilesystem") is True
+    )
+    assert json_at(pod, "automountServiceAccountToken") is False
+    assert json_at(container, "envFrom") == [
+        {"secretRef": {"name": "plugin-fixture"}}
+    ]
+    assert json_at(pod, "terminationGracePeriodSeconds") == 30
     assert "galadril_plugins.fixture.listener" not in str(deployment)
     compose = compose_service(
         registry,
@@ -71,11 +77,11 @@ def test_selected_service_produces_a_scoped_hardened_deployment() -> None:
         environment_file="./.local/plugin.env",
     )
     worker = next(iter(compose["services"].values()))
-    assert worker["profiles"] == ["plugins"]
-    assert worker["command"] == ["fixture", "listener"]
-    assert worker["read_only"] is True
-    assert worker["env_file"] == ["./.local/plugin.env"]
-    assert worker["stop_grace_period"] == "30s"
+    assert json_at(worker, "profiles") == ["plugins"]
+    assert json_at(worker, "command") == ["fixture", "listener"]
+    assert json_at(worker, "read_only") is True
+    assert json_at(worker, "env_file") == ["./.local/plugin.env"]
+    assert json_at(worker, "stop_grace_period") == "30s"
     with pytest.raises(ValueError):
         service_deployment(
             registry,
@@ -156,9 +162,9 @@ def test_native_services_launch_only_the_packaged_binary() -> None:
         secret="capture-key",
         namespace="galadril",
     )
-    container = deployment["spec"]["template"]["spec"]["containers"][0]
-    assert container["command"] == ["/tracker"]
-    assert container["args"] == []
+    container = json_at(deployment["spec"], "template", "spec", "containers", 0)
+    assert json_at(container, "command") == ["/tracker"]
+    assert json_at(container, "args") == []
     compose = compose_service(
         registry,
         "fixture",
@@ -167,8 +173,8 @@ def test_native_services_launch_only_the_packaged_binary() -> None:
         environment_file="./tracker.env",
     )
     worker = next(iter(compose["services"].values()))
-    assert worker["entrypoint"] == ["/tracker"]
-    assert worker["command"] == []
+    assert json_at(worker, "entrypoint") == ["/tracker"]
+    assert json_at(worker, "command") == []
     with pytest.raises(ValueError, match="native"):
         registry.service("fixture", "tracker")
 

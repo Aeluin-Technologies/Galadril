@@ -49,7 +49,7 @@ def test_constraint_validator_filters_illegal_types_and_duplicates() -> None:
             acyclic=True,
         )
     ]
-    validator = ConstraintValidator(
+    validator = ConstraintValidator[SimpleGraph, SimpleRelation](
         constraints=constraints,
         get_entities=lambda g: g.entities,
         get_relations=lambda g: g.relations,
@@ -81,14 +81,80 @@ def test_constraint_validator_filters_illegal_types_and_duplicates() -> None:
 
 def test_constraint_validator_crashes_raise_logic_validation_error() -> None:
     """Ensures field errors map safely to runtime LogicValidationError exceptions."""
-    validator = ConstraintValidator([], lambda g: [], lambda g: [])
+
+    def unavailable_entities(_graph: SimpleGraph) -> list[SimpleEntity]:
+        raise ValueError("Entities unavailable.")
+
+    validator = ConstraintValidator[SimpleGraph, SimpleRelation](
+        [], unavailable_entities, lambda graph: graph.relations
+    )
+
     with pytest.raises(LogicValidationError):
-        validator.validate(None)
+        validator.validate(SimpleGraph(entities=[], relations=[]))
+
+
+def test_unconstrained_relations_still_require_existing_endpoints() -> None:
+    validator = ConstraintValidator[SimpleGraph, SimpleRelation](
+        [],
+        get_entities=lambda g: g.entities,
+        get_relations=lambda g: g.relations,
+    )
+    valid = SimpleRelation(
+        source_id="e1", target_id="e2", relation_type="related_to"
+    )
+    graph = SimpleGraph(
+        entities=[
+            SimpleEntity(id="e1", type="PERSON"),
+            SimpleEntity(id="e2", type="ORG"),
+        ],
+        relations=[
+            valid,
+            SimpleRelation(
+                source_id="missing", target_id="e2", relation_type="related_to"
+            ),
+            SimpleRelation(
+                source_id="e1", target_id="missing", relation_type="related_to"
+            ),
+        ],
+    )
+
+    assert validator.validate(graph).relations == [valid]
+
+
+def test_cycle_rejection_keeps_other_relation_groups() -> None:
+    validator = ConstraintValidator[SimpleGraph, SimpleRelation](
+        [
+            RelationConstraint(
+                relation="precedes",
+                allowed_source={"EVENT"},
+                allowed_target={"EVENT"},
+                acyclic=True,
+            )
+        ],
+        get_entities=lambda graph: graph.entities,
+        get_relations=lambda graph: graph.relations,
+    )
+    independent = SimpleRelation(
+        source_id="first", target_id="second", relation_type="related_to"
+    )
+    graph = SimpleGraph(
+        entities=[
+            SimpleEntity(id="first", type="EVENT"),
+            SimpleEntity(id="second", type="EVENT"),
+        ],
+        relations=[
+            SimpleRelation(
+                source_id="first", target_id="second", relation_type="precedes"
+            ),
+            independent,
+            SimpleRelation(
+                source_id="second", target_id="first", relation_type="precedes"
+            ),
+        ],
+    )
+
+    assert validator.validate(graph).relations == [independent]
 
 
 if __name__ == "__main__":
-    import sys
-
-    import pytest
-
-    sys.exit(pytest.main(["--import-mode=importlib", __file__]))
+    raise SystemExit(pytest.main(["--import-mode=importlib", __file__]))

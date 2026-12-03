@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
-from types import SimpleNamespace
 from typing import cast
 
 import orjson
@@ -14,7 +12,10 @@ from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand
 from pydantic import JsonValue, TypeAdapter
 
-from galadril_vision.adapters.inference import get_inference_engine
+from galadril_vision.adapters.inference import (
+    get_inference_engine,
+    predict_with_admission,
+)
 from galadril_vision.adapters.memory import MemorySink
 from galadril_vision.adapters.routing import (
     ConditionRouter,
@@ -25,12 +26,13 @@ from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.application.execution import StepHandler
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.compute.helpers import (
-    _build_raw_data_record,
-    _decode_raw_content,
-    _extract_text_payload,
-    _infer_modality,
-    _is_tenant_raw_key,
-    _storage_location,
+    RawInferenceInput,
+    build_raw_data_record,
+    decode_raw_content,
+    extract_inline_text,
+    infer_raw_modality,
+    is_tenant_raw_key,
+    resolve_raw_storage_location,
 )
 from galadril_vision.compute.tasks import (
     PostgresRuntimeState,
@@ -142,7 +144,16 @@ class BuiltinStepAdapter:
                 raise CommandProcessingError(
                     "dbt steps require a dedicated event-driven dbt adapter"
                 )
-        raise CommandProcessingError(f"Unsupported step type: {step.type}")
+            case (
+                StepType.ALGORITHM
+                | StepType.ROUTE
+                | StepType.PIPELINE
+                | StepType.FORWARD
+                | StepType.FILTER
+            ):
+                raise CommandProcessingError(
+                    f"Unsupported step type: {step.type}"
+                )
 
     async def _process_inference(
         self,
@@ -169,72 +180,64 @@ class BuiltinStepAdapter:
             secret_key=models_store.secret_key,
             region_name=models_store.region_name,
         )
-        modality = str(raw_data.get("modality") or "data")
-        data = raw_data.get("data")
-        features = {
+        modality = raw_data["modality"]
+        data = raw_data["data"]
+        features: dict[str, object] = {
             "action": action,
             "data": data,
             "modality": modality,
-            "mime_type": raw_data.get("mime_type"),
-            "storage_path": raw_data.get("storage_path"),
-            "metadata": raw_data.get("metadata") or {},
-            "raw_payload": raw_data.get("raw_payload") or {},
+            "mime_type": raw_data["mime_type"],
+            "storage_path": raw_data["storage_path"],
+            "metadata": raw_data["metadata"] or {},
+            "raw_payload": raw_data["raw_payload"] or {},
         }
         if modality in {"image", "text", "audio", "video"}:
             features[modality] = data
-        worker = asyncio.create_task(
-            asyncio.to_thread(
-                engine.predict,
-                PredictionRequest(model_name=step.model, features=features),
-            )
+        prediction = await predict_with_admission(
+            engine,
+            PredictionRequest(model_name=step.model, features=features),
         )
-        try:
-            prediction = await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            # Retain actor admission until native inference releases its memory.
-            while not worker.done():
-                try:
-                    await asyncio.shield(worker)
-                except asyncio.CancelledError:
-                    continue
-            worker.result()
-            raise
-        if (
-            isinstance(prediction.prediction, dict)
-            and "gol_event_value" in prediction.prediction
-        ):
-            record["gol_value"] = _required_object(
-                prediction.prediction, "gol_event_value"
+
+        output = _json_object(
+            {
+                "record": record,
+                "data": {
+                    "prediction": prediction.prediction,
+                    "confidence": prediction.confidence,
+                    "raw_modality": modality,
+                    "model_name": prediction.model_name,
+                    "model_version": prediction.model_version,
+                    "error": None,
+                },
+            }
+        )
+        if "gol_event_value" in prediction.prediction:
+            output_record = _required_object(output, "record")
+            result = _required_object(
+                _required_object(output, "data"), "prediction"
             )
-        output = {
-            "record": record,
-            "data": {
-                "prediction": prediction.prediction,
-                "confidence": prediction.confidence,
-                "raw_modality": modality,
-                "model_name": prediction.model_name,
-                "model_version": prediction.model_version,
-                "error": None,
-            },
-        }
-        return _json_object(output)
+            output_record["gol_value"] = _required_object(
+                result, "gol_event_value"
+            )
+
+        return output
 
     async def _load_raw_data(
         self,
         record: dict[str, JsonValue],
         config: VisionConfig,
         tenant_id: str,
-    ) -> dict[str, object]:
+    ) -> RawInferenceInput:
         """Loads inline text or S3 bytes once inside the long-lived actor."""
         raw_payload = record.get("raw_payload")
         metadata = record.get("metadata")
         storage_path = record.get("storage_path")
         record_id = record.get("record_id")
-        modality = _infer_modality(storage_path, raw_payload, metadata)
-        inline_text = _extract_text_payload(raw_payload)
+        modality = infer_raw_modality(storage_path, raw_payload, metadata)
+        inline_text = extract_inline_text(raw_payload)
         mime_type = _mime_type(raw_payload, metadata)
         if inline_text is not None:
-            return _build_raw_data_record(
+            return build_raw_data_record(
                 record_id=record_id,
                 storage_path=storage_path,
                 raw_payload=raw_payload,
@@ -247,8 +250,18 @@ class BuiltinStepAdapter:
             raise CommandProcessingError(
                 f"Record '{record_id}' has neither inline content nor storage_path"
             )
+
+        store = config.raw_store
+        bucket, key = resolve_raw_storage_location(
+            storage_path, store.bucket, store.prefix
+        )
+        if bucket != store.bucket:
+            raise CommandProcessingError(
+                "Raw object bucket is outside the configured tenant store"
+            )
+        _require_tenant_storage_key(key, tenant_id)
+
         if self._s3_client is None:
-            store = config.raw_store
             self._s3_client = S3Client(
                 bucket=store.bucket,
                 endpoint_url=store.endpoint_url,
@@ -256,28 +269,17 @@ class BuiltinStepAdapter:
                 aws_secret_key=store.secret_key,
                 aws_region=store.region_name,
             )
-            await self._s3_client.connect()
-        bucket, key = _storage_location(
-            storage_path,
-            config.raw_store.bucket,
-            config.raw_store.prefix,
-        )
-        if bucket != config.raw_store.bucket:
-            raise CommandProcessingError(
-                "Raw object bucket is outside the configured tenant store"
-            )
-        _require_tenant_storage_key(key, tenant_id)
+
         (
             content,
             stored_mime_type,
-        ) = await self._s3_client.get_object_with_metadata(
-            key, target_bucket=bucket
-        )
+        ) = await self._s3_client.get_object_with_metadata(key)
+
         effective_mime_type = stored_mime_type or mime_type
-        decoded = _decode_raw_content(
+        decoded = decode_raw_content(
             content, modality, effective_mime_type, record_id
         )
-        return _build_raw_data_record(
+        return build_raw_data_record(
             record_id=record_id,
             storage_path=storage_path,
             raw_payload=raw_payload,
@@ -298,6 +300,12 @@ class BuiltinStepAdapter:
         inference = _required_object(command.payload, "data")
         params = step.params.model_extra or {}
         identity_config = config.identity_resolution
+        threshold = cast("Mapping[str, object]", params).get("threshold")
+        if threshold is not None and not isinstance(
+            threshold, (str, int, float)
+        ):
+            raise CommandProcessingError("Resolution threshold must be numeric")
+
         if identity_config.enabled and self._identity_state.runtime is None:
             self._identity_state.runtime = LicorneActorRuntime(identity_config)
         resolved = await resolve_entities_batch(
@@ -306,10 +314,9 @@ class BuiltinStepAdapter:
             inference_results=[cast(dict[str, object], inference)],
             tenant_ids=[command.tenant_id],
             modality=str(params.get("modality") or "data"),
-            threshold=float(
-                params.get("threshold")
-                or identity_config.vector_similarity_midpoint
-            ),
+            threshold=identity_config.vector_similarity_midpoint
+            if threshold is None
+            else float(threshold),
             resolver=self._identity_state.runtime
             if identity_config.enabled
             else None,
@@ -329,10 +336,13 @@ class BuiltinStepAdapter:
         """Persists one resolved record in a database transaction."""
         record = _required_object(command.payload, "record")
         resolved = command.payload.get("data")
-        if not isinstance(resolved, list):
+        if not isinstance(resolved, list) or any(
+            not isinstance(item, dict) for item in resolved
+        ):
             raise CommandProcessingError(
-                "Sink command data must be a JSON array"
+                "Sink command data must be a JSON array of objects"
             )
+
         params = step.params.model_extra or {}
         success = await sink_to_db_batch(
             state=self._postgres_state,
@@ -375,25 +385,26 @@ class BuiltinStepAdapter:
         config: VisionConfig,
     ) -> dict[str, JsonValue]:
         """Runs a scheduled causal slice using actor-local database resources."""
-        from galadril_vision.causal.runner import (
-            AmarthCausalRunner,
-            build_slice_spec_from_step_params,
-        )
-
-        client, _, graph = await get_pg_stores(
-            config.postgres, self._postgres_state
-        )
         params = dict(step.params.model_extra or {})
-        target = command.payload.get("target")
-        if isinstance(target, str):
-            params["target"] = target
-        namespace = SimpleNamespace(**params)
-        spec = build_slice_spec_from_step_params(namespace)
         outcome = str(params.get("amarth_target_outcome") or "")
         if not outcome:
             raise CommandProcessingError(
                 f"Causal step '{step.step}' requires amarth_target_outcome"
             )
+
+        from galadril_vision.causal.runner import (
+            AmarthCausalRunner,
+            build_slice_spec_from_step_params,
+        )
+
+        target = command.payload.get("target")
+        if isinstance(target, str):
+            params["target"] = target
+        spec = build_slice_spec_from_step_params(params)
+
+        client, _, graph = await get_pg_stores(
+            config.postgres, self._postgres_state
+        )
         result = await AmarthCausalRunner(
             pg=client,
             graph=graph,
@@ -429,7 +440,7 @@ def _required_object(
 
 def _require_tenant_storage_key(key: str, tenant_id: str) -> None:
     """Requires the canonical tenant-first raw object partition."""
-    if not _is_tenant_raw_key(key, tenant_id):
+    if not is_tenant_raw_key(key, tenant_id):
         raise CommandProcessingError(
             "Raw object key is outside the command tenant partition"
         )
@@ -449,4 +460,4 @@ def _mime_type(*values: JsonValue | None) -> str | None:
 def _json_object(value: object) -> dict[str, JsonValue]:
     """Converts NumPy/model objects once at the Kafka serialization boundary."""
     encoded = orjson.dumps(value, option=orjson.OPT_SERIALIZE_NUMPY)
-    return _JSON_OBJECT.validate_python(orjson.loads(encoded))
+    return _JSON_OBJECT.validate_json(encoded)

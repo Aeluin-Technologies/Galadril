@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 
-pub use crate::authentication::FederationConfig;
+use crate::domain::federation::FederationConfig;
 
 #[async_trait::async_trait]
 pub trait FederationStore: Send + Sync {

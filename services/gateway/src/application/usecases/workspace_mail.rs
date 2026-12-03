@@ -6,6 +6,7 @@ use futures::StreamExt as _;
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::application::ports::email::EmailAuthority;
 
 const MAX_ATTACHMENTS_BYTES: usize = 8 * 1024 * 1024;
 
@@ -64,7 +65,12 @@ impl ChatTools {
             .email
             .get()
             .context("Email tools unavailable")?
-            .operation(actor.tenant, actor.user, &input.request, true)
+            .operation(
+                actor.tenant,
+                actor.user,
+                &input.request,
+                EmailAuthority::Delegated,
+            )
             .await?;
         Ok(crate::domain::mcp_workspace::draft_projection(result))
     }

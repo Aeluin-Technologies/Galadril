@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
-import structlog
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection as MigrationConnection
 from sqlalchemy.ext.asyncio import create_async_engine
+from structlog.stdlib import get_logger
 
 from galadril_vision.common.types import normalize_tenant_id
 from galadril_vision.connectors.postgres.models import EMBEDDING_DIM, Base
@@ -21,7 +22,7 @@ from galadril_vision.connectors.postgres.schema import vision_schema_sql
 if TYPE_CHECKING:
     from galadril_vision.common.config import PostgresConnectorConfig
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class PostgresClient:
@@ -53,7 +54,10 @@ class PostgresClient:
     async def connect(
         self, *, initialize_database_infrastructure: bool = False
     ) -> None:
-        """Opens the connection pool and optionally provisions extensions and schemas.
+        """Publish the pool only after the first connection is ready.
+
+        Concurrent connect callers observe the same fully initialized pool.
+        Cancellation before publication releases the provisional pool.
 
         Args:
             initialize_database_infrastructure: True to provision the current
@@ -78,17 +82,21 @@ class PostgresClient:
                     configure=self._configure_pooled_connection,
                 )
             )
-            await pool.open()
-            self._pool = pool
-
             try:
+                await pool.open()
                 if initialize_database_infrastructure:
                     await self._init_database_infrastructure()
-            except Exception:
-                await pool.close()
-                self._pool = None
+            except BaseException:
+                try:
+                    await pool.close()
+                except Exception as error:
+                    logger.warning(
+                        "postgres_provisional_pool_cleanup_failed",
+                        error_type=type(error).__name__,
+                    )
                 raise
 
+            self._pool = pool
             logger.info(
                 "postgres_pool_initialized",
                 min_size=self._config.min_connections,
@@ -112,45 +120,30 @@ class PostgresClient:
                 f"VECTOR({EMBEDDING_DIM}) schema"
             )
 
+        graph = self._config.graph_name
         engine = create_async_engine(sa_dsn)
-
-        async with engine.begin() as sa_conn:
-            schema_statements = iter(vision_schema_sql())
-            extension_statement = next(schema_statements, None)
-            if extension_statement is None:
-                raise RuntimeError(
-                    "Vision PostgreSQL resources are unavailable"
-                )
-            await sa_conn.execute(text(extension_statement))
-
-            await sa_conn.execute(
-                text("SET search_path = public, ag_catalog, '$user';")
-            )
-
-            graph_name = self._config.graph_name
-            result = await sa_conn.execute(
-                text(
-                    "SELECT 1 FROM ag_catalog.ag_graph WHERE name = :name_str"
-                ),
-                {"name_str": graph_name},
-            )
-            if not result.fetchone():
-                await sa_conn.execute(
-                    text("SELECT * FROM ag_catalog.create_graph(:name)"),
-                    {"name": graph_name},
+        provisioned = False
+        try:
+            async with engine.begin() as connection:
+                await _provision_schema(connection, graph)
+            provisioned = True
+        finally:
+            try:
+                await engine.dispose()
+            except Exception as error:
+                if provisioned:
+                    raise
+                logger.warning(
+                    "postgres_migration_engine_cleanup_failed",
+                    error_type=type(error).__name__,
                 )
 
-            await sa_conn.run_sync(Base.metadata.create_all)
-            for statement in schema_statements:
-                await sa_conn.execute(text(statement))
-
-        await engine.dispose()
-        logger.info("postgres_operational_schema_initialized", graph=graph_name)
+        logger.info("postgres_operational_schema_initialized", graph=graph)
 
     @asynccontextmanager
     async def tenant_connection(
         self, tenant_id: str
-    ) -> AsyncIterator[AsyncConnection[TupleRow]]:
+    ) -> AsyncGenerator[AsyncConnection[TupleRow]]:
         """Yields a transaction after installing fail-closed RLS context.
 
         Raises:
@@ -171,7 +164,7 @@ class PostgresClient:
     @asynccontextmanager
     async def maintenance_connection(
         self,
-    ) -> AsyncIterator[AsyncConnection[TupleRow]]:
+    ) -> AsyncGenerator[AsyncConnection[TupleRow]]:
         """Yields an unscoped connection using a constrained non-superuser role.
 
         The optional maintenance identity may bypass RLS only for explicitly
@@ -187,21 +180,21 @@ class PostgresClient:
             else str(self._config.dsn)
         )
         async with self._maintenance_lock:
-            if self._maintenance_pool is None:
-                pool: AsyncConnectionPool[AsyncConnection[TupleRow]] = (
-                    AsyncConnectionPool(
-                        conninfo=connection_dsn,
-                        min_size=1,
-                        max_size=2,
-                        open=False,
-                        configure=self._configure_pooled_connection,
-                    )
+            pool: AsyncConnectionPool[AsyncConnection[TupleRow]] | None = (
+                self._maintenance_pool
+            )
+            if pool is None:
+                pool = AsyncConnectionPool(
+                    conninfo=connection_dsn,
+                    min_size=1,
+                    max_size=2,
+                    open=False,
+                    configure=self._configure_pooled_connection,
                 )
                 await pool.open()
                 self._maintenance_pool = pool
-        if self._maintenance_pool is None:
-            raise RuntimeError("Maintenance pool initialization failed")
-        async with self._maintenance_pool.connection() as conn:
+
+        async with pool.connection() as conn:
             yield conn
 
     async def close(self) -> None:
@@ -221,3 +214,32 @@ class PostgresClient:
 
     async def __aexit__(self, *args: object) -> None:
         await self.close()
+
+
+async def _provision_schema(
+    connection: MigrationConnection, graph: str
+) -> None:
+    """Apply Vision's schema in the migration owner's open transaction."""
+    statements = iter(vision_schema_sql())
+    extensions = next(statements, None)
+    if extensions is None:
+        raise RuntimeError("Vision PostgreSQL resources are unavailable")
+
+    await connection.execute(text(extensions))
+    await connection.execute(
+        text("SET search_path = public, ag_catalog, '$user';")
+    )
+
+    existing = await connection.execute(
+        text("SELECT 1 FROM ag_catalog.ag_graph WHERE name = :name_str"),
+        {"name_str": graph},
+    )
+    if not existing.fetchone():
+        await connection.execute(
+            text("SELECT * FROM ag_catalog.create_graph(:name)"),
+            {"name": graph},
+        )
+
+    await connection.run_sync(Base.metadata.create_all)
+    for statement in statements:
+        await connection.execute(text(statement))

@@ -179,10 +179,10 @@ async fn docker_rustfs_spicedb_remote_snapshots_and_retirement() -> TestResult
         remote.authorize_checked(&title, &owner, &spice).await?,
         Decision::Allow
     );
-    let projection = remote
-        .read(&title, &owner, &spice)
-        .await
-        .ok_or("remote title")?;
+    let projection =
+        remote.read(&title, &owner, &spice).await.ok_or_else(|| {
+            format!("Remote title unavailable (live: {})", remote.is_live())
+        })?;
     assert_eq!(projection.target, title.route.target);
     assert_eq!(projection.primitive, Some(Primitive::String));
     let cold = store.metrics();

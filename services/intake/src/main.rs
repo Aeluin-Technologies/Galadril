@@ -1,30 +1,19 @@
 //! Galadril bronze layer for data ingestion.
 #![deny(unsafe_code, missing_docs)]
-#![allow(dead_code)]
-
-mod adapters;
-mod application;
-mod config;
-mod domain;
-mod telemetry;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use std::sync::Arc;
-
 use anyhow::Context;
 use galadril_telemetry::{ConfigureTelemetry as _, TelemetryConfig};
-
-use crate::adapters::spi::kafka::{
+use intake::adapters::spi::kafka::{
     KafkaConsumerAdapter, KafkaProducerAdapter,
 };
-use crate::adapters::spi::pipelines::RegistryPipelineCatalog;
-use crate::adapters::spi::storage::S3Adapter;
-use crate::application::IngestionService;
-use crate::application::router::PipelineRouter;
-use crate::config::AppConfig;
-use crate::domain::ports::{BlobStorage, EventProducer};
+use intake::adapters::spi::pipelines::RegistryPipelineCatalog;
+use intake::adapters::spi::storage::S3Adapter;
+use intake::application::IngestionService;
+use intake::application::router::PipelineRouter;
+use intake::config::AppConfig;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -41,7 +30,7 @@ async fn main() -> anyhow::Result<()> {
             "bootstrap infrastructure configuration loaded"
         );
 
-        let s3_adapter: Arc<dyn BlobStorage> = Arc::new(
+        let storage =
             S3Adapter::new(
                 &config.s3.endpoint,
                 &config.s3.bucket,
@@ -49,10 +38,9 @@ async fn main() -> anyhow::Result<()> {
                 &config.s3.access_key,
                 &config.s3.secret_key,
             )
-            .await?,
-        );
+            .await?;
 
-        let raw_schemas = crate::application::pipeline::discover_local_schemas(
+        let raw_schemas = intake::application::pipeline::discover_local_schemas(
         "/schemas",
     )
     .await
@@ -67,26 +55,24 @@ async fn main() -> anyhow::Result<()> {
         )
         .await?;
 
-        let event_producer: Arc<dyn EventProducer> = Arc::new(kafka_producer);
         let registry_client = galadril_registry::grpc::registry_client(
             &config.registry.endpoint,
         )?;
-        let pipeline_router = Arc::new(PipelineRouter::new(
-            Arc::new(RegistryPipelineCatalog::new(registry_client)),
+        let router = PipelineRouter::new(
+            Box::new(RegistryPipelineCatalog::new(registry_client)),
             10_000,
-        ));
-
-        let ingestion_service = Arc::new(IngestionService::new(
-            Arc::clone(&s3_adapter),
-            Arc::clone(&event_producer),
-            pipeline_router,
-        ));
+        );
+        let ingestion = IngestionService::new(
+            Box::new(storage),
+            Box::new(kafka_producer),
+            router,
+        );
 
         let consumer = KafkaConsumerAdapter::new(
             &config.kafka.brokers,
             &config.kafka.consumer_group,
             &config.s3.bucket_notifications,
-            ingestion_service,
+            &ingestion,
         )
         .await?;
 
@@ -98,5 +84,11 @@ async fn main() -> anyhow::Result<()> {
     }
     .await;
     let shutdown_result = telemetry.shutdown();
+    if result.is_err() && shutdown_result.is_err() {
+        tracing::warn!(
+            event.name = "telemetry.shutdown.failed",
+            "telemetry shutdown failed after an Intake error"
+        );
+    }
     result.and(shutdown_result)
 }

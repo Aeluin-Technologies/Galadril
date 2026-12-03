@@ -3,6 +3,12 @@
 The system supports several pre-trained models out of the box. These can be
 referenced using their respective `_MODEL_NAME` identifiers.
 
+An inference engine owns one in-progress load per registered model. Cancelling
+a caller's wait leaves that shared load available to other callers. When the
+engine-owned load is cancelled, it waits for native work to finish before
+removing staged files or freeing initialized weights. The model becomes
+eligible for another load after cleanup has completed.
+
 | Model Name | Description | Research Paper |
 | :--- | :--- | :--- |
 | **bge_m3** | Embedding for semantic and multi-vector search. | [Arxiv](https://arxiv.org/abs/2402.03216) |
@@ -75,6 +81,10 @@ Open-world localized vocabulary object detection.
 
 ### 6. SigLIP 2 (`siglip2`)
 State-of-the-art vision-language model for creating shared embeddings.
+
+SigLIP publishes its processor and two ONNX encoders as one ready pair. A failed
+reload leaves the previous pair available. A prediction keeps its selected pair
+alive for the duration of the native call.
 
 * **Inputs:**
     * `action` (Required): `embed_image` or `embed_text`.

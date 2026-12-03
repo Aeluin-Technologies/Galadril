@@ -17,8 +17,25 @@ pub struct EvidenceFilter {
     pub ontology_id: Option<String>,
 }
 
+/// Evidence selectors and period accepted by the search store.
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+pub struct ValidatedEvidenceFilter(EvidenceFilter);
+
+impl ValidatedEvidenceFilter {
+    /// Borrows the normalized fields for authorization and query binding.
+    pub fn fields(&self) -> &EvidenceFilter {
+        &self.0
+    }
+}
+
 impl EvidenceFilter {
-    pub fn validated(mut self) -> Result<Self> {
+    /// Validates a bounded time window and normalizes its owned selectors.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the period, a selector, or an address is invalid.
+    pub fn validated(mut self) -> Result<ValidatedEvidenceFilter> {
         ensure!(
             self.from_ms >= 0 &&
                 self.until_ms > self.from_ms &&
@@ -35,13 +52,17 @@ impl EvidenceFilter {
         .into_iter()
         .flatten()
         {
+            let without_leading_space = text.trim_start();
+            let start = text.len() - without_leading_space.len();
+            let trimmed = without_leading_space.trim_end();
             ensure!(
-                !text.trim().is_empty() &&
+                !trimmed.is_empty() &&
                     text.len() <= 998 &&
                     !text.chars().any(char::is_control),
                 "Invalid evidence filter"
             );
-            *text = text.trim().into();
+            text.truncate(start + trimmed.len());
+            drop(text.drain(..start));
         }
         for address in [&mut self.sender, &mut self.recipient]
             .into_iter()
@@ -60,7 +81,7 @@ impl EvidenceFilter {
             );
             address.make_ascii_lowercase();
         }
-        Ok(self)
+        Ok(ValidatedEvidenceFilter(self))
     }
 }
 

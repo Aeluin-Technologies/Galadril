@@ -6,14 +6,14 @@ mod producer;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-pub use consumer::*;
-pub use producer::*;
+pub use consumer::KafkaConsumerAdapter;
+pub use producer::KafkaProducerAdapter;
 use rdkafka::ClientConfig;
 use rdkafka::admin::{AdminClient, AdminOptions, NewTopic};
 use rdkafka::types::RDKafkaErrorCode;
 
-/// Triggers direct workspace allocations for missing broker queues.
-pub(super) async fn create_topics(
+/// Ensures that Intake's notification topic is available before subscribing.
+pub(super) async fn ensure_topic(
     config: &ClientConfig,
     topic_name: &str,
 ) -> Result<()> {
@@ -27,32 +27,22 @@ pub(super) async fn create_topics(
     let options =
         AdminOptions::new().operation_timeout(Some(Duration::from_secs(5)));
 
-    match admin_client.create_topics(&[new_topic], &options).await {
-        Ok(results) => {
-            for result in results {
-                match result {
-                    Ok(topic) => tracing::info!(
-                        event.name = "kafka.topic.created",
-                        ?topic,
-                        "kafka topic created"
-                    ),
-                    Err((_, RDKafkaErrorCode::TopicAlreadyExists)) => {},
-                    Err((topic, err)) => {
-                        tracing::error!(
-                            event.name = "kafka.topic.failed",
-                            ?err,
-                            ?topic,
-                            "kafka topic assertion failed"
-                        );
-                        return Err(anyhow!(
-                            "Failed to secure topic {topic}: {err:?}"
-                        ));
-                    },
-                }
-            }
-        },
-        Err(err) => return Err(anyhow!("Admin connection failure: {err:?}")),
+    let results = admin_client
+        .create_topics(&[new_topic], &options)
+        .await
+        .context("Kafka topic creation request failed")?;
+    let failure = results
+        .into_iter()
+        .filter_map(Result::err)
+        .find(|(_, error)| *error != RDKafkaErrorCode::TopicAlreadyExists);
+    if let Some((topic, error)) = failure {
+        return Err(anyhow!("Failed to create topic {topic}: {error:?}"));
     }
 
+    tracing::info!(
+        event.name = "kafka.topic.available",
+        topic = topic_name,
+        "notification topic is available"
+    );
     Ok(())
 }

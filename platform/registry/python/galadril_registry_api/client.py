@@ -45,6 +45,11 @@ class RegistryConfig(BaseModel):
         parsed = urlsplit(self.endpoint)
         return parsed.netloc
 
+    @property
+    def uses_tls(self) -> bool:
+        """Reports whether the configured authority requires verified TLS."""
+        return urlsplit(self.endpoint).scheme == "https"
+
 
 @dataclass(frozen=True, slots=True)
 class PipelineArtifact:
@@ -123,7 +128,7 @@ class _TenantPageMessage(Protocol):
 
 def _serialize(message: object) -> bytes:
     """Serializes generated protobufs without leaking dynamic types outward."""
-    return cast(bytes, cast(Message, message).SerializeToString())
+    return cast(Message, message).SerializeToString()
 
 
 def _pipeline_list(data: bytes) -> object:
@@ -180,7 +185,12 @@ class RegistryClient:
     __slots__ = ("_channel",)
 
     def __init__(self, config: RegistryConfig) -> None:
-        self._channel = grpc.aio.insecure_channel(config.target)
+        if config.uses_tls:
+            self._channel = grpc.aio.secure_channel(
+                config.target, grpc.ssl_channel_credentials()
+            )
+        else:
+            self._channel = grpc.aio.insecure_channel(config.target)
 
     async def close(self) -> None:
         """Closes the underlying HTTP/2 channel."""
@@ -289,7 +299,11 @@ class RegistryClient:
     async def list_published_pipelines(
         self, tenant_id: str, *, limit: int = 100
     ) -> tuple[PipelineArtifact, ...]:
-        """Lists validated publications with their pinned definitions."""
+        """Lists deployed definitions pinned to their compiled snapshots.
+
+        Registry puts the snapshot revision in ``head_revision_id``. The
+        publication pointer stored inside that snapshot is historical.
+        """
         response = cast(
             _PipelineListMessage,
             await self._channel.unary_unary(
@@ -298,23 +312,28 @@ class RegistryClient:
                 response_deserializer=_pipeline_list,
             )(
                 registry_pb2.ListPublishedPipelinesRequest(
-                    tenant_id=tenant_id, limit=limit
+                    tenant_id=_validated_tenant(tenant_id), limit=limit
                 )
             ),
         )
-        return tuple(
-            PipelineArtifact(
-                pipeline_id=item.pipeline_id,
-                revision_id=item.head_revision_id,
-                definition_json=item.definition_json,
+        artifacts: list[PipelineArtifact] = []
+        for item in response.pipelines:
+            revision_id = item.head_revision_id
+            if not revision_id:
+                raise ValueError("Registry runtime revision is missing")
+            artifacts.append(
+                PipelineArtifact(
+                    pipeline_id=item.pipeline_id,
+                    revision_id=revision_id,
+                    definition_json=item.definition_json,
+                )
             )
-            for item in response.pipelines
-        )
+        return tuple(artifacts)
 
     async def get_runtime_pipeline(
         self, tenant_id: str, pipeline_id: str, revision_id: str
     ) -> PipelineArtifact:
-        """Loads exactly one published pipeline revision for execution."""
+        """Loads the deployed snapshot and verifies its compiled revision."""
         item = cast(
             _PipelineMessage,
             await self._channel.unary_unary(
@@ -323,15 +342,20 @@ class RegistryClient:
                 response_deserializer=_pipeline,
             )(
                 registry_pb2.GetRuntimePipelineRequest(
-                    tenant_id=tenant_id,
+                    tenant_id=_validated_tenant(tenant_id),
                     pipeline_id=pipeline_id,
                     revision_id=revision_id,
                 )
             ),
         )
+        if (
+            item.pipeline_id != pipeline_id
+            or item.head_revision_id != revision_id
+        ):
+            raise ValueError("Registry returned a different runtime revision")
         return PipelineArtifact(
             pipeline_id=item.pipeline_id,
-            revision_id=item.head_revision_id,
+            revision_id=revision_id,
             definition_json=item.definition_json,
         )
 

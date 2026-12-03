@@ -6,12 +6,12 @@ import asyncio
 import json
 from typing import TYPE_CHECKING
 
-import structlog
 from fastapi import FastAPI, HTTPException, Request
 from opentelemetry import trace
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from pydantic_ai import Agent, NativeOutput, StructuredDict
 from pydantic_ai.usage import UsageLimits
+from structlog.stdlib import get_logger
 
 if TYPE_CHECKING:
     from galadril_scribe.runtime import Runtime
@@ -90,7 +90,7 @@ def install_generation_routes(app: FastAPI, runtime: Runtime) -> None:
         except ValidationError:
             raise HTTPException(422, "Generation request rejected") from None
         except Exception as error:
-            structlog.get_logger(__name__).warning(
+            get_logger(__name__).warning(
                 "pipeline.generation.failed", error_type=type(error).__name__
             )
             raise HTTPException(

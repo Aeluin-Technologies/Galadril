@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use anyhow::{Context, Result, ensure};
+use galadril_ontology::authorization::Operation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -42,12 +43,18 @@ pub(super) fn worker_metadata_targets<'a>(
     binding: &'a BTreeSet<String>,
     requested: Option<&str>,
 ) -> Result<impl Iterator<Item = &'a String> + use<'a>> {
-    let target = requested
-        .map(|key| binding.get(key).context("GOL metadata target unavailable"))
-        .transpose()?;
-    Ok(binding
-        .iter()
-        .filter(move |key| target.is_none_or(|target| target == *key)))
+    let (target, all) = match requested {
+        Some(key) => (
+            Some(
+                binding
+                    .get(key)
+                    .context("GOL metadata target unavailable")?,
+            ),
+            None,
+        ),
+        None => (None, Some(binding.iter())),
+    };
+    Ok(target.into_iter().chain(all.into_iter().flatten()))
 }
 
 #[derive(Deserialize)]
@@ -74,15 +81,58 @@ pub(crate) struct ResumeResponse {
     pub admission: String,
 }
 
+/// The worker transport represents only intents implemented by the effect
+/// host.
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum EffectOperation {
+    Read,
+    Write,
+    Transfer,
+}
+
+impl From<EffectOperation> for Operation {
+    fn from(operation: EffectOperation) -> Self {
+        match operation {
+            EffectOperation::Read => Self::Read,
+            EffectOperation::Write => Self::Write,
+            EffectOperation::Transfer => Self::Transfer,
+        }
+    }
+}
+
+/// Concrete values never occupy the host's reserved schema identity.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct EffectInstanceId(String);
+
+impl TryFrom<String> for EffectInstanceId {
+    type Error = RuntimeError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.is_empty() || value == "__schema" || value.len() > 256 {
+            return Err(RuntimeError::Invalid);
+        }
+
+        Ok(Self(value))
+    }
+}
+
+/// An implicit instance is permitted only for transfer of the admitted source.
+pub(super) enum EffectSubject<'a> {
+    Concrete(&'a str),
+    SourceTransfer,
+}
+
 /// Every operation in a transaction is checked before any effect begins.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RequestedEffect {
-    pub operation: String,
+    pub(super) operation: EffectOperation,
     pub target: String,
     pub destination: String,
     pub purpose: String,
-    pub instance_id: Option<String>,
+    instance_id: Option<EffectInstanceId>,
     pub proposal: Option<Value>,
     pub receipt: Option<String>,
     pub(super) handoff: Option<CommandHandoff>,
@@ -90,28 +140,65 @@ pub(crate) struct RequestedEffect {
 }
 
 impl RequestedEffect {
+    /// Establish the subject and verify that any handoff names a broker
+    /// release.
+    pub(super) fn subject(&self) -> Result<EffectSubject<'_>> {
+        let subject = match (&self.instance_id, self.operation) {
+            (Some(id), _) => EffectSubject::Concrete(id.0.as_str()),
+            (None, EffectOperation::Transfer) => EffectSubject::SourceTransfer,
+            (None, _) => anyhow::bail!("GOL concrete instance is required"),
+        };
+
+        if let Some(handoff) = &self.handoff {
+            ensure!(
+                matches!(subject, EffectSubject::SourceTransfer) &&
+                    self.destination == "kafka" &&
+                    self.purpose == "pipeline_dispatch" &&
+                    self.proposal.is_none() &&
+                    self.receipt.is_none() &&
+                    !handoff.block_id.is_empty() &&
+                    handoff.block_id.len() <= 128 &&
+                    !handoff.command_id.is_nil(),
+                "GOL command handoff requires a broker release"
+            );
+        }
+
+        Ok(subject)
+    }
+
     /// Selects fields only after the caller treats the whole proposal as
     /// signed input.
-    pub(super) fn read_fields(&self) -> Result<Vec<&str>> {
+    pub(super) fn read_fields(&self) -> Result<impl Iterator<Item = &str>> {
         let value = self
             .proposal
             .as_ref()
             .and_then(Value::as_object)
             .context("GOL record provenance required")?;
-        let Some(fields) = &self.read_fields else {
-            return Ok(value.keys().map(String::as_str).collect());
+        let (all, selected) = match &self.read_fields {
+            None => (Some(value.keys()), None),
+            Some(fields) => {
+                ensure!(
+                    self.operation == EffectOperation::Read &&
+                        self.receipt.is_some() &&
+                        !fields.is_empty() &&
+                        fields.len() <= 128,
+                    "GOL read projection unavailable"
+                );
+                let mut unique =
+                    std::collections::HashSet::with_capacity(fields.len());
+                ensure!(
+                    fields.iter().all(|field| value.contains_key(field) &&
+                        unique.insert(field.as_str())),
+                    "GOL read projection unavailable"
+                );
+                (None, Some(fields.iter()))
+            },
         };
-        ensure!(
-            self.operation == "read" &&
-                self.receipt.is_some() &&
-                !fields.is_empty() &&
-                fields.len() <= 128 &&
-                fields.iter().collect::<BTreeSet<_>>().len() ==
-                    fields.len() &&
-                fields.iter().all(|field| value.contains_key(field)),
-            "GOL read projection unavailable"
-        );
-        Ok(fields.iter().map(String::as_str).collect())
+        Ok(all
+            .into_iter()
+            .flatten()
+            .chain(selected.into_iter().flatten())
+            .map(String::as_str))
     }
 }
 
@@ -132,12 +219,16 @@ pub(crate) struct BeginEffects {
 }
 
 impl BeginEffects {
-    /// Selective admission is defined only for signed, concrete reads.
-    pub(super) fn validate_read_selection(&self) -> Result<()> {
+    /// Bounds effect admission before any lease or authorization work.
+    pub(super) fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=64).contains(&self.effects.len()),
+            "GOL effect budget exceeded"
+        );
         ensure!(
             !self.select_readable ||
                 self.effects.iter().all(|effect| {
-                    effect.operation == "read" &&
+                    effect.operation == EffectOperation::Read &&
                         effect.instance_id.is_some() &&
                         effect.proposal.is_some() &&
                         effect.receipt.is_some() &&
@@ -220,6 +311,9 @@ mod tests {
     -> Result<()> {
         let declared =
             BTreeSet::from(["mail::Message".into(), "mail::Thread".into()]);
+        let selection =
+            worker_metadata_targets(&declared, Some("mail::Message"))?;
+        assert_eq!(selection.size_hint().0, 1);
         assert_eq!(
             worker_metadata_targets(&declared, Some("mail::Message"))?
                 .map(String::as_str)
@@ -231,6 +325,131 @@ mod tests {
                 .is_err()
         );
         assert_eq!(worker_metadata_targets(&declared, None)?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn worker_effect_decoding_accepts_only_supported_operations() -> Result<()>
+    {
+        let wire = |operation: &str| {
+            json!({
+                "operation": operation,
+                "target": "example::Observation",
+                "destination": "causal_state",
+                "purpose": "causal_analysis",
+            })
+        };
+        for supported in ["read", "write", "transfer"] {
+            serde_json::from_value::<RequestedEffect>(wire(supported))?;
+        }
+        for unsupported in ["", "Read", "execute", "describe"] {
+            assert!(
+                serde_json::from_value::<RequestedEffect>(wire(unsupported))
+                    .is_err()
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn worker_instance_ids_are_bounded_at_decode() -> Result<()> {
+        let effect = |operation: &str, id: Option<&str>| {
+            json!({
+                "operation": operation,
+                "target": "example::Observation",
+                "destination": "causal_state",
+                "purpose": "causal_analysis",
+                "instanceId": id,
+            })
+        };
+
+        let maximum = "é".repeat(128);
+        let accepted: RequestedEffect =
+            serde_json::from_value(effect("read", Some(&maximum)))?;
+        assert!(matches!(
+            accepted.subject()?,
+            EffectSubject::Concrete(id) if id == maximum,
+        ));
+        let broker_release: RequestedEffect =
+            serde_json::from_value(effect("transfer", None))?;
+        assert!(matches!(
+            broker_release.subject()?,
+            EffectSubject::SourceTransfer,
+        ));
+
+        let oversized = "é".repeat(129);
+        for invalid in ["", "__schema", oversized.as_str()] {
+            assert!(
+                serde_json::from_value::<RequestedEffect>(effect(
+                    "transfer",
+                    Some(invalid)
+                ))
+                .is_err(),
+                "invalid instance ID accepted",
+            );
+        }
+        for operation in ["read", "write"] {
+            let missing: RequestedEffect =
+                serde_json::from_value(effect(operation, None))?;
+            assert!(missing.subject().is_err());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn worker_handoff_requires_a_command_bound_broker_release() -> Result<()> {
+        let wire = json!({
+            "operation": "transfer",
+            "target": "example::Observation",
+            "destination": "kafka",
+            "purpose": "pipeline_dispatch",
+            "handoff": {
+                "blockId": "compute",
+                "commandId": "83570c00-07d5-437d-be1e-3e465ade25a1",
+            },
+        });
+        let accepted: RequestedEffect = serde_json::from_value(wire.clone())?;
+        assert!(matches!(accepted.subject()?, EffectSubject::SourceTransfer));
+
+        for invalid in [
+            json!({"operation": "read", "instanceId": "record"}),
+            json!({"instanceId": "record"}),
+            json!({"destination": "causal_state"}),
+            json!({"purpose": "causal_analysis"}),
+            json!({"proposal": {"value": 1}}),
+            json!({"receipt": "signed"}),
+            json!({"handoff": {
+                "blockId": "",
+                "commandId": "83570c00-07d5-437d-be1e-3e465ade25a1",
+            }}),
+            json!({"handoff": {
+                "blockId": "é".repeat(65),
+                "commandId": "83570c00-07d5-437d-be1e-3e465ade25a1",
+            }}),
+            json!({"handoff": {
+                "blockId": "compute",
+                "commandId": uuid::Uuid::nil(),
+            }}),
+        ] {
+            let mut rejected = wire.clone();
+            rejected
+                .as_object_mut()
+                .context("fixture is not an object")?
+                .extend(
+                    invalid
+                        .as_object()
+                        .context("invalid fixture patch")?
+                        .clone(),
+                );
+            let rejected: RequestedEffect = serde_json::from_value(rejected)?;
+            assert!(
+                rejected.subject().is_err(),
+                "invalid broker release accepted"
+            );
+        }
+
         Ok(())
     }
 
@@ -249,16 +468,34 @@ mod tests {
                 "receipt": "signed-prototype"
             }]
         });
+        let mut empty = wire.clone();
+        *empty.get_mut("effects").context("Missing effects")? = json!([]);
+        assert!(
+            serde_json::from_value::<BeginEffects>(empty)?
+                .validate()
+                .is_err()
+        );
+
+        let mut oversized = wire.clone();
+        let effect = wire.pointer("/effects/0").context("Missing effect")?;
+        *oversized.get_mut("effects").context("Missing effects")? =
+            json!(vec![effect.clone(); 65]);
+        assert!(
+            serde_json::from_value::<BeginEffects>(oversized)?
+                .validate()
+                .is_err()
+        );
+
         let mut batch: BeginEffects = serde_json::from_value(wire)?;
         assert!(batch.select_readable);
-        batch.validate_read_selection()?;
+        batch.validate()?;
         let effect = batch.effects.first_mut().context("missing effect")?;
-        effect.operation = "write".into();
-        assert!(batch.validate_read_selection().is_err());
+        effect.operation = EffectOperation::Write;
+        assert!(batch.validate().is_err());
         let effect = batch.effects.first_mut().context("missing effect")?;
-        effect.operation = "read".into();
+        effect.operation = EffectOperation::Read;
         effect.receipt = None;
-        assert!(batch.validate_read_selection().is_err());
+        assert!(batch.validate().is_err());
         Ok(())
     }
 
@@ -275,7 +512,12 @@ mod tests {
             "receipt": "signed-value",
             "readFields": ["time", "measurement"]
         }))?;
-        assert_eq!(effect.read_fields()?, ["time", "measurement"]);
+        assert!(effect.read_fields()?.eq(["time", "measurement"]));
+        effect.read_fields = None;
+        assert_eq!(
+            effect.read_fields()?.collect::<BTreeSet<_>>(),
+            BTreeSet::from(["measurement", "private_note", "time"])
+        );
         effect.read_fields = Some(vec!["unknown".into()]);
         assert!(effect.read_fields().is_err());
         effect.read_fields = Some(vec!["time".into(), "time".into()]);
@@ -283,9 +525,9 @@ mod tests {
         effect.read_fields = Some(vec![]);
         assert!(effect.read_fields().is_err());
         effect.read_fields = Some(vec!["time".into()]);
-        effect.operation = "write".into();
+        effect.operation = EffectOperation::Write;
         assert!(effect.read_fields().is_err());
-        effect.operation = "read".into();
+        effect.operation = EffectOperation::Read;
         effect.receipt = None;
         assert!(effect.read_fields().is_err());
         Ok(())

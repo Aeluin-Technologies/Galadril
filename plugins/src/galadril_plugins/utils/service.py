@@ -9,13 +9,12 @@ import hashlib
 import hmac
 import json
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
 import httpx
-import structlog
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -69,8 +68,9 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from structlog.stdlib import get_logger
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _OPERATIONS = metrics.get_meter("galadril.plugins.utils").create_counter(
     "utils.email.operations"
 )
@@ -415,7 +415,7 @@ class MailService:
             raise MailError("Mail identity is no longer active")
 
     @asynccontextmanager
-    async def http(self) -> AsyncIterator[httpx.AsyncClient]:
+    async def http(self) -> AsyncGenerator[httpx.AsyncClient, None]:
         if self._http is not None:
             yield self._http
         else:

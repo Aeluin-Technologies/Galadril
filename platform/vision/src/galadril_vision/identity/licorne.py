@@ -6,26 +6,30 @@ import asyncio
 import hashlib
 import importlib
 import math
+import sys
 from collections.abc import Awaitable, Sequence
-from typing import Protocol, cast
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 import orjson
-import structlog
 from galadril_ontology import (
     make_gol_state_effect,
     protected_gol_effects,
     scoped_instance_id,
 )
+from pydantic import TypeAdapter, ValidationError
+from structlog.stdlib import get_logger
 
 from galadril_vision.common.config import IdentityResolutionConfig
 from galadril_vision.identity.contracts import (
+    CandidateEvidence,
     IdentityResolutionError,
     ResolutionDecision,
     ResolutionRequest,
     SpatialEvidence,
 )
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class _Candidate(Protocol):
@@ -105,20 +109,9 @@ class _ResolutionBatch(Protocol):
 
 
 class _AsyncResolver(Protocol):
-    closed: bool
-
     def submit(self, observation: _Observation, *, tenant_id: str) -> int: ...
 
     def flush(self, *, tenant_id: str) -> None: ...
-
-    def register_tenant(
-        self,
-        tenant_id: str,
-        *,
-        providers: Sequence[object],
-        host_snapshot: int,
-        candidate_snapshot: int,
-    ) -> None: ...
 
     def next_result(self) -> Awaitable[_ResolutionBatch]: ...
 
@@ -145,6 +138,7 @@ class _FactorTable(Protocol):
     log_potentials: Sequence[float]
 
 
+@runtime_checkable
 class _LicorneModule(Protocol):
     Candidate: _CandidateFactory
     Observation: _ObservationFactory
@@ -153,6 +147,19 @@ class _LicorneModule(Protocol):
     AsyncResolver: _AsyncResolverFactory
     ScoreContribution: _ScoreContributionFactory
     FactorTable: _FactorTableFactory
+
+
+@dataclass(frozen=True, slots=True)
+class _ObservationEvidence:
+    """The inline evidence admitted to one native request."""
+
+    pipeline_probability: float
+    vector_similarity_midpoint: float
+    candidates: tuple[CandidateEvidence, ...]
+    spatial: SpatialEvidence | None = None
+
+
+_OBSERVATION_EVIDENCE = TypeAdapter(_ObservationEvidence)
 
 
 class _CalibratedPostgresProvider:
@@ -195,8 +202,8 @@ class _CalibratedPostgresProvider:
             payload = self._payload(observation)
             group: list[_Candidate] = []
             for candidate in self._spatially_gated(payload):
-                entity_id = candidate.get("entity_id")
-                if not isinstance(entity_id, str) or not entity_id:
+                entity_id = candidate.entity_id
+                if not entity_id:
                     continue
                 group.append(
                     self._licorne.Candidate.known(
@@ -224,15 +231,15 @@ class _CalibratedPostgresProvider:
                 continue
             payload = self._payload(observation)
             evidence = {
-                self._candidate_key(item): item
+                self._candidate_key(item.entity_id): item
                 for item in self._spatially_gated(payload)
             }
             pipeline_probability = _bounded_probability(
-                payload.get("pipeline_probability"),
+                payload.pipeline_probability,
                 self._config.probability_epsilon,
             )
             midpoint = _finite_float(
-                payload.get("vector_similarity_midpoint"),
+                payload.vector_similarity_midpoint,
                 self._config.vector_similarity_midpoint,
             )
             pipeline_llr = _log_odds(
@@ -243,7 +250,7 @@ class _CalibratedPostgresProvider:
             for candidate in domain:
                 item = evidence.get(self._domain_key(candidate))
                 similarity = _finite_float(
-                    None if item is None else item.get("similarity"), -1.0
+                    None if item is None else item.similarity, -1.0
                 )
                 similarity_probability = _sigmoid(
                     self._config.vector_similarity_scale
@@ -304,72 +311,64 @@ class _CalibratedPostgresProvider:
         return int(self._h3.cell(point))
 
     def _spatially_gated(
-        self, payload: dict[str, object]
-    ) -> list[dict[str, object]]:
-        """Uses H3 as a conservative gate only where both points are known."""
-        raw_candidates = payload.get("candidates")
-        if not isinstance(raw_candidates, list):
-            return []
-        candidates = [
-            cast(dict[str, object], item)
-            for item in raw_candidates
-            if isinstance(item, dict)
-        ]
-        raw_spatial = payload.get("spatial")
-        if not isinstance(raw_spatial, dict):
-            return candidates
-        point = self._point(raw_spatial)
+        self, payload: _ObservationEvidence
+    ) -> Sequence[CandidateEvidence]:
+        """Query request-local H3 keys while retaining candidates without location."""
+        spatial = payload.spatial
+        if spatial is None:
+            return payload.candidates
+
+        point = self._point(spatial)
         if point is None:
-            return candidates
+            return payload.candidates
 
-        keyed: dict[int, dict[str, object]] = {}
-        registered_keys: list[int] = []
-        candidates_without_location: list[dict[str, object]] = []
-        for candidate in candidates:
-            candidate_spatial = candidate.get("spatial")
-            if not isinstance(candidate_spatial, dict):
-                candidates_without_location.append(candidate)
-                continue
-            candidate_point = self._point(candidate_spatial)
-            if candidate_point is None:
-                candidates_without_location.append(candidate)
-                continue
-            entity_id = candidate.get("entity_id")
-            if not isinstance(entity_id, str) or not entity_id:
-                continue
-            spatial_key = _stable_u64("h3", entity_id)
-            accuracy = max(
-                0.0,
-                _finite_float(candidate_spatial.get("accuracy_meters"), 0.0),
-            )
-            self._h3.register(spatial_key, candidate_point, accuracy)
-            keyed[spatial_key] = candidate
-            registered_keys.append(spatial_key)
-
-        observation_accuracy = max(
-            0.0, _finite_float(raw_spatial.get("accuracy_meters"), 0.0)
-        )
+        keyed: dict[int, CandidateEvidence] = {}
+        candidates_without_location: list[CandidateEvidence] = []
         try:
+            for candidate in payload.candidates:
+                candidate_spatial = candidate.spatial
+                candidate_point = (
+                    self._point(candidate_spatial)
+                    if candidate_spatial is not None
+                    else None
+                )
+                if candidate_spatial is None or candidate_point is None:
+                    candidates_without_location.append(candidate)
+                    continue
+                if not candidate.entity_id:
+                    continue
+
+                spatial_key = _stable_u64("h3", candidate.entity_id)
+                accuracy = max(
+                    0.0, _finite_float(candidate_spatial.accuracy_meters, 0.0)
+                )
+                # Track the key before calling native code in case it writes then fails.
+                keyed[spatial_key] = candidate
+                self._h3.register(spatial_key, candidate_point, accuracy)
+
+            observation_accuracy = max(
+                0.0, _finite_float(spatial.accuracy_meters, 0.0)
+            )
             allowed = set(self._h3.query(point, observation_accuracy))
         finally:
-            for spatial_key in registered_keys:
+            for spatial_key in keyed:
                 self._h3.remove(spatial_key)
+
         return candidates_without_location + [
             candidate for key, candidate in keyed.items() if key in allowed
         ]
 
-    def _point(self, value: dict[str, object]) -> _GeoPoint | None:
-        latitude = _finite_float(value.get("latitude"), math.nan)
-        longitude = _finite_float(value.get("longitude"), math.nan)
-        if not math.isfinite(latitude) or not math.isfinite(longitude):
+    def _point(self, value: SpatialEvidence) -> _GeoPoint | None:
+        if not math.isfinite(value.latitude) or not math.isfinite(
+            value.longitude
+        ):
             return None
         try:
-            return self._licorne.GeoPoint(latitude, longitude)
+            return self._licorne.GeoPoint(value.latitude, value.longitude)
         except ValueError:
             return None
 
-    def _candidate_key(self, candidate: dict[str, object]) -> str:
-        entity_id = candidate.get("entity_id")
+    def _candidate_key(self, entity_id: str) -> str:
         return f"known:{self._config.postgres_backend_id}:{entity_id}"
 
     @staticmethod
@@ -380,28 +379,25 @@ class _CalibratedPostgresProvider:
         return f"known:{candidate.backend}:{candidate.key}"
 
     @staticmethod
-    def _payload(observation: _Observation) -> dict[str, object]:
+    def _payload(observation: _Observation) -> _ObservationEvidence:
         payload = observation.payload
         if payload is None:
-            raise ValueError("LI-ESKG observations require inline evidence")
-        decoded = orjson.loads(payload)
-        if not isinstance(decoded, dict):
-            raise ValueError("LI-ESKG observation evidence must be an object")
-        return cast(dict[str, object], decoded)
+            raise IdentityResolutionError(
+                "LI-ESKG observations require inline evidence"
+            )
+
+        try:
+            return _OBSERVATION_EVIDENCE.validate_json(payload, strict=True)
+        except ValidationError:
+            raise IdentityResolutionError(
+                "Invalid LI-ESKG observation evidence"
+            ) from None
 
 
 class LicorneActorRuntime:
-    """Long-lived per-Ray-process scheduler for isolated tenant resolvers."""
+    """Serialize native calculations without retaining cross-request evidence."""
 
-    __slots__ = (
-        "_config",
-        "_licorne",
-        "_lock",
-        "_pending",
-        "_providers",
-        "_pump",
-        "_resolver",
-    )
+    __slots__ = ("_closed", "_config", "_licorne", "_lock")
 
     def __init__(
         self,
@@ -410,22 +406,25 @@ class LicorneActorRuntime:
         licorne_module: object | None = None,
     ) -> None:
         self._config = config
-        module = licorne_module or _load_licorne()
-        self._licorne = cast(_LicorneModule, module)
+        module = _load_licorne() if licorne_module is None else licorne_module
+        if not isinstance(module, _LicorneModule):
+            raise IdentityResolutionError("LI-ESKG native bindings unavailable")
+
+        self._licorne = module
         self._lock = asyncio.Lock()
-        self._resolver: _AsyncResolver | None = None
-        self._providers: dict[str, _CalibratedPostgresProvider] = {}
-        self._pending: dict[
-            int, asyncio.Future[tuple[_NativeResolution, int | None]]
-        ] = {}
-        self._pump: asyncio.Task[None] | None = None
+        self._closed = False
 
     async def resolve(self, request: ResolutionRequest) -> ResolutionDecision:
-        """Keeps native submission, result consumption, and cleanup in one permit."""
+        """Own one native generation for the life of the GOL permit.
+
+        A request always waits for native cleanup before it leaves its permit,
+        even when its result was rejected or the caller cancelled the request.
+        """
         if self._config.ledger_root is not None:
             raise IdentityResolutionError(
                 "Shared native ledgers require provenance"
             )
+
         effects = (
             make_gol_state_effect(
                 operation="transfer",
@@ -434,14 +433,16 @@ class LicorneActorRuntime:
                 purpose="identity_resolution",
             ),
         )
-        async with protected_gol_effects(effects, tenant_id=request.tenant_id):
-            async with self._lock:
-                provider = self._ensure_tenant(request.tenant_id)
-                resolver = self._resolver
-                if resolver is None:
-                    raise IdentityResolutionError(
-                        "LI-ESKG resolver was not initialized"
-                    )
+        async with (
+            protected_gol_effects(effects, tenant_id=request.tenant_id),
+            self._lock,
+        ):
+            if self._closed:
+                raise IdentityResolutionError("LI-ESKG runtime closed")
+
+            provider = _CalibratedPostgresProvider(self._licorne, self._config)
+            resolver = self._open_resolver(request.tenant_id, provider)
+            try:
                 observation_id = _stable_u64(
                     request.tenant_id, request.observation_key
                 )
@@ -452,165 +453,115 @@ class LicorneActorRuntime:
                     request.event_time_micros,
                     self._payload(request),
                 )
-                future: asyncio.Future[tuple[_NativeResolution, int | None]] = (
-                    asyncio.get_running_loop().create_future()
+
+                ticket = resolver.submit(
+                    observation, tenant_id=request.tenant_id
                 )
-                ticket = int(
-                    resolver.submit(observation, tenant_id=request.tenant_id)
+                resolver.flush(tenant_id=request.tenant_id)
+                async with asyncio.timeout(self._config.result_timeout_seconds):
+                    resolution, version = await self._receive_resolution(
+                        resolver, ticket
+                    )
+
+                return self._decision(
+                    request, provider, resolution, version, observation_id
                 )
-                self._pending[ticket] = future
+            finally:
+                failure = sys.exception()
                 try:
-                    resolver.flush(tenant_id=request.tenant_id)
-                    self._pump = asyncio.create_task(
-                        self._pump_results(), name="licorne-result-pump"
-                    )
-                    resolution, final_version = await asyncio.wait_for(
-                        future, timeout=self._config.result_timeout_seconds
-                    )
-                    return self._decision(
-                        request,
-                        provider,
-                        resolution,
-                        final_version,
-                        observation_id,
-                    )
-                except (Exception, asyncio.CancelledError):
-                    resolver.close()
-                    await resolver.wait_closed()
-                    self._resolver = None
-                    self._providers.clear()
-                    raise
-                finally:
-                    self._pending.pop(ticket, None)
-                    # A poller must not retain a task-local permit across calculations.
-                    pump = self._pump
-                    self._pump = None
-                    if pump is not None:
-                        pump.cancel()
-                        try:
-                            await pump
-                        except asyncio.CancelledError:
-                            pass
-                    # Only the caller's freshly authorized candidate snapshot may
-                    # affect this computation. Native caches never span requests.
-                    resolver.close()
-                    await resolver.wait_closed()
-                    self._resolver = None
-                    self._providers.clear()
+                    await self._release_resolver(resolver)
+                except IdentityResolutionError:
+                    # The release path logs the secondary failure and closes admission.
+                    if failure is None:
+                        raise
 
     async def close(self) -> None:
-        """Stops native workers and fails unresolved actor-local requests."""
+        """Drain the current request before preventing new native calculations."""
         async with self._lock:
-            resolver = self._resolver
-            self._resolver = None
-            if resolver is not None:
-                resolver.close()
-            for future in self._pending.values():
-                if not future.done():
-                    future.set_exception(
-                        IdentityResolutionError("LI-ESKG resolver closed")
-                    )
-            self._pending.clear()
-        if resolver is not None:
-            await resolver.wait_closed()
-        if self._pump is not None:
-            await asyncio.gather(self._pump, return_exceptions=True)
+            self._closed = True
 
-    def _ensure_tenant(self, tenant_id: str) -> _CalibratedPostgresProvider:
-        provider = self._providers.get(tenant_id)
-        if provider is not None:
-            return provider
-        provider = _CalibratedPostgresProvider(self._licorne, self._config)
-        if self._resolver is None:
-            kwargs: dict[str, object] = {
-                "providers": [provider],
-                "tenant_id": tenant_id,
-                "queue_capacity": self._config.queue_capacity,
-                "result_capacity": self._config.result_capacity,
-                "max_batch_size": self._config.max_batch_size,
-                "max_batch_latency_ms": self._config.max_batch_latency_ms,
-                "worker_threads": self._config.worker_threads,
-                "pool_max_idle": self._config.pool_max_idle,
-                "host_snapshot": self._config.host_snapshot,
-                "candidate_snapshot": self._config.candidate_snapshot,
-                "candidate_log_prior": self._config.candidate_log_prior,
-                "new_log_prior": self._config.new_log_prior,
-                "noise_log_prior": self._config.noise_log_prior,
-            }
-            self._resolver = self._licorne.AsyncResolver(**kwargs)
-        else:
-            self._resolver.register_tenant(
-                tenant_id,
-                providers=[provider],
-                host_snapshot=self._config.host_snapshot,
-                candidate_snapshot=self._config.candidate_snapshot,
-            )
-        self._providers[tenant_id] = provider
-        return provider
+    def _open_resolver(
+        self, tenant: str, provider: _CalibratedPostgresProvider
+    ) -> _AsyncResolver:
+        return self._licorne.AsyncResolver(
+            providers=[provider],
+            tenant_id=tenant,
+            queue_capacity=self._config.queue_capacity,
+            result_capacity=self._config.result_capacity,
+            max_batch_size=self._config.max_batch_size,
+            max_batch_latency_ms=self._config.max_batch_latency_ms,
+            worker_threads=self._config.worker_threads,
+            pool_max_idle=self._config.pool_max_idle,
+            host_snapshot=self._config.host_snapshot,
+            candidate_snapshot=self._config.candidate_snapshot,
+            candidate_log_prior=self._config.candidate_log_prior,
+            new_log_prior=self._config.new_log_prior,
+            noise_log_prior=self._config.noise_log_prior,
+        )
 
-    async def _pump_results(self) -> None:
-        resolver = self._resolver
-        if resolver is None:
-            return
-        active_resolver = resolver
+    @staticmethod
+    async def _receive_resolution(
+        resolver: _AsyncResolver, ticket: int
+    ) -> tuple[_NativeResolution, int | None]:
+        """Require the single result admitted to this resolver generation."""
         try:
-            while self._resolver is resolver and not active_resolver.closed:
-                batch = await active_resolver.next_result()
-                error = batch.error
-                if error is not None:
-                    failure = IdentityResolutionError(
-                        "LI-ESKG result unavailable"
-                    )
-                    for ticket in batch.tickets:
-                        future = self._pending.pop(int(ticket), None)
-                        if future is not None and not future.done():
-                            future.set_exception(failure)
-                    continue
-                resolutions = batch.resolutions
-                for ticket, resolution in zip(
-                    batch.tickets, resolutions, strict=True
-                ):
-                    future = self._pending.pop(int(ticket), None)
-                    if future is not None and not future.done():
-                        future.set_result((resolution, batch.final_version))
+            batch = await resolver.next_result()
         except Exception as error:
-            if active_resolver.closed or self._resolver is not resolver:
-                return
-            failure = IdentityResolutionError("LI-ESKG result pump unavailable")
-            for future in self._pending.values():
-                if not future.done():
-                    future.set_exception(failure)
-            self._pending.clear()
             logger.warning(
-                "licorne_result_pump_failed", error_type=type(error).__name__
+                "licorne.result.receive_failed", error_type=type(error).__name__
             )
+            raise IdentityResolutionError(
+                "LI-ESKG result unavailable"
+            ) from None
+
+        if batch.error is not None:
+            raise IdentityResolutionError("LI-ESKG result unavailable")
+        if len(batch.tickets) != 1 or batch.tickets[0] != ticket:
+            raise IdentityResolutionError("LI-ESKG result ticket mismatch")
+        if len(batch.resolutions) != 1:
+            raise IdentityResolutionError("LI-ESKG result cardinality mismatch")
+
+        return batch.resolutions[0], batch.final_version
+
+    async def _release_resolver(self, resolver: _AsyncResolver) -> None:
+        """Hold the effect boundary until the native scheduler stops."""
+        interrupted = False
+        try:
+            resolver.close()
+            shutdown = asyncio.ensure_future(resolver.wait_closed())
+            while not shutdown.done():
+                try:
+                    await asyncio.shield(shutdown)
+                except asyncio.CancelledError:
+                    interrupted = True
+            if shutdown.cancelled():
+                raise IdentityResolutionError(
+                    "LI-ESKG native shutdown cancelled"
+                )
+            shutdown.result()
+        except Exception as error:
+            self._closed = True
+            logger.error(
+                "licorne.shutdown.failed", error_type=type(error).__name__
+            )
+            raise IdentityResolutionError("LI-ESKG shutdown failed") from None
+
+        if interrupted:
+            raise asyncio.CancelledError
 
     def _payload(self, request: ResolutionRequest) -> bytes:
-        candidates = []
-        for candidate in request.candidates:
-            encoded: dict[str, object] = {
-                "entity_id": candidate.entity_id,
-                "similarity": candidate.similarity,
-                "licorne_identity_id": candidate.licorne_identity_id,
-            }
-            if candidate.spatial is not None:
-                encoded["spatial"] = _spatial_dict(candidate.spatial)
-            candidates.append(encoded)
+        midpoint = request.vector_similarity_midpoint
         return orjson.dumps(
-            {
-                "pipeline_probability": request.pipeline_probability,
-                "vector_similarity_midpoint": (
-                    request.vector_similarity_midpoint
-                    if request.vector_similarity_midpoint is not None
+            _ObservationEvidence(
+                pipeline_probability=request.pipeline_probability,
+                vector_similarity_midpoint=(
+                    midpoint
+                    if midpoint is not None
                     else self._config.vector_similarity_midpoint
                 ),
-                "candidates": candidates,
-                "spatial": (
-                    _spatial_dict(request.spatial)
-                    if request.spatial is not None
-                    else None
-                ),
-            }
+                candidates=request.candidates,
+                spatial=request.spatial,
+            )
         )
 
     def _decision(
@@ -625,11 +576,6 @@ class LicorneActorRuntime:
             (str(label), float(probability))
             for label, probability in resolution.probabilities
         )
-        entity_by_licorne = {
-            item.licorne_identity_id: item.entity_id
-            for item in request.candidates
-            if item.licorne_identity_id is not None
-        }
         licorne_identity_id = (
             int(resolution.identity_id)
             if resolution.identity_id is not None
@@ -638,7 +584,14 @@ class LicorneActorRuntime:
         entity_id: str | None = None
         selected_label: str | None = None
         if resolution.host_reference is not None:
-            _, entity_id, _ = resolution.host_reference
+            backend_id, entity_id, snapshot = resolution.host_reference
+            if (backend_id, snapshot) != (
+                self._config.postgres_backend_id,
+                self._config.host_snapshot,
+            ):
+                raise IdentityResolutionError(
+                    "Native host reference lacks authorized evidence"
+                )
             selected = next(
                 (
                     candidate
@@ -666,7 +619,14 @@ class LicorneActorRuntime:
                     f"licorne_{licorne_identity_id:016x}"
                 )
             else:
-                entity_id = entity_by_licorne.get(licorne_identity_id)
+                entity_id = next(
+                    (
+                        candidate.entity_id
+                        for candidate in reversed(request.candidates)
+                        if candidate.licorne_identity_id == licorne_identity_id
+                    ),
+                    None,
+                )
                 if entity_id is None:
                     raise IdentityResolutionError(
                         "Native identity lacks authorized evidence"
@@ -765,12 +725,3 @@ def _sigmoid(value: float) -> float:
         return 1.0 / (1.0 + exponential)
     exponential = math.exp(value)
     return exponential / (1.0 + exponential)
-
-
-def _spatial_dict(spatial: SpatialEvidence) -> dict[str, float]:
-    """Serializes fixed-size spatial evidence for the native provider boundary."""
-    return {
-        "latitude": spatial.latitude,
-        "longitude": spatial.longitude,
-        "accuracy_meters": spatial.accuracy_meters,
-    }

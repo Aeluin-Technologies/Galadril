@@ -1,4 +1,4 @@
-//! Amazon S3 cloud storage.
+//! Reads raw objects and Gateway-owned admission metadata from S3.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -9,11 +9,10 @@ use aws_config::Region;
 use aws_config::timeout::TimeoutConfig;
 use aws_sdk_s3::Client;
 use aws_sdk_s3::config::Credentials;
-use aws_sdk_s3::primitives::ByteStream;
 use bytes::Bytes;
 
+use crate::domain::object_key::validate_component;
 use crate::domain::ports::{AuthzHints, BlobStorage};
-use crate::domain::upload_key::sanitize_component;
 
 const META_TENANT: &str = "tenant";
 const META_VIEWER: &str = "viewer";
@@ -24,10 +23,9 @@ const META_AUTHZ_RESOURCE: &str = "authz-resource";
 const META_AUTHZ_ISSUER: &str = "authz-issuer";
 const META_AUTHZ_DELEGATION_ID: &str = "authz-delegation-id";
 const META_GOL_ADMISSION: &str = "authz-gol-admission";
-const S3_TAG_VALUE_MAX_LEN: usize = 256;
 const MAX_ALLOWED_DOWNLOAD_SIZE: i64 = 50 * 1024 * 1024;
 
-/// Object storage accessor handling multi-tenant keys and tag values.
+/// Reads the configured raw bucket via a shared connection pool.
 pub struct S3Adapter {
     client: Client,
     bucket: String,
@@ -86,66 +84,6 @@ impl S3Adapter {
             .collect()
     }
 
-    fn s3_tagging_query(authz: &AuthzHints) -> Result<String> {
-        let mut parts = Vec::with_capacity(3);
-        let enc = |s: &str| urlencoding::encode(s.trim()).into_owned();
-
-        if let Some(t) =
-            authz.tenant.as_deref().filter(|x| !x.trim().is_empty())
-        {
-            let val = enc(t);
-            if val.len() > S3_TAG_VALUE_MAX_LEN {
-                bail!("S3 tag size for 'tenant' violates AWS constraints");
-            }
-            parts.push(format!("{}={}", META_TENANT, val));
-        }
-        if let Some(o) =
-            authz.owner.as_deref().filter(|x| !x.trim().is_empty())
-        {
-            let val = enc(o);
-            if val.len() > S3_TAG_VALUE_MAX_LEN {
-                bail!("S3 tag size for 'owner' violates AWS constraints");
-            }
-            parts.push(format!("{}={}", META_OWNER, val));
-        }
-        if let Some(vcsv) = authz.viewers_csv() {
-            let val = enc(&vcsv);
-            if val.len() > S3_TAG_VALUE_MAX_LEN {
-                bail!("S3 tag size for 'viewer' CSV violates AWS constraints");
-            }
-            parts.push(format!("{}={}", META_VIEWER, val));
-        }
-
-        Ok(parts.join("&"))
-    }
-
-    fn resolve_tenant_and_key(
-        key: &str,
-        authz: &AuthzHints,
-    ) -> Result<(String, String)> {
-        let key = key.trim().trim_start_matches('/');
-        let path_tenant = key.split_once('/').map(|(tenant, _)| tenant);
-        let header_tenant = authz
-            .tenant
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        match (header_tenant, path_tenant) {
-            (Some(header), Some(path)) if header != path => {
-                bail!("Tenant mismatch: header {header:?}, path {path:?}");
-            },
-            (Some(header), Some(_)) => Ok((header.to_owned(), key.to_owned())),
-            (Some(header), None) => {
-                Ok((header.to_owned(), format!("{header}/{key}")))
-            },
-            (None, Some(path)) => Ok((path.to_owned(), key.to_owned())),
-            (None, None) => bail!(
-                "No tenancy parameters recovered from header or storage paths"
-            ),
-        }
-    }
-
     fn sanitize_key(key: &str) -> Result<()> {
         let key = key.trim().trim_start_matches('/');
         if key.is_empty() {
@@ -156,18 +94,17 @@ impl S3Adapter {
             bail!("Malicious path segments or null bytes detected in S3 key");
         }
 
-        let segments: Vec<&str> = key.split('/').collect();
-        if segments.is_empty() {
-            bail!("S3 key has no valid structural segments");
-        }
+        let mut segments = key.split('/');
+        let tenant = segments
+            .next()
+            .context("S3 key has no valid structural segments")?;
+        validate_component(tenant, 64, true)?;
 
-        sanitize_component(segments[0], 64, true)?;
-
-        for segment in segments.iter().skip(1) {
+        for segment in segments {
             if segment.is_empty() {
                 continue;
             }
-            sanitize_component(segment, 256, false)?;
+            validate_component(segment, 256, false)?;
         }
 
         Ok(())
@@ -176,73 +113,7 @@ impl S3Adapter {
 
 #[async_trait]
 impl BlobStorage for S3Adapter {
-    async fn upload_file(
-        &self,
-        file_name: &str,
-        data: &[u8],
-    ) -> Result<String> {
-        Self::sanitize_key(file_name)?;
-
-        let body = ByteStream::from(Bytes::copy_from_slice(data));
-        self.client
-            .put_object()
-            .bucket(&self.bucket)
-            .key(file_name)
-            .body(body)
-            .send()
-            .await
-            .context(format!("Failed to upload {file_name:?}"))?;
-
-        Ok(format!("s3://{}/{file_name}", self.bucket))
-    }
-
-    async fn upload_file_with_authz(
-        &self,
-        key: &str,
-        data: &[u8],
-        authz: &AuthzHints,
-    ) -> Result<String> {
-        Self::sanitize_key(key)?;
-        let (tenant, resolved_key) = Self::resolve_tenant_and_key(key, authz)?;
-        Self::sanitize_key(&resolved_key)?;
-
-        let mut authz = authz.clone();
-        authz.tenant = Some(tenant.clone());
-
-        let body = ByteStream::from(Bytes::copy_from_slice(data));
-        let mut request = self
-            .client
-            .put_object()
-            .bucket(&self.bucket)
-            .key(&resolved_key)
-            .body(body)
-            .metadata(META_TENANT, &tenant);
-
-        if let Some(owner) = authz
-            .owner
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            request = request.metadata(META_OWNER, owner);
-        }
-        if let Some(viewers) = authz.viewers_csv() {
-            request = request.metadata(META_VIEWER, viewers);
-        }
-
-        let tagging = Self::s3_tagging_query(&authz)?;
-        if !tagging.is_empty() {
-            request = request.tagging(tagging);
-        }
-
-        request.send().await.with_context(|| {
-            format!("Failed to upload validated object {:?}", resolved_key)
-        })?;
-
-        Ok(format!("s3://{}/{}", self.bucket, resolved_key))
-    }
-
-    async fn download_file(&self, key: &str) -> Result<Vec<u8>> {
+    async fn download_file(&self, key: &str) -> Result<Bytes> {
         Self::sanitize_key(key)?;
 
         let response = self
@@ -253,20 +124,15 @@ impl BlobStorage for S3Adapter {
             .send()
             .await?;
 
-        if let Some(content_length) = response.content_length() {
-            if content_length > MAX_ALLOWED_DOWNLOAD_SIZE {
-                bail!(
-                    "Object size ({content_length} bytes) exceeds maximum security threshold of {MAX_ALLOWED_DOWNLOAD_SIZE} bytes"
-                );
-            }
-        } else {
-            bail!(
-                "Missing Content-Length metadata header from S3 response; download rejected for security isolation"
-            );
-        }
+        let length = response
+            .content_length()
+            .context("S3 omitted the object length")?;
+        anyhow::ensure!(
+            (0..=MAX_ALLOWED_DOWNLOAD_SIZE).contains(&length),
+            "S3 object length is outside the permitted download range"
+        );
 
-        let bytes = response.body.collect().await?.into_bytes().to_vec();
-        Ok(bytes)
+        Ok(response.body.collect().await?.into_bytes())
     }
 
     async fn authz_hints(
@@ -322,132 +188,103 @@ impl BlobStorage for S3Adapter {
             gol_admission: meta.get(META_GOL_ADMISSION).cloned(),
         })
     }
-
-    async fn list_objects(&self, prefix: &str) -> Result<Vec<(String, i64)>> {
-        Self::sanitize_key(prefix)?;
-
-        let mut paginator = self
-            .client
-            .list_objects_v2()
-            .bucket(&self.bucket)
-            .prefix(prefix)
-            .into_paginator()
-            .send();
-
-        let mut objects = Vec::new();
-        while let Some(page) = paginator.next().await {
-            let page = page.context("Failed to list S3 objects page")?;
-            if let Some(contents) = page.contents {
-                for obj in contents {
-                    if let Some(k) = obj.key {
-                        let size = obj.size.unwrap_or(0);
-                        objects.push((k, size));
-                    }
-                }
-            }
-        }
-        Ok(objects)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn s3_tagging_query_empty_when_no_fields() {
-        let h = AuthzHints {
-            tenant: None,
-            viewers: vec![],
-            owner: None,
-            source_principal: None,
-            permission: None,
-            resource: None,
-            authentication_provenance: None,
-            delegation_id: None,
-            gol_admission: None,
+    async fn respond_once(
+        response: &'static [u8],
+    ) -> Result<(S3Adapter, tokio::task::JoinHandle<Result<()>>)> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let config = aws_sdk_s3::config::Builder::new()
+            .behavior_version_latest()
+            .endpoint_url(endpoint)
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new(
+                "test", "test", None, None, "test",
+            ))
+            .force_path_style(true)
+            .build();
+        let adapter = S3Adapter {
+            client: Client::from_conf(config),
+            bucket: "raw-test".to_owned(),
         };
-        assert_eq!(S3Adapter::s3_tagging_query(&h).unwrap(), "");
+        let server = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await?;
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.ends_with(b"\r\n\r\n") {
+                let count = client.read(&mut buffer).await?;
+                anyhow::ensure!(
+                    count > 0,
+                    "S3 test client closed before sending headers"
+                );
+                request.extend_from_slice(
+                    buffer.get(..count).context("invalid read size")?,
+                );
+            }
+            client.write_all(response).await?;
+            client.shutdown().await?;
+            Ok(())
+        });
+        Ok((adapter, server))
     }
 
-    #[test]
-    fn s3_tagging_query_encodes_and_joins() {
-        let h = AuthzHints {
-            tenant: Some("tenant:acme".to_string()),
-            viewers: vec!["user:alice".to_string(), "user:bob".to_string()],
-            owner: Some("user:alice".to_string()),
-            source_principal: None,
-            permission: None,
-            resource: None,
-            authentication_provenance: None,
-            delegation_id: None,
-            gol_admission: None,
-        };
-        let q = S3Adapter::s3_tagging_query(&h).unwrap();
-        assert!(q.contains("tenant=tenant%3Aacme"));
-        assert!(q.contains("owner=user%3Aalice"));
-        assert!(q.contains("viewer=user%3Aalice%2Cuser%3Abob"));
-    }
+    #[tokio::test]
+    async fn download_reads_admitted_bytes_and_rejects_oversized_objects()
+    -> Result<()> {
+        let (storage, server) = respond_once(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nraw",
+        ).await?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            storage.download_file("tenant/raw/object.txt"),
+        )
+        .await??;
+        assert_eq!(result, Bytes::from_static(b"raw"));
+        server.await??;
 
-    #[test]
-    fn s3_tagging_query_rejects_huge_csv_value() {
-        let huge_viewers = (0..40)
-            .map(|i| format!("user:long_username_id_{i}"))
-            .collect();
-        let h = AuthzHints {
-            tenant: None,
-            viewers: huge_viewers,
-            owner: None,
-            source_principal: None,
-            permission: None,
-            resource: None,
-            authentication_provenance: None,
-            delegation_id: None,
-            gol_admission: None,
-        };
-        assert!(S3Adapter::s3_tagging_query(&h).is_err());
-    }
-
-    #[test]
-    fn test_resolve_tenant_and_key_matching() {
-        let hints = AuthzHints {
-            tenant: Some("acme".to_string()),
-            viewers: vec![],
-            owner: None,
-            source_principal: None,
-            permission: None,
-            resource: None,
-            authentication_provenance: None,
-            delegation_id: None,
-            gol_admission: None,
-        };
-        let (tenant, key) =
-            S3Adapter::resolve_tenant_and_key("acme/files/doc.pdf", &hints)
-                .unwrap();
-        assert_eq!(tenant, "acme");
-        assert_eq!(key, "acme/files/doc.pdf");
-    }
-
-    #[test]
-    fn test_resolve_tenant_mismatch_error() {
-        let hints = AuthzHints {
-            tenant: Some("acme".to_string()),
-            viewers: vec![],
-            owner: None,
-            source_principal: None,
-            permission: None,
-            resource: None,
-            authentication_provenance: None,
-            delegation_id: None,
-            gol_admission: None,
-        };
+        let (storage, server) = respond_once(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 52428801\r\nConnection: close\r\n\r\n",
+        ).await?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            storage.download_file("tenant/raw/object.txt"),
+        )
+        .await?;
         assert!(
-            S3Adapter::resolve_tenant_and_key(
-                "alternate/files/doc.pdf",
-                &hints
-            )
-            .is_err()
+            result.is_err_and(|error| error
+                .to_string()
+                .contains("download range"))
         );
+        server.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn admission_uses_gateway_metadata_from_only_the_configured_bucket()
+    -> Result<()> {
+        let (storage, server) = respond_once(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\nx-amz-meta-tenant: tenant\r\nx-amz-meta-owner: example-owner\r\nx-amz-meta-viewer: user:reader, , user:other\r\nx-amz-meta-authz-origin: gateway\r\nx-amz-meta-authz-permission: ingest\r\nx-amz-meta-authz-resource: raw:tenant/raw/object.txt\r\nx-amz-meta-authz-issuer: https://issuer.example\r\nx-amz-meta-authz-delegation-id: delegation\r\nx-amz-meta-authz-gol-admission: example-handle\r\n\r\n",
+        ).await?;
+        let key = "tenant/raw/object.txt";
+        assert!(storage.authz_hints("foreign", key).await.is_err());
+        let hints = tokio::time::timeout(
+            Duration::from_secs(5),
+            storage.authz_hints("raw-test", key),
+        )
+        .await??;
+
+        assert_eq!(hints.require_trusted_ingestion(key)?, "tenant");
+        assert_eq!(hints.viewers, ["user:reader", "user:other"]);
+        server.await??;
+        Ok(())
     }
 
     #[test]
@@ -465,25 +302,6 @@ mod tests {
     #[test]
     fn test_sanitize_key_rejects_null_bytes() {
         assert!(S3Adapter::sanitize_key("tenant1/file\0name.bin").is_err());
-    }
-
-    #[test]
-    fn tenant_partition_comparison_is_case_sensitive() {
-        let hints = AuthzHints {
-            tenant: Some("AcMe".to_string()),
-            viewers: vec![],
-            owner: None,
-            source_principal: None,
-            permission: None,
-            resource: None,
-            authentication_provenance: None,
-            delegation_id: None,
-            gol_admission: None,
-        };
-        assert!(
-            S3Adapter::resolve_tenant_and_key("acme/files/doc.pdf", &hints)
-                .is_err()
-        );
     }
 
     #[test]

@@ -32,7 +32,7 @@ pub async fn open(
         .await
         {
             Ok(request) => request,
-            Err(response) => return response,
+            Err(failure) => return failure.into_response(),
         };
     match request {
         RuntimeOpenRequest::Open(request) => {
@@ -74,11 +74,11 @@ pub async fn effect(
         .await
         {
             Ok(request) => request,
-            Err(response) => {
+            Err(failure) => {
                 let span = tracing::Span::current();
                 span.record("otel.status_code", "ERROR");
                 span.record("gol.failure.phase", "worker_request");
-                return response;
+                return failure.into_response();
             },
         };
     match services.gol.runtime_effect(request).await {

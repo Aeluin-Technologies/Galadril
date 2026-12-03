@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -95,12 +95,12 @@ class GatewayPublicationGate:
                 record.get("storage_path"), command.tenant_id
             )
             request = GolRequest(
-                tenant_id=command.tenant_id,
-                pipeline_id=self._pipeline,
-                pipeline_revision_id=self._revision,
-                block_id=command.step,
-                source_object_id=source,
-                metadata_target=binding.target,
+                tenantId=command.tenant_id,
+                pipelineId=self._pipeline,
+                pipelineRevisionId=self._revision,
+                blockId=command.step,
+                sourceObjectId=source,
+                metadataTarget=binding.target,
             )
         except ValueError:
             raise GolDenied("GOL publication unavailable") from None
@@ -131,7 +131,7 @@ class GatewayPublicationGate:
         command: PipelineCommand,
         *,
         handoff: PipelineCommand | None = None,
-    ) -> AsyncIterator[str | None]:
+    ) -> AsyncGenerator[str | None]:
         """A newly filtered projection cannot erase previously observed dependencies."""
         request, target = self._request(command)
         continuation = None

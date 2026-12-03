@@ -15,7 +15,7 @@ class SamplePayload(BaseModel):
 def test_generate_handles_pydantic_instance_passthrough() -> None:
     """Verifies structural extraction returns direct model fields intact."""
 
-    def model_returning_instance(*args, **kwargs):
+    def model_returning_instance(*args: object, **kwargs: object):
         return SamplePayload(active=True)
 
     generator = OutlinesGenerator(model=model_returning_instance)
@@ -26,7 +26,7 @@ def test_generate_handles_pydantic_instance_passthrough() -> None:
 def test_generate_raises_reasoning_error_on_validation_failure() -> None:
     """Ensures unexpected payload schemas raise explicit reasoning errors."""
 
-    def model_returning_invalid(*args, **kwargs):
+    def model_returning_invalid(*args: object, **kwargs: object):
         return {"active": "not-a-boolean"}
 
     generator = OutlinesGenerator(model=model_returning_invalid)

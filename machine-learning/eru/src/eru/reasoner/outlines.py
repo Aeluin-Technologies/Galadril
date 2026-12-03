@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-import structlog
 from pydantic import BaseModel, create_model
+from structlog.stdlib import get_logger
 
 from eru.common.types import CanonicalEntity, RelationCandidate
 from eru.llm.outlines_base import OutlinesGenerator
 from eru.schema import GraphSchema
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class OutlinesReasoner(OutlinesGenerator):
@@ -65,6 +65,7 @@ class OutlinesReasoner(OutlinesGenerator):
 
         failed_generations_count = 0
         skipped_duplicate_relations = 0
+        skipped_out_of_pair_relations = 0
 
         for i, candidate in enumerate(candidates):
             source = entity_index[candidate.source_id]
@@ -74,9 +75,7 @@ class OutlinesReasoner(OutlinesGenerator):
             iter_log = logger.bind(
                 candidate_index=i,
                 source_id=candidate.source_id,
-                source_name=source.canonical_name,
                 target_id=candidate.target_id,
-                target_name=target.canonical_name,
             )
 
             try:
@@ -85,9 +84,12 @@ class OutlinesReasoner(OutlinesGenerator):
                     self.system_user_prompt(system, user),
                     relation_schema,
                 )
-            except Exception:
+            except Exception as exc:
                 failed_generations_count += 1
-                iter_log.exception("relation_generation_failed_for_candidate")
+                iter_log.warning(
+                    "relation_generation_failed_for_candidate",
+                    error_type=type(exc).__name__,
+                )
                 continue
 
             iter_log.debug(
@@ -96,6 +98,13 @@ class OutlinesReasoner(OutlinesGenerator):
             )
 
             for relation in result.relations:
+                if (
+                    relation.source_id != candidate.source_id
+                    or relation.target_id != candidate.target_id
+                ):
+                    skipped_out_of_pair_relations += 1
+                    continue
+
                 key = (
                     relation.source_id,
                     relation.target_id,
@@ -117,6 +126,7 @@ class OutlinesReasoner(OutlinesGenerator):
             final_extracted_relations_count=len(relations),
             failed_generations_count=failed_generations_count,
             skipped_duplicate_relations=skipped_duplicate_relations,
+            skipped_out_of_pair_relations=skipped_out_of_pair_relations,
         )
 
         return schema.graph_model(

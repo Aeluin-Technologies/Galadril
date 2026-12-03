@@ -8,7 +8,7 @@ from galadril_pipeline.capabilities import Capability
 from galadril_scribe.contracts import RunRequest, Settings
 from galadril_scribe.extensions import ToolExtension
 from galadril_scribe.runtime import Runtime, create_app
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
@@ -157,7 +157,7 @@ async def test_selected_algorithm_uses_native_tool_loop_and_private_catalog() ->
             assert not calls
         request = RunRequest(
             prompt="Build chronology",
-            capability="a" * 64,
+            capability=SecretStr("a" * 64),
             tool_ids=(extension.capability.id,),
         )
         chunks = [chunk async for chunk in runtime.stream(request)]
@@ -181,7 +181,7 @@ async def test_unselected_extensions_do_not_create_toolsets() -> None:
         chunks = [
             chunk
             async for chunk in runtime.stream(
-                RunRequest(prompt="Explain", capability="a" * 64)
+                RunRequest(prompt="Explain", capability=SecretStr("a" * 64))
             )
         ]
     assert chunks[-1].kind == "completed"
@@ -219,7 +219,9 @@ def test_request_rejects_duplicate_or_unbounded_selection() -> None:
         tuple(f"fixture.algorithm.t{i}" for i in range(33)),
     ]:
         with pytest.raises(ValidationError):
-            RunRequest(prompt="Run", capability="a" * 64, tool_ids=values)
+            RunRequest(
+                prompt="Run", capability=SecretStr("a" * 64), tool_ids=values
+            )
 
 
 @pytest.mark.anyio
@@ -305,7 +307,7 @@ async def test_extension_tool_timeout_cancels_the_native_call(
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="Run",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     tool_ids=(descriptor().id,),
                 )
             )
@@ -407,7 +409,7 @@ async def test_runtime_without_approval_resume_never_executes_protected_tools() 
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="Execute",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     tool_ids=(descriptor().id,),
                 )
             )
@@ -556,7 +558,7 @@ async def test_compatible_user_tool_executes_with_selected_model() -> None:
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="Run",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     tool_ids=(contribution.id,),
                 )
             )
@@ -599,7 +601,7 @@ async def test_plugin_failure_preserves_other_tools_without_repeating_actions() 
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="Continue independent work",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     tool_ids=(extension.capability.id,),
                 )
             )

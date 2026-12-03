@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Never
 from uuid import uuid4
 
 import pytest
@@ -42,6 +43,15 @@ class StubRegistryStore:
         if isinstance(self._response, Exception):
             raise self._response
         return self._response
+
+    async def resume(self, *_args: object, **_kwargs: object) -> Never:
+        raise AssertionError("Unexpected lineage resumption")
+
+    def protected(self, *_args: object, **_kwargs: object) -> Never:
+        raise AssertionError("Unexpected protected effect")
+
+    def authorized_reads(self, *_args: object, **_kwargs: object) -> Never:
+        raise AssertionError("Unexpected state read")
 
 
 def _config() -> VisionConfig:
@@ -116,11 +126,11 @@ def _registry_slice() -> GolLease:
 async def test_graph_classification_pins_active_registry_revision() -> None:
     manager = GolRuntimeManager(StubRegistryStore(_registry_slice()))
     request = GolRequest(
-        source_object_id="raw:tenant-a/source/object",
-        tenant_id="tenant-a",
-        pipeline_id="vision",
-        pipeline_revision_id="pipeline-revision",
-        block_id="sink",
+        sourceObjectId="raw:tenant-a/source/object",
+        tenantId="tenant-a",
+        pipelineId="vision",
+        pipelineRevisionId="pipeline-revision",
+        blockId="sink",
     )
     async with manager.bind(request, admission="server-admission"):
         reference = resolve_gol_reference(

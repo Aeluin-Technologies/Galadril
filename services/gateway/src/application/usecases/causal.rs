@@ -67,31 +67,24 @@ impl CausalColumns {
                 .all(|size| *size == length),
             "Invalid causal estimate columns"
         );
-        let root_estimates = self
-            .effect_sizes
-            .into_iter()
-            .zip(self.confidence_scores)
-            .zip(self.lag_seconds)
-            .zip(self.p_values)
-            .zip(self.q_values)
-            .zip(self.stabilities)
-            .zip(self.counterfactual_flags)
+        let causal_links = self.causal_links.parse()?;
+        let validated_effects = self.validated_effects.parse()?;
+        let observation_count = self.observation_count.parse()?;
+
+        let effects =
+            self.effect_sizes.into_iter().zip(self.confidence_scores);
+        let timing = self.lag_seconds.into_iter().zip(self.stabilities);
+        let significance = self.p_values.into_iter().zip(self.q_values);
+        let root_estimates = effects
+            .zip(timing)
+            .zip(significance.zip(self.counterfactual_flags))
             .map(
                 |(
                     (
-                        (
-                            (
-                                (
-                                    (effect_size, confidence_score),
-                                    time_lag_seconds,
-                                ),
-                                p_value,
-                            ),
-                            q_value,
-                        ),
-                        stability,
+                        (effect_size, confidence_score),
+                        (time_lag_seconds, stability),
                     ),
-                    supports_counterfactual,
+                    ((p_value, q_value), supports_counterfactual),
                 )| RootEstimate {
                     effect_size,
                     confidence_score,
@@ -104,9 +97,9 @@ impl CausalColumns {
             )
             .collect();
         Ok(CausalSummary {
-            causal_links: self.causal_links.parse()?,
-            validated_effects: self.validated_effects.parse()?,
-            observation_count: self.observation_count.parse()?,
+            causal_links,
+            validated_effects,
+            observation_count,
             counterfactual_ready: self.counterfactual_ready,
             root_estimates,
         })
@@ -175,6 +168,27 @@ impl CausalRelease for super::gol::GolService {
     }
 }
 
+/// Binds evidence replay to the stored run and the exact signed receipt.
+#[derive(Clone, Copy)]
+struct CausalReplayKey<'a> {
+    cache_key: &'a str,
+    receipt_hash: &'a str,
+}
+
+impl<'a> CausalReplayKey<'a> {
+    fn parse(evidence_id: &'a str) -> Option<Self> {
+        let (cache_key, receipt_hash) = evidence_id.split_once(':')?;
+        (receipt_hash.len() == 64 &&
+            receipt_hash
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+        .then_some(Self {
+            cache_key,
+            receipt_hash,
+        })
+    }
+}
+
 #[derive(Serialize)]
 pub struct AuthorizedAnalysis {
     pub cache_key: String,
@@ -236,18 +250,11 @@ impl CausalService {
         entity_id: &str,
         evidence_id: &str,
     ) -> Result<bool> {
-        let Some((cache_key, receipt_hash)) = evidence_id.split_once(':')
-        else {
+        let Some(key) = CausalReplayKey::parse(evidence_id) else {
             return Ok(false);
         };
         Ok(self
-            .read(
-                tenant_id,
-                user_id,
-                context,
-                entity_id,
-                Some((cache_key, receipt_hash)),
-            )
+            .read(tenant_id, user_id, context, entity_id, Some(key))
             .await?
             .is_some())
     }
@@ -258,7 +265,7 @@ impl CausalService {
         user_id: &str,
         context: &QueryContext,
         entity_id: &str,
-        expected: Option<(&str, &str)>,
+        expected: Option<CausalReplayKey<'_>>,
     ) -> Result<Option<AuthorizedAnalysis>> {
         let context = QueryContext {
             entity_id: Some(entity_id.to_owned()),
@@ -282,7 +289,11 @@ impl CausalService {
         }
         let Some(run) = self
             .store
-            .for_entity(tenant_id, entity_id, expected.map(|(key, _)| key))
+            .for_entity(
+                tenant_id,
+                entity_id,
+                expected.map(|key| key.cache_key),
+            )
             .await?
         else {
             return Ok(None);
@@ -299,13 +310,17 @@ impl CausalService {
         let receipt_hash =
             format!("{:x}", Sha256::digest(envelope.gol_receipt.as_bytes()));
         let value = &envelope.gol_value;
+        let target_entity = value
+            .get("target")
+            .and_then(Value::as_str)
+            .and_then(|target| target.strip_prefix("entity:"));
         if value.get("cache_key").and_then(Value::as_str) !=
             Some(run.cache_key.as_str()) ||
-            value.get("target").and_then(Value::as_str) !=
-                Some(format!("entity:{entity_id}").as_str()) ||
+            target_entity != Some(entity_id) ||
             value.get("status").and_then(Value::as_str) != Some("success") ||
-            expected.is_some_and(|(key, hash)| {
-                key != run.cache_key || hash != receipt_hash
+            expected.is_some_and(|key| {
+                key.cache_key != run.cache_key ||
+                    key.receipt_hash != receipt_hash
             })
         {
             tracing::warn!(
@@ -314,6 +329,7 @@ impl CausalService {
             );
             return Ok(None);
         }
+
         if self
             .release
             .authorize(tenant_id, user_id, &context, &envelope)
@@ -463,6 +479,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn causal_projection_rejects_misaligned_or_oversized_columns() {
+        let columns = |length| CausalColumns {
+            causal_links: "2".into(),
+            validated_effects: "2".into(),
+            observation_count: "30".into(),
+            counterfactual_ready: true,
+            effect_sizes: vec![1.0; length],
+            confidence_scores: vec![0.9; length],
+            lag_seconds: vec![2.0; length],
+            p_values: vec![None; length],
+            q_values: vec![Some(0.05); length],
+            stabilities: vec![1.0; length],
+            counterfactual_flags: vec![true; length],
+        };
+        assert!(columns(256).into_summary().is_ok());
+        assert!(columns(257).into_summary().is_err());
+
+        let mut misaligned = columns(2);
+        misaligned.q_values.truncate(1);
+        assert!(misaligned.into_summary().is_err());
+    }
+
     #[tokio::test]
     async fn root_estimates_preserve_persisted_floating_point_statistics()
     -> Result<()> {
@@ -502,6 +541,20 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn replay_key_requires_a_complete_canonical_receipt_hash() {
+        let digest = "a".repeat(64);
+        assert!(CausalReplayKey::parse(&format!("run_a:{digest}")).is_some());
+        for invalid in [
+            "run_a".to_owned(),
+            "run_a:abc".to_owned(),
+            format!("run_a:{}", "A".repeat(64)),
+            format!("run_a:{digest}:extra"),
+        ] {
+            assert!(CausalReplayKey::parse(&invalid).is_none());
+        }
+    }
+
     #[tokio::test]
     async fn root_grants_do_not_release_analysis_without_its_inputs()
     -> Result<()> {
@@ -535,6 +588,20 @@ mod tests {
             service
                 .replayable(
                     "tenant_a", "owner", &context, "entity_a", &evidence
+                )
+                .await?
+        );
+        let (_, receipt_hash) = evidence
+            .split_once(':')
+            .ok_or_else(|| anyhow::anyhow!("Missing evidence receipt hash"))?;
+        assert!(
+            !service
+                .replayable(
+                    "tenant_a",
+                    "owner",
+                    &context,
+                    "entity_a",
+                    &format!("other_run:{receipt_hash}"),
                 )
                 .await?
         );

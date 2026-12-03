@@ -1,6 +1,8 @@
 """Unit tests targeting transactional reliable outbox dispatch loops and backoff mechanisms."""
 
 import asyncio
+from contextlib import nullcontext
+from typing import NamedTuple
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import orjson
@@ -18,32 +20,29 @@ from galadril_vision.connectors.authz.outbox import (
 from galadril_vision.connectors.authz.spicedb import SpiceDBWriter
 from galadril_vision.connectors.kafka.producer import KafkaJsonProducer
 
-MockDependencies = tuple[
-    SpiceDBConnectorConfig,
-    KafkaConnectorConfig,
-    AsyncMock,
-    MagicMock,
-]
+
+class MockDependencies(NamedTuple):
+    spicedb_cfg: SpiceDBConnectorConfig
+    kafka_cfg: KafkaConnectorConfig
+    dlq_producer: KafkaJsonProducer
+    writer: SpiceDBWriter
+    produce_json: AsyncMock
+    write_relationships: AsyncMock
 
 
-def _mock_connection() -> AsyncMock:
-    """Builds psycopg's synchronous transaction factory around async hooks."""
-    connection = AsyncMock()
-    transaction = MagicMock()
-    transaction.__aenter__ = AsyncMock(return_value=None)
-    transaction.__aexit__ = AsyncMock(return_value=None)
-    connection.transaction = MagicMock(return_value=transaction)
-    return connection
+def _mock_connection() -> tuple[MagicMock, AsyncMock]:
+    """Expose the SQL call mock alongside the connection used by the flusher."""
+    execute = AsyncMock()
+    connection = MagicMock(
+        execute=execute,
+        transaction=MagicMock(return_value=nullcontext()),
+    )
+    return connection, execute
 
 
 @pytest.fixture
-def mock_dependencies() -> tuple[
-    SpiceDBConnectorConfig,
-    KafkaConnectorConfig,
-    AsyncMock,
-    MagicMock,
-]:
-    """Assembles all mocked configurations and IO interfaces required by the flusher loop."""
+def mock_dependencies() -> MockDependencies:
+    """Supply configured connectors with explicit backend call mocks."""
     spicedb_cfg = SpiceDBConnectorConfig(
         endpoint="localhost:50051",
         token="test",
@@ -56,22 +55,28 @@ def mock_dependencies() -> tuple[
         schema_registry="http://localhost:8081",
         consumer_group="test",
     )
-    dlq_producer = AsyncMock(spec=KafkaJsonProducer)
-    writer = MagicMock(spec=SpiceDBWriter)
-
-    return spicedb_cfg, kafka_cfg, dlq_producer, writer
+    produce_json = AsyncMock()
+    write_relationships = AsyncMock()
+    return MockDependencies(
+        spicedb_cfg,
+        kafka_cfg,
+        MagicMock(spec=KafkaJsonProducer, produce_json=produce_json),
+        MagicMock(spec=SpiceDBWriter, write_relationships=write_relationships),
+        produce_json,
+        write_relationships,
+    )
 
 
 def test_exponential_backoff_calculations() -> None:
     """Confirms calculation variations stay bound inside predefined limits."""
-    for attempt in range(1, 5):
+    for attempt in (-1, 0, 1, 2, 4, 30, 10_000):
         delay = _compute_backoff(base_ms=10, max_ms=100, attempt=attempt)
         assert 0 <= delay <= 100
 
 
 def test_split_reference_fallbacks(mock_dependencies: MockDependencies) -> None:
     """Validates string decomposition rules and warning overrides for flat text entries."""
-    spicedb_cfg, kafka_cfg, dlq_producer, writer = mock_dependencies
+    spicedb_cfg, kafka_cfg, dlq_producer, writer, _, _ = mock_dependencies
     flusher = AuthzOutboxFlusher(
         spicedb_cfg=spicedb_cfg,
         kafka_cfg=kafka_cfg,
@@ -105,7 +110,7 @@ def test_scope_resource_routing_rules(
     mock_dependencies: MockDependencies,
 ) -> None:
     """Verifies prefix generation mappings for multi-tenant containment contexts."""
-    spicedb_cfg, kafka_cfg, dlq_producer, writer = mock_dependencies
+    spicedb_cfg, kafka_cfg, dlq_producer, writer, _, _ = mock_dependencies
     flusher = AuthzOutboxFlusher(
         spicedb_cfg=spicedb_cfg,
         kafka_cfg=kafka_cfg,
@@ -127,7 +132,7 @@ def test_scope_resource_routing_rules(
 
 def test_parse_tuples_data_types(mock_dependencies: MockDependencies) -> None:
     """Asserts accurate transformation maps regardless of string, byte, or raw payload encodings."""
-    spicedb_cfg, kafka_cfg, dlq_producer, writer = mock_dependencies
+    spicedb_cfg, kafka_cfg, dlq_producer, writer, _, _ = mock_dependencies
     flusher = AuthzOutboxFlusher(
         spicedb_cfg=spicedb_cfg,
         kafka_cfg=kafka_cfg,
@@ -143,24 +148,37 @@ def test_parse_tuples_data_types(mock_dependencies: MockDependencies) -> None:
         }
     ]
 
-    res_bytes = flusher._parse_tuples(
-        tuples_json=orjson.dumps(raw_list), tenant_id="t1"
-    )
-    assert len(res_bytes) == 1
-    assert res_bytes[0].relation == "read"
-
-    res_str = flusher._parse_tuples(
-        tuples_json=orjson.dumps(raw_list).decode(), tenant_id="t1"
-    )
-    assert len(res_str) == 1
-
-    with pytest.raises(TenantIsolationError, match="tuples_json is missing"):
-        flusher._parse_tuples(tuples_json=None, tenant_id="t1")
-
-    with pytest.raises(
-        TenantIsolationError, match="tuples_json must be a list"
+    encoded = orjson.dumps(raw_list)
+    for payload, expected_relation, expected_subject in (
+        (encoded, "read", "user:bob"),
+        (encoded.decode(), "read", "user:bob"),
+        (bytearray(encoded), "read", "user:bob"),
+        (memoryview(encoded), "read", "user:bob"),
+        (
+            [
+                {
+                    "resource": "project:t1/p1",
+                    "relation": "reader",
+                    "subject": "group:t1#member",
+                }
+            ],
+            "reader",
+            "group:t1#member",
+        ),
     ):
-        flusher._parse_tuples(tuples_json='"not_a_list"', tenant_id="t1")
+        (parsed,) = flusher._parse_tuples(tuples_json=payload, tenant_id="t1")
+        assert parsed.relation == expected_relation
+        assert parsed.subject == expected_subject
+
+    for payload, message in (
+        (None, "tuples_json is missing"),
+        ('"not_a_list"', "tuples_json must be a list"),
+        ([0], "must be an object"),
+        ([{"resource": "project:t1/p1", "relation": "reader"}], "incomplete"),
+        ([], "contains no valid tuples"),
+    ):
+        with pytest.raises(TenantIsolationError, match=message):
+            flusher._parse_tuples(tuples_json=payload, tenant_id="t1")
 
 
 @pytest.mark.anyio
@@ -168,7 +186,7 @@ async def test_claim_due_rows_success_and_poison_pill(
     mock_dependencies: MockDependencies,
 ) -> None:
     """Verifies row lease state machine cycles and poison-pill diversion routing for bad records."""
-    spicedb_cfg, kafka_cfg, dlq_producer, writer = mock_dependencies
+    spicedb_cfg, kafka_cfg, dlq_producer, writer, _, _ = mock_dependencies
     flusher = AuthzOutboxFlusher(
         spicedb_cfg=spicedb_cfg,
         kafka_cfg=kafka_cfg,
@@ -190,17 +208,17 @@ async def test_claim_due_rows_success_and_poison_pill(
         ]
     )
 
-    mock_conn = _mock_connection()
-    mock_conn.execute.return_value = mock_res
+    mock_conn, execute = _mock_connection()
+    execute.return_value = mock_res
 
     rows = await flusher._claim_due_rows(conn=mock_conn, limit=5)
 
     assert len(rows) == 1
     assert rows[0].id == 10
-    dlq_producer.produce_json.assert_called_once_with(
+    mock_dependencies.produce_json.assert_awaited_once_with(
         topic=ANY, key="t1:obj_2", payload=ANY
     )
-    mock_conn.execute.assert_any_call(ANY, (20, "t1"))
+    execute.assert_any_await(ANY, (20, "t1"))
 
 
 @pytest.mark.anyio
@@ -208,7 +226,7 @@ async def test_flush_one_success_path(
     mock_dependencies: MockDependencies,
 ) -> None:
     """Confirms database row deletions are triggered immediately upon successful transmissions."""
-    spicedb_cfg, kafka_cfg, dlq_producer, writer = mock_dependencies
+    spicedb_cfg, kafka_cfg, dlq_producer, writer, _, _ = mock_dependencies
     flusher = AuthzOutboxFlusher(
         spicedb_cfg=spicedb_cfg,
         kafka_cfg=kafka_cfg,
@@ -216,15 +234,15 @@ async def test_flush_one_success_path(
         writer=writer,
     )
 
-    mock_conn = _mock_connection()
+    mock_conn, execute = _mock_connection()
 
     row = OutboxRow(
         id=1, tenant_id="t1", object_id="obj", tuples=[], attempts=0
     )
     await flusher._flush_one(conn=mock_conn, row=row)
 
-    writer.write_relationships.assert_called_once_with("t1", [])
-    mock_conn.execute.assert_called_once_with(
+    mock_dependencies.write_relationships.assert_awaited_once_with("t1", [])
+    execute.assert_awaited_once_with(
         "DELETE FROM authz_outbox WHERE id = %s AND tenant_id = %s", (1, "t1")
     )
 
@@ -234,8 +252,10 @@ async def test_flush_one_retry_and_dlq_fallback(
     mock_dependencies: MockDependencies,
 ) -> None:
     """Validates retry tracking step escalations leading up to a structural DLQ eviction."""
-    spicedb_cfg, kafka_cfg, dlq_producer, writer = mock_dependencies
-    writer.write_relationships.side_effect = Exception("SpiceDB Unavailable")
+    spicedb_cfg, kafka_cfg, dlq_producer, writer, _, _ = mock_dependencies
+    mock_dependencies.write_relationships.side_effect = Exception(
+        "SpiceDB Unavailable"
+    )
 
     flusher = AuthzOutboxFlusher(
         spicedb_cfg=spicedb_cfg,
@@ -244,22 +264,22 @@ async def test_flush_one_retry_and_dlq_fallback(
         writer=writer,
     )
 
-    mock_conn = _mock_connection()
+    mock_conn, execute = _mock_connection()
 
     low_attempt_row = OutboxRow(
         id=10, tenant_id="t1", object_id="o", tuples=[], attempts=0
     )
     await flusher._flush_one(conn=mock_conn, row=low_attempt_row)
-    mock_conn.execute.assert_called_with(ANY, (1, ANY, 10, "t1"))
+    execute.assert_awaited_with(ANY, (1, ANY, 10, "t1"))
 
-    mock_conn.execute.reset_mock()
+    execute.reset_mock()
     max_attempt_row = OutboxRow(
         id=20, tenant_id="t1", object_id="o", tuples=[], attempts=2
     )
     await flusher._flush_one(conn=mock_conn, row=max_attempt_row)
 
-    dlq_producer.produce_json.assert_called_once()
-    mock_conn.execute.assert_called_with(ANY, (3, ANY, 20, "t1"))
+    mock_dependencies.produce_json.assert_awaited_once()
+    execute.assert_awaited_with(ANY, (3, ANY, 20, "t1"))
 
 
 @pytest.mark.anyio
@@ -267,7 +287,7 @@ async def test_run_forever_loop_execution(
     mock_dependencies: MockDependencies,
 ) -> None:
     """Validates graceful termination behavior of continuous execution environments via stop flags."""
-    spicedb_cfg, kafka_cfg, dlq_producer, writer = mock_dependencies
+    spicedb_cfg, kafka_cfg, dlq_producer, writer, _, _ = mock_dependencies
     flusher = AuthzOutboxFlusher(
         spicedb_cfg=spicedb_cfg,
         kafka_cfg=kafka_cfg,
@@ -300,7 +320,7 @@ if __name__ == "__main__":
 async def test_outbox_failures_do_not_log_private_backend_details(
     mock_dependencies: MockDependencies,
 ) -> None:
-    spicedb_cfg, kafka_cfg, dlq_producer, writer = mock_dependencies
+    spicedb_cfg, kafka_cfg, dlq_producer, writer, _, _ = mock_dependencies
     flusher = AuthzOutboxFlusher(
         spicedb_cfg=spicedb_cfg,
         kafka_cfg=kafka_cfg,
@@ -321,7 +341,8 @@ async def test_outbox_failures_do_not_log_private_backend_details(
             new=AsyncMock(),
         ),
     ):
-        await flusher.run_forever(conn=_mock_connection(), stop_event=stop)
+        connection, _ = _mock_connection()
+        await flusher.run_forever(conn=connection, stop_event=stop)
     assert "private-principal" not in str(telemetry.mock_calls)
     assert "protected-resource" not in str(telemetry.mock_calls)
     assert "secret-value" not in str(telemetry.mock_calls)

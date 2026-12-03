@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from typing import ClassVar
 
 import pytest
 import structlog
 from galadril_inference.common.exceptions import ModelNotFoundError
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     ModelStatus,
     PredictionRequest,
     PredictionResult,
@@ -40,16 +44,16 @@ class DummyTestModel(BaseModel):
             confidence=1.0,
         )
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> ModelSchema:
         return {}
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> ModelSchema:
         return {}
 
     def cleanup(self) -> None:
         return None
 
-    def download(self, output_dir: str) -> None:
+    def download(self, target_path: str) -> None:
         return None
 
 
@@ -64,6 +68,76 @@ def test_registry_discovery() -> None:
 
     assert count > 0
     assert len(registry.list_models()) == len(registry)
+
+
+def test_rediscovery_preserves_registered_model_and_status() -> None:
+    class ModelWithResources(DummyTestModel):
+        created: ClassVar[int] = 0
+
+        def __init__(self) -> None:
+            ModelWithResources.created += 1
+
+        def meta(self) -> ModelMeta:
+            return ModelMeta(name="reusable", version="1.0.0")
+
+    registry = ModelRegistry()
+    registry.discover()
+    registered = registry.get("reusable")
+    assert isinstance(registered, ModelWithResources)
+    registry.set_status("reusable", ModelStatus.READY)
+
+    registry.discover()
+
+    assert registry.get("reusable") is registered
+    assert registry.status("reusable") is ModelStatus.READY
+    assert ModelWithResources.created == 1
+
+
+def test_overlapping_discovery_builds_each_model_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    constructing = Event()
+    duplicate = Event()
+    release = Event()
+
+    class BlockingModel(DummyTestModel):
+        name: ClassVar[str] = "concurrent_discovery_fixture"
+        observe: ClassVar[Callable[[BlockingModel], None] | None] = None
+
+        def __init__(self) -> None:
+            observe = BlockingModel.observe
+            if observe is not None:
+                observe(self)
+
+        def meta(self) -> ModelMeta:
+            return ModelMeta(name=self.name, version="1.0.0")
+
+    created = 0
+
+    def observe_construction(_model: BlockingModel) -> None:
+        nonlocal created
+        created += 1
+        entered = constructing if created == 1 else duplicate
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(BlockingModel, "observe", observe_construction)
+    registry = ModelRegistry()
+    with ThreadPoolExecutor(max_workers=2) as discovery:
+        first = discovery.submit(registry.discover)
+        try:
+            assert constructing.wait(5)
+            second = discovery.submit(registry.discover)
+            assert not duplicate.wait(0.25)
+        finally:
+            release.set()
+
+        assert first.result(timeout=5) > 0
+        assert second.result(timeout=5) == 0
+
+    assert isinstance(registry.get(BlockingModel.name), BlockingModel)
+    assert registry.status(BlockingModel.name) is ModelStatus.UNLOADED
+    assert created == 1
 
 
 def test_registry_discovery_supports_stdlib_logging() -> None:
@@ -129,71 +203,43 @@ def test_registry_cleanup_resets_statuses() -> None:
 def test_infer_category_uncategorized_for_top_level_module() -> None:
     """Models defined directly under galadril_inference.models.* are uncategorized."""
 
-    class TopLevel(BaseModel):
+    class TopLevel(DummyTestModel):
         __module__ = "galadril_inference.models.top_level"
 
         def meta(self) -> ModelMeta:
             return ModelMeta(name="top", version="0.0.1")
 
-        def load(self, artifact_path: str) -> None:
-            return None
+    registry = ModelRegistry()
+    registry.discover()
 
-        def predict(self, request: PredictionRequest) -> PredictionResult:
-            raise AssertionError("Not used in this test.")
-
-        def input_schema(self) -> dict[str, Any]:
-            return {}
-
-        def output_schema(self) -> dict[str, Any]:
-            return {}
-
-        def cleanup(self) -> None:
-            return None
-
-    assert ModelRegistry._infer_category(TopLevel) == "uncategorized"
+    assert isinstance(registry.get("top"), TopLevel)
+    assert registry.category("top") == "uncategorized"
 
 
 def test_infer_category_from_subpackage_module() -> None:
     """Models defined under galadril_inference.models.<category>.* infer that category."""
 
-    class Embedding(BaseModel):
+    class Embedding(DummyTestModel):
         __module__ = "galadril_inference.models.embedding.bgem3"
 
         def meta(self) -> ModelMeta:
             return ModelMeta(name="emb", version="0.0.1")
 
-        def load(self, artifact_path: str) -> None:
-            return None
+    class AlternateEmbedding(Embedding):
+        __module__ = Embedding.__module__
 
-        def predict(self, request: PredictionRequest) -> PredictionResult:
-            raise AssertionError("Not used in this test.")
+        def meta(self) -> ModelMeta:
+            return ModelMeta(name="second_embedding", version="0.0.1")
 
-        def input_schema(self) -> dict[str, Any]:
-            return {}
-
-        def output_schema(self) -> dict[str, Any]:
-            return {}
-
-        def cleanup(self) -> None:
-            return None
-
-    assert ModelRegistry._infer_category(Embedding) == "embedding"
-
-
-def test_categories_index_sorted_and_stable() -> None:
-    """categories_index() returns deterministic ordering and sorted model names."""
     registry = ModelRegistry()
+    registry.discover()
 
-    registry._categories = {
-        "b": "temporal",
-        "a": "temporal",
-        "x": "uncategorized",
-    }
-
-    assert registry.categories_index() == {
-        "temporal": ["a", "b"],
-        "uncategorized": ["x"],
-    }
+    assert isinstance(registry.get("emb"), Embedding)
+    assert isinstance(registry.get("second_embedding"), AlternateEmbedding)
+    assert registry.category("emb") == "embedding"
+    index = registry.categories_index()
+    assert index["embedding"] == ["emb", "second_embedding"]
+    assert list(index) == sorted(index)
 
 
 def test_modelmeta_deprecated_default_false() -> None:

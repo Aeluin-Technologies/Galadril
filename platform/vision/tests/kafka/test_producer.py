@@ -1,6 +1,6 @@
 """Unit tests for the FastStream JSON publisher adapter."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -26,12 +26,12 @@ def test_resolve_authz_dlq_topic_fallbacks() -> None:
 @pytest.mark.anyio
 async def test_json_producer_uses_confirmed_faststream_publish() -> None:
     """Keeps publishing inside FastStream tracing and delivery confirmation."""
-    broker = MagicMock()
-    broker.publish = AsyncMock()
+    publish = AsyncMock()
+    broker = MagicMock(publish=publish)
     producer = KafkaJsonProducer(broker)
 
     @asynccontextmanager
-    async def scope(**kwargs: object) -> AsyncIterator[None]:
+    async def scope(**kwargs: object) -> AsyncGenerator[None]:
         yield
 
     with patch(
@@ -42,7 +42,7 @@ async def test_json_producer_uses_confirmed_faststream_publish() -> None:
             topic="authz.dlq", key="tenant:object", payload={"attempt": 3}
         )
 
-    broker.publish.assert_awaited_once_with(
+    publish.assert_awaited_once_with(
         {"attempt": 3},
         "authz.dlq",
         key="tenant:object",
@@ -61,8 +61,8 @@ async def test_authz_dead_letter_without_provenance_discloses_no_payload() -> (
     None
 ):
     """A background maintenance task cannot reset a source's IFC restrictions."""
-    broker = MagicMock()
-    broker.publish = AsyncMock()
+    publish = AsyncMock()
+    broker = MagicMock(publish=publish)
     producer = KafkaJsonProducer(broker)
     with pytest.raises(GolDenied):
         await producer.produce_json(
@@ -73,7 +73,7 @@ async def test_authz_dead_letter_without_provenance_discloses_no_payload() -> (
                 "error": "private-value",
             },
         )
-    broker.publish.assert_not_awaited()
+    publish.assert_not_awaited()
 
 
 if __name__ == "__main__":

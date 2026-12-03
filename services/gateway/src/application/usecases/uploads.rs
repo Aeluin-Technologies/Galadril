@@ -145,7 +145,7 @@ impl UploadService {
                 context,
                 AuditAction::RequestStagingUpload,
                 &staging_key,
-                &group_id,
+                group_id,
             )
             .await?;
         let upload_url = match self
@@ -187,30 +187,32 @@ impl UploadService {
                 user_id,
                 context,
                 AuditAction::CompleteUpload,
-                &upload.s3_key,
-                &upload.group_id,
+                upload.s3_key(),
+                upload.group_id(),
             )
             .await?;
         let mut staging_parts = destination.staging_key.split('/');
-        let valid_staging_scope = matches!(
-            (
-                staging_parts.next(),
-                staging_parts.next(),
-                staging_parts.next(),
-                staging_parts.next(),
-                staging_parts.next(),
-            ),
+        let nonce = match (
+            staging_parts.next(),
+            staging_parts.next(),
+            staging_parts.next(),
+            staging_parts.next(),
+            staging_parts.next(),
+        ) {
             (Some(tenant), Some(owner), Some(group), Some(nonce), None)
                 if tenant == tenant_id &&
                     owner == urlencoding::encode(user_id) &&
-                    group == upload.group_id &&
+                    group == upload.group_id() &&
                     nonce.len() == 32 &&
-                    nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
-        );
-        if !valid_staging_scope {
-            operation.denied("staging_scope_mismatch").await?;
-            bail!("Staging upload scope does not match destination");
-        }
+                    nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+            {
+                nonce
+            },
+            _ => {
+                operation.denied("staging_scope_mismatch").await?;
+                bail!("Staging upload scope does not match destination");
+            },
+        };
         let authn_issuer = authn_issuer.trim();
         if authn_issuer.is_empty() {
             operation
@@ -218,14 +220,10 @@ impl UploadService {
                 .await?;
             bail!("Authentication provenance is missing");
         }
-        let nonce = destination
-            .staging_key
-            .rsplit('/')
-            .next()
-            .context("Invalid staging capability")?;
         let raw_key = format!(
             "{tenant_id}/raw/{}/{nonce}/{}",
-            upload.group_id, upload.object_name
+            upload.group_id(),
+            upload.object_name()
         );
         let staging_revision =
             match self.store.staging_revision(destination.staging_key).await {
@@ -242,7 +240,7 @@ impl UploadService {
                 user_id,
                 &raw_key,
                 &staging_revision,
-                &upload.group_id,
+                upload.group_id(),
                 context,
             )
             .await
@@ -276,7 +274,7 @@ impl UploadService {
                 return Err(error);
             },
         };
-        let domain_id = format!("{tenant_id}/{}", upload.group_id);
+        let domain_id = format!("{tenant_id}/{}", upload.group_id());
         for (relation, subject_type, subject_id) in [
             ("parent", "tenant", tenant_id),
             ("domain", "group", domain_id.as_str()),

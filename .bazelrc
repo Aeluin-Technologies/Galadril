@@ -71,6 +71,8 @@ test:ci-benchmark --nocache_test_results
 test:ci --local_test_jobs=HOST_CPUS*0.75
 
 # Bazel currently cannot execute the final CoverageReport aggregation remotely.
+# Nuxt resolves staged frontend dependencies through their Bazel output paths.
+coverage:ci --remote_download_regex=.*front/.*node_modules/.*
 coverage:ci --strategy=CoverageReport=local
 
 # Release.

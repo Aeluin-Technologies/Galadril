@@ -4,27 +4,29 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from pathlib import PurePosixPath
-from typing import cast
+from typing import TypedDict, TypeIs, cast
 
 import cv2
 import numpy as np
-import structlog
 from numpy.typing import NDArray
 from pydantic import JsonValue, TypeAdapter
+from structlog.stdlib import get_logger
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 _SOURCE_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
 def source_metadata(payload: object) -> dict[str, JsonValue]:
-    """Only explicit source descriptors may enter a queryable evidence index."""
-    if not isinstance(payload, dict) or not isinstance(
-        payload.get("metadata"), dict
-    ):
+    """Project only explicit descriptors into the queryable evidence index."""
+    if not _is_object_dict(payload):
         return {}
-    metadata = payload["metadata"]
+    metadata = payload.get("metadata")
+    if not _is_object_dict(metadata):
+        return {}
+
     allowed = {
         "source_kind",
         "account_id",
@@ -52,37 +54,50 @@ def source_metadata(payload: object) -> dict[str, JsonValue]:
     return result
 
 
-def _document_evidence(payload: object) -> list[dict[str, str]] | None:
-    """Preserve explicit immutable document provenance without inferring identity from labels."""
-    if not isinstance(payload, dict) or "document_evidence" not in payload:
+class _DocumentEvidence(TypedDict):
+    source_id: str
+    checksum: str
+
+
+def document_evidence(payload: object) -> list[_DocumentEvidence] | None:
+    """Preserve exact document provenance supplied by the source.
+
+    Raises:
+        ValueError: A binding is missing a canonical source ID or checksum.
+    """
+    if not _is_object_dict(payload):
+        return None
+    if "document_evidence" not in payload:
         return None
     value = payload["document_evidence"]
-    items = value if isinstance(value, list) else [value]
+    items = value if _is_object_list(value) else [value]
     if not 1 <= len(items) <= 16:
         raise ValueError("Invalid document evidence count")
-    bindings: dict[tuple[str, str], dict[str, str]] = {}
-    for evidence in items:
-        if not isinstance(evidence, dict) or set(evidence) != {
-            "source_id",
-            "checksum",
-        }:
+
+    bindings: dict[tuple[str, str], _DocumentEvidence] = {}
+    for item in items:
+        if not _is_object_dict(item):
             raise ValueError("Invalid document evidence binding")
-        for key, size in (("source_id", 32), ("checksum", 64)):
-            field = evidence[key]
-            if (
-                not isinstance(field, str)
-                or len(field) != size
-                or any(char not in "0123456789abcdef" for char in field)
-            ):
-                raise ValueError("Invalid document evidence identifier")
-        bindings[(evidence["source_id"], evidence["checksum"])] = {
-            "source_id": evidence["source_id"],
-            "checksum": evidence["checksum"],
+        if item.keys() != {"source_id", "checksum"}:
+            raise ValueError("Invalid document evidence binding")
+        source_id, checksum = item["source_id"], item["checksum"]
+        if (
+            not isinstance(source_id, str)
+            or not isinstance(checksum, str)
+            or len(source_id) != 32
+            or len(checksum) != 64
+            or any(char not in "0123456789abcdef" for char in source_id)
+            or any(char not in "0123456789abcdef" for char in checksum)
+        ):
+            raise ValueError("Invalid document evidence identifier")
+        bindings[(source_id, checksum)] = {
+            "source_id": source_id,
+            "checksum": checksum,
         }
     return list(bindings.values())
 
 
-_EMBEDDING_KEYS = frozenset(("embedding", "embeddings", "vector", "features"))
+_EMBEDDING_KEYS = ("embedding", "embeddings", "vector", "features")
 _METADATA_KEYS = frozenset(
     (
         "gol_symbol_key",
@@ -102,21 +117,23 @@ _METADATA_KEYS = frozenset(
 _MODEL_ARTIFACT_EXTENSIONS = frozenset(
     ("bin", "joblib", "model", "onnx", "pkl", "pt", "pth", "safetensors")
 )
-_IMAGE_EXTENSIONS = frozenset(
-    ("bmp", "jpeg", "jpg", "png", "tif", "tiff", "webp")
-)
-_AUDIO_EXTENSIONS = frozenset(
-    ("aac", "flac", "m4a", "mp3", "ogg", "opus", "wav")
-)
-_VIDEO_EXTENSIONS = frozenset(
-    ("avi", "m4v", "mkv", "mov", "mp4", "mpeg", "webm")
-)
-_TEXT_EXTENSIONS = frozenset(
-    ("csv", "json", "jsonl", "log", "md", "txt", "xml", "yaml", "yml")
-)
-_DOCUMENT_EXTENSIONS = frozenset(
-    ("doc", "docx", "html", "pdf", "ppt", "pptx", "rtf", "xls", "xlsx")
-)
+_MODALITY_BY_EXTENSION = {
+    extension: modality
+    for modality, extensions in (
+        ("image", ("bmp", "jpeg", "jpg", "png", "tif", "tiff", "webp")),
+        ("audio", ("aac", "flac", "m4a", "mp3", "ogg", "opus", "wav")),
+        ("video", ("avi", "m4v", "mkv", "mov", "mp4", "mpeg", "webm")),
+        (
+            "text",
+            ("csv", "json", "jsonl", "log", "md", "txt", "xml", "yaml", "yml"),
+        ),
+        (
+            "document",
+            ("doc", "docx", "html", "pdf", "ppt", "pptx", "rtf", "xls", "xlsx"),
+        ),
+    )
+    for extension in extensions
+}
 _TEXT_PAYLOAD_KEYS = (
     "content",
     "text",
@@ -127,7 +144,7 @@ _TEXT_PAYLOAD_KEYS = (
 )
 
 
-def _pad_embedding_if_needed(
+def pad_embedding_if_needed(
     vector: object, expected_dim: int = 1024
 ) -> list[float] | None:
     """Pads 1D numerical embeddings with zero elements to match target array dims.
@@ -161,7 +178,7 @@ def _pad_embedding_if_needed(
     )
 
 
-def _get_vector_dimensions(postgres_config: object) -> int:
+def vector_dimensions(postgres_config: object) -> int:
     """Extracts target vector dims attribute or falls back to system defaults."""
     raw_value = getattr(postgres_config, "vector_dimensions", 1024)
     try:
@@ -172,7 +189,7 @@ def _get_vector_dimensions(postgres_config: object) -> int:
     return max(dimensions, 1)
 
 
-def _get_vector_search_timeout_s(postgres_config: object) -> float:
+def vector_search_timeout_seconds(postgres_config: object) -> float:
     """Transforms milliseconds timeout attribute into floating-point seconds."""
     raw_value = getattr(postgres_config, "vector_search_timeout_ms", 5000)
     try:
@@ -180,15 +197,6 @@ def _get_vector_search_timeout_s(postgres_config: object) -> float:
     except (TypeError, ValueError):
         timeout_ms = 5000
     return max(timeout_ms, 1) / 1000.0
-
-
-def _get_param(params: object, name: str, default: object = None) -> object:
-    """Extracts a variable parameter from an underlying dict context or model field."""
-    if params is None:
-        return default
-    if isinstance(params, dict):
-        return params.get(name, default)
-    return getattr(params, name, default)
 
 
 def _normalize_model_key(value: object, default: str = "default") -> str:
@@ -211,7 +219,7 @@ def _normalize_data_modality(value: object, default: str = "data") -> str:
     return modality or default
 
 
-def _infer_modality(
+def infer_raw_modality(
     storage_path: object,
     raw_payload: object,
     metadata: object,
@@ -219,7 +227,7 @@ def _infer_modality(
 ) -> str:
     """Deduces modality grouping context via metadata entries or target file extensions."""
     for container in (metadata, raw_payload):
-        if not isinstance(container, dict):
+        if not _is_object_dict(container):
             continue
         for key in (
             "modality",
@@ -237,23 +245,14 @@ def _infer_modality(
 
     if isinstance(storage_path, str) and storage_path:
         suffix = PurePosixPath(storage_path).suffix.lower().lstrip(".")
-        if suffix in _IMAGE_EXTENSIONS:
-            return "image"
-        if suffix in _AUDIO_EXTENSIONS:
-            return "audio"
-        if suffix in _VIDEO_EXTENSIONS:
-            return "video"
-        if suffix in _TEXT_EXTENSIONS:
-            return "text"
-        if suffix in _DOCUMENT_EXTENSIONS:
-            return "document"
+        return _MODALITY_BY_EXTENSION.get(suffix, default)
 
     return default
 
 
-def _extract_text_payload(raw_payload: object) -> str | None:
+def extract_inline_text(raw_payload: object) -> str | None:
     """Extracts inline plain text properties out of raw unstructured payloads."""
-    if not isinstance(raw_payload, dict):
+    if not _is_object_dict(raw_payload):
         return None
     for key in _TEXT_PAYLOAD_KEYS:
         value = raw_payload.get(key)
@@ -262,7 +261,7 @@ def _extract_text_payload(raw_payload: object) -> str | None:
     return None
 
 
-def _storage_location(
+def resolve_raw_storage_location(
     storage_path: str, bucket: str, prefix: str
 ) -> tuple[str, str]:
     """Splits absolute cloud URIs or resolves path strings against an explicit base location."""
@@ -272,13 +271,23 @@ def _storage_location(
     return bucket, f"{prefix}/{storage_path}".strip("/")
 
 
-def _is_tenant_raw_key(key: str, tenant_id: str) -> bool:
-    """Checks that an object uses the canonical tenant-first raw partition."""
-    components = tuple(part for part in key.split("/") if part)
-    return len(components) >= 3 and components[:2] == (tenant_id, "raw")
+def is_tenant_raw_key(key: str, tenant_id: str) -> bool:
+    """Check the tenant and partition on the exact key sent to object storage."""
+    key_tenant, _, remainder = key.partition("/")
+    if not key_tenant or key_tenant != tenant_id:
+        return False
+
+    namespace, _, object_path = remainder.partition("/")
+    return (
+        namespace == "raw"
+        and bool(object_path)
+        and not object_path.startswith("/")
+        and not object_path.endswith("/")
+        and "//" not in object_path
+    )
 
 
-def _decode_raw_content(
+def decode_raw_content(
     content: bytes,
     modality: str,
     mime_type: str | None,
@@ -296,25 +305,37 @@ def _decode_raw_content(
     return content
 
 
-def _build_raw_data_record(
+class RawInferenceInput(TypedDict):
+    """Decoded observation and source context passed to an inference engine."""
+
+    record_id: object
+    storage_path: object
+    raw_payload: dict[object, object]
+    metadata: dict[object, object]
+    data: bytes | str | NDArray[np.uint8] | None
+    modality: str
+    mime_type: str | None
+
+
+def build_raw_data_record(
     *,
     record_id: object,
     storage_path: object,
     raw_payload: object,
     metadata: object,
-    content: object,
+    content: bytes | str | NDArray[np.uint8] | None,
     modality: str,
     mime_type: str | None,
-) -> dict[str, object]:
-    """Constructs a consolidated payload envelope configuration."""
+) -> RawInferenceInput:
+    """Keep decoded model input alongside its original source context."""
     return {
         "record_id": record_id,
         "storage_path": storage_path,
         "modality": modality,
         "mime_type": mime_type,
         "data": content,
-        "metadata": metadata if isinstance(metadata, dict) else {},
-        "raw_payload": raw_payload if isinstance(raw_payload, dict) else {},
+        "metadata": metadata if _is_object_dict(metadata) else {},
+        "raw_payload": raw_payload if _is_object_dict(raw_payload) else {},
     }
 
 
@@ -326,75 +347,102 @@ def _is_numeric_embedding(value: object) -> bool:
         return False
     return all(
         isinstance(item, (int, float, np.integer, np.floating))
-        for item in value
+        for item in cast(Sequence[object], value)
     )
 
 
-def _extract_embedding_items(
-    prediction: object, model_name: str
-) -> list[dict[str, object]]:
-    """Traverses unstructured prediction dictionary collections to find matching embedding keys."""
-    model_key = _normalize_model_key(model_name)
+def _is_object_dict(value: object) -> TypeIs[dict[object, object]]:
+    return isinstance(value, dict)
 
-    if not isinstance(prediction, dict):
+
+def _is_object_list(value: object) -> TypeIs[list[object]]:
+    return isinstance(value, list)
+
+
+def _extract_face_items(
+    faces: object, model_key: str
+) -> list[dict[str, object]]:
+    """Own each face envelope so downstream resolution can add its evidence."""
+    if not _is_object_list(faces):
         return []
 
-    faces = prediction.get("faces")
-    if isinstance(faces, list):
-        items = [
-            item
-            for item in faces
-            if isinstance(item, dict) and item.get("embedding") is not None
-        ]
-        if items:
-            for item in items:
-                item.setdefault("model_name", model_key)
-            return items
+    items: list[dict[str, object]] = []
+    for face in faces:
+        if _is_object_dict(face) and face.get("embedding") is not None:
+            item = {
+                key: value
+                for key, value in face.items()
+                if isinstance(key, str)
+            }
+            item.setdefault("model_name", model_key)
+            items.append(item)
+
+    return items
+
+
+def _append_node_embeddings(
+    node: dict[object, object],
+    metadata: dict[str, object],
+    items: list[dict[str, object]],
+) -> None:
+    # Vector order contributes to the observation identity on replay.
+    for key in _EMBEDDING_KEYS:
+        value = node.get(key)
+        if _is_numeric_embedding(value):
+            items.append({**metadata, "embedding": value})
+        elif key == "embeddings" and _is_object_list(value):
+            items.extend(
+                {**metadata, "embedding": embedding}
+                for embedding in value
+                if _is_numeric_embedding(embedding)
+            )
+
+
+def extract_embedding_items(
+    prediction: object, model_name: str
+) -> list[dict[str, object]]:
+    """Own ordered resolution envelopes while borrowing their model vectors.
+
+    Every returned envelope carries a non-null embedding. Keep face metadata
+    from explicit face records. Otherwise inherit evidence in depth-first order.
+    """
+    if not _is_object_dict(prediction):
+        return []
+
+    model_key = _normalize_model_key(model_name)
+    faces = _extract_face_items(prediction.get("faces"), model_key)
+    if faces:
+        return faces
 
     extracted: list[dict[str, object]] = []
 
-    def _walk(node: object, inherited: dict[str, object]) -> None:
-        if isinstance(node, dict):
-            local_metadata = {
-                key: node[key]
-                for key in _METADATA_KEYS
-                if key in node and key != "model_name"
+    def walk(node: object, inherited: dict[str, object]) -> None:
+        if _is_object_dict(node):
+            metadata = {
+                **inherited,
+                **{
+                    key: node[key]
+                    for key in _METADATA_KEYS
+                    if key in node and key != "model_name"
+                },
             }
-            metadata = {**inherited, **local_metadata}
             metadata["model_name"] = _normalize_model_key(
-                node.get("model_name")
-                or inherited.get("model_name")
-                or model_key
+                node.get("model_name") or inherited["model_name"]
             )
+            _append_node_embeddings(node, metadata, extracted)
 
-            for key in _EMBEDDING_KEYS:
-                value = node.get(key)
-                if _is_numeric_embedding(value):
-                    item = dict(metadata)
-                    item["embedding"] = value
-                    extracted.append(item)
-                elif key == "embeddings" and isinstance(value, list):
-                    for embedding in value:
-                        if _is_numeric_embedding(embedding):
-                            item = dict(metadata)
-                            item["embedding"] = embedding
-                            extracted.append(item)
-
-            next_metadata = {**inherited, **metadata}
             for key, value in node.items():
                 if key not in _EMBEDDING_KEYS:
-                    _walk(value, next_metadata)
-        elif isinstance(node, list):
-            if _is_numeric_embedding(node):
-                return
+                    walk(value, metadata)
+        elif _is_object_list(node) and not _is_numeric_embedding(node):
             for value in node:
-                _walk(value, inherited)
+                walk(value, inherited)
 
-    _walk(prediction, {"model_name": model_key})
+    walk(prediction, {"model_name": model_key})
     return extracted
 
 
-def _build_state_value(
+def build_state_value(
     item: dict[str, object],
     *,
     modality: str,
@@ -434,7 +482,7 @@ def _build_state_value(
         if value is not None:
             state_value[key] = _JSON_VALUE.validate_python(value)
     spatial = item.get("spatial")
-    if isinstance(spatial, dict):
+    if _is_object_dict(spatial):
         latitude = spatial.get("latitude")
         longitude = spatial.get("longitude")
         accuracy = spatial.get("accuracy_meters")
@@ -449,8 +497,8 @@ def _build_state_value(
     if isinstance(metadata, dict) and metadata:
         state_value["metadata"] = _JSON_VALUE.validate_python(metadata)
     evidence = item.get("scalar_evidence")
-    if isinstance(evidence, dict) and 0 < len(evidence) <= 16:
-        bounded = {
+    if _is_object_dict(evidence) and 0 < len(evidence) <= 16:
+        bounded: dict[str, JsonValue] = {
             key: value
             for key, value in evidence.items()
             if isinstance(key, str)

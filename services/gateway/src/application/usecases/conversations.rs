@@ -163,26 +163,18 @@ impl ConversationService {
             conversation_id,
         )
         .await?;
-        let conversation = self
+        let sources = self
             .store
-            .get_conversation(tenant_id, conversation_id, false)
+            .generation_evidence(
+                tenant_id,
+                conversation_id,
+                generation_id,
+                user_id,
+            )
             .await?
-            .context("Conversation unavailable")?;
-        let generation = conversation
-            .messages
-            .iter()
-            .find(|message| {
-                message.message_id == generation_id &&
-                    message.role == MessageRole::User &&
-                    message.created_by == user_id
-            })
-            .context("Generation unavailable")?;
-        let sources = generation
-            .evidence
-            .as_deref()
             .context("Generation provenance unavailable")?;
         if !self
-            .sources_visible(tenant_id, user_id, context, sources)
+            .sources_visible(tenant_id, user_id, context, &sources)
             .await?
         {
             bail!("Generation evidence access denied");
@@ -1563,6 +1555,31 @@ mod tests {
             _content: &str,
         ) -> Result<()> {
             Ok(())
+        }
+
+        async fn generation_evidence(
+            &self,
+            _tenant_id: &str,
+            conversation_id: &str,
+            generation_id: &str,
+            actor_id: &str,
+        ) -> Result<Option<Vec<EvidenceSource>>> {
+            Ok(self
+                .lock()?
+                .as_ref()
+                .filter(|conversation| {
+                    conversation.conversation_id == conversation_id &&
+                        conversation.deleted_at_ms.is_none()
+                })
+                .and_then(|conversation| {
+                    conversation.messages.iter().find(|message| {
+                        message.message_id == generation_id &&
+                            message.role == MessageRole::User &&
+                            message.created_by == actor_id &&
+                            message.deleted_at_ms.is_none()
+                    })
+                })
+                .and_then(|message| message.evidence.clone()))
         }
 
         async fn generation_events(

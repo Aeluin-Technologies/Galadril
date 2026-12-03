@@ -2,32 +2,61 @@
 
 from __future__ import annotations
 
-import structlog
+from dataclasses import dataclass
+from inspect import isabstract
+from threading import Lock
+
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import ModelNotFoundError
 from galadril_inference.common.types import ModelMeta, ModelStatus
 from galadril_inference.models.base import BaseModel
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
+
+
+@dataclass(slots=True)
+class _RegisteredModel:
+    """Keep a model, its category, and its state under one registry identity."""
+
+    instance: BaseModel
+    category: str
+    status: ModelStatus = ModelStatus.UNLOADED
 
 
 class ModelRegistry:
-    """Discovers, stores, and manages the lifecycle of inference models."""
+    """Publish complete model entries for callers on the engine's event loop."""
 
     def __init__(self) -> None:
-        self._models: dict[str, BaseModel] = {}
-        self._status: dict[str, ModelStatus] = {}
-        self._categories: dict[str, str] = {}
+        self._models: dict[str, _RegisteredModel] = {}
+        self._discovered_types: set[type[BaseModel]] = set()
+        self._discovery_lock = Lock()
 
     def discover(self) -> int:
-        """Scan all concrete BaseModel subclasses and register them."""
-        discovered = 0
+        """Register newly imported concrete models without recreating instances."""
+        with self._discovery_lock:
+            current = self._models
+            staged = current.copy()
+            try:
+                self._discover_into(staged)
+            finally:
+                # Readers retain a stable mapping while discovery runs off-loop.
+                if len(staged) > len(current):
+                    self._models = staged
 
+            return len(staged) - len(current)
+
+    def _discover_into(self, staged: dict[str, _RegisteredModel]) -> None:
+        """Register concrete models in the discovery owner's unpublished map."""
         for model_cls in self._all_concrete_subclasses(BaseModel):
+            if model_cls in self._discovered_types:
+                continue
+
             instance = model_cls()
             meta = instance.meta()
+            self._discovered_types.add(model_cls)
 
-            if meta.name in self._models:
+            if meta.name in staged:
                 logger.debug(
                     "model_already_registered",
                     model_name=meta.name,
@@ -35,19 +64,15 @@ class ModelRegistry:
                 )
                 continue
 
-            self._models[meta.name] = instance
-            self._status[meta.name] = ModelStatus.UNLOADED
-            self._categories[meta.name] = self._infer_category(model_cls)
-            discovered += 1
+            category = self._infer_category(model_cls)
+            staged[meta.name] = _RegisteredModel(instance, category)
             logger.info(
                 "model_discovered",
                 model_name=meta.name,
                 version=meta.version,
                 class_name=model_cls.__name__,
-                category=self._categories[meta.name],
+                category=category,
             )
-
-        return discovered
 
     def get(self, name: str) -> BaseModel:
         """Return a model instance by name.
@@ -55,17 +80,11 @@ class ModelRegistry:
         Raises:
             ModelNotFoundError: if no model with that name is registered.
         """
-        try:
-            return self._models[name]
-        except KeyError:
-            raise ModelNotFoundError(
-                f"Model '{name}' not found. "
-                f"Available: {sorted(self._models.keys())}"
-            ) from None
+        return self._entry(name).instance
 
     def list_models(self) -> list[ModelMeta]:
         """Return metadata for every registered model."""
-        return [m.meta() for m in self._models.values()]
+        return [model.instance.meta() for model in self._models.values()]
 
     def category(self, name: str) -> str:
         """Return the inferred category for a model name.
@@ -73,15 +92,13 @@ class ModelRegistry:
         Models defined directly in :mod:`galadril_inference.models` (no
         subpackage) are categorized as "uncategorized".
         """
-        if name not in self._categories:
-            raise ModelNotFoundError(f"Model '{name}' is not registered.")
-        return self._categories[name]
+        return self._entry(name).category
 
     def categories_index(self) -> dict[str, list[str]]:
         """Return a stable index of category -> sorted model names."""
         index: dict[str, list[str]] = {}
-        for name, cat in self._categories.items():
-            index.setdefault(cat, []).append(name)
+        for name, model in self._models.items():
+            index.setdefault(model.category, []).append(name)
 
         for names in index.values():
             names.sort()
@@ -96,16 +113,14 @@ class ModelRegistry:
 
     def status(self, name: str) -> ModelStatus:
         """Return the current lifecycle status of a model."""
-        if name not in self._status:
-            raise ModelNotFoundError(f"Model '{name}' is not registered.")
-        return self._status[name]
+        return self._entry(name).status
 
     def set_status(self, name: str, status: ModelStatus) -> None:
         """Update the lifecycle status of a model."""
-        if name not in self._models:
-            raise ModelNotFoundError(f"Model '{name}' is not registered.")
-        previous = self._status[name]
-        self._status[name] = status
+        model = self._entry(name)
+        previous = model.status
+        model.status = status
+
         logger.debug(
             "model_status_changed",
             model_name=name,
@@ -114,14 +129,27 @@ class ModelRegistry:
         )
 
     def cleanup_all(self) -> None:
-        """Call cleanup() on every registered model."""
+        """Release resources registered when cleanup starts."""
         for name, model in self._models.items():
             try:
-                model.cleanup()
-                self._status[name] = ModelStatus.UNLOADED
+                model.instance.cleanup()
+                model.status = ModelStatus.UNLOADED
                 logger.info("model_cleaned_up", model_name=name)
-            except Exception:
-                logger.exception("model_cleanup_failed", model_name=name)
+            except Exception as error:
+                logger.error(
+                    "model_cleanup_failed",
+                    model_name=name,
+                    error_type=type(error).__name__,
+                )
+
+    def _entry(self, name: str) -> _RegisteredModel:
+        """Resolve the entry shared by lookup, category, and lifecycle APIs."""
+        try:
+            return self._models[name]
+        except KeyError:
+            raise ModelNotFoundError(
+                f"Model '{name}' not found. Available: {sorted(self._models)}"
+            ) from None
 
     @staticmethod
     def _infer_category(model_cls: type[BaseModel]) -> str:
@@ -129,7 +157,7 @@ class ModelRegistry:
 
         Supports both standard internal models and client-inserted models.
         """
-        module = getattr(model_cls, "__module__", "")
+        module = model_cls.__module__
         prefix = "galadril_inference.models."
 
         if not module.startswith(prefix):
@@ -148,19 +176,25 @@ class ModelRegistry:
         return remainder.split(".", 1)[0] or "uncategorized"
 
     @staticmethod
-    def _all_concrete_subclasses(cls: type) -> list[type]:
+    def _all_concrete_subclasses(
+        base: type[BaseModel],
+    ) -> list[type[BaseModel]]:
         """Walk the subclass tree and return only concrete (non-abstract) classes.
 
         Returns a sorted list (by class name) for deterministic discovery order.
         """
-        result: list[type] = []
-        work = list(cls.__subclasses__())
+        result: list[type[BaseModel]] = []
+        visited: set[type[BaseModel]] = set()
+        work = list(base.__subclasses__())
 
         while work:
             child = work.pop()
+            if child in visited:
+                continue
+
+            visited.add(child)
             work.extend(child.__subclasses__())
-            # Skip classes that still have unimplemented abstract methods.
-            if not getattr(child, "__abstractmethods__", set()):
+            if not isabstract(child):
                 result.append(child)
 
         return sorted(result, key=lambda c: c.__name__)

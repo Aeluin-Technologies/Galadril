@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -81,7 +81,7 @@ class GatewayScenario:
 @asynccontextmanager
 async def gateway_scenario(
     *, tenant_aliases: tuple[str, ...] = (), models: bool = False
-) -> AsyncIterator[GatewayScenario]:
+) -> AsyncGenerator[GatewayScenario, None]:
     """Issues real identity tokens and installs only the fixture bootstrap grants."""
     async with pipeline_environment() as environment:
         gateway = GatewayClient()

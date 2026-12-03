@@ -20,9 +20,10 @@ use opentelemetry_sdk::logs::{BatchLogProcessor, SdkLoggerProvider};
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{BatchSpanProcessor, SdkTracerProvider};
+use tracing::level_filters::LevelFilter;
+use tracing_log::{AsLog as _, LogTracer};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt as _;
-use tracing_subscriber::util::SubscriberInitExt as _;
 
 const DEFAULT_ENVIRONMENT: &str = "development";
 const EXPORT_INTERVAL: Duration = Duration::from_secs(15);
@@ -70,13 +71,20 @@ impl TelemetryConfig {
 
 /// Configures telemetry through a single role-aware entry point.
 pub trait ConfigureTelemetry {
-    /// Applies this configuration and returns its scoped telemetry handle.
+    /// Creates a scoped handle or installs process-wide telemetry for a
+    /// binary. Initialize binary telemetry before obtaining library
+    /// meters.
+    ///
+    /// # Errors
+    ///
+    /// Binary configuration fails without an active Tokio runtime, if an
+    /// exporter cannot be constructed, or if a tracing subscriber is
+    /// installed.
     fn configure(self) -> Result<Telemetry>;
 }
 
 /// Scoped meter and optional process-owned OpenTelemetry providers.
 pub struct Telemetry {
-    role: TelemetryRole,
     scope: InstrumentationScope,
     meter: Meter,
     providers: Option<TelemetryProviders>,
@@ -85,7 +93,11 @@ pub struct Telemetry {
 impl Telemetry {
     /// Returns the configured runtime role.
     pub const fn role(&self) -> TelemetryRole {
-        self.role
+        if self.providers.is_some() {
+            TelemetryRole::Binary
+        } else {
+            TelemetryRole::Library
+        }
     }
 
     /// Returns the OpenTelemetry identity attached to emitted instruments.
@@ -94,11 +106,16 @@ impl Telemetry {
     }
 
     /// Returns a meter bound to this binary or library instrumentation scope.
-    pub fn meter(&self) -> Meter {
-        self.meter.clone()
+    pub const fn meter(&self) -> &Meter {
+        &self.meter
     }
 
-    /// Flushes owned exporters; library handles complete without global work.
+    /// Drains the owned exporters before the binary leaves the Tokio runtime.
+    /// Library handles own no exporters and complete immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first shutdown error after attempting all owned providers.
     pub fn shutdown(self) -> Result<()> {
         match self.providers {
             Some(providers) => providers.shutdown(),
@@ -136,19 +153,18 @@ impl TelemetryProviders {
 
 impl ConfigureTelemetry for TelemetryConfig {
     fn configure(self) -> Result<Telemetry> {
-        let role = self.role();
         let (name, version) = match self {
             Self::Binary { name, version } |
             Self::Library { name, version } => (name, version),
         };
-        let scope = library_scope(name, version);
+        let scope = instrumentation_scope(name, version);
         let providers = match self {
             Self::Binary { .. } => Some(initialize_binary(name, version)?),
             Self::Library { .. } => None,
         };
+
         let meter = global::meter_with_scope(scope.clone());
         Ok(Telemetry {
-            role,
             scope,
             meter,
             providers,
@@ -162,7 +178,9 @@ fn initialize_binary(
     service_name: &'static str,
     service_version: &'static str,
 ) -> Result<TelemetryProviders> {
-    global::set_text_map_propagator(TraceContextPropagator::new());
+    tokio::runtime::Handle::try_current()
+        .context("OTLP/gRPC telemetry requires an active Tokio runtime")?;
+
     let resource = resource(service_name, service_version);
 
     // Each SDK processor owns a bounded queue and dedicated exporter worker.
@@ -184,7 +202,6 @@ fn initialize_binary(
         .with_span_processor(span_processor)
         .build();
     let tracer = tracer_provider.tracer(service_name);
-    global::set_tracer_provider(tracer_provider.clone());
 
     let metric_exporter = MetricExporter::builder()
         .with_tonic()
@@ -197,7 +214,6 @@ fn initialize_binary(
         .with_resource(resource.clone())
         .with_reader(metric_reader)
         .build();
-    global::set_meter_provider(meter_provider.clone());
 
     let log_exporter = LogExporter::builder()
         .with_tonic()
@@ -222,15 +238,34 @@ fn initialize_binary(
     } else {
         "info"
     };
-    tracing_subscriber::registry()
+    let subscriber = tracing_subscriber::registry()
         .with(
             EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| EnvFilter::new(level)),
         )
         .with(OpenTelemetryTracingBridge::new(&logger_provider))
-        .with(tracing_opentelemetry::layer().with_tracer(tracer))
-        .try_init()
+        .with(tracing_opentelemetry::layer().with_tracer(tracer));
+
+    // Subscriber registration selects the process owner before it publishes
+    // the providers. A competing attempt only disposes of its local workers.
+    tracing::subscriber::set_global_default(subscriber)
         .context("failed to install telemetry subscriber")?;
+    global::set_text_map_propagator(TraceContextPropagator::new());
+    global::set_tracer_provider(tracer_provider.clone());
+    global::set_meter_provider(meter_provider.clone());
+
+    // The legacy log bridge has a separate global owner. A pre-existing
+    // logger can keep handling its records without preventing OTLP startup.
+    if LogTracer::builder()
+        .with_max_level(LevelFilter::current().as_log())
+        .init()
+        .is_err()
+    {
+        tracing::warn!(
+            name: "telemetry.log_bridge.unavailable",
+            "an existing logger owns the legacy log facade"
+        );
+    }
 
     Ok(TelemetryProviders {
         logger_provider,
@@ -239,12 +274,12 @@ fn initialize_binary(
     })
 }
 
-fn library_scope(
-    library_name: &'static str,
-    library_version: &'static str,
+fn instrumentation_scope(
+    name: &'static str,
+    version: &'static str,
 ) -> InstrumentationScope {
-    InstrumentationScope::builder(library_name)
-        .with_version(library_version)
+    InstrumentationScope::builder(name)
+        .with_version(version)
         .build()
 }
 
@@ -262,7 +297,7 @@ fn resource(
         .with_service_name(service_name)
         .with_attributes([
             KeyValue::new("service.version", service_version),
-            KeyValue::new("deployment.environment", environment),
+            KeyValue::new("deployment.environment.name", environment),
             KeyValue::new("service.instance.id", instance_id),
             KeyValue::new("telemetry.sdk.language", Value::from("rust")),
         ])
@@ -272,8 +307,59 @@ fn resource(
 #[cfg(test)]
 mod tests {
     use opentelemetry::Key;
+    use opentelemetry::trace::{Span as _, Tracer as _};
 
     use super::*;
+
+    #[test]
+    fn binary_configuration_reports_an_inactive_runtime() -> Result<()> {
+        let result = TelemetryConfig::Binary {
+            name: "galadril.no-runtime-test-binary",
+            version: "1.0.0",
+        }
+        .configure();
+
+        let Err(error) = result else {
+            anyhow::bail!("configured OTLP exporters without a Tokio runtime");
+        };
+        assert_eq!(
+            error.to_string(),
+            "OTLP/gRPC telemetry requires an active Tokio runtime"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_subscriber_preserves_global_providers() -> Result<()> {
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::registry(),
+        )?;
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let _runtime = runtime.enter();
+
+        let result = TelemetryConfig::Binary {
+            name: "galadril.rejected-test-binary",
+            version: "1.0.0",
+        }
+        .configure();
+
+        let Err(error) = result else {
+            anyhow::bail!("accepted a second global tracing subscriber");
+        };
+        assert_eq!(
+            error.to_string(),
+            "failed to install telemetry subscriber"
+        );
+        assert!(
+            !global::tracer("galadril.test-probe")
+                .start("probe")
+                .is_recording(),
+            "a rejected initialization replaced the global trace provider"
+        );
+
+        Ok(())
+    }
 
     #[test]
     fn resource_contains_harmonized_required_attributes() {
@@ -287,12 +373,16 @@ mod tests {
             resource.get(&Key::new("service.version")),
             Some(Value::from("1.2.3"))
         );
-        assert!(resource.get(&Key::new("deployment.environment")).is_some());
+        assert!(
+            resource
+                .get(&Key::new("deployment.environment.name"))
+                .is_some()
+        );
     }
 
     #[test]
     fn library_scope_contains_crate_identity() {
-        let scope = library_scope("galadril.test-library", "4.2.0");
+        let scope = instrumentation_scope("galadril.test-library", "4.2.0");
 
         assert_eq!(scope.name(), "galadril.test-library");
         assert_eq!(scope.version(), Some("4.2.0"));
@@ -311,7 +401,8 @@ mod tests {
         assert!(telemetry.providers.is_none());
         assert_eq!(telemetry.scope().name(), "galadril.test-library");
         assert_eq!(telemetry.scope().version(), Some("4.2.0"));
-        Ok(())
+
+        telemetry.shutdown()
     }
 
     #[test]

@@ -1,5 +1,6 @@
 """Reject bearer tokens issued for another MCP, issuer, client or scope."""
 
+import asyncio
 import json
 import time
 import unittest
@@ -22,8 +23,14 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
             for invalid in (
                 "http://auth.example",
                 "https:///missing",
+                " https://auth.example",
+                "https://auth.exam\tple",
+                "https://@auth.example",
                 "https://user:secret@auth.example",
+                "https://auth.example:wrong",
+                "https://auth.example?",
                 "https://auth.example?query",
+                "https://auth.example#",
                 "https://auth.example#fragment",
             ):
                 with (
@@ -75,10 +82,13 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
                 {"resource": "https://mcp.example/mail/mcp"},
                 {"scopes": ["mail:read"]},
                 {"expires_in": 0},
+                {"expires_in": "60"},
+                {"active": "true"},
                 {"subject": ""},
             ):
-                changed = update
-                self.assertIsNone(await verifier.verify_token("a" * 64))
+                with self.subTest(update=update):
+                    changed = update
+                    self.assertIsNone(await verifier.verify_token("a" * 64))
             status = 503
             changed = {}
             self.assertIsNone(await verifier.verify_token("a" * 64))
@@ -129,6 +139,63 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
             calls[0].headers["authorization"], "Bearer " + "a" * 64
         )
         self.assertIn(b'"capability_id":"fixture.mcp"', calls[0].content)
+
+    async def test_cancelled_key_refresh_allows_a_waiting_request_to_retry(
+        self,
+    ) -> None:
+        """A cancelled first reader cannot consume the shared refresh budget."""
+        settings = MCPAuth(
+            issuer="https://auth.example",
+            resource="https://mcp.example/law/mcp",
+            jwks_url="https://auth.example/jwks",
+            scopes=("legal:read",),
+        )
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        jwk = jwt.algorithms.RSAAlgorithm.to_jwk(
+            key.public_key(), as_dict=True
+        ) | {"kid": "fixture", "alg": "RS256"}
+        token = jwt.encode(
+            {
+                "iss": settings.issuer,
+                "aud": settings.resource,
+                "exp": int(time.time()) + 60,
+                "sub": "fixture-reader",
+                "client_id": "fixture-client",
+                "scope": "legal:read",
+            },
+            key,
+            algorithm="RS256",
+            headers={"kid": "fixture"},
+        )
+        started = asyncio.Event()
+        hold_response = asyncio.Event()
+        fetches = 0
+
+        async def handler(_request: httpx.Request) -> httpx.Response:
+            nonlocal fetches
+            fetches += 1
+            if fetches == 1:
+                started.set()
+                await hold_response.wait()
+
+            return httpx.Response(200, json={"keys": [jwk]})
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ) as http:
+            verifier = OAuthVerifier(settings, http)
+            first = asyncio.create_task(verifier.verify_token(token))
+            await asyncio.wait_for(started.wait(), timeout=2)
+            second = asyncio.create_task(verifier.verify_token(token))
+            first.cancel()
+
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            identity = await asyncio.wait_for(second, timeout=2)
+
+        self.assertIsNotNone(identity)
+        self.assertEqual(identity.subject, "fixture-reader")
+        self.assertEqual(fetches, 2)
 
     async def test_signature_issuer_audience_expiry_and_scope_are_required(
         self,

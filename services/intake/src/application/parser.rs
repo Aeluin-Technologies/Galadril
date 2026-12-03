@@ -6,8 +6,11 @@ use serde_json::{Map, Value, json};
 /// Immutable object metadata available to every parser.
 #[derive(Debug, Clone, Copy)]
 pub struct ParseContext<'a> {
+    /// Exact key of the admitted object.
     pub key: &'a str,
+    /// Bucket containing the admitted object.
     pub bucket: &'a str,
+    /// Media type reported by the storage notification.
     pub media_type: &'a str,
 }
 
@@ -77,7 +80,7 @@ fn parse_json(content: &[u8]) -> Result<Vec<Value>> {
 fn parse_ndjson(content: &[u8]) -> Result<Vec<Value>> {
     let mut records = Vec::new();
     for (index, line) in content.split(|byte| *byte == b'\n').enumerate() {
-        let trimmed = trim_ascii(line);
+        let trimmed = line.trim_ascii();
         if trimmed.is_empty() {
             continue;
         }
@@ -106,8 +109,8 @@ fn parse_sensor_json(content: &[u8]) -> Result<Vec<Value>> {
             .get("measurement_type")
             .and_then(Value::as_str)
             .is_some_and(|value| !value.trim().is_empty());
-        let has_value = record.get("value").is_some()
-            || record.get("dimensions").is_some();
+        let has_value = record.get("value").is_some() ||
+            record.get("dimensions").is_some();
         if !has_measurement || !has_value {
             bail!(
                 "sensor record {index} requires measurement_type and value or dimensions"
@@ -122,8 +125,8 @@ fn parse_media_reference(
     expected_family: &str,
 ) -> Result<Vec<Value>> {
     let media_type = normalized_media_type(context.media_type);
-    if media_type != "application/octet-stream"
-        && !media_type.starts_with(expected_family)
+    if media_type != "application/octet-stream" &&
+        !media_type.starts_with(expected_family)
     {
         bail!(
             "parser '{expected_family}' cannot accept media type '{media_type}'"
@@ -134,9 +137,9 @@ fn parse_media_reference(
 
 fn parse_document_reference(context: &ParseContext<'_>) -> Result<Vec<Value>> {
     let media_type = normalized_media_type(context.media_type);
-    if media_type.starts_with("image/")
-        || media_type.starts_with("audio/")
-        || media_type.starts_with("video/")
+    if media_type.starts_with("image/") ||
+        media_type.starts_with("audio/") ||
+        media_type.starts_with("video/")
     {
         bail!("parser 'document' cannot accept media type '{media_type}'");
     }
@@ -169,16 +172,6 @@ fn normalized_media_type(value: &str) -> &str {
     }
 }
 
-fn trim_ascii(mut value: &[u8]) -> &[u8] {
-    while value.first().is_some_and(u8::is_ascii_whitespace) {
-        value = &value[1..];
-    }
-    while value.last().is_some_and(u8::is_ascii_whitespace) {
-        value = &value[..value.len() - 1];
-    }
-    value
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,11 +190,39 @@ mod tests {
             media_type: "image/jpeg",
         };
         let records = parse_content("image", b"", &context)?;
-        assert_eq!(records[0]["mime_type"], "image/jpeg");
         assert_eq!(
-            records[0]["storage_path"],
-            "s3://raw-input/tenant/camera/frame.jpg"
+            records,
+            [json!({
+                "mime_type": "image/jpeg",
+                "original_filename": "tenant/camera/frame.jpg",
+                "storage_path": "s3://raw-input/tenant/camera/frame.jpg",
+            })]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn document_reference_accepts_pdf_and_rejects_audio_visual_media()
+    -> Result<()> {
+        let pdf = ParseContext {
+            media_type: "application/pdf",
+            ..CONTEXT
+        };
+        let records = parse_content("document", b"", &pdf)?;
+        assert_eq!(
+            records
+                .first()
+                .and_then(|record| record.get("mime_type"))
+                .and_then(Value::as_str),
+            Some("application/pdf")
+        );
+        for media_type in ["image/jpeg", "audio/wav", "video/mp4"] {
+            let media = ParseContext {
+                media_type,
+                ..CONTEXT
+            };
+            assert!(parse_content("document", b"", &media).is_err());
+        }
         Ok(())
     }
 
@@ -216,24 +237,29 @@ mod tests {
     fn parses_csv_and_tsv_records() -> Result<()> {
         let csv = parse_content("csv", b"name,active\nalice,true", &CONTEXT)?;
         let tsv = parse_content("tsv", b"name\tage\nbob\t30", &CONTEXT)?;
-        assert_eq!(csv[0]["active"], true);
-        assert_eq!(tsv[0]["age"], 30.0);
+        assert_eq!(csv, [json!({"name": "alice", "active": true})]);
+        assert_eq!(tsv, [json!({"name": "bob", "age": 30.0})]);
         Ok(())
     }
 
     #[test]
     fn parses_ndjson_without_copying_lines() -> Result<()> {
-        let records =
-            parse_content("ndjson", b"{\"id\":1}\n\n{\"id\":2}\n", &CONTEXT)?;
-        assert_eq!(records.len(), 2);
-        assert_eq!(records[1]["id"], 2);
+        let records = parse_content(
+            "ndjson",
+            b" \t{\"id\":1} \r\n\t \r\n{\"id\":2}\n",
+            &CONTEXT,
+        )?;
+        assert_eq!(records, [json!({"id": 1}), json!({"id": 2})]);
         Ok(())
     }
 
     #[test]
     fn text_parser_validates_utf8() -> Result<()> {
         let records = parse_content("text", b"hello", &CONTEXT)?;
-        assert_eq!(records[0]["content"], "hello");
+        assert_eq!(
+            records,
+            [json!({"content": "hello", "encoding": "utf-8"})]
+        );
         assert!(parse_content("text", &[0xff], &CONTEXT).is_err());
         Ok(())
     }

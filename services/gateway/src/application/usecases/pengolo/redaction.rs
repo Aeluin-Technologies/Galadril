@@ -12,6 +12,18 @@ impl PengoloService {
         actor: &Principal<'_>,
         input: RedactionInput,
     ) -> Result<RedactionResult> {
+        self.run_redaction(actor, input)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    /// Validates the runtime guarantees once and preserves the decoded
+    /// artifact.
+    async fn run_redaction(
+        &self,
+        actor: &Principal<'_>,
+        input: RedactionInput,
+    ) -> Result<(RedactionResult, Vec<u8>)> {
         self.verify(actor).await?;
         input.validate()?;
         let value = self
@@ -23,14 +35,14 @@ impl PengoloService {
             .await?;
         let result: RedactionResult = serde_json::from_value(value)
             .context("Invalid native redaction response")?;
-        drop(result.validate(&input.mime)?);
+        let bytes = result.validate(&input.mime)?;
         self.verify(actor).await?;
         tracing::info!(
             event.name = "pengolo.redaction.completed",
             matches = result.match_count,
             pages = result.pages
         );
-        Ok(result)
+        Ok((result, bytes))
     }
 }
 
@@ -97,8 +109,7 @@ impl PengoloService {
                 .encode(bytes),
             rules,
         };
-        let result = self.native_redaction(actor, request).await?;
-        let bytes = result.validate(mime)?;
+        let (result, bytes) = self.run_redaction(actor, request).await?;
         self.authorize_generation(actor, generation, input.temporary)
             .await?;
         let current = self.attached_file(actor, &input, file_id).await?;

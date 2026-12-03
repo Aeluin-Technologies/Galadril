@@ -5,22 +5,21 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 from galadril_vision.compute.helpers import (
-    _build_raw_data_record,
-    _build_state_value,
-    _decode_raw_content,
-    _document_evidence,
-    _extract_embedding_items,
-    _extract_text_payload,
-    _get_param,
-    _get_vector_dimensions,
-    _get_vector_search_timeout_s,
-    _infer_modality,
     _is_numeric_embedding,
-    _is_tenant_raw_key,
     _normalize_data_modality,
     _normalize_model_key,
-    _pad_embedding_if_needed,
-    _storage_location,
+    build_raw_data_record,
+    build_state_value,
+    decode_raw_content,
+    document_evidence,
+    extract_embedding_items,
+    extract_inline_text,
+    infer_raw_modality,
+    is_tenant_raw_key,
+    pad_embedding_if_needed,
+    resolve_raw_storage_location,
+    vector_dimensions,
+    vector_search_timeout_seconds,
 )
 
 
@@ -28,11 +27,11 @@ def test_document_evidence_requires_explicit_immutable_source_binding() -> None:
     payload = {
         "document_evidence": {"source_id": "a" * 32, "checksum": "b" * 64}
     }
-    assert _document_evidence(payload) == [payload["document_evidence"]]
-    assert _document_evidence(
+    assert document_evidence(payload) == [payload["document_evidence"]]
+    assert document_evidence(
         {"document_evidence": [payload["document_evidence"]]}
     ) == [payload["document_evidence"]]
-    assert _document_evidence({}) is None
+    assert document_evidence({}) is None
     for invalid in (
         {"source_id": "../other", "checksum": "b" * 64},
         {"source_id": "a" * 32},
@@ -41,7 +40,7 @@ def test_document_evidence_requires_explicit_immutable_source_binding() -> None:
         [payload["document_evidence"]] * 17,
     ):
         with pytest.raises(ValueError, match="document evidence"):
-            _document_evidence({"document_evidence": invalid})
+            document_evidence({"document_evidence": invalid})
 
 
 class TestHelpersModule:
@@ -49,13 +48,13 @@ class TestHelpersModule:
 
     def test_pad_embedding_if_needed(self) -> None:
         """Tests dimension scaling, alignment adjustments, and input size constraints."""
-        assert _pad_embedding_if_needed(None) is None
+        assert pad_embedding_if_needed(None) is None
 
         exact = [1.0] * 1024
-        assert _pad_embedding_if_needed(exact) == exact
+        assert pad_embedding_if_needed(exact) == exact
 
         short = [1.0, 2.0]
-        padded = _pad_embedding_if_needed(short, expected_dim=5)
+        padded = pad_embedding_if_needed(short, expected_dim=5)
         assert padded == [1.0, 2.0, 0.0, 0.0, 0.0]
 
         long = [1.0] * 10
@@ -63,34 +62,25 @@ class TestHelpersModule:
             ValueError,
             match="Embedding dimension 10 exceeds maximum allowed limit",
         ):
-            _pad_embedding_if_needed(long, expected_dim=5)
+            pad_embedding_if_needed(long, expected_dim=5)
 
     def test_get_vector_dimensions(self) -> None:
         """Validates fallback mechanisms when configuration metadata fields are invalid."""
         mock_config = MagicMock()
         mock_config.vector_dimensions = 512
-        assert _get_vector_dimensions(mock_config) == 512
+        assert vector_dimensions(mock_config) == 512
 
         mock_config.vector_dimensions = "invalid_int"
-        assert _get_vector_dimensions(mock_config) == 1024
+        assert vector_dimensions(mock_config) == 1024
 
     def test_get_vector_search_timeout_s(self) -> None:
         """Validates conversions from milliseconds config attributes to seconds."""
         mock_config = MagicMock()
         mock_config.vector_search_timeout_ms = 3000
-        assert _get_vector_search_timeout_s(mock_config) == 3.0
+        assert vector_search_timeout_seconds(mock_config) == 3.0
 
         mock_config.vector_search_timeout_ms = "string_fail"
-        assert _get_vector_search_timeout_s(mock_config) == 5.0
-
-    def test_get_param(self) -> None:
-        """Tests field extractions from either dictionary contexts or system classes."""
-        assert _get_param(None, "key", "default") == "default"
-        assert _get_param({"target": "value"}, "target") == "value"
-
-        obj = MagicMock()
-        obj.target = "attr_value"
-        assert _get_param(obj, "target") == "attr_value"
+        assert vector_search_timeout_seconds(mock_config) == 5.0
 
     def test_normalize_model_key(self) -> None:
         """Ensures file paths, empty strings, and model definitions reduce to tokens."""
@@ -107,58 +97,83 @@ class TestHelpersModule:
     def test_infer_modality(self) -> None:
         """Tests deduction mappings based on file suffix types or payload details."""
         meta = {"modality": "video"}
-        assert _infer_modality("", {}, meta) == "video"
+        assert infer_raw_modality("", {}, meta) == "video"
+        assert (
+            infer_raw_modality("file.png", {"modality": "audio"}, meta)
+            == "video"
+        )
+        assert (
+            infer_raw_modality("file.png", {"input_type": "audio"}, None)
+            == "audio"
+        )
+        assert (
+            infer_raw_modality("file.PNG", None, {"modality": " "}) == "image"
+        )
 
         meta_mime = {"mime_type": "image/jpeg"}
-        assert _infer_modality("", {}, meta_mime) == "image"
+        assert infer_raw_modality("", {}, meta_mime) == "image"
 
-        assert _infer_modality("file.png", {}, {}) == "image"
-        assert _infer_modality("file.mp3", {}, {}) == "audio"
-        assert _infer_modality("file.mp4", {}, {}) == "video"
-        assert _infer_modality("file.txt", {}, {}) == "text"
-        assert _infer_modality("file.pdf", {}, {}) == "document"
+        assert infer_raw_modality("file.png", {}, {}) == "image"
+        assert infer_raw_modality("file.mp3", {}, {}) == "audio"
+        assert infer_raw_modality("file.mp4", {}, {}) == "video"
+        assert infer_raw_modality("file.txt", {}, {}) == "text"
+        assert infer_raw_modality("file.pdf", {}, {}) == "document"
         assert (
-            _infer_modality("unknown.xyz", {}, {}, default="fallback")
+            infer_raw_modality("unknown.xyz", {}, {}, default="fallback")
             == "fallback"
         )
 
     def test_extract_text_payload(self) -> None:
         """Verifies text field discoveries across unstructured payload blocks."""
-        assert _extract_text_payload(None) is None
+        assert extract_inline_text(None) is None
         assert (
-            _extract_text_payload({"body": "extracted text"})
-            == "extracted text"
+            extract_inline_text({"body": "extracted text"}) == "extracted text"
         )
-        assert _extract_text_payload({"irrelevant": "val"}) is None
+        assert extract_inline_text({"irrelevant": "val"}) is None
 
     def test_storage_location(self) -> None:
         """Validates explicit parsing rules for S3 resource paths."""
-        assert _storage_location("s3://my-bucket/my-key/path", "b", "p") == (
+        assert resolve_raw_storage_location(
+            "s3://my-bucket/my-key/path", "b", "p"
+        ) == (
             "my-bucket",
             "my-key/path",
         )
-        assert _storage_location("s3://bucket-only", "b", "p") == (
+        assert resolve_raw_storage_location("s3://bucket-only", "b", "p") == (
             "bucket-only",
             "",
         )
-        assert _storage_location("relative/path", "b", "p") == (
+        assert resolve_raw_storage_location("relative/path", "b", "p") == (
             "b",
             "p/relative/path",
         )
-        assert _storage_location("tenant/raw/file", "b", "") == (
+        assert resolve_raw_storage_location("tenant/raw/file", "b", "") == (
             "b",
             "tenant/raw/file",
         )
 
     def test_tenant_raw_key_requires_tenant_first_layout(self) -> None:
-        assert _is_tenant_raw_key("tenant_a/raw/camera/frame.jpg", "tenant_a")
-        assert not _is_tenant_raw_key(
+        assert is_tenant_raw_key("tenant_a/raw/camera/frame.jpg", "tenant_a")
+        assert not is_tenant_raw_key(
             "raw/tenant_a/camera/frame.jpg", "tenant_a"
         )
-        assert not _is_tenant_raw_key(
+        assert not is_tenant_raw_key(
             "tenant_b/raw/camera/frame.jpg", "tenant_a"
         )
-        assert not _is_tenant_raw_key("tenant_a/camera/frame.jpg", "tenant_a")
+        assert not is_tenant_raw_key("tenant_a/camera/frame.jpg", "tenant_a")
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "/tenant_a/raw/sample.txt",
+            "tenant_a//raw/sample.txt",
+            "tenant_a/raw//sample.txt",
+            "tenant_a/raw/sample.txt/",
+        ],
+    )
+    def test_tenant_raw_key_requires_exact_object_path(self, key: str) -> None:
+        """Require the original key to use canonical segment boundaries."""
+        assert not is_tenant_raw_key(key, "tenant_a")
 
     def test_decode_raw_content(self) -> None:
         """Evaluates content reconstruction across media modalities."""
@@ -171,7 +186,7 @@ class TestHelpersModule:
             patch("galadril_vision.compute.helpers.np.frombuffer"),
         ):
             assert (
-                _decode_raw_content(content, "image", None, "id")
+                decode_raw_content(content, "image", None, "id")
                 == "decoded_cv2"
             )
 
@@ -182,15 +197,15 @@ class TestHelpersModule:
             ),
             patch("galadril_vision.compute.helpers.np.frombuffer"),
         ):
-            assert _decode_raw_content(content, "image", None, "id") is None
+            assert decode_raw_content(content, "image", None, "id") is None
 
         text_content = b"hello"
-        assert _decode_raw_content(text_content, "text", None, "id") == "hello"
-        assert _decode_raw_content(content, "binary", None, "id") == content
+        assert decode_raw_content(text_content, "text", None, "id") == "hello"
+        assert decode_raw_content(content, "binary", None, "id") == content
 
     def test_build_raw_data_record(self) -> None:
         """Validates schema structure constraints for generated record envelopes."""
-        rec = _build_raw_data_record(
+        rec = build_raw_data_record(
             record_id="1",
             storage_path="s",
             raw_payload=None,
@@ -212,10 +227,10 @@ class TestHelpersModule:
 
     def test_extract_embedding_items(self) -> None:
         """Validates extraction traversals through nested dictionnary objects."""
-        assert _extract_embedding_items("not_a_dict", "m") == []
+        assert extract_embedding_items("not_a_dict", "m") == []
 
         faces_pred = {"faces": [{"embedding": [0.1], "confidence": 0.9}]}
-        res = _extract_embedding_items(faces_pred, "model/name.onnx")
+        res = extract_embedding_items(faces_pred, "model/name.onnx")
         assert len(res) == 1
         assert res[0]["model_name"] == "name"
 
@@ -224,13 +239,17 @@ class TestHelpersModule:
             "embeddings": [[0.3]],
             "child": {"vector": [0.4], "embeddings": "not_list"},
         }
-        res_nested = _extract_embedding_items(nested_pred, "m")
+        res_nested = extract_embedding_items(nested_pred, "m")
         assert len(res_nested) >= 3
 
     def test_build_state_value(self) -> None:
         """Ensures dictionary metrics translate accurately to system states."""
-        item = {"confidence": 0.8, "bbox": [1, 2], "metadata": {"meta": "data"}}
-        sv = _build_state_value(
+        item: dict[str, object] = {
+            "confidence": 0.8,
+            "bbox": [1, 2],
+            "metadata": {"meta": "data"},
+        }
+        sv = build_state_value(
             item, modality="m", model_name="mn", event_id="evt"
         )
         assert sv["modality"] == "m"
@@ -245,9 +264,9 @@ class TestHelpersModule:
             "embedding": [0.25, 0.5],
             "scalar_evidence": {"treatment": 1.0, "outcome": 6.5},
         }
-        items = _extract_embedding_items(prediction, "e2e_deterministic")
+        items = extract_embedding_items(prediction, "e2e_deterministic")
         assert len(items) == 1
-        state = _build_state_value(
+        state = build_state_value(
             items[0], modality="e2e", model_name="e2e", event_id="evt_trial"
         )
         assert state["scalar_evidence"] == {"treatment": 1.0, "outcome": 6.5}
@@ -257,7 +276,7 @@ class TestHelpersModule:
     ) -> None:
         """Row identifiers must not be rounded through binary floats."""
         source_row = 2**53 + 1
-        state = _build_state_value(
+        state = build_state_value(
             {"scalar_evidence": {"source_row": source_row, "score": 0.5}},
             modality="e2e",
             model_name="e2e",
@@ -270,15 +289,113 @@ class TestHelpersModule:
         }
 
 
+def test_state_projection_keeps_only_supported_numeric_evidence() -> None:
+    state = build_state_value(
+        {
+            "spatial": {
+                "latitude": 51,
+                "longitude": -0.5,
+                "accuracy_meters": 4,
+            },
+            "scalar_evidence": {
+                "accepted_score": 0.75,
+                42: 2,
+                "": 1,
+                "x" * 65: 3,
+                "bad name": 4,
+                "boolean": True,
+                "string": "5",
+                "non_finite": float("inf"),
+            },
+        },
+        modality="image",
+        model_name="face",
+        event_id="event",
+    )
+
+    assert state == {
+        "modality": "image",
+        "model_name": "face",
+        "event_id": "event",
+        "lat": 51.0,
+        "lon": -0.5,
+        "accuracy_meters": 4.0,
+        "scalar_evidence": {"accepted_score": 0.75},
+    }
+
+
+@pytest.mark.parametrize(
+    "scalar_evidence",
+    [
+        {},
+        {"invalid": False},
+        {f"measurement_{index}": index for index in range(17)},
+    ],
+)
+def test_state_projection_omits_incomplete_spatial_and_scalar_evidence(
+    scalar_evidence: dict[str, object],
+) -> None:
+    state = build_state_value(
+        {
+            "spatial": {"latitude": 51, "accuracy_meters": "unknown"},
+            "scalar_evidence": scalar_evidence,
+            "metadata": {},
+        },
+        modality="image",
+        model_name="face",
+        event_id="event",
+    )
+
+    assert state == {
+        "modality": "image",
+        "model_name": "face",
+        "event_id": "event",
+    }
+
+
 def test_extraction_preserves_explicit_gol_business_values() -> None:
     prediction = {
         "embedding": [0.1, 0.2],
         "gol_symbol_key": "e2e.lifecycle::E2EEntity",
         "gol_value": {"label": "sample", "confidence": 0.9},
     }
-    items = _extract_embedding_items(prediction, "fixture")
+    items = extract_embedding_items(prediction, "fixture")
     assert items[0]["gol_symbol_key"] == prediction["gol_symbol_key"]
     assert items[0]["gol_value"] == prediction["gol_value"]
+
+
+def test_face_extraction_keeps_the_prediction_replayable() -> None:
+    vector = [0.1, 0.2]
+    face: dict[str, object] = {"embedding": vector, "confidence": 0.9}
+    prediction = {"faces": [face]}
+
+    items = extract_embedding_items(prediction, "model/name.onnx")
+    items[0]["resolution_action"] = "linked"
+
+    assert items[0]["model_name"] == "name"
+    assert items[0]["embedding"] is vector
+    assert face == {"embedding": vector, "confidence": 0.9}
+
+
+def test_embedding_keys_keep_the_order_used_for_observation_identity() -> None:
+    prediction = {
+        "vector": [0.4],
+        "features": [0.5],
+        "embeddings": [[0.2], [0.3]],
+        "embedding": [0.1],
+        "child": {"embedding": [0.6]},
+    }
+
+    items = extract_embedding_items(prediction, "model/name.onnx")
+
+    assert [entry["embedding"] for entry in items] == [
+        [0.1],
+        [0.2],
+        [0.3],
+        [0.4],
+        [0.5],
+        [0.6],
+    ]
 
 
 if __name__ == "__main__":

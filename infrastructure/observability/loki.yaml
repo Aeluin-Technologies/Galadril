@@ -41,7 +41,7 @@ limits_config:
       ignore_defaults: true
       attributes_config:
         - action: index_label
-          attributes: [service.name, deployment.environment]
+          attributes: [service.name, deployment.environment.name]
         - action: drop
           attributes: [service.instance.id]
 

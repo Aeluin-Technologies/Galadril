@@ -1,13 +1,15 @@
 """Causal effect estimation using DoWhy."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 import networkx as nx
 import pandas as pd
-import structlog
 from dowhy import CausalModel
+from structlog.stdlib import get_logger
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 @dataclass

@@ -2,11 +2,14 @@
 
 import asyncio
 import sys
+from threading import Event
+from typing import Never, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 import structlog
+from galadril_inference.common.types import PredictionRequest, PredictionResult
 from galadril_ontology import (
     GolDenied,
     GolLease,
@@ -20,6 +23,7 @@ from galadril_vision.actors.processor import (
     CommandProcessingError,
     VisionCommandProcessor,
 )
+from galadril_vision.adapters import builtin
 from galadril_vision.adapters.builtin import (
     BuiltinStepAdapter,
     _require_tenant_storage_key,
@@ -33,13 +37,22 @@ class _Gateway:
     async def open(self, request: GolRequest, admission: str) -> GolLease:
         assert admission == "test-admission"
         return GolLease(
-            tenant_id=request.tenant_id,
-            ontology_id="test",
-            ontology_version="1.0.0",
-            source_revision="s",
-            generation_id="g",
-            context_id="server-context",
+            tenantId=request.tenant_id,
+            ontologyId="test",
+            ontologyVersion="1.0.0",
+            sourceRevision="s",
+            generationId="g",
+            contextId="server-context",
         )
+
+    async def resume(self, *_args: object, **_kwargs: object) -> Never:
+        raise AssertionError("Unexpected lineage resumption")
+
+    def protected(self, *_args: object, **_kwargs: object) -> Never:
+        raise AssertionError("Unexpected protected effect")
+
+    def authorized_reads(self, *_args: object, **_kwargs: object) -> Never:
+        raise AssertionError("Unexpected state read")
 
 
 def _admitted_runtime() -> GolRuntimeManager:
@@ -95,14 +108,372 @@ def _config() -> VisionConfig:
     )
 
 
+def test_cancelled_inference_drains_native_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = Event()
+
+        class FailedPrediction:
+            def predict(self, request: object) -> object:
+                loop.call_soon_threadsafe(started.set)
+                assert release.wait(5)
+                raise RuntimeError("Native inference failed")
+
+        async def get_engine(**_options: object) -> FailedPrediction:
+            return FailedPrediction()
+
+        monkeypatch.setattr(builtin, "get_inference_engine", get_engine)
+
+        config = _config()
+        adapter = BuiltinStepAdapter(config)
+        step = PipelineStep.model_validate(
+            {"step": "infer", "type": "inference", "model": "fixture"}
+        )
+        command = PipelineCommand(
+            admission="test-admission",
+            correlation_id=uuid4(),
+            pipeline=config.name,
+            tenant_id="tenant_a",
+            step="infer",
+            step_type=StepType.INFERENCE,
+            resource_class=ResourceClass.CPU,
+            payload={"record": {"raw_payload": {"content": "fixture"}}},
+        )
+
+        execution = asyncio.create_task(adapter.execute(command, step))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            execution.cancel()
+            await asyncio.sleep(0)
+            assert not execution.done()
+        finally:
+            release.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(execution, timeout=5)
+
+    asyncio.run(run())
+
+
+def test_foreign_raw_object_is_rejected_before_connecting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def connect(**_options: object) -> None:
+        pytest.fail("Rejected object must not allocate a storage client")
+
+    monkeypatch.setattr(builtin, "S3Client", connect)
+    config = _config()
+    adapter = BuiltinStepAdapter(config)
+    step = PipelineStep.model_validate(
+        {"step": "infer", "type": "inference", "model": "fixture"}
+    )
+    command = PipelineCommand(
+        admission="test-admission",
+        correlation_id=uuid4(),
+        pipeline=config.name,
+        tenant_id="tenant_a",
+        step="infer",
+        step_type=StepType.INFERENCE,
+        resource_class=ResourceClass.CPU,
+        payload={
+            "record": {
+                "storage_path": f"s3://{config.raw_store.bucket}/tenant_b/raw/fixture"
+            }
+        },
+    )
+
+    with pytest.raises(CommandProcessingError, match="tenant partition"):
+        asyncio.run(adapter.execute(command, step))
+
+
+def test_inference_projects_the_event_in_output_without_mutating_the_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Model:
+        def predict(self, request: PredictionRequest) -> PredictionResult:
+            assert request.features.get("text") == "fixture"
+            return PredictionResult(
+                model_name="fixture",
+                model_version="1",
+                prediction={"gol_event_value": {"kind": "Observation"}},
+            )
+
+    async def get_engine(**_options: object) -> Model:
+        return Model()
+
+    monkeypatch.setattr(builtin, "get_inference_engine", get_engine)
+    config = _config()
+    adapter = BuiltinStepAdapter(config)
+    step = PipelineStep.model_validate(
+        {"step": "infer", "type": "inference", "model": "fixture"}
+    )
+    command = PipelineCommand(
+        admission="test-admission",
+        correlation_id=uuid4(),
+        pipeline=config.name,
+        tenant_id="tenant_a",
+        step="infer",
+        step_type=StepType.INFERENCE,
+        resource_class=ResourceClass.CPU,
+        payload={"record": {"raw_payload": {"text": "fixture"}}},
+    )
+
+    output = asyncio.run(adapter.execute(command, step))
+
+    assert output["record"] == {
+        "raw_payload": {"text": "fixture"},
+        "gol_value": {"kind": "Observation"},
+    }
+    assert command.payload == {"record": {"raw_payload": {"text": "fixture"}}}
+
+
+@pytest.mark.parametrize("threshold", [0.0, None, {"invalid": True}])
+def test_resolve_validates_and_preserves_threshold(
+    monkeypatch: pytest.MonkeyPatch,
+    threshold: JsonValue,
+) -> None:
+    config = _config()
+    resolve = AsyncMock(return_value=[[{"resolved_entity_id": "entity"}]])
+    native = MagicMock()
+    monkeypatch.setattr(builtin, "resolve_entities_batch", resolve)
+    monkeypatch.setattr(builtin, "LicorneActorRuntime", native)
+    step = PipelineStep.model_validate(
+        {
+            "step": "resolve",
+            "type": "resolve",
+            "params": {"threshold": threshold},
+        }
+    )
+    command = PipelineCommand(
+        correlation_id=uuid4(),
+        tenant_id="tenant_a",
+        pipeline=config.name,
+        step=step.step,
+        step_type=StepType.RESOLVE,
+        resource_class=ResourceClass.CPU,
+        payload={"record": {"record_id": "record"}, "data": {"model": "face"}},
+    )
+    adapter = BuiltinStepAdapter(config)
+
+    if isinstance(threshold, dict):
+        with pytest.raises(
+            CommandProcessingError, match="threshold must be numeric"
+        ):
+            asyncio.run(adapter.execute(command, step))
+        native.assert_not_called()
+        resolve.assert_not_awaited()
+        return
+
+    expected = (
+        config.identity_resolution.vector_similarity_midpoint
+        if threshold is None
+        else threshold
+    )
+    for _ in range(2):
+        result = asyncio.run(adapter.execute(command, step))
+        assert result["data"] == [{"resolved_entity_id": "entity"}]
+
+    native.assert_called_once_with(config.identity_resolution)
+    assert resolve.await_count == 2
+    for call in resolve.await_args_list:
+        assert call.kwargs["threshold"] == expected
+        assert call.kwargs["tenant_ids"] == ["tenant_a"]
+
+
+def test_causal_step_rejects_missing_outcome_before_opening_storage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    causal_runner = MagicMock()
+    monkeypatch.setitem(
+        sys.modules, "galadril_vision.causal.runner", causal_runner
+    )
+    storage = AsyncMock(return_value=(object(), object(), object()))
+    monkeypatch.setattr(builtin, "get_pg_stores", storage)
+    config = _config()
+    step = PipelineStep.model_validate({"step": "causal", "type": "causal"})
+    command = PipelineCommand(
+        correlation_id=uuid4(),
+        tenant_id="tenant_a",
+        pipeline=config.name,
+        step=step.step,
+        step_type=StepType.CAUSAL,
+        resource_class=ResourceClass.CAUSAL,
+    )
+
+    with pytest.raises(
+        CommandProcessingError, match="requires amarth_target_outcome"
+    ):
+        asyncio.run(BuiltinStepAdapter(config).execute(command, step))
+
+    storage.assert_not_awaited()
+
+
+def test_causal_step_passes_command_target_and_actor_storage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, graph, spec = object(), object(), object()
+    storage = AsyncMock(return_value=(client, object(), graph))
+    build_spec = MagicMock(return_value=spec)
+    run = AsyncMock(return_value={"status": "success"})
+    create_runner = MagicMock(return_value=MagicMock(run=run))
+    monkeypatch.setattr(builtin, "get_pg_stores", storage)
+    monkeypatch.setitem(
+        sys.modules,
+        "galadril_vision.causal.runner",
+        MagicMock(
+            AmarthCausalRunner=create_runner,
+            build_slice_spec_from_step_params=build_spec,
+        ),
+    )
+    config = _config()
+    step = PipelineStep.model_validate(
+        {
+            "step": "causal",
+            "type": "causal",
+            "params": {
+                "target": "entity:default",
+                "amarth_target_outcome": "confidence",
+            },
+        }
+    )
+    command = PipelineCommand(
+        correlation_id=uuid4(),
+        tenant_id="tenant_a",
+        pipeline=config.name,
+        step=step.step,
+        step_type=StepType.CAUSAL,
+        resource_class=ResourceClass.CAUSAL,
+        payload={"target": "entity:requested"},
+    )
+
+    result = asyncio.run(BuiltinStepAdapter(config).execute(command, step))
+
+    assert result == {"data": {"status": "success"}}
+    build_spec.assert_called_once_with(
+        {"target": "entity:requested", "amarth_target_outcome": "confidence"}
+    )
+    create_runner.assert_called_once_with(
+        pg=client,
+        graph=graph,
+        tenant_id="tenant_a",
+        spec=spec,
+        target_outcome="confidence",
+        window_size="14D",
+    )
+    run.assert_awaited_once()
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_sink_preserves_event_provenance_and_selector_defaults(
+    monkeypatch: pytest.MonkeyPatch, configured: bool
+) -> None:
+    persist = AsyncMock(return_value=[True])
+    monkeypatch.setattr(builtin, "sink_to_db_batch", persist)
+    config = _config()
+    selectors = {
+        "gol_symbol_key": "test::Entity",
+        "gol_event_symbol_key": "test::Event",
+        "gol_edge_symbol_key": "test::Edge",
+        "gol_entity_state_symbol_key": "test::State",
+        "gol_embedding_symbol_key": "test::Embedding",
+    }
+    parameters = {
+        **selectors,
+        "entity_type": "Person",
+        "modality": "text",
+        "edge_type": "RELATED",
+        "state_type": "observed",
+    }
+    step = PipelineStep.model_validate(
+        {
+            "step": "persist",
+            "type": "sink",
+            "params": parameters if configured else {},
+        }
+    )
+    record: dict[str, JsonValue] = {"gol_value": {"kind": "Observation"}}
+    if configured:
+        record.update(
+            record_id="record",
+            source="camera",
+            event_type="Frame",
+            raw_payload={"frame": 1},
+        )
+    command = PipelineCommand(
+        correlation_id=uuid4(),
+        tenant_id="tenant_a",
+        pipeline=config.name,
+        step=step.step,
+        step_type=StepType.SINK,
+        resource_class=ResourceClass.CPU,
+        payload={"record": record, "data": [{"resolved_entity_id": "entity"}]},
+    )
+
+    result = asyncio.run(BuiltinStepAdapter(config).execute(command, step))
+
+    assert result == {"record": record, "data": {"persisted": True}}
+    (call,) = persist.await_args_list
+    assert call.kwargs["tenant_ids"] == ["tenant_a"]
+    assert call.kwargs["event_values"] == [{"kind": "Observation"}]
+    assert call.kwargs["record_ids"] == [
+        "record" if configured else str(command.event_id)
+    ]
+    assert call.kwargs["sources"] == ["camera" if configured else "unknown"]
+    assert call.kwargs["event_types"] == [
+        "Frame" if configured else "Observation"
+    ]
+    assert call.kwargs["raw_payloads"] == [{"frame": 1} if configured else {}]
+    for key, default in {
+        "entity_type": "ENTITY",
+        "modality": "data",
+        "edge_type": "APPEARS_IN",
+        "state_type": "observation",
+    }.items():
+        assert call.kwargs[key] == (parameters[key] if configured else default)
+    for key, value in selectors.items():
+        assert call.kwargs[key] == (value if configured else None)
+
+
+def test_sink_rejects_non_object_resolution_before_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject malformed resolved entries at the command boundary."""
+    persist = AsyncMock(return_value=[True])
+    monkeypatch.setattr(builtin, "sink_to_db_batch", persist)
+    config = _config()
+    step = PipelineStep.model_validate({"step": "persist", "type": "sink"})
+    command = PipelineCommand(
+        correlation_id=uuid4(),
+        tenant_id="tenant_a",
+        pipeline=config.name,
+        step=step.step,
+        step_type=StepType.SINK,
+        resource_class=ResourceClass.CPU,
+        payload={
+            "record": {"record_id": "record", "gol_value": {}},
+            "data": [{"resolved_entity_id": "entity"}, 17],
+        },
+    )
+
+    with pytest.raises(CommandProcessingError, match="JSON array of objects"):
+        asyncio.run(BuiltinStepAdapter(config).execute(command, step))
+
+    persist.assert_not_awaited()
+
+
 def test_builtin_capabilities_do_not_require_a_plugin_binding() -> None:
     from galadril_plugins import PluginRegistry
 
     config = _config().model_dump()
-    config["sources"][0].update(
+    sources = cast("list[dict[str, object]]", config["sources"])
+    steps = cast("list[dict[str, object]]", config["pipeline"])
+    sources[0].update(
         capability_id="core.input.kafka", capability_version="1.0.0"
     )
-    config["pipeline"][0].update(
+    steps[0].update(
         type="sink",
         capability_id="core.output.eskg",
         capability_version="1.0.0",
@@ -153,16 +524,12 @@ def test_native_routing_executes_with_an_empty_plugin_registry() -> None:
         pipeline=config.name,
         tenant_id="tenant_a",
         step="classify",
-        step_type="route",
-        resource_class="cpu",
-        payload=(
-            {"text": "hello"}
-            | {
-                "record": {
-                    "storage_path": "s3://lake/" + "tenant_a" + "/source/object"
-                }
-            }
-        ),
+        step_type=StepType.ROUTE,
+        resource_class=ResourceClass.CPU,
+        payload={
+            "text": "hello",
+            "record": {"storage_path": "s3://lake/tenant_a/source/object"},
+        },
     )
     result = asyncio.run(
         VisionCommandProcessor(
@@ -402,15 +769,16 @@ def test_processor_preserves_structured_gol_failure(
     code: str,
 ) -> None:
     """Reports a stable failure category without publishing protected details."""
-    handler = MagicMock()
-    handler.execute = AsyncMock()
-    gateway = MagicMock()
-    gateway.open = AsyncMock(wraps=_Gateway().open)
+    execute = AsyncMock()
+    open_lease = AsyncMock(wraps=_Gateway().open)
     fault = failure_type("protected detail")
     if phase == "runtime_open":
-        gateway.open.side_effect = fault
+        open_lease.side_effect = fault
     else:
-        handler.execute.side_effect = fault
+        execute.side_effect = fault
+
+    handler = MagicMock(execute=execute)
+    gateway = MagicMock(open=open_lease)
     processor = VisionCommandProcessor(
         _config(),
         handler_factory=MagicMock(return_value={"transform": handler}),

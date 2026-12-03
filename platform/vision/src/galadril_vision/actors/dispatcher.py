@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from asyncio import CancelledError
 from collections.abc import Awaitable, Mapping, Sequence
+from inspect import isawaitable
 from time import perf_counter
-from typing import Protocol, TypeVar, cast
+from typing import Protocol, cast
 
 from galadril_pipeline.events import (
     EventStatus,
@@ -33,8 +34,6 @@ from galadril_vision.application.errors import (
 from galadril_vision.telemetry.context import inject_trace_context
 from galadril_vision.telemetry.failures import record_failure
 from galadril_vision.telemetry.metrics import PipelineMetrics
-
-T = TypeVar("T")
 
 
 class RemoteMethod(Protocol):
@@ -78,7 +77,12 @@ class RayActorDispatcher:
         self._metrics = metrics
 
     async def dispatch(self, command: PipelineCommand) -> StepResult:
-        """Awaits a Ray ObjectRef cooperatively and validates its result contract."""
+        """Submit one command and decode the actor's binary result.
+
+        Raises:
+            CommandProcessingError: Ray could not run the command or return a valid result.
+            CancelledError: The caller cancelled while waiting for the actor.
+        """
         actor = self._next_actor(command.resource_class)
         tracer = trace.get_tracer("galadril.ray.dispatcher")
         with tracer.start_as_current_span(
@@ -116,6 +120,10 @@ class RayActorDispatcher:
                         duration_seconds=perf_counter() - submitted,
                     )
                 phase = VisionPhase.RESULT
+                if not isinstance(payload, bytes):
+                    raise TypeError(
+                        "Ray actor result must be UTF-8 encoded bytes"
+                    )
                 result = StepResult.model_validate_json(payload)
                 if result.failure is not None:
                     record_failure(
@@ -128,10 +136,13 @@ class RayActorDispatcher:
                 outcome = VisionOutcome.CANCELLED
                 raise
             except Exception as error:
-                if isinstance(error, RayTaskError) and isinstance(
-                    error.cause, CommandProcessingError
-                ):
-                    failure = error.cause.failure
+                cause = (
+                    cast(object, error.cause)
+                    if isinstance(error, RayTaskError)
+                    else None
+                )
+                if isinstance(cause, CommandProcessingError):
+                    failure = cause.failure
                 elif isinstance(error, (ActorDiedError, ActorUnavailableError)):
                     failure = Failure(code=ErrorCode.UNAVAILABLE, phase=phase)
                 else:
@@ -158,10 +169,10 @@ class RayActorDispatcher:
         return pool[index]
 
 
-async def _await_reference(reference: object) -> bytes:
+async def _await_reference(reference: object) -> object:
     """Awaits Ray ObjectRef and test-compatible awaitables without ray.get()."""
-    if not hasattr(reference, "__await__"):
+    if not isawaitable(reference):
         raise TypeError(
             "Ray actor method did not return an awaitable ObjectRef"
         )
-    return await cast(Awaitable[bytes], reference)
+    return await cast(Awaitable[object], reference)

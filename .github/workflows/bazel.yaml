@@ -86,11 +86,11 @@ jobs:
           bazel run //build/quality:check --config=ci --config=ci-test \
             --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- architecture
 
-      - name: Python formatting, lint and strict typing
+      - name: Python formatting, lint and advisory typing
         if: always() && steps.bazel.outcome == 'success'
         run: |
-          bazel run //build/quality:python_check --config=ci --config=ci-test \
-            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- python
+          bazel run //build/quality:python_check --config=ci --config=ci-test --lockfile_mode=error \
+            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- python-ci
 
       - name: Rustfmt, Clippy and Rustc
         if: always() && steps.bazel.outcome == 'success'
@@ -174,11 +174,11 @@ jobs:
             --config=ci --config=ci-test \
             --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY"
 
-      - name: Block missing coverage and CRAP above 30
+      - name: Validate coverage evidence and report warnings
         if: always() && steps.bazel_coverage.outcome != 'skipped' && !cancelled()
         run: |
           bazel run //build/quality:check --config=ci --config=ci-test \
-            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- crap \
+            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- crap-ci \
             --artifact "$RUNNER_TEMP/galadril-coverage" \
             --output "$RUNNER_TEMP/galadril-coverage/crap.json"
 

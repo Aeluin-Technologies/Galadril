@@ -1,5 +1,8 @@
 """Unit tests targeting the asynchronous PostgreSQL connection pool client."""
 
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
@@ -32,6 +35,128 @@ def mock_config() -> MagicMock:
     config.vector_dimensions = 1024
     config.graph_name = "test_graph"
     return config
+
+
+@pytest.mark.anyio
+async def test_connect_waits_until_schema_initialization_finishes(
+    mock_config: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class Pool:
+        async def open(self) -> None:
+            return None
+
+        async def close(self) -> None:
+            return None
+
+    async def provision() -> None:
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(
+        "galadril_vision.connectors.postgres.client.AsyncConnectionPool",
+        lambda **_options: Pool(),
+    )
+    client = PostgresClient(config=mock_config)
+    monkeypatch.setattr(client, "_init_database_infrastructure", provision)
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as connections:
+        connections.create_task(
+            client.connect(initialize_database_infrastructure=True)
+        )
+        await entered.wait()
+        waiter = connections.create_task(client.connect())
+        await asyncio.sleep(0)
+
+        assert not waiter.done()
+        release.set()
+
+    await client.close()
+
+
+@pytest.mark.anyio
+async def test_cancelled_schema_initialization_closes_unpublished_pool(
+    mock_config: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+    calls: list[str] = []
+
+    class Pool:
+        async def open(self) -> None:
+            calls.append("opened")
+
+        async def close(self) -> None:
+            calls.append("closed")
+
+    async def provision() -> None:
+        if not entered.is_set():
+            entered.set()
+            await asyncio.Event().wait()
+        calls.append("provisioned")
+
+    monkeypatch.setattr(
+        "galadril_vision.connectors.postgres.client.AsyncConnectionPool",
+        lambda **_options: Pool(),
+    )
+    client = PostgresClient(config=mock_config)
+    monkeypatch.setattr(client, "_init_database_infrastructure", provision)
+
+    async with asyncio.timeout(5):
+        connection = asyncio.create_task(
+            client.connect(initialize_database_infrastructure=True)
+        )
+        await entered.wait()
+        connection.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await connection
+
+        await client.connect(initialize_database_infrastructure=True)
+        await client.close()
+
+    assert calls == ["opened", "closed", "opened", "provisioned", "closed"]
+
+
+@pytest.mark.anyio
+async def test_failed_provisioning_disposes_its_engine_and_pool(
+    mock_config: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cleanup: list[str] = []
+
+    class Pool:
+        async def open(self) -> None:
+            return None
+
+        async def close(self) -> None:
+            cleanup.append("pool")
+
+    class Connection:
+        async def execute(self, _statement: object) -> None:
+            raise RuntimeError("fixture provisioning failed")
+
+    class MigrationEngine:
+        @asynccontextmanager
+        async def begin(self) -> AsyncGenerator[Connection]:
+            yield Connection()
+
+        async def dispose(self) -> None:
+            cleanup.append("engine")
+
+    monkeypatch.setattr(
+        "galadril_vision.connectors.postgres.client.AsyncConnectionPool",
+        lambda **_options: Pool(),
+    )
+    monkeypatch.setattr(
+        "galadril_vision.connectors.postgres.client.create_async_engine",
+        lambda _dsn: MigrationEngine(),
+    )
+    client = PostgresClient(config=mock_config)
+
+    with pytest.raises(RuntimeError, match="fixture provisioning failed"):
+        await client.connect(initialize_database_infrastructure=True)
+
+    assert cleanup == ["engine", "pool"]
 
 
 @pytest.mark.anyio

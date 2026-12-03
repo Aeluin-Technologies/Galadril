@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
+from typing import cast
 
 import grpc
 import orjson
-import structlog
 from galadril_pipeline.routing import PipelineRouteTable
 from galadril_registry_api import PipelineArtifact, RegistryClient
+from structlog.stdlib import get_logger
 
 from galadril_vision.common.config import SourceConfig, VisionConfig
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _PIPELINE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _REVISION = re.compile(r"[A-Za-z0-9_-]{20,128}")
 _PUBLICATION_ATTEMPT_TIMEOUT = 10.0
@@ -157,34 +158,46 @@ async def load_published_pipeline(
                 raise PipelineUnavailable(
                     "Registry publication identity mismatch"
                 )
-            return _load_artifact(bootstrap, tenant_id, artifact)
-        artifacts = await client.list_published_pipelines(tenant_id)
-        for artifact in artifacts:
-            if artifact.pipeline_id == pipeline_id:
-                return _load_artifact(bootstrap, tenant_id, artifact)
-        raise PipelinePending("Published pipeline is unavailable")
-    except PipelineUnavailable:
-        raise
-    except grpc.RpcError as error:
-        if error.code() in (
-            grpc.StatusCode.NOT_FOUND,
-            grpc.StatusCode.UNAVAILABLE,
-            grpc.StatusCode.DEADLINE_EXCEEDED,
+        else:
+            artifacts = await client.list_published_pipelines(tenant_id)
+            for artifact in artifacts:
+                if artifact.pipeline_id == pipeline_id:
+                    break
+            else:
+                raise PipelinePending("Published pipeline is unavailable")
+        config = pipeline_from_artifact(bootstrap, tenant_id, artifact)
+    except BaseException as error:
+        try:
+            await client.close()
+        except Exception as cleanup_error:
+            logger.warning(
+                "pipeline_registry_close_failed",
+                error_type=type(cleanup_error).__name__,
+            )
+        if isinstance(error, PipelineUnavailable) or not isinstance(
+            error, Exception
         ):
-            raise PipelinePending(
-                "Registry publication is unavailable"
+            raise
+        if isinstance(error, grpc.RpcError):
+            if error.code() in (
+                grpc.StatusCode.NOT_FOUND,
+                grpc.StatusCode.UNAVAILABLE,
+                grpc.StatusCode.DEADLINE_EXCEEDED,
+            ):
+                raise PipelinePending(
+                    "Registry publication is unavailable"
+                ) from error
+            _log_failure(tenant_id, pipeline_id, error)
+            raise PipelineUnavailable(
+                "Registry rejected pipeline loading"
             ) from error
-        _log_failure(tenant_id, pipeline_id, error)
-        raise PipelineUnavailable(
-            "Registry rejected pipeline loading"
-        ) from error
-    except Exception as error:
         _log_failure(tenant_id, pipeline_id, error)
         raise PipelineUnavailable(
             "Unable to load published pipeline"
         ) from error
-    finally:
+    else:
         await client.close()
+        return config
 
 
 async def wait_for_published_pipeline(
@@ -221,22 +234,26 @@ async def wait_for_published_pipeline(
         delay = min(delay * 2.0, 30.0)
 
 
-def _load_artifact(
+def pipeline_from_artifact(
     bootstrap: VisionConfig,
     tenant_id: str,
     artifact: PipelineArtifact,
 ) -> VisionConfig:
     """Builds execution settings without accepting artifact-side credentials."""
     _validate_scope(tenant_id, artifact.pipeline_id, artifact.revision_id)
-    data = orjson.loads(artifact.definition_json)
-    if not isinstance(data, dict) or not all(
-        isinstance(key, str) for key in data
-    ):
+    try:
+        data = cast(object, orjson.loads(artifact.definition_json))
+    except orjson.JSONDecodeError as error:
+        raise PipelineUnavailable(
+            "Invalid published pipeline definition"
+        ) from error
+    if not isinstance(data, dict):
         raise PipelineUnavailable("Invalid published pipeline definition")
-    definition: Mapping[str, object] = data
+
+    # The JSON decoder only produces string keys for object members.
+    definition = cast(dict[str, object], data)
     config = VisionConfig.with_pipeline(bootstrap.model_dump(), definition)
-    # Shared connector objects are immutable process configuration and can be
-    # referenced by every pinned DAG without copying credentials per pipeline.
+    # Reuse the trusted process configuration for every pinned revision.
     config.connectors = bootstrap.connectors
     config.ray = bootstrap.ray
     config.identity_resolution = bootstrap.identity_resolution

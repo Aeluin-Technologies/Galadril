@@ -1,3 +1,5 @@
+"""Verify model artifact selection without contacting upstream repositories."""
+
 from __future__ import annotations
 
 import sys
@@ -5,25 +7,6 @@ import types
 from pathlib import Path
 
 import pytest
-
-if "structlog" not in sys.modules:
-    fake_structlog = types.ModuleType("structlog")
-
-    class _NullLogger:
-        def debug(self, *args: object, **kwargs: object) -> None:
-            return None
-
-        def info(self, *args: object, **kwargs: object) -> None:
-            return None
-
-        def warning(self, *args: object, **kwargs: object) -> None:
-            return None
-
-        def exception(self, *args: object, **kwargs: object) -> None:
-            return None
-
-    fake_structlog.get_logger = lambda *args, **kwargs: _NullLogger()
-    sys.modules["structlog"] = fake_structlog
 
 
 def _install_fake_huggingface(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -52,8 +35,9 @@ def _install_fake_huggingface(monkeypatch: pytest.MonkeyPatch) -> None:
         dest.write_text(repo_id, encoding="utf-8")
         return str(dest)
 
-    fake_hf.snapshot_download = snapshot_download
-    fake_hf.hf_hub_download = hf_hub_download
+    vars(fake_hf).update(
+        snapshot_download=snapshot_download, hf_hub_download=hf_hub_download
+    )
     monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hf)
 
 
@@ -82,7 +66,7 @@ def _install_fake_faster_whisper(
             root.mkdir(parents=True, exist_ok=True)
             (root / "model.marker").write_text("whisper", encoding="utf-8")
 
-    fake_fw.WhisperModel = FakeWhisperModel
+    vars(fake_fw)["WhisperModel"] = FakeWhisperModel
     monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
 
 
@@ -236,3 +220,7 @@ def test_geoclip_auto_device_prefers_available_accelerator() -> None:
 
     assert GeoCLIPModel._resolve_device(fake_torch, "auto") == "cuda"
     assert GeoCLIPModel._resolve_device(fake_torch, "mps") == "cpu"
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

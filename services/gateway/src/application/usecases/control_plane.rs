@@ -10,9 +10,8 @@ use crate::application::ports::audit_store::{AuditEvent, AuditFilter};
 use crate::application::ports::control_plane_store::{
     ControlPlaneStore, GolDisclosure, GolPackageOrigin, GolPublication,
     GolSummary, GolValidation, GolWorkspace, GolWrite, PipelineExecution,
-    PipelineOntologyBinding, PluginGolPackage,
+    PipelineOntologyBinding, PluginGolPackage, PluginOntologyCatalog,
 };
-use crate::application::ports::conversation_agent::ConversationAgent;
 use crate::application::usecases::audit::{
     AuditAction, AuditService, AuditTarget,
 };
@@ -30,7 +29,86 @@ pub struct ControlPlaneService {
     auth: Arc<dyn Authorization>,
     audit: Arc<AuditService>,
     disclosure: Arc<dyn GolDisclosure>,
-    plugin_catalog: Option<Arc<dyn ConversationAgent>>,
+    plugin_catalog: Option<Arc<dyn PluginOntologyCatalog>>,
+}
+
+enum PipelineVisibility<'a> {
+    Selected(&'a str),
+    Catalog(HashMap<String, bool>),
+}
+
+/// Restricts storage results to the authorized pipeline scope of one request.
+struct PipelineListing<'a> {
+    service: &'a ControlPlaneService,
+    tenant: &'a str,
+    user: &'a str,
+    context: &'a QueryContext,
+    visibility: PipelineVisibility<'a>,
+}
+
+impl<'a> PipelineListing<'a> {
+    async fn authorize(
+        service: &'a ControlPlaneService,
+        tenant: &'a str,
+        user: &'a str,
+        context: &'a QueryContext,
+        selected: Option<&'a str>,
+    ) -> Result<Self> {
+        service.verify_user(tenant, user).await?;
+
+        let visibility = match selected {
+            Some(id) => {
+                ensure!(
+                    service
+                        .can_view(tenant, user, context, "pipeline", id)
+                        .await?,
+                    "Authorization denied"
+                );
+                PipelineVisibility::Selected(id)
+            },
+            None => PipelineVisibility::Catalog(HashMap::new()),
+        };
+
+        Ok(Self {
+            service,
+            tenant,
+            user,
+            context,
+            visibility,
+        })
+    }
+
+    /// Uses the same decision for repeated rows within this request.
+    async fn includes(&mut self, pipeline: &str) -> Result<bool> {
+        let decisions = match &mut self.visibility {
+            PipelineVisibility::Selected(id) => {
+                if pipeline != *id {
+                    tracing::warn!(
+                        event.name = "pipeline.listing.scope_mismatch"
+                    );
+                }
+                return Ok(pipeline == *id);
+            },
+            PipelineVisibility::Catalog(decisions) => decisions,
+        };
+
+        if let Some(decision) = decisions.get(pipeline) {
+            return Ok(*decision);
+        }
+
+        let decision = self
+            .service
+            .can_view(
+                self.tenant,
+                self.user,
+                self.context,
+                "pipeline",
+                pipeline,
+            )
+            .await?;
+        decisions.insert(pipeline.to_owned(), decision);
+        Ok(decision)
+    }
 }
 
 impl ControlPlaneService {
@@ -92,7 +170,7 @@ impl ControlPlaneService {
     /// Connects the deployment inventory independently of chat availability.
     pub fn with_plugin_catalog(
         mut self,
-        catalog: Arc<dyn ConversationAgent>,
+        catalog: Arc<dyn PluginOntologyCatalog>,
     ) -> Self {
         self.plugin_catalog = Some(catalog);
         self
@@ -104,6 +182,7 @@ impl ControlPlaneService {
         };
         let packages = catalog.plugin_ontologies().await?;
         let mut ids = HashSet::with_capacity(packages.len());
+
         for package in &packages {
             Self::validate_ontology_id(&package.id)?;
             package.origin().validate()?;
@@ -150,6 +229,7 @@ impl ControlPlaneService {
     ) -> Result<GolSummary> {
         Self::validate_ontology_id(ontology_id)?;
         origin.validate()?;
+
         ensure!(
             self.ontology_permission(
                 tenant,
@@ -164,6 +244,7 @@ impl ControlPlaneService {
         self.disclosure
             .admit_creation(tenant, user, context, ontology_id)
             .await?;
+
         if let Some(revision) = expected_revision {
             Self::validate_revision(revision)?;
             self.require_gol_permission(
@@ -184,6 +265,7 @@ impl ControlPlaneService {
                 )
                 .await?;
         }
+
         let package = self
             .deployed_gol_packages()
             .await?
@@ -192,6 +274,15 @@ impl ControlPlaneService {
                 package.id == ontology_id && package.origin() == *origin
             })
             .context("GOL package version unavailable")?;
+        galadril_registry::gol::validate_files(&package.files)?;
+        let draft = GolWrite {
+            ontology_id,
+            display_name: &package.name,
+            files: &package.files,
+            expected_revision,
+            origin: Some(origin.clone()),
+        };
+
         let operation = self
             .audit
             .begin(
@@ -205,41 +296,11 @@ impl ControlPlaneService {
                 context,
             )
             .await?;
-        let result = async {
-            self.disclosure
-                .admit_creation(tenant, user, context, ontology_id)
-                .await?;
-            if expected_revision.is_none() {
-                // Register tenant ownership first so an interrupted install
-                // remains discoverable.
-                self.auth
-                    .upsert_relationship(
-                        "ontology",
-                        &format!("{tenant}/{ontology_id}"),
-                        "parent",
-                        "tenant",
-                        tenant,
-                    )
-                    .await?;
-            }
-            let workspace = self
-                .store
-                .save_gol_ontology(
-                    tenant,
-                    user,
-                    GolWrite {
-                        ontology_id,
-                        display_name: &package.name,
-                        files: &package.files,
-                        expected_revision,
-                        origin: Some(package.origin()),
-                    },
-                )
-                .await?;
-            Ok(workspace.summary)
-        }
-        .await;
-        match result {
+
+        match self
+            .persist_installed_draft(tenant, user, context, draft)
+            .await
+        {
             Ok(summary) => {
                 operation.succeeded().await?;
                 galadril_telemetry::contract::emit_gol_package_install_completed(None);
@@ -255,6 +316,38 @@ impl ControlPlaneService {
                 Err(error)
             },
         }
+    }
+
+    /// Rechecks admission before registering a new draft and handing it to
+    /// Registry.
+    async fn persist_installed_draft(
+        &self,
+        tenant: &str,
+        user: &str,
+        context: &QueryContext,
+        draft: GolWrite<'_>,
+    ) -> Result<GolSummary> {
+        self.disclosure
+            .admit_creation(tenant, user, context, draft.ontology_id)
+            .await?;
+
+        if draft.expected_revision.is_none() {
+            // Keep a new draft discoverable if the request ends during the
+            // save.
+            self.auth
+                .upsert_relationship(
+                    "ontology",
+                    &format!("{tenant}/{}", draft.ontology_id),
+                    "parent",
+                    "tenant",
+                    tenant,
+                )
+                .await?;
+        }
+
+        let workspace =
+            self.store.save_gol_ontology(tenant, user, draft).await?;
+        Ok(workspace.summary)
     }
 
     /// Checks a management permission without exposing source contents.
@@ -548,10 +641,6 @@ impl ControlPlaneService {
 
     /// Publishes a pinned revision; authorization never follows a cached
     /// grant.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Actor, source pin and expected generation define one publication boundary"
-    )]
     pub async fn publish_gol_ontology(
         &self,
         tenant: &str,
@@ -852,69 +941,54 @@ impl ControlPlaneService {
         pipeline_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<PipelineOntologyBinding>> {
-        self.verify_user(tenant_id, user_id).await?;
-        if let Some(pipeline_id) = pipeline_id &&
-            !self
-                .can_view(tenant_id, user_id, context, "pipeline", pipeline_id)
-                .await?
-        {
-            bail!("Authorization denied");
-        }
+        let mut listing = PipelineListing::authorize(
+            self,
+            tenant_id,
+            user_id,
+            context,
+            pipeline_id,
+        )
+        .await?;
+
         let candidates = self
             .store
             .list_ontology_bindings(tenant_id, pipeline_id, bounded(limit))
             .await?;
         let mut allowed = Vec::with_capacity(candidates.len());
-        let mut pipeline_decisions = HashMap::new();
+
         for binding in candidates {
-            let pipeline_allowed = if pipeline_id.is_some() {
-                true
-            } else if let Some(decision) =
-                pipeline_decisions.get(&binding.pipeline_id)
-            {
-                *decision
-            } else {
-                let decision = self
+            if !listing.includes(&binding.pipeline_id).await? ||
+                !self
                     .can_view(
                         tenant_id,
                         user_id,
                         context,
-                        "pipeline",
-                        &binding.pipeline_id,
+                        "ontology",
+                        &binding.ontology_id,
                     )
-                    .await?;
-                pipeline_decisions
-                    .insert(binding.pipeline_id.clone(), decision);
-                decision
-            };
-            if pipeline_allowed &&
-                self.can_view(
+                    .await?
+            {
+                continue;
+            }
+
+            match self
+                .disclosure
+                .admit_source(
                     tenant_id,
                     user_id,
                     context,
-                    "ontology",
                     &binding.ontology_id,
+                    Some(&binding.source_revision),
                 )
-                .await?
+                .await
             {
-                match self
-                    .disclosure
-                    .admit_source(
-                        tenant_id,
-                        user_id,
-                        context,
-                        &binding.ontology_id,
-                        Some(&binding.source_revision),
-                    )
-                    .await
-                {
-                    Ok(()) => allowed.push(binding),
-                    Err(_) => tracing::debug!(
-                        event.name = "gol.binding.disclosure_denied"
-                    ),
-                }
+                Ok(()) => allowed.push(binding),
+                Err(_) => tracing::debug!(
+                    event.name = "gol.binding.disclosure_denied"
+                ),
             }
         }
+
         Ok(allowed)
     }
 
@@ -927,60 +1001,48 @@ impl ControlPlaneService {
         pipeline_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<PipelineExecution>> {
-        self.verify_user(tenant_id, user_id).await?;
-        if let Some(pipeline_id) = pipeline_id &&
-            !self
-                .can_view(tenant_id, user_id, context, "pipeline", pipeline_id)
-                .await?
-        {
-            bail!("Authorization denied");
-        }
-        let candidates = self
+        let mut listing = PipelineListing::authorize(
+            self,
+            tenant_id,
+            user_id,
+            context,
+            pipeline_id,
+        )
+        .await?;
+
+        let mut candidates = self
             .store
             .list_pipeline_executions(tenant_id, pipeline_id, bounded(limit))
             .await?;
-        if pipeline_id.is_some() {
+
+        if let PipelineVisibility::Selected(selected) = listing.visibility {
+            let before = candidates.len();
+            candidates.retain(|execution| execution.pipeline_id == selected);
+            let discarded = before - candidates.len();
+            if discarded > 0 {
+                tracing::warn!(
+                    event.name = "pipeline.listing.scope_mismatch",
+                    discarded
+                );
+            }
             return Ok(candidates);
         }
 
-        let mut decisions = HashMap::new();
         let mut allowed = Vec::with_capacity(candidates.len());
+
         for execution in candidates {
-            let decision = if let Some(decision) =
-                decisions.get(&execution.pipeline_id)
-            {
-                *decision
-            } else {
-                let decision = self
-                    .can_view(
-                        tenant_id,
-                        user_id,
-                        context,
-                        "pipeline",
-                        &execution.pipeline_id,
-                    )
-                    .await?;
-                decisions.insert(execution.pipeline_id.clone(), decision);
-                decision
-            };
-            if decision {
+            if listing.includes(&execution.pipeline_id).await? {
                 allowed.push(execution);
             }
         }
+
         Ok(allowed)
     }
 }
 
-const fn bounded(limit: usize) -> usize {
-    if limit < 1 {
-        1
-    } else if limit > HARD_LIMIT {
-        HARD_LIMIT
-    } else {
-        limit
-    }
+fn bounded(limit: usize) -> usize {
+    limit.clamp(1, HARD_LIMIT)
 }
 
 #[cfg(test)]
-#[path = "../../../tests/gol_control_plane.rs"]
 mod tests;

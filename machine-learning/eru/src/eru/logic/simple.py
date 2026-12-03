@@ -1,225 +1,166 @@
-"""Graph validator module enforcing schema and structural rules on extracted edges."""
+"""Enforce graph endpoint, cardinality, and topology constraints."""
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import Protocol
 
-import structlog
+from pydantic import BaseModel
+from structlog.stdlib import get_logger
 
 from eru.common.exceptions import LogicValidationError
 from eru.logic.constraints import ConstraintIndex, has_cycle
 from eru.schema import RelationConstraint
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
-class ConstraintValidator:
-    """Validates knowledge graph edges against schema typing constraints.
+class GraphEntity(Protocol):
+    """Expose an endpoint identity and category to the graph validator."""
 
-    Enforces source/target entity types, structural uniqueness, and directional
-    acyclicity rules defined within the graph schema.
+    @property
+    def id(self) -> str: ...
 
-    Attributes:
-        index: Index mapping relation types to their constraints.
-        get_entities: Callable utility to fetch entities from a graph model.
-        get_relations: Callable utility to fetch relations from a graph model.
-        entity_id: Name of the identifier field on entities.
-        entity_type: Name of the type/category field on entities.
-        relation_type: Name of the classification field on relations.
-        source: Name of the originating entity identifier field on relations.
-        target: Name of the destination entity identifier field on relations.
-    """
+    @property
+    def type(self) -> str: ...
+
+
+class GraphRelation(Protocol):
+    """Expose directed endpoints and their constraint key."""
+
+    @property
+    def source_id(self) -> str: ...
+
+    @property
+    def target_id(self) -> str: ...
+
+    @property
+    def relation_type(self) -> str: ...
+
+
+class ConstraintValidator[TGraph: BaseModel, TRelation: GraphRelation]:
+    """Filter invalid edges while preserving each graph's concrete schema."""
 
     def __init__(
         self,
         constraints: list[RelationConstraint],
-        get_entities: Callable[[Any], list[Any]],
-        get_relations: Callable[[Any], list[Any]],
-        entity_id: str = "id",
-        entity_type: str = "type",
-        relation_type: str = "relation_type",
-        source: str = "source_id",
-        target: str = "target_id",
-    ):
-        """Initializes the constraint validator configuration mapping defaults."""
-        self.index = ConstraintIndex(constraints)
-        self.get_entities = get_entities
-        self.get_relations = get_relations
-        self.entity_id = entity_id
-        self.entity_type = entity_type
-        self.relation_type = relation_type
-        self.source = source
-        self.target = target
+        get_entities: Callable[[TGraph], Sequence[GraphEntity]],
+        get_relations: Callable[[TGraph], Sequence[TRelation]],
+    ) -> None:
+        self._index = ConstraintIndex(constraints)
+        self._get_entities = get_entities
+        self._get_relations = get_relations
 
-        logger.info(
-            "constraint_validator_initialized",
-            entity_id_field=entity_id,
-            entity_type_field=entity_type,
-            relation_type_field=relation_type,
-        )
+    def validate(self, graph: TGraph) -> TGraph:
+        """Return a validated graph with the original entities and valid edges.
 
-    def validate(self, graph: Any) -> Any:
-        """Validates all graph edges against node typing and topologic rules.
-
-        Filters out edges that violate matching type constraints, unique limits,
-        or break directional loop (acyclic) rules.
-
-        Args:
-            graph: The instantiated Pydantic knowledge graph tracking components.
-
-        Returns:
-            A reconstructed knowledge graph containing only valid relationships.
+        Relation groups retain the order of their first accepted edge. Within
+        each unique group, the first valid edge from each source wins. A cycle
+        discards the whole group because its edges have no priority.
 
         Raises:
-            LogicValidationError: If graph structural inspection encounters an error.
+            LogicValidationError: If the graph cannot be read or reconstructed.
         """
         try:
-            raw_entities = self.get_entities(graph)
-            raw_relations = self.get_relations(graph)
+            entities = self._get_entities(graph)
+            relations = self._get_relations(graph)
+            entity_types = {entity.id: entity.type for entity in entities}
 
-            log = logger.bind(
-                incoming_entities_count=len(raw_entities),
-                incoming_relations_count=len(raw_relations),
+            groups = self._group_valid_relations(relations, entity_types)
+            accepted = self._drop_cyclic_groups(groups)
+            fields: dict[str, object] = graph.model_dump(exclude={"relations"})
+            fields["relations"] = accepted
+            validated = type(graph).model_validate(fields)
+        except Exception as exc:
+            logger.warning(
+                "graph_validation_pipeline_failed",
+                error_type=type(exc).__name__,
             )
-            log.info("graph_structural_validation_started")
+            raise LogicValidationError(
+                "Cannot validate graph relations."
+            ) from exc
 
-            entity_types = {
-                getattr(ent, self.entity_id): getattr(ent, self.entity_type)
-                for ent in raw_entities
-            }
-
-            valid_relations = []
-            grouped_by_type = defaultdict(list)
-
-            skipped_invalid_source = 0
-            skipped_invalid_target = 0
-
-            for rel in raw_relations:
-                rel_type = getattr(rel, self.relation_type)
-                constraint = self.index.get(rel_type)
-
-                if constraint is None:
-                    valid_relations.append(rel)
-                    grouped_by_type[rel_type].append(rel)
-                    continue
-
-                source_id = getattr(rel, self.source)
-                target_id = getattr(rel, self.target)
-                source_type = entity_types.get(source_id)
-                target_type = entity_types.get(target_id)
-
-                if source_type not in constraint.allowed_source:
-                    skipped_invalid_source += 1
-                    logger.debug(
-                        "edge_rejected_invalid_source_type",
-                        relation_type=rel_type,
-                        source_id=source_id,
-                        source_type=source_type,
-                        allowed_sources=constraint.allowed_source,
-                    )
-                    continue
-
-                if target_type not in constraint.allowed_target:
-                    skipped_invalid_target += 1
-                    logger.debug(
-                        "edge_rejected_invalid_target_type",
-                        relation_type=rel_type,
-                        target_id=target_id,
-                        target_type=target_type,
-                        allowed_targets=constraint.allowed_target,
-                    )
-                    continue
-
-                valid_relations.append(rel)
-                grouped_by_type[rel_type].append(rel)
-
-            log.debug(
-                "node_type_constraints_applied",
-                passed_count=len(valid_relations),
-                skipped_invalid_source=skipped_invalid_source,
-                skipped_invalid_target=skipped_invalid_target,
-            )
-
-            unique_relations = []
-            seen_unique_keys = set()
-            skipped_duplicates = 0
-
-            for rel in valid_relations:
-                rel_type = getattr(rel, self.relation_type)
-                constraint = self.index.get(rel_type)
-
-                if constraint and constraint.unique:
-                    source_id = getattr(rel, self.source)
-                    key = (rel_type, source_id)
-
-                    if key in seen_unique_keys:
-                        skipped_duplicates += 1
-                        logger.debug(
-                            "edge_rejected_uniqueness_violation",
-                            relation_type=rel_type,
-                            source_id=source_id,
-                        )
-                        continue
-                    seen_unique_keys.add(key)
-
-                unique_relations.append(rel)
-
-            log.debug(
-                "uniqueness_constraints_applied",
-                passed_count=len(unique_relations),
-                skipped_duplicates=skipped_duplicates,
-            )
-
-            final_relations = []
-            unique_grouped = defaultdict(list)
-            for rel in unique_relations:
-                unique_grouped[getattr(rel, self.relation_type)].append(rel)
-
-            skipped_cyclical_groups = 0
-
-            for rel_type, relations in unique_grouped.items():
-                constraint = self.index.get(rel_type)
-
-                if not constraint or not constraint.acyclic:
-                    final_relations.extend(relations)
-                    continue
-
-                edges = [
-                    (getattr(r, self.source), getattr(r, self.target))
-                    for r in relations
-                ]
-
-                if has_cycle(edges):
-                    skipped_cyclical_groups += len(relations)
-                    log.warning(
-                        "relation_topology_contains_cycle_dropping_group",
-                        relation_type=rel_type,
-                        dropped_edges_count=len(relations),
-                    )
-                    continue
-
-                final_relations.extend(relations)
-
-            log.info(
-                "graph_structural_validation_completed",
-                final_valid_relations_count=len(final_relations),
-                total_dropped_edges=len(raw_relations) - len(final_relations),
-                skipped_cyclical_edges=skipped_cyclical_groups,
-            )
-            return self._rebuild(graph, final_relations)
-
-        except Exception as e:
-            logger.exception("graph_validation_pipeline_crashed")
-            raise LogicValidationError(str(e)) from e
-
-    def _rebuild(self, graph: Any, relations: list[Any]) -> Any:
-        """Dumps and updates the Pydantic graph model state with valid edges."""
-        logger.debug(
-            "rebuilding_pydantic_graph_state",
-            final_relations_count=len(relations),
+        logger.info(
+            "graph_structural_validation_completed",
+            incoming_entities_count=len(entities),
+            incoming_relations_count=len(relations),
+            final_valid_relations_count=len(accepted),
         )
-        data = graph.model_dump()
-        data["relations"] = [r.model_dump() for r in relations]
-        return type(graph).model_validate(data)
+        return validated
+
+    def _group_valid_relations(
+        self,
+        relations: Sequence[TRelation],
+        entity_types: dict[str, str],
+    ) -> dict[str, list[TRelation]]:
+        groups: dict[str, list[TRelation]] = defaultdict(list)
+        unique_sources: set[tuple[str, str]] = set()
+
+        for relation in relations:
+            name = relation.relation_type
+            constraint = self._index.get(name)
+            source_type = entity_types.get(relation.source_id)
+            target_type = entity_types.get(relation.target_id)
+
+            if not _valid_endpoints(source_type, target_type, constraint):
+                logger.debug(
+                    "edge_rejected_invalid_endpoints", relation_type=name
+                )
+                continue
+
+            if constraint is not None and constraint.unique:
+                key = (name, relation.source_id)
+                if key in unique_sources:
+                    logger.debug(
+                        "edge_rejected_uniqueness_violation", relation_type=name
+                    )
+                    continue
+                unique_sources.add(key)
+
+            groups[name].append(relation)
+
+        return groups
+
+    def _drop_cyclic_groups(
+        self, groups: dict[str, list[TRelation]]
+    ) -> list[TRelation]:
+        accepted: list[TRelation] = []
+
+        for name, relations in groups.items():
+            constraint = self._index.get(name)
+            if (
+                constraint is not None
+                and constraint.acyclic
+                and has_cycle(
+                    [
+                        (relation.source_id, relation.target_id)
+                        for relation in relations
+                    ]
+                )
+            ):
+                logger.warning(
+                    "relation_topology_contains_cycle_dropping_group",
+                    relation_type=name,
+                    dropped_edges_count=len(relations),
+                )
+                continue
+
+            accepted.extend(relations)
+
+        return accepted
+
+
+def _valid_endpoints(
+    source: str | None,
+    target: str | None,
+    constraint: RelationConstraint | None,
+) -> bool:
+    if source is None or target is None:
+        return False
+    if constraint is None:
+        return True
+    return (
+        source in constraint.allowed_source
+        and target in constraint.allowed_target
+    )

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Protocol
+from collections.abc import Mapping
+from typing import Protocol, cast
 
 import httpx
 import regex
-import structlog
 from galadril_ontology import GolDenied, protected_gol_effect
 from galadril_pipeline.branching import (
     ModelAlias,
@@ -21,10 +21,12 @@ from galadril_pipeline.events import PipelineCommand
 from opentelemetry import propagate, trace
 from opentelemetry.trace import StatusCode
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from structlog.stdlib import get_logger
 
 from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.application.ontology import ontology_contract
 
+logger = get_logger(__name__)
 _GOL_PARAMETERS = frozenset(
     {
         "gol_transfer_symbol_key",
@@ -36,12 +38,13 @@ _GOL_PARAMETERS = frozenset(
 )
 
 
-def _business_params(step: PipelineStep) -> dict[str, JsonValue]:
-    """Security contracts are validated separately from strict algorithm options."""
+def _business_params(step: PipelineStep) -> dict[str, object]:
+    """Validate GOL declarations before handing options to a routing model."""
     ontology_contract(step)
+    options = cast(Mapping[str, object], step.params.model_extra or {})
     return {
         key: value
-        for key, value in (step.params.model_extra or {}).items()
+        for key, value in options.items()
         if key not in _GOL_PARAMETERS
     }
 
@@ -337,7 +340,7 @@ class RoutingStepAdapter:
                 return await self._handler.execute(command, step)
             except Exception as error:
                 span.set_status(StatusCode.ERROR)
-                structlog.get_logger(__name__).warning(
+                logger.warning(
                     "pipeline.routing.failed",
                     step=step.step,
                     error_type=type(error).__name__,

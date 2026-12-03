@@ -7,13 +7,23 @@ subclass BaseModel, and implement all abstract methods.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
+
+from pydantic import TypeAdapter
 
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
+
+_MODEL_SCHEMA: TypeAdapter[ModelSchema] = TypeAdapter(ModelSchema)
+
+
+def validate_model_schema(schema: object) -> ModelSchema:
+    """Check that a generated schema contains only JSON-compatible values."""
+
+    return _MODEL_SCHEMA.validate_python(schema, strict=True)
 
 
 class BaseModel(ABC):
@@ -45,14 +55,14 @@ class BaseModel(ABC):
         """
 
     @abstractmethod
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> ModelSchema:
         """Return a JSON Schema dict describing expected input features.
 
         Used by the validation layer to reject malformed requests early.
         """
 
     @abstractmethod
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> ModelSchema:
         """Return a JSON Schema dict describing the prediction output.
 
         Used for downstream contract enforcement.

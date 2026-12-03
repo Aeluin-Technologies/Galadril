@@ -37,7 +37,7 @@ const dialog = ref<HTMLDialogElement | null>(null);
 const id = useId();
 let opener: HTMLElement | null = null;
 let active = false;
-async function synchronize() {
+const synchronize = async () => {
   await nextTick();
   if (props.open && active && dialog.value && !dialog.value.open) {
     opener =
@@ -57,8 +57,9 @@ async function synchronize() {
     document.removeEventListener("pointerdown", nonModalOutside);
     opener?.focus();
   }
-}
-function nonModalOutside(event: PointerEvent) {
+};
+
+const nonModalOutside = (event: PointerEvent) => {
   if (
     active &&
     props.open &&
@@ -67,8 +68,9 @@ function nonModalOutside(event: PointerEvent) {
     !dialog.value?.contains(event.target)
   )
     close();
-}
-function nonModalEscape(event: KeyboardEvent) {
+};
+
+const nonModalEscape = (event: KeyboardEvent) => {
   if (
     active &&
     props.open &&
@@ -79,14 +81,16 @@ function nonModalEscape(event: KeyboardEvent) {
     event.preventDefault();
     close();
   }
-}
-function close() {
+};
+
+const close = () => {
   if (props.dismissible) {
     emit("update:open", false);
     emit("close");
   }
-}
-function backdrop(event: MouseEvent) {
+};
+
+const backdrop = (event: MouseEvent) => {
   if (event.target !== dialog.value || !dialog.value) return;
   const rect = dialog.value.getBoundingClientRect();
   if (
@@ -96,9 +100,10 @@ function backdrop(event: MouseEvent) {
     event.clientY > rect.bottom
   )
     close();
-}
+};
+
 /** Keeps the tab cycle in the modal instead of allowing focus into browser chrome. */
-function keydown(event: KeyboardEvent) {
+const keydown = (event: KeyboardEvent) => {
   if (!props.modal) {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -129,7 +134,8 @@ function keydown(event: KeyboardEvent) {
     event.preventDefault();
     first.focus();
   }
-}
+};
+
 watch(() => props.open, synchronize, { immediate: true });
 onMounted(() => {
   active = true;

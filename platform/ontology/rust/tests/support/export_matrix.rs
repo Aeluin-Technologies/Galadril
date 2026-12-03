@@ -397,10 +397,12 @@ async fn docker_export_from_rustfs_preserves_all_security_layers()
         .await?;
 
     _spice_container.stop().await?;
-    assert!(matches!(
-        typed.export_schema(&submit, &typed_runtime, &spice).await,
-        Err(ExportError::Unavailable)
-    ));
+    let outage = typed.export_schema(&submit, &typed_runtime, &spice).await;
+    assert!(
+        matches!(outage, Err(ExportError::AuthorizationUnavailable)),
+        "Expected an export outage, got {:?}",
+        outage.as_ref().map(|_| ()),
+    );
     storage.container.stop().await?;
     Ok(())
 }

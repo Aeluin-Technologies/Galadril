@@ -2,25 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, TypedDict
+from typing import TypedDict
 
 import networkx as nx
 import numpy as np
 import pandas as pd
-import structlog
 from sklearn.decomposition import PCA
+from structlog.stdlib import get_logger
 
 from amarth.discovery import DiscoveryMethod, discover_graph
-from amarth.estimation.dowhy import DowhyEstimator
+from amarth.estimation.dowhy import CausalEstimateResult, DowhyEstimator
 from amarth.observations import (
     CausalLink,
     ObservationWindow,
     prepare_observation_window,
 )
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class _InferredParameters(TypedDict):
@@ -28,6 +28,29 @@ class _InferredParameters(TypedDict):
     tau_max: int
     stability: float
     min_window_samples: int
+
+
+class AnalysisMetadata(TypedDict):
+    """Stable metadata shared by analysis callers and persistence."""
+
+    samples_processed: int
+    is_temporal: bool
+    used_embeddings: bool
+    embedding_columns: tuple[str, ...]
+    target_outcome: str
+    sampling_interval_seconds: float
+    counterfactual_ready: bool
+    inferred_params: _InferredParameters
+
+
+class AnalysisResult(TypedDict):
+    """Results and provenance returned by the Amarth router."""
+
+    consensus_dag: nx.DiGraph[Hashable]
+    causal_effects: list[CausalEstimateResult]
+    causal_links: list[CausalLink]
+    analysis_frame: pd.DataFrame
+    metadata: AnalysisMetadata
 
 
 @dataclass(slots=True)
@@ -66,7 +89,7 @@ class AmarthRouter:
         *,
         prior_graph: nx.DiGraph | None = None,
         analysis_window_size: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> AnalysisResult:
         """Natively analyzes heterogeneous observations from one ESKG window."""
         prepared = prepare_observation_window(window)
         return self.analyze(
@@ -92,7 +115,7 @@ class AmarthRouter:
         embedding_cols: Sequence[str] | None = None,
         sampling_interval_seconds: float | None = None,
         feature_node_ids: dict[str, tuple[str, ...]] | None = None,
-    ) -> dict[str, Any]:
+    ) -> AnalysisResult:
         """Runs causal discovery over scalar, vector, and graph-derived signals."""
         logger.info("amarth_router_started", rows=len(df), cols=len(df.columns))
         vectors = tuple(
@@ -377,7 +400,7 @@ class AmarthRouter:
 
     def _static_discovery(
         self, df: pd.DataFrame, prior_graph: nx.DiGraph | None
-    ) -> nx.DiGraph:
+    ) -> nx.DiGraph[Hashable]:
         """Builds a static causal graph only from explicit ESKG priors."""
         if prior_graph is None:
             raise ValueError(
@@ -386,7 +409,7 @@ class AmarthRouter:
             )
         scalar = df.select_dtypes(include=[np.number])
         variables = frozenset(str(column) for column in scalar.columns)
-        graph = nx.DiGraph()
+        graph: nx.DiGraph[Hashable] = nx.DiGraph()
         graph.add_nodes_from(variables)
         for source, target, data in prior_graph.edges(data=True):
             source_name = str(source)
@@ -403,9 +426,9 @@ class AmarthRouter:
             return self._break_cycles(graph)
         return graph
 
-    def _aggregate_dags(
-        self, dags: list[nx.DiGraph], stability_threshold: float
-    ) -> nx.DiGraph:
+    def _aggregate_dags[Node: Hashable](
+        self, dags: Sequence[nx.DiGraph[Node]], stability_threshold: float
+    ) -> nx.DiGraph[Hashable]:
         """Combines window evidence into calibrated lag and confidence values."""
         if not dags:
             return nx.DiGraph()
@@ -430,7 +453,7 @@ class AmarthRouter:
                     if isinstance(value, (int, float)):
                         values.append(float(value))
 
-        consensus = nx.DiGraph()
+        consensus: nx.DiGraph[Hashable] = nx.DiGraph()
         consensus.add_nodes_from(dags[0].nodes)
         for (source, target), edge in stats.items():
             stability = edge.count / len(dags)
@@ -474,8 +497,8 @@ class AmarthRouter:
     ) -> float | None:
         return float(np.median(values)) if values else None
 
-    def _align_temporal_data(
-        self, df: pd.DataFrame, dag: nx.DiGraph, target: str
+    def _align_temporal_data[Node: Hashable](
+        self, df: pd.DataFrame, dag: nx.DiGraph[Node], target: Node
     ) -> pd.DataFrame:
         """Aligns lagged causes with the target before DoWhy estimation."""
         if target not in dag:
@@ -493,12 +516,12 @@ class AmarthRouter:
 
     def _estimate_effects(
         self, df: pd.DataFrame, dag: nx.DiGraph, target_outcome: str
-    ) -> list[Any]:
+    ) -> list[CausalEstimateResult]:
         """Uses DoWhy to validate each direct antecedent of the requested outcome."""
         if target_outcome not in dag:
             return []
         estimator = DowhyEstimator(strict_dag=True)
-        results: list[Any] = []
+        results: list[CausalEstimateResult] = []
         numeric = df.select_dtypes(include=[np.number])
         for treatment in dag.predecessors(target_outcome):
             try:
@@ -520,9 +543,9 @@ class AmarthRouter:
                 results.append(result)
         return results
 
-    def _build_causal_links(
+    def _build_causal_links[Node: Hashable](
         self,
-        dag: nx.DiGraph,
+        dag: nx.DiGraph[Node],
         *,
         sampling_interval_seconds: float,
         feature_node_ids: dict[str, tuple[str, ...]],
@@ -596,7 +619,9 @@ class AmarthRouter:
         intervals = timestamps.diff().dropna().dt.total_seconds()
         return float(intervals.median()) if not intervals.empty else 0.0
 
-    def _break_cycles(self, dag: nx.DiGraph) -> nx.DiGraph:
+    def _break_cycles[Node: Hashable](
+        self, dag: nx.DiGraph[Node]
+    ) -> nx.DiGraph[Node]:
         """Removes the least confident edge until DoWhy receives a valid DAG."""
         clean = dag.copy()
         while not nx.is_directed_acyclic_graph(clean):

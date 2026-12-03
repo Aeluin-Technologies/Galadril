@@ -256,16 +256,17 @@ impl GolService {
         {
             let access =
                 backend.metadata_access(tenant, candidate.clone().into())?;
-            let prepared = snapshot::Snapshot::prepare(
-                &archive,
-                &access,
-                &actor,
-                Arc::clone(&state),
-                context,
-                &backend.authority,
-                &backend.profile.context_floor,
-            )
-            .await;
+            let prepared =
+                snapshot::Snapshot::prepare(snapshot::SnapshotRequest {
+                    archive: &archive,
+                    access: &access,
+                    actor: &actor,
+                    state: Arc::clone(&state),
+                    facts: context,
+                    authority: &backend.authority,
+                    context_flow: &backend.profile.context_floor,
+                })
+                .await;
             let Ok(prepared) = prepared else {
                 continue;
             };
@@ -309,16 +310,17 @@ impl GolService {
                 backend.profile.context_floor.clone(),
             )?,
         );
-        let prepared = snapshot::Snapshot::prepare(
-            &archive,
-            &access,
-            &actor,
-            state,
-            context,
-            &backend.authority,
-            &backend.profile.context_floor,
-        )
-        .await?;
+        let prepared =
+            snapshot::Snapshot::prepare(snapshot::SnapshotRequest {
+                archive: &archive,
+                access: &access,
+                actor: &actor,
+                state,
+                facts: context,
+                authority: &backend.authority,
+                context_flow: &backend.profile.context_floor,
+            })
+            .await?;
         let fields = query
             .fields
             .iter()
@@ -654,15 +656,14 @@ fn resolve(archive: &RemoteArchive, key: &str) -> Result<Reference> {
         }
         if let Some(field) = key
             .strip_prefix(&prefix)
-            .and_then(|tail| tail.strip_prefix('.'))
+            .and_then(|tail| tail.strip_prefix('.')) &&
+            !field.contains('.')
         {
-            if !field.contains('.') {
-                return Ok(galadril_ontology::FieldRef::new(
-                    candidate.clone(),
-                    field.parse()?,
-                )
-                .into());
-            }
+            return Ok(galadril_ontology::FieldRef::new(
+                candidate.clone(),
+                field.parse()?,
+            )
+            .into());
         }
     }
     anyhow::bail!("GOL target unavailable")

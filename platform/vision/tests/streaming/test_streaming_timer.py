@@ -1,5 +1,8 @@
 """Unit tests for deterministic cron command generation."""
 
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
@@ -66,9 +69,10 @@ def test_scheduled_targets_have_stable_distinct_command_ids() -> None:
 
 
 @pytest.mark.anyio
-async def test_scheduled_work_without_authority_emits_no_kafka_payload() -> (
-    None
-):
+@pytest.mark.parametrize("authorized", [False, True])
+async def test_due_timer_publishes_only_with_authority(
+    authorized: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     config = PipelineConfig(
         name="vision",
         sources=[
@@ -97,15 +101,45 @@ async def test_scheduled_work_without_authority_emits_no_kafka_payload() -> (
     factory = ScheduledCommandFactory(
         config, PipelineRouteTable(config), tenant_id="tenant_a"
     )
-    broker = MagicMock()
-    broker.publish = AsyncMock()
+    stop = asyncio.Event()
+    scheduled_for = datetime(2026, 8, 10, 12, tzinfo=UTC)
+    occurrences = iter((scheduled_for,))
+
+    def next_occurrence(expression: str, after: datetime) -> datetime:
+        assert expression == "0 * * * *"
+        occurrence = next(occurrences, None)
+        if occurrence is not None:
+            return occurrence
+        stop.set()
+        return after
+
+    @asynccontextmanager
+    async def permit(
+        *_args: object, **_kwargs: object
+    ) -> AsyncGenerator[None, None]:
+        yield
+
+    monkeypatch.setattr(
+        "galadril_vision.streaming.timer._next_run", next_occurrence
+    )
+    publish = AsyncMock()
+    broker = MagicMock(publish=publish)
+    gate = MagicMock(protect=permit) if authorized else None
+    topics = TopicLayout()
     publisher = CronCommandPublisher(
-        factory=factory, publisher=broker, topics=TopicLayout()
+        factory=factory, publisher=broker, topics=topics, publication_gate=gate
     )
-    await publisher._publish(
-        factory.schedules[0], datetime(2026, 8, 10, 12, tzinfo=UTC)
+
+    await publisher.run(stop)
+
+    assert stop.is_set()
+    expected_topics = [
+        topics.commands_for(ResourceClass.CAUSAL),
+        topics.lineage,
+    ]
+    assert [call.args[1] for call in publish.await_args_list] == (
+        expected_topics if authorized else []
     )
-    broker.publish.assert_not_awaited()
 
 
 if __name__ == "__main__":

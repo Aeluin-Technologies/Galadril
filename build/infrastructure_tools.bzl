@@ -29,11 +29,13 @@ _TOOLS = {
     ),
 }
 
+_ISTIO_VERSION = "1.32.1"
+
 _CHARTS = {
-    "base": "6a5f3a628e31ea03994f5c8ff44804fcec54ac1b13893f1a3f3c26340c8f2015",
-    "istiod": "d49e3ac3100e9c24efbd3a7c26e8e6dd707431f8c06f203182ba54a2e8651a74",
-    "cni": "e7cfcbd6842f0b23026dc81bd99edd0e5da87d9f5e2e75b45a2dc2a69f873127",
-    "ztunnel": "6fa9f7f88ae68fe7c84df4ef09711639bc8bc38b31769e85336676ebd8ae70b5",
+    "base": "0e0086f92ce212d2ec0268eaefbc79ffab0b794efe2b52fb649f4ec915814ff7",
+    "istiod": "2ce2c49f69991fb6aa613fb3d1fafe573ef73ee48793d2cba1878c97c3c28ee9",
+    "cni": "299898c14e92ce3c7bd5b43e1a460c8b42416907ce9ede9d5df222a350aa19dc",
+    "ztunnel": "cf276b10e39295c686bb48f961dc84273f8d563934d17dde281d317bc6bc8a34",
 }
 
 def _tools_impl(module_ctx):
@@ -59,7 +61,7 @@ def _tools_impl(module_ctx):
         name = "istio_" + chart
         http_file(
             name = name,
-            urls = ["https://istio-release.r2.istio.io/charts/" + chart + "-1.31.1.tgz"],
+            urls = ["https://istio-release.r2.istio.io/charts/{}-{}.tgz".format(chart, _ISTIO_VERSION)],
             downloaded_file_path = chart + ".tgz",
             sha256 = sha,
         )

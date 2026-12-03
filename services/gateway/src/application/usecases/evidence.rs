@@ -1,7 +1,7 @@
 //! Evidence becomes model input only after live authorization of its canonical
 //! event.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Weak;
 
 use anyhow::{Context, Result, ensure};
@@ -16,7 +16,7 @@ use super::search::SearchService;
 use crate::application::ports::conversation_agent::{
     ConversationAgent, DocumentOperation,
 };
-use crate::domain::evidence::{EvidenceFilter, EvidencePage};
+use crate::domain::evidence::{EvidenceFilter, EvidencePage, EvidenceRow};
 
 pub struct EvidenceRequest<'a> {
     pub filter: EvidenceFilter,
@@ -43,6 +43,46 @@ struct Ranking {
 struct Ranked {
     id: String,
     score: f64,
+}
+
+impl Ranking {
+    /// Validates all external hits before applying scores to authorized rows.
+    fn apply(
+        self,
+        candidates: &mut Vec<EvidenceRow>,
+    ) -> Result<(String, Vec<String>)> {
+        ensure!(
+            self.passages.len() <= candidates.len() &&
+                self.warnings.len() <= 8 &&
+                self.engine.len() <= 128,
+            "Invalid evidence ranking"
+        );
+
+        let mut scores = HashMap::with_capacity(self.passages.len());
+        for hit in self.passages {
+            ensure!(
+                hit.score.is_finite() &&
+                    candidates.iter().any(|row| row.unit_id == hit.id) &&
+                    scores.insert(hit.id, hit.score).is_none(),
+                "Unbound evidence ranking"
+            );
+        }
+
+        candidates.retain_mut(|row| {
+            let Some(score) = scores.get(&row.unit_id) else {
+                return false;
+            };
+            row.score = *score;
+            true
+        });
+        candidates.sort_by(|left, right| {
+            right
+                .score
+                .total_cmp(&left.score)
+                .then_with(|| left.unit_id.cmp(&right.unit_id))
+        });
+        Ok((self.engine, self.warnings))
+    }
 }
 
 impl SearchService {
@@ -97,8 +137,8 @@ impl SearchService {
             },
         };
         for (kind, selector) in [
-            ("pengolo_file", filter.document_id.as_deref()),
-            ("ontology", filter.ontology_id.as_deref()),
+            ("pengolo_file", filter.fields().document_id.as_deref()),
+            ("ontology", filter.fields().ontology_id.as_deref()),
         ] {
             if let Some(id) = selector {
                 ensure!(
@@ -170,41 +210,46 @@ impl SearchService {
                 .get()
                 .and_then(Weak::upgrade)
                 .context("Evidence ranking unavailable")?;
-            let passages:Vec<Value>=items.iter().map(|row|json!({"id":row.unit_id,"text":row.text,"dense_score":0.,"facts":row.facts})).collect();
-            let facts: Vec<Value> = items.iter().flat_map(|row|row.facts.iter().enumerate().map(|(ordinal,fact)|json!({"passage_id":row.unit_id,"ordinal":ordinal,"fact":fact,"similarity":0.}))).take(64).collect();
-            let ranked:Ranking=serde_json::from_value(agent.document_operation(DocumentOperation::Rank,json!({"query":query,"passages":passages,"facts":facts,"strategy":"hipporag2","min_relevance":0.})).await?)?;
-            ensure!(
-                ranked.passages.len() <= items.len() &&
-                    ranked.warnings.len() <= 8 &&
-                    ranked.engine.len() <= 128,
-                "Invalid evidence ranking"
-            );
-            let mut seen = HashSet::new();
-            let mut scores = HashMap::with_capacity(ranked.passages.len());
-            for hit in ranked.passages {
-                ensure!(
-                    hit.score.is_finite() &&
-                        seen.insert(hit.id.clone()) &&
-                        items.iter().any(|row| row.unit_id == hit.id),
-                    "Unbound evidence ranking"
-                );
-                scores.insert(hit.id, hit.score);
-            }
-            items.retain_mut(|row| {
-                if let Some(score) = scores.get(&row.unit_id) {
-                    row.score = *score;
-                    true
-                } else {
-                    false
-                }
+            let passages: Vec<Value> = items
+                .iter()
+                .map(|row| {
+                    json!({
+                        "id": row.unit_id,
+                        "text": row.text,
+                        "dense_score": 0.,
+                        "facts": row.facts,
+                    })
+                })
+                .collect();
+            let facts: Vec<Value> = items
+                .iter()
+                .flat_map(|row| {
+                    row.facts.iter().enumerate().map(|(ordinal, fact)| {
+                        json!({
+                            "passage_id": row.unit_id,
+                            "ordinal": ordinal,
+                            "fact": fact,
+                            "similarity": 0.,
+                        })
+                    })
+                })
+                .take(64)
+                .collect();
+            let request = json!({
+                "query": query,
+                "passages": passages,
+                "facts": facts,
+                "strategy": "hipporag2",
+                "min_relevance": 0,
             });
-            items.sort_by(|a, b| {
-                b.score
-                    .total_cmp(&a.score)
-                    .then_with(|| a.unit_id.cmp(&b.unit_id))
-            });
-            engine = ranked.engine;
-            warnings = ranked.warnings;
+            let ranked: Ranking = serde_json::from_value(
+                agent
+                    .document_operation(DocumentOperation::Rank, request)
+                    .await?,
+            )?;
+            (engine, warnings) = ranked.apply(&mut items)?;
+
+            // A grant can change while the external ranker is running.
             let mut current = Vec::with_capacity(items.len());
             for row in items {
                 if self
@@ -244,5 +289,78 @@ impl SearchService {
             engine,
             warnings,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidates() -> Vec<EvidenceRow> {
+        ["unit-b", "unit-a"]
+            .into_iter()
+            .map(|unit_id| EvidenceRow {
+                source_id: "mail".into(),
+                event_id: "event".into(),
+                event_time_ms: 1,
+                unit_id: unit_id.into(),
+                title: String::new(),
+                text: String::new(),
+                metadata: Value::Null,
+                facts: vec![],
+                score: 0.,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ranking_rejects_duplicate_unknown_and_nonfinite_hits() {
+        for hits in [
+            [("unit-a", 1.), ("unit-a", 0.5)],
+            [("unit-a", 1.), ("unknown", 0.5)],
+            [("unit-a", 1.), ("unit-b", f64::NAN)],
+        ] {
+            let ranking = Ranking {
+                passages: hits
+                    .into_iter()
+                    .map(|(id, score)| Ranked {
+                        id: id.into(),
+                        score,
+                    })
+                    .collect(),
+                engine: "ranking".into(),
+                warnings: vec![],
+            };
+            assert!(ranking.apply(&mut candidates()).is_err());
+        }
+    }
+
+    #[test]
+    fn ranking_preserves_deterministic_order_for_equal_scores() -> Result<()> {
+        let mut rows = candidates();
+        let ranking = Ranking {
+            passages: vec![
+                Ranked {
+                    id: "unit-b".into(),
+                    score: 0.5,
+                },
+                Ranked {
+                    id: "unit-a".into(),
+                    score: 0.5,
+                },
+            ],
+            engine: "ranking".into(),
+            warnings: vec![],
+        };
+
+        ranking.apply(&mut rows)?;
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.unit_id.as_str())
+                .collect::<Vec<_>>(),
+            ["unit-a", "unit-b"]
+        );
+        assert!(rows.iter().all(|row| row.score == 0.5));
+        Ok(())
     }
 }

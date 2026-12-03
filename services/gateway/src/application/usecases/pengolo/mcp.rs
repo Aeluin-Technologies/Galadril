@@ -273,8 +273,12 @@ mod tests {
             .first_mut()
             .context("Missing fixture capability")?;
         capability.execution_profile.requires_context = None;
-        capability.parameters_schema["x-galadril-mcp"]["available_by_default"] =
-            json!(true);
+        capability
+            .parameters_schema
+            .get_mut("x-galadril-mcp")
+            .and_then(serde_json::Value::as_object_mut)
+            .context("Missing fixture MCP metadata")?
+            .insert("available_by_default".into(), json!(true));
         for context in [None, Some("fixture.context")] {
             assert_eq!(
                 mcp_binding(

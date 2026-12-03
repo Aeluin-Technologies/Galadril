@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ClipboardDocumentIcon, CheckIcon } from "@heroicons/vue/24/outline";
-import { parseActivity, type EmailProposal } from "~/utils/pengolo-activity";
+import type { EmailProposal } from "~/types/pengolo-activity";
+import { parseActivity } from "~/utils/pengolo-activity-codec";
 import {
   renderPengoloMarkdown,
   markdownWithTaskChecks,

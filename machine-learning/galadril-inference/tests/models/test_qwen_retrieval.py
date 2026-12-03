@@ -2,28 +2,34 @@
 
 import sys
 import types
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import cast
+from threading import Event
+from typing import Protocol
 
-import numpy as np
 import pytest
-from galadril_inference.common.exceptions import SchemaValidationError
-from galadril_inference.common.types import PredictionRequest
-from galadril_inference.models.embedding.qwen3 import (
-    EmbeddingContext,
-    Qwen3EmbeddingModel,
+from galadril_inference.common.exceptions import (
+    ModelLoadError,
+    SchemaValidationError,
 )
+from galadril_inference.common.types import PredictionRequest
+from galadril_inference.models.embedding.qwen3 import Qwen3EmbeddingModel
+from numpy import array, float32, linalg
 
 
 class Context:
     def __init__(self, output: object) -> None:
         self.output = output
         self.inputs: list[str] = []
+        self.fail_close = False
+        self.close_calls = 0
+        self.token_count = 4
 
     def tokenize(
         self, text: bytes, *, add_bos: bool = True, special: bool = False
     ) -> list[int]:
-        return [1, 2, 3, 4]
+        return list(range(self.token_count))
 
     def embed(
         self, text: str, *, normalize: bool = False, truncate: bool = True
@@ -33,30 +39,58 @@ class Context:
         return self.output
 
     def close(self) -> None:
-        return None
+        self.close_calls += 1
+        if self.fail_close:
+            raise RuntimeError("native close failed")
+
+
+class ContextFactory(Protocol):
+    def __call__(self, **kwargs: object) -> Context: ...
+
+
+type LoadModel = Callable[[object, str], tuple[Qwen3EmbeddingModel, Context]]
+
+
+def install_native_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    artifact: Path,
+    native: ContextFactory,
+) -> None:
+    def download(**_kwargs: object) -> str:
+        return str(artifact)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "huggingface_hub",
+        types.SimpleNamespace(hf_hub_download=download),
+    )
+    monkeypatch.setitem(
+        sys.modules, "llama_cpp", types.SimpleNamespace(Llama=native)
+    )
+
+
+@pytest.fixture
+def artifact(tmp_path: Path) -> Path:
+    path = tmp_path / "model.gguf"
+    path.write_bytes(b"weights")
+    return path
 
 
 def test_pooled_native_batch_can_hold_the_complete_context(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, artifact: Path
 ) -> None:
-    artifact = tmp_path / "model.gguf"
-    artifact.write_bytes(b"weights")
     received: dict[str, object] = {}
 
     def native(**kwargs: object) -> Context:
         received.update(kwargs)
         return Context([1.0, 0.0])
 
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        types.SimpleNamespace(hf_hub_download=lambda **kwargs: str(artifact)),
-    )
-    monkeypatch.setitem(
-        sys.modules, "llama_cpp", types.SimpleNamespace(Llama=native)
-    )
-    Qwen3EmbeddingModel().load(str(tmp_path), n_ctx=8192)
+    install_native_runtime(monkeypatch, artifact, native)
+    instance = Qwen3EmbeddingModel()
+    instance.load(str(artifact.parent), n_ctx=8192)
+
     assert received["n_batch"] == received["n_ubatch"] == 8192
+    instance.cleanup()
 
 
 def test_historical_q6_artifacts_are_not_silently_replaced_by_another_space() -> (
@@ -72,20 +106,30 @@ def test_historical_q6_artifacts_are_not_silently_replaced_by_another_space() ->
     )
 
 
+@pytest.fixture
 def model(
-    output: object, *, mode: str = "pooled"
-) -> tuple[Qwen3EmbeddingModel, Context]:
+    monkeypatch: pytest.MonkeyPatch, artifact: Path
+) -> Iterator[LoadModel]:
     instance = Qwen3EmbeddingModel()
-    context = Context(output)
-    instance._ctx = cast(EmbeddingContext, context)
-    instance._embedding_mode = mode
-    return instance, context
+
+    def load(output: object, mode: str) -> tuple[Qwen3EmbeddingModel, Context]:
+        context = Context(output)
+
+        def native(**_kwargs: object) -> Context:
+            return context
+
+        install_native_runtime(monkeypatch, artifact, native)
+        instance.load(str(artifact.parent), embedding_mode=mode)
+        return instance, context
+
+    yield load
+    instance.cleanup()
 
 
-def test_query_instructions_and_document_vectors_share_explicit_profile() -> (
-    None
-):
-    instance, context = model([3.0, 4.0])
+def test_query_instructions_and_document_vectors_share_explicit_profile(
+    model: LoadModel,
+) -> None:
+    instance, context = model([3.0, 4.0], "pooled")
     result = instance.predict(
         PredictionRequest(
             model_name="qwen_embedding",
@@ -96,7 +140,7 @@ def test_query_instructions_and_document_vectors_share_explicit_profile() -> (
             },
         )
     )
-    np.testing.assert_allclose(result.prediction["embedding"], [0.6, 0.8])
+    assert result.prediction["embedding"] == pytest.approx([0.6, 0.8])
     assert context.inputs == [
         "Instruct: Retrieve legal passages\nQuery: appeal"
     ]
@@ -105,11 +149,11 @@ def test_query_instructions_and_document_vectors_share_explicit_profile() -> (
     assert "multimodal" not in instance.meta().description.lower()
 
 
-def test_late_chunking_pools_contextual_token_spans_and_preserves_locations() -> (
-    None
-):
+def test_late_chunking_pools_contextual_token_spans_and_preserves_locations(
+    model: LoadModel,
+) -> None:
     instance, _ = model(
-        [[3.0, 0.0], [1.0, 0.0], [0.0, 2.0], [0.0, 4.0]], mode="tokens"
+        [[3.0, 0.0], [1.0, 0.0], [0.0, 2.0], [0.0, 4.0]], "tokens"
     )
     result = instance.predict(
         PredictionRequest(
@@ -133,21 +177,76 @@ def test_late_chunking_pools_contextual_token_spans_and_preserves_locations() ->
     assert query.prediction["pooling"] == "late-mean"
 
 
+def test_pooled_prediction_leaves_native_vector_storage_unchanged(
+    model: LoadModel,
+) -> None:
+    storage = array([3.0, 4.0, 5.0], dtype=float32)
+    instance, _ = model(storage, "pooled")
+
+    result = instance.predict(
+        PredictionRequest(
+            model_name="qwen_embedding",
+            features={"text": "appeal", "dimensions": 2},
+        )
+    )
+
+    assert result.prediction["embedding"] == pytest.approx([0.6, 0.8])
+    assert storage.tolist() == [3.0, 4.0, 5.0]
+
+
+def test_cleanup_can_retire_native_context_while_owned_output_is_normalized(
+    model: LoadModel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = array([3.0, 4.0], dtype=float32)
+    instance, context = model(storage, "pooled")
+    normalizing = Event()
+    resume = Event()
+
+    def norm(_vector: object) -> float:
+        normalizing.set()
+        assert resume.wait(timeout=10), "normalization did not resume"
+        return 5.0
+
+    monkeypatch.setattr(linalg, "norm", norm)
+    request = PredictionRequest(
+        model_name="qwen_embedding",
+        features={"text": "appeal", "dimensions": 2},
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        prediction = executor.submit(instance.predict, request)
+        try:
+            assert normalizing.wait(timeout=5), "prediction did not normalize"
+            executor.submit(instance.cleanup).result(timeout=5)
+            assert context.close_calls == 1
+            storage.fill(0.0)
+        finally:
+            resume.set()
+
+        assert prediction.result(timeout=5).prediction[
+            "embedding"
+        ] == pytest.approx([0.6, 0.8])
+
+
 @pytest.mark.parametrize(
     "features",
     [
         {"text": "x", "dimensions": 0},
         {"text": "x", "dimensions": True},
         {"text": "x", "dimensions": 1025},
+        {"text": "   "},
+        {"text": "é" * 65537},
         {"text": "x", "token_spans": [[0, 2]]},
         {"text": "x", "image": "unsupported"},
         {"text": 123},
     ],
 )
 def test_invalid_features_fail_before_native_inference(
+    model: LoadModel,
     features: dict[str, object],
 ) -> None:
-    instance, context = model([1.0, 0.0])
+    instance, context = model([1.0, 0.0], "pooled")
     with pytest.raises(SchemaValidationError):
         instance.predict(
             PredictionRequest(model_name="qwen_embedding", features=features)
@@ -156,10 +255,13 @@ def test_invalid_features_fail_before_native_inference(
 
 
 @pytest.mark.parametrize(
-    "output", [[float("nan"), 1.0], [0.0, 0.0], [[1.0, 0.0]]]
+    "output", [[float("nan"), 1.0], [0.0, 0.0], [[1.0, 0.0]], [1.0], {"x": 1}]
 )
-def test_invalid_native_vectors_do_not_enter_an_index(output: object) -> None:
-    instance, _ = model(output)
+def test_invalid_native_vectors_do_not_enter_an_index(
+    model: LoadModel,
+    output: object,
+) -> None:
+    instance, _ = model(output, "pooled")
     with pytest.raises(SchemaValidationError):
         instance.predict(
             PredictionRequest(
@@ -169,8 +271,55 @@ def test_invalid_native_vectors_do_not_enter_an_index(output: object) -> None:
         )
 
 
-def test_late_chunking_rejects_missing_tokens_and_invalid_spans() -> None:
-    instance, _ = model([[1.0, 0.0], [1.0, 0.0]], mode="tokens")
+@pytest.mark.parametrize(
+    "output",
+    [
+        [1.0, 0.0],
+        [[1.0, 0.0]] * 3,
+        [[1.0]] * 4,
+        [[float("inf"), 1.0]] * 4,
+    ],
+)
+def test_invalid_token_matrices_do_not_enter_an_index(
+    model: LoadModel,
+    output: object,
+) -> None:
+    instance, _ = model(output, "tokens")
+
+    with pytest.raises(SchemaValidationError, match="contextual token matrix"):
+        instance.predict(
+            PredictionRequest(
+                model_name="qwen_embedding",
+                features={"text": "document", "dimensions": 2},
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("mode", "token_count"), [("pooled", 32769), ("tokens", 2049)]
+)
+def test_context_and_token_output_budgets_precede_native_inference(
+    model: LoadModel,
+    mode: str,
+    token_count: int,
+) -> None:
+    instance, context = model([1.0, 0.0], mode)
+    context.token_count = token_count
+
+    with pytest.raises(SchemaValidationError, match="memory budget"):
+        instance.predict(
+            PredictionRequest(
+                model_name="qwen_embedding",
+                features={"text": "document", "dimensions": 2},
+            )
+        )
+    assert context.inputs == []
+
+
+def test_late_chunking_rejects_missing_tokens_and_invalid_spans(
+    model: LoadModel,
+) -> None:
+    instance, _ = model([[1.0, 0.0], [1.0, 0.0]], "tokens")
     with pytest.raises(SchemaValidationError):
         instance.predict(
             PredictionRequest(
@@ -182,6 +331,59 @@ def test_late_chunking_rejects_missing_tokens_and_invalid_spans() -> None:
                 },
             )
         )
+
+
+def test_cleanup_failure_does_not_leave_the_native_context_available(
+    model: LoadModel,
+) -> None:
+    instance, context = model([1.0, 0.0], "pooled")
+    context.fail_close = True
+
+    with pytest.raises(RuntimeError, match="native close failed"):
+        instance.cleanup()
+
+    with pytest.raises(ModelLoadError, match="uninitialized"):
+        instance.predict(
+            PredictionRequest(
+                model_name="qwen_embedding",
+                features={"text": "appeal", "dimensions": 2},
+            )
+        )
+    assert context.inputs == []
+    instance.cleanup()
+    assert context.close_calls == 1
+
+
+def test_reload_keeps_the_replacement_when_retiring_the_old_context_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    artifact: Path,
+) -> None:
+    old = Context([1.0, 0.0])
+    replacement = Context([0.0, 1.0])
+    contexts = iter((old, replacement))
+
+    def native(**_kwargs: object) -> Context:
+        return next(contexts)
+
+    install_native_runtime(monkeypatch, artifact, native)
+    instance = Qwen3EmbeddingModel()
+    instance.load(str(artifact.parent))
+    old.fail_close = True
+
+    instance.load(str(artifact.parent), n_ctx=8192)
+
+    result = instance.predict(
+        PredictionRequest(
+            model_name="qwen_embedding",
+            features={"text": "appeal", "dimensions": 2},
+        )
+    )
+    assert result.prediction["embedding"] == [0.0, 1.0]
+    assert old.close_calls == 1
+    assert old.inputs == []
+    assert replacement.inputs == ["appeal"]
+    instance.cleanup()
+    assert replacement.close_calls == 1
 
 
 if __name__ == "__main__":

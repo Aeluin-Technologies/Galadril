@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
+use bytes::Bytes;
 
 use crate::domain::models::FileEvent;
 
@@ -15,11 +16,11 @@ pub const HEADER_PIPELINE_REVISION: &str = "galadril-pipeline-revision";
 /// Rejects ambiguous tenant identifiers before touching a shared connection.
 pub fn validate_pipeline_tenant(tenant: &str) -> Result<()> {
     ensure!(
-        !tenant.is_empty()
-            && tenant.len() <= 64
-            && tenant
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        !tenant.is_empty() &&
+            tenant.len() <= 64 &&
+            tenant.bytes().all(|b| b.is_ascii_alphanumeric() ||
+                b == b'_' ||
+                b == b'-'),
         "Invalid pipeline tenant"
     );
     Ok(())
@@ -27,11 +28,11 @@ pub fn validate_pipeline_tenant(tenant: &str) -> Result<()> {
 
 fn validate_identity_segment(value: &str, label: &str) -> Result<()> {
     ensure!(
-        !value.is_empty()
-            && value.len() <= 128
-            && value.bytes().all(|byte| byte.is_ascii_alphanumeric()
-                || byte == b'_'
-                || byte == b'-'),
+        !value.is_empty() &&
+            value.len() <= 128 &&
+            value.bytes().all(|byte| byte.is_ascii_alphanumeric() ||
+                byte == b'_' ||
+                byte == b'-'),
         "Invalid {label}"
     );
     Ok(())
@@ -41,11 +42,11 @@ fn validate_identity_segment(value: &str, label: &str) -> Result<()> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PipelineIdentity {
     /// Tenant capability used to read the published snapshot.
-    pub tenant_id: String,
+    tenant_id: String,
     /// Stable logical pipeline identifier.
-    pub pipeline_id: String,
+    pipeline_id: String,
     /// Opaque immutable Registry revision identifier.
-    pub revision_id: String,
+    revision_id: String,
 }
 
 impl PipelineIdentity {
@@ -63,6 +64,21 @@ impl PipelineIdentity {
             pipeline_id: pipeline_id.to_owned(),
             revision_id: revision_id.to_owned(),
         })
+    }
+
+    /// Tenant namespace the runtime publication belongs to.
+    pub fn tenant_id(&self) -> &str {
+        &self.tenant_id
+    }
+
+    /// Stable logical pipeline identifier.
+    pub fn pipeline_id(&self) -> &str {
+        &self.pipeline_id
+    }
+
+    /// Immutable revision selected by the Registry runtime endpoint.
+    pub fn revision_id(&self) -> &str {
+        &self.revision_id
     }
 
     /// Returns the canonical identity consumed by Vision command routing.
@@ -145,7 +161,7 @@ pub struct AuthzHints {
     pub authentication_provenance: Option<String>,
     /// Stable scoped delegation identifier for cross-service lineage.
     pub delegation_id: Option<String>,
-    /// Opaque Gateway capability; Intake cannot create an IFC calculation.
+    /// Opaque Gateway capability required for trusted raw ingestion.
     pub gol_admission: Option<String>,
 }
 
@@ -163,50 +179,6 @@ impl std::fmt::Debug for AuthzHints {
 }
 
 impl AuthzHints {
-    /// Maps internal viewers collection into metadata-safe strings.
-    pub fn viewers_csv(&self) -> Option<String> {
-        let mut out = String::new();
-        for v in &self.viewers {
-            let v = v.trim();
-            if v.is_empty() {
-                continue;
-            }
-            if !out.is_empty() {
-                out.push(',');
-            }
-            out.push_str(v);
-        }
-        if out.is_empty() { None } else { Some(out) }
-    }
-
-    /// Asserts critical tenancy constraints on creation.
-    pub fn require_tenant_owner(
-        tenant: Option<String>,
-        owner: Option<String>,
-        viewers: Vec<String>,
-    ) -> Result<Self> {
-        let tenant = tenant
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
-            .context("authz tenant is required")?;
-        let owner = owner
-            .map(|o| o.trim().to_string())
-            .filter(|o| !o.is_empty())
-            .context("authz owner is required")?;
-
-        Ok(Self {
-            tenant: Some(tenant),
-            viewers,
-            owner: Some(owner),
-            source_principal: Some("service:gateway".to_string()),
-            permission: Some("ingest".to_string()),
-            resource: None,
-            authentication_provenance: None,
-            delegation_id: None,
-            gol_admission: None,
-        })
-    }
-
     /// Validates the infrastructure-authenticated Gateway delegation.
     pub fn require_trusted_ingestion(&self, object_key: &str) -> Result<&str> {
         let tenant = self
@@ -226,9 +198,12 @@ impl AuthzHints {
         if self.permission.as_deref() != Some("ingest") {
             anyhow::bail!("object delegation does not permit ingestion");
         }
-        let expected_resource =
-            format!("raw:{}", object_key.trim_start_matches('/'));
-        if self.resource.as_deref() != Some(expected_resource.as_str()) {
+        let object_key = object_key.trim_start_matches('/');
+        let resource_key = self
+            .resource
+            .as_deref()
+            .and_then(|resource| resource.strip_prefix("raw:"));
+        if resource_key != Some(object_key) {
             anyhow::bail!("object delegation resource mismatch");
         }
         self.authentication_provenance
@@ -241,16 +216,19 @@ impl AuthzHints {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .context("delegation identifier is required")?;
-        if self.gol_admission.as_deref().is_some_and(|handle| {
-            handle.is_empty()
-                || handle.len() > 4096
-                || handle.chars().any(char::is_whitespace)
-                || handle.chars().any(char::is_control)
-        }) {
+        let admission = self
+            .gol_admission
+            .as_deref()
+            .context("GOL admission is required")?;
+        if admission.is_empty() ||
+            admission.len() > 4096 ||
+            admission
+                .chars()
+                .any(|value| value.is_whitespace() || value.is_control())
+        {
             anyhow::bail!("invalid GOL admission handle");
         }
         let path_tenant = object_key
-            .trim_start_matches('/')
             .split('/')
             .next()
             .context("object key is missing tenant prefix")?;
@@ -264,96 +242,18 @@ impl AuthzHints {
 /// Driven port for remote binary interactions.
 #[async_trait]
 pub trait BlobStorage: Send + Sync {
-    /// Pushes atomic binary blocks.
-    async fn upload_file(
-        &self,
-        file_name: &str,
-        data: &[u8],
-    ) -> Result<String>;
-
-    /// Transmits data blocks alongside explicit multi-tenant constraints.
-    async fn upload_file_with_authz(
-        &self,
-        key: &str,
-        data: &[u8],
-        authz: &AuthzHints,
-    ) -> Result<String>;
-
-    /// Pulls atomic payload references.
-    async fn download_file(&self, file_url: &str) -> Result<Vec<u8>>;
+    /// Reads the raw object bytes after admission; adapters must bound the
+    /// payload size.
+    async fn download_file(&self, key: &str) -> Result<Bytes>;
 
     /// Queries associated ownership and reader tags.
     async fn authz_hints(&self, bucket: &str, key: &str)
     -> Result<AuthzHints>;
-
-    /// Lists object keys under a given storage prefix.
-    async fn list_objects(&self, prefix: &str) -> Result<Vec<(String, i64)>>;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn viewers_csv_none_when_empty() {
-        let h = AuthzHints {
-            tenant: Some("t1".to_string()),
-            viewers: vec![],
-            owner: Some("u1".to_string()),
-            source_principal: None,
-            permission: None,
-            resource: None,
-            authentication_provenance: None,
-            delegation_id: None,
-            gol_admission: None,
-        };
-        assert_eq!(h.viewers_csv(), None);
-    }
-
-    #[test]
-    fn viewers_csv_trims_and_joins() {
-        let h = AuthzHints {
-            tenant: Some("t1".to_string()),
-            viewers: vec![" user:a ".to_string(), "user:b".to_string()],
-            owner: Some("u1".to_string()),
-            source_principal: None,
-            permission: None,
-            resource: None,
-            authentication_provenance: None,
-            delegation_id: None,
-            gol_admission: None,
-        };
-        assert_eq!(h.viewers_csv().as_deref(), Some("user:a,user:b"));
-    }
-
-    #[test]
-    fn require_tenant_owner_validates() -> Result<()> {
-        let ok = AuthzHints::require_tenant_owner(
-            Some(" tenant:acme ".to_string()),
-            Some(" user:alice ".to_string()),
-            vec![],
-        )?;
-        assert_eq!(ok.tenant.as_deref(), Some("tenant:acme"));
-        assert_eq!(ok.owner.as_deref(), Some("user:alice"));
-
-        assert!(
-            AuthzHints::require_tenant_owner(None, Some("x".into()), vec![])
-                .is_err()
-        );
-        assert!(
-            AuthzHints::require_tenant_owner(Some("x".into()), None, vec![])
-                .is_err()
-        );
-        assert!(
-            AuthzHints::require_tenant_owner(
-                Some(" ".into()),
-                Some("x".into()),
-                vec![]
-            )
-            .is_err()
-        );
-        Ok(())
-    }
 
     #[test]
     fn trusted_ingestion_binds_tenant_resource_and_provenance() {
@@ -368,7 +268,7 @@ mod tests {
                 "https://issuer.example".to_owned(),
             ),
             delegation_id: Some("delegation-1".to_owned()),
-            gol_admission: None,
+            gol_admission: Some("admission-1".to_owned()),
         };
         assert_eq!(
             trusted
@@ -376,6 +276,27 @@ mod tests {
                 .ok(),
             Some("tenant-a")
         );
+
+        assert_eq!(
+            trusted
+                .require_trusted_ingestion("//tenant-a/topic/object")
+                .ok(),
+            Some("tenant-a")
+        );
+        assert!(
+            trusted
+                .require_trusted_ingestion("tenant-a/topic/object-other")
+                .is_err()
+        );
+
+        let mut missing_admission = trusted.clone();
+        missing_admission.gol_admission = None;
+        assert!(
+            missing_admission
+                .require_trusted_ingestion("tenant-a/topic/object")
+                .is_err()
+        );
+
         assert!(
             trusted
                 .require_trusted_ingestion("tenant-b/topic/object")
@@ -404,9 +325,9 @@ mod tests {
                 "https://issuer.example".to_owned(),
             ),
             delegation_id: Some("delegation-1".to_owned()),
-            gol_admission: None,
+            gol_admission: Some("admission-1".to_owned()),
         };
-        let mut invalid = Vec::with_capacity(8);
+        let mut invalid = Vec::with_capacity(11);
 
         let mut case = trusted.clone();
         case.tenant = None;
@@ -428,6 +349,15 @@ mod tests {
         invalid.push(case);
         let mut case = trusted.clone();
         case.delegation_id = Some(String::new());
+        invalid.push(case);
+        let mut case = trusted.clone();
+        case.gol_admission = Some(String::new());
+        invalid.push(case);
+        let mut case = trusted.clone();
+        case.gol_admission = Some("admission with spaces".to_owned());
+        invalid.push(case);
+        let mut case = trusted.clone();
+        case.gol_admission = Some("a".repeat(4097));
         invalid.push(case);
         let mut case = trusted;
         case.tenant = Some("tenant-b".to_owned());

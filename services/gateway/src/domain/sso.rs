@@ -45,6 +45,16 @@ pub struct ConnectionInput {
 }
 
 impl ConnectionInput {
+    /// Identifies the one selected protocol before crossing an adapter
+    /// boundary.
+    pub fn protocol(&self) -> Result<SsoProtocol> {
+        match (self.oidc_issuer.is_some(), self.saml_metadata.is_some()) {
+            (true, false) => Ok(SsoProtocol::Oidc),
+            (false, true) => Ok(SsoProtocol::Saml),
+            _ => anyhow::bail!("Choose one SSO protocol"),
+        }
+    }
+
     /// Rejects ambiguous protocols and oversized secrets before network I/O.
     pub fn validate(&self) -> Result<()> {
         validate_domain(&self.domain)?;
@@ -96,11 +106,40 @@ impl ConnectionInput {
     }
 }
 
+/// Supported sign-in protocols in persisted connection metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SsoProtocol {
+    Oidc,
+    Saml,
+}
+
+impl SsoProtocol {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Oidc => "oidc",
+            Self::Saml => "saml",
+        }
+    }
+}
+
+impl std::str::FromStr for SsoProtocol {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "oidc" => Ok(Self::Oidc),
+            "saml" => Ok(Self::Saml),
+            _ => anyhow::bail!("Unknown SSO connection protocol"),
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct ConnectionView {
     pub connection_id: String,
     pub domain: String,
-    pub protocol: String,
+    pub protocol: SsoProtocol,
     pub enabled: bool,
     pub jit_provision: bool,
 }
@@ -235,6 +274,33 @@ impl PermissionManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persisted_protocols_use_the_public_wire_names() -> anyhow::Result<()> {
+        for (wire, protocol) in
+            [("oidc", SsoProtocol::Oidc), ("saml", SsoProtocol::Saml)]
+        {
+            assert_eq!(wire.parse::<SsoProtocol>()?, protocol);
+            assert_eq!(
+                serde_json::to_value(protocol)?,
+                serde_json::json!(wire)
+            );
+        }
+        assert!("unknown".parse::<SsoProtocol>().is_err());
+        let mut input: ConnectionInput = serde_json::from_value(
+            serde_json::json!({
+                "domain": "acme.example", "oidc_issuer": "https://idp.acme.example"
+            }),
+        )?;
+        assert_eq!(input.protocol()?, SsoProtocol::Oidc);
+        input.saml_metadata = Some("<EntityDescriptor/>".into());
+        assert!(input.protocol().is_err());
+        input.oidc_issuer = None;
+        assert_eq!(input.protocol()?, SsoProtocol::Saml);
+        input.saml_metadata = None;
+        assert!(input.protocol().is_err());
+        Ok(())
+    }
 
     #[test]
     fn oidc_credentials_can_be_discovered_but_never_partially_supplied()

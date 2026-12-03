@@ -35,6 +35,35 @@ use crate::domain::pengolo::{
     document_scope_allows, file_available, validate_upload,
 };
 
+/// Stable telemetry classification for a failed generation output callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputCallbackStage {
+    Resolve,
+    Authorize,
+    Validate,
+    Persist,
+}
+
+impl OutputCallbackStage {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Resolve => "resolve",
+            Self::Authorize => "authorize",
+            Self::Validate => "validate",
+            Self::Persist => "persist",
+        }
+    }
+}
+
+impl std::fmt::Display for OutputCallbackStage {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        write!(formatter, "pengolo.callback.{}", self.as_str())
+    }
+}
+
 fn execution_context(project: &Record) -> Result<Option<String>> {
     let value = project
         .data
@@ -183,8 +212,15 @@ pub struct PengoloService {
     chatgpt_callback: Option<String>,
 }
 
+/// Identifies the durable output stream behind a local wakeup.
+pub(crate) struct OutputChange {
+    tenant: Box<str>,
+    generation: Box<str>,
+    temporary: bool,
+}
+
 struct WorkspaceSignals {
-    output: tokio::sync::broadcast::Sender<Arc<str>>,
+    output: tokio::sync::broadcast::Sender<Arc<OutputChange>>,
     identity: tokio::sync::watch::Sender<u64>,
 }
 impl WorkspaceSignals {
@@ -198,21 +234,25 @@ impl WorkspaceSignals {
 
 /// Avoids unrelated database replays while retaining reconciliation across
 /// replicas.
-pub async fn wait_for_output(
-    changes: &mut tokio::sync::broadcast::Receiver<Arc<str>>,
+pub(crate) async fn wait_for_output(
+    changes: &mut tokio::sync::broadcast::Receiver<Arc<OutputChange>>,
+    tenant: &str,
     generation_id: &str,
+    temporary: bool,
 ) {
     let deadline = tokio::time::sleep(std::time::Duration::from_secs(2));
     tokio::pin!(deadline);
     loop {
         tokio::select! {
-            event = changes.recv() => {
-                match event {
-                    Ok(id) if id.as_ref() != generation_id => {},
-                    _ => break,
-                }
-            }
+            biased;
+
             () = &mut deadline => break,
+            event = changes.recv() => match event {
+                Ok(change) if change.tenant.as_ref() != tenant ||
+                    change.generation.as_ref() != generation_id ||
+                    change.temporary != temporary => {},
+                _ => break,
+            },
         }
     }
 }
@@ -241,6 +281,8 @@ fn replay_projection(
     generation_id: &str,
     status: &str,
     events: &[OutputEvent],
+    owner: &str,
+    user: &str,
 ) -> Value {
     let status = events
         .last()
@@ -264,7 +306,10 @@ fn replay_projection(
     } else {
         None
     };
-    json!({"events":events,"status":status,"generationId":generation_id,"message":message,"chatRevision":if terminal {Some(chat.revision)} else {None},"chatUpdatedAt":if terminal {Some(chat.updated_at)} else {None}})
+    let can_answer =
+        super::agent_interactions::answer_authority(owner, user, status)
+            .is_ok();
+    json!({"canAnswer":can_answer,"events":events,"status":status,"generationId":generation_id,"message":message,"chatRevision":if terminal {Some(chat.revision)} else {None},"chatUpdatedAt":if terminal {Some(chat.updated_at)} else {None}})
 }
 
 static OUTBOUND_CLIENT: OnceLock<
@@ -785,7 +830,7 @@ impl PengoloService {
         self.verify(actor).await?;
         let mut input =
             crate::domain::document_retrieval::SearchInput::parse(value)?;
-        let private = match &input.project_id {
+        let private = match &input.parameters().project_id {
             Some(project) => {
                 self.private_project(&self.project(actor, project).await?)
                     .await?
@@ -793,9 +838,7 @@ impl PengoloService {
             None => false,
         };
         if private {
-            input.mode =
-                crate::domain::document_retrieval::SearchMode::Lexical;
-            input.include_eskg = false;
+            input.restrict_to_private_project();
         }
         let documents = self
             .documents
@@ -805,7 +848,8 @@ impl PengoloService {
             .search(actor.tenant, actor.user, &input, actor.context)
             .await?;
         self.verify(actor).await?;
-        if let Some(project) = &input.project_id {
+        let project_id = input.parameters().project_id.as_deref();
+        if let Some(project) = project_id {
             self.project(actor, project).await?;
         }
         for hit in &page.hits {
@@ -815,9 +859,8 @@ impl PengoloService {
                 .await?
                 .context("Document unavailable")?;
             ensure!(
-                file.project_id == input.project_id &&
-                    (input.project_id.is_some() ||
-                        file.owner_id == actor.user) &&
+                file.project_id.as_deref() == project_id &&
+                    (project_id.is_some() || file.owner_id == actor.user) &&
                     file.data.get("checksum").and_then(Value::as_str) ==
                         Some(hit.source_checksum.as_str()) &&
                     file.data.get("status").and_then(Value::as_str) ==
@@ -891,9 +934,9 @@ impl PengoloService {
         Ok(true)
     }
 
-    pub fn output_changes(
+    pub(crate) fn output_changes(
         &self,
-    ) -> tokio::sync::broadcast::Receiver<Arc<str>> {
+    ) -> tokio::sync::broadcast::Receiver<Arc<OutputChange>> {
         self.signals.output.subscribe()
     }
 
@@ -907,10 +950,16 @@ impl PengoloService {
             .send_modify(|version| *version = version.wrapping_add(1));
     }
 
-    fn notify_output(&self, id: &str) {
-        if self.signals.output.receiver_count() > 0 &&
-            self.signals.output.send(Arc::from(id)).is_err()
-        {
+    fn notify_output(&self, tenant: &str, generation: &str, temporary: bool) {
+        if self.signals.output.receiver_count() == 0 {
+            return;
+        }
+        let change = Arc::new(OutputChange {
+            tenant: tenant.into(),
+            generation: generation.into(),
+            temporary,
+        });
+        if self.signals.output.send(change).is_err() {
             tracing::debug!(
                 event.name = "pengolo.output.subscriber_disconnected"
             );
@@ -2236,18 +2285,14 @@ impl PengoloService {
         } else {
             "running"
         };
-        let mut projection = replay_projection(&chat, id, status, &events);
-        let can_answer = super::agent_interactions::answer_authority(
+        Ok(replay_projection(
+            &chat,
+            id,
+            status,
+            &events,
             &generation.owner_id,
             actor.user,
-            status,
-        )
-        .is_ok();
-        projection
-            .as_object_mut()
-            .context("Invalid replay projection")?
-            .insert("canAnswer".into(), json!(can_answer));
-        Ok(projection)
+        ))
     }
 
     pub async fn accept_output(
@@ -2260,7 +2305,7 @@ impl PengoloService {
             .store
             .resolve_capability(capability)
             .await
-            .context("pengolo.callback.resolve")?;
+            .context(OutputCallbackStage::Resolve)?;
         ensure!(
             generation.id == generation_id,
             "Invalid generation capability"
@@ -2280,16 +2325,16 @@ impl PengoloService {
         };
         self.authorize_generation(&actor, &generation, temporary)
             .await
-            .context("pengolo.callback.authorize")?;
+            .context(OutputCallbackStage::Authorize)?;
         event
             .validate_tool_progress()
-            .context("pengolo.callback.validate")?;
+            .context(OutputCallbackStage::Validate)?;
         self.store
             .append(&tenant, generation_id, temporary, &event)
             .await
-            .context("pengolo.callback.persist")?;
+            .context(OutputCallbackStage::Persist)?;
         if event.sequence != 0 {
-            self.notify_output(generation_id);
+            self.notify_output(&tenant, generation_id, temporary);
         }
         Ok(())
     }
@@ -2394,7 +2439,7 @@ impl PengoloService {
                 );
             }
             tracing::info!(event.name = "pengolo.generation.cancelled");
-            self.notify_output(&input.id);
+            self.notify_output(actor.tenant, &input.id, input.temporary);
         }
         Ok(json!(true))
     }
@@ -3424,9 +3469,12 @@ mod tests {
             updated_at: 42,
             data: json!({"messages":[{"id":"old","role":"assistant","text":"private old history","generationId":"old-run"},{"id":"user","role":"user","text":"question","generationId":"run"},{"id":"answer","role":"assistant","text":"answer","generationId":"run","status":"completed"}]}),
         };
-        let running = replay_projection(&chat, "run", "running", &[]);
+        let running =
+            replay_projection(&chat, "run", "running", &[], "user", "user");
         assert!(running.get("message").is_none_or(Value::is_null));
-        let finished = replay_projection(&chat, "run", "completed", &[]);
+        assert_eq!(running.get("canAnswer"), Some(&json!(true)));
+        let finished =
+            replay_projection(&chat, "run", "completed", &[], "user", "user");
         assert_eq!(finished.pointer("/message/id"), Some(&json!("answer")));
         assert_eq!(finished.get("chatRevision"), Some(&json!(4)));
         assert!(
@@ -3441,8 +3489,11 @@ mod tests {
                 kind: "completed".into(),
                 content: String::new(),
             }],
+            "user",
+            "user",
         );
         assert_eq!(overlapping.get("status"), Some(&json!("completed")));
+        assert_eq!(overlapping.get("canAnswer"), Some(&json!(false)));
         assert_eq!(overlapping.pointer("/message/id"), Some(&json!("answer")));
         Ok(())
     }
@@ -3454,9 +3505,13 @@ mod tests {
         let mut output = signals.output.subscribe();
         signals
             .output
-            .send(Arc::from("run"))
+            .send(Arc::new(OutputChange {
+                tenant: "tenant".into(),
+                generation: "run".into(),
+                temporary: false,
+            }))
             .map_err(|_| anyhow::anyhow!("Receiver missing"))?;
-        assert_eq!(output.recv().await?.as_ref(), "run");
+        assert_eq!(output.recv().await?.generation.as_ref(), "run");
         let mut identity = signals.identity.subscribe();
         signals
             .identity
@@ -3470,25 +3525,39 @@ mod tests {
     -> Result<()> {
         let signals = WorkspaceSignals::new();
         let mut changes = signals.output.subscribe();
-        signals
-            .output
-            .send(Arc::from("other"))
-            .map_err(|_| anyhow::anyhow!("Receiver missing"))?;
+        for (tenant, generation, temporary) in [
+            ("tenant", "other", false),
+            ("other", "run", false),
+            ("tenant", "run", true),
+        ] {
+            signals
+                .output
+                .send(Arc::new(OutputChange {
+                    tenant: tenant.into(),
+                    generation: generation.into(),
+                    temporary,
+                }))
+                .map_err(|_| anyhow::anyhow!("Receiver missing"))?;
+        }
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(5),
-                wait_for_output(&mut changes, "run")
+                wait_for_output(&mut changes, "tenant", "run", false)
             )
             .await
             .is_err()
         );
         signals
             .output
-            .send(Arc::from("run"))
+            .send(Arc::new(OutputChange {
+                tenant: "tenant".into(),
+                generation: "run".into(),
+                temporary: false,
+            }))
             .map_err(|_| anyhow::anyhow!("Receiver missing"))?;
         tokio::time::timeout(
             std::time::Duration::from_millis(50),
-            wait_for_output(&mut changes, "run"),
+            wait_for_output(&mut changes, "tenant", "run", false),
         )
         .await?;
         Ok(())

@@ -1,6 +1,7 @@
 //! Retain the calculation boundary while a trusted worker performs I/O.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -75,20 +76,19 @@ impl Permits {
         entries.retain(|_, permit| now < permit.expires);
         ensure!(entries.len() < self.capacity, "GOL effect capacity reached");
         let id = Uuid::new_v4();
-        ensure!(!entries.contains_key(&id), "GOL effect unavailable");
-        entries.insert(
-            id,
-            Permit {
-                tenant: tenant.into(),
-                calculation: calculation.into(),
-                invalid,
-                expires: now
-                    .checked_add(self.lifetime)
-                    .context("GOL effect lifetime unavailable")?,
-                completed: false,
-                _boundary: boundary,
-            },
-        );
+        let Entry::Vacant(slot) = entries.entry(id) else {
+            anyhow::bail!("GOL effect unavailable");
+        };
+        slot.insert(Permit {
+            tenant: tenant.into(),
+            calculation: calculation.into(),
+            invalid,
+            expires: now
+                .checked_add(self.lifetime)
+                .context("GOL effect lifetime unavailable")?,
+            completed: false,
+            _boundary: boundary,
+        });
         Ok(id.simple().to_string())
     }
 
@@ -113,17 +113,16 @@ impl Permits {
             .entries
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL effects unavailable"))?;
-        let Some(permit) = entries.get(&id) else {
+        let Entry::Occupied(slot) = entries.entry(id) else {
             return Ok(false);
         };
+        let permit = slot.get();
         if permit.tenant.as_ref() != tenant ||
             permit.calculation.as_ref() != calculation
         {
             return Ok(false);
         }
-        let Some(mut permit) = entries.remove(&id) else {
-            return Ok(false);
-        };
+        let mut permit = slot.remove();
         let live = now < permit.expires;
         if succeeded && live {
             // Disarm the drop guard only after recording a known successful

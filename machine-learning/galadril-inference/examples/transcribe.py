@@ -9,11 +9,11 @@ from galadril_inference.loading.loader import ArtifactLoader
 
 
 class HuggingFaceMockLoader(ArtifactLoader):
-    async def resolve(self, name: str, version: str) -> str:
+    async def resolve(self, model_name: str, version: str) -> str:
         return str(Path(__file__).parent.resolve() / "artifacts" / "whisper")
 
-    async def exists(self, name: str, version: str) -> bool:
-        return name == "whisper"
+    async def exists(self, model_name: str, version: str) -> bool:
+        return model_name == "whisper"
 
     async def upload(
         self, model_name: str, version: str, local_path: str

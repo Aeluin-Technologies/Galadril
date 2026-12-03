@@ -69,7 +69,7 @@ const sizes: Record<ControlSize, string> = {
   md: "min-h-9 px-3",
   lg: "min-h-11 px-4",
 };
-async function click(event: MouseEvent) {
+const click = async (event: MouseEvent) => {
   if (props.disabled || busy.value) {
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -92,7 +92,7 @@ async function click(event: MouseEvent) {
   } finally {
     pending.value = false;
   }
-}
+};
 </script>
 
 <template>

@@ -2,41 +2,62 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
+from typing import Literal, cast
 from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
 import pytest
-from galadril_ontology import GolDenied
-from galadril_pipeline.config import PipelineStep
+from galadril_ontology import GolDenied, protected_gol_effect
+from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand
-from galadril_vision.adapters.routing import RegexRouter, SlmRouter
+from galadril_pipeline.telemetry_contract import VisionResourceClass
+from galadril_vision.adapters.routing import (
+    RegexRouter,
+    RoutingStepAdapter,
+    SlmRouter,
+)
+from pydantic import JsonValue
 
 
 @pytest.fixture(autouse=True)
-def _unit_release_policy(request: pytest.FixtureRequest) -> Iterator[None]:
-    """Positive transport unit tests supply an explicit fake release policy."""
-    if (
-        request.node.name
-        == "test_slm_without_trusted_transfer_cannot_send_private_content"
-    ):
-        yield
-        return
+def _unit_release_policy() -> Iterator[None]:
+    """Supply an explicit permit for tests of the routing transport."""
 
     @asynccontextmanager
-    async def scope(**kwargs: object) -> AsyncIterator[None]:
+    async def scope(**_kwargs: object) -> AsyncGenerator[None]:
         yield
 
     with patch(
         "galadril_vision.adapters.routing.protected_gol_effect",
-        side_effect=scope,
+        new=scope,
     ):
         yield
 
 
-def step(strategy: str = "regex") -> PipelineStep:
+def step(
+    strategy: Literal["regex", "slm", "metadata"] = "regex",
+    **options: JsonValue,
+) -> PipelineStep:
+    params: dict[str, JsonValue] = {}
+    if strategy == "regex":
+        params = {
+            "field": "record.text",
+            "pattern": r"dossier (?P<case>\d+)",
+            "match_branch": "legal",
+            "default_branch": "general",
+            "gol_transfer_symbol_key": "communication.mail::Message",
+        }
+    elif strategy == "slm":
+        params = {
+            "field": "record.text",
+            "instructions": "Classify",
+            "fallback_models": ["api"],
+            "gol_transfer_symbol_key": "communication.mail::Message",
+        }
+
     return PipelineStep.model_validate(
         {
             "step": "choose",
@@ -45,41 +66,42 @@ def step(strategy: str = "regex") -> PipelineStep:
             "model": "local" if strategy == "slm" else None,
             "input_from": ["input"],
             "branches": {"legal": ["law"], "general": ["archive"]},
-            "params": {
-                "field": "record.text",
-                "gol_transfer_symbol_key": "communication.mail::Message",
-                **(
-                    {
-                        "pattern": r"dossier (?P<case>\d+)",
-                        "match_branch": "legal",
-                        "default_branch": "general",
-                    }
-                    if strategy == "regex"
-                    else {
-                        "instructions": "Classify",
-                        "fallback_models": ["api"],
-                    }
-                ),
-            },
+            "params": params | options,
         }
     )
 
 
-def command(text: str = "dossier 42") -> PipelineCommand:
+def command(
+    text: str = "dossier 42", *, metadata: dict[str, JsonValue] | None = None
+) -> PipelineCommand:
+    record: dict[str, JsonValue] = {"text": text}
+    if metadata is not None:
+        record["metadata"] = metadata
+
     return PipelineCommand(
         correlation_id=uuid4(),
         tenant_id="a",
         pipeline="p",
         step="choose",
-        step_type="route",
-        resource_class="cpu",
-        payload={"record": {"text": text}},
+        step_type=StepType.ROUTE,
+        resource_class=VisionResourceClass.CPU,
+        payload={"record": record},
     )
+
+
+def _scribe_request(request: httpx.Request) -> dict[str, JsonValue]:
+    return cast("dict[str, JsonValue]", json.loads(request.content))
+
+
+def _scribe_content(request: httpx.Request) -> object:
+    text = _scribe_request(request)["text"]
+    assert isinstance(text, str)
+    return cast(object, json.loads(text))
 
 
 def test_regex_extracts_and_selects_only_a_declared_branch() -> None:
     definition = step()
-    handler = RegexRouter(definition)
+    handler = RoutingStepAdapter(definition, "http://scribe")
     event = command()
     result = asyncio.run(handler.execute(event, definition))
     assert result["branch"] == "legal"
@@ -96,8 +118,7 @@ def test_regex_input_and_runtime_are_bounded() -> None:
     handler = RegexRouter(definition)
     with pytest.raises(ValueError, match="bounded"):
         asyncio.run(handler.execute(command("a" * 262145), definition))
-    definition.params.model_extra["pattern"] = "(a+)+$"
-    definition.params.model_extra["timeout_seconds"] = 0.001
+    definition = step(pattern="(a+)+$", timeout_seconds=0.001)
     with pytest.raises(TimeoutError):
         asyncio.run(
             RegexRouter(definition).execute(
@@ -108,7 +129,7 @@ def test_regex_input_and_runtime_are_bounded() -> None:
 
 def test_slm_uses_scribe_aliases_and_records_the_actual_fallback() -> None:
     def respond(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
+        body = _scribe_request(request)
         assert request.url == "http://scribe/pipeline/route"
         assert body["model_alias"] == "local"
         assert body["fallback_models"] == ["api"]
@@ -176,10 +197,8 @@ def test_compiled_transfer_preserves_the_same_payload() -> None:
 def test_regex_can_select_a_metadata_title_without_using_document_text() -> (
     None
 ):
-    definition = step()
-    definition.params.model_extra["field"] = "record.metadata.title"
-    event = command("unrelated content")
-    event.payload["record"]["metadata"] = {"title": "dossier 42"}
+    definition = step(field="record.metadata.title")
+    event = command("unrelated content", metadata={"title": "dossier 42"})
     result = asyncio.run(RegexRouter(definition).execute(event, definition))
     assert result["branch"] == "legal"
 
@@ -187,29 +206,26 @@ def test_regex_can_select_a_metadata_title_without_using_document_text() -> (
 def test_metadata_conditions_match_expected_values_without_type_coercion() -> (
     None
 ):
-    from galadril_vision.adapters.routing import MetadataRouter
-
-    definition = step().model_copy(update={"routing": "metadata"})
-    definition.params.model_extra.clear()
-    definition.params.model_extra.update(
-        {
-            "conditions": {
-                "record.metadata.date": "2026-10-23",
-                "record.metadata.title": "Appeal",
-            },
-            "match_branch": "legal",
-            "default_branch": "general",
-        }
+    definition = step(
+        "metadata",
+        conditions={
+            "record.metadata.date": "2026-10-23",
+            "record.metadata.title": "Appeal",
+        },
+        match_branch="legal",
+        default_branch="general",
     )
-    event = command()
-    event.payload["record"]["metadata"] = {
+    handler = RoutingStepAdapter(definition, "http://scribe")
+    metadata: dict[str, JsonValue] = {
         "date": "2026-10-23",
         "title": "Appeal",
         "private": "excluded",
     }
-    handler = MetadataRouter(definition)
+
+    event = command(metadata=metadata)
     assert asyncio.run(handler.execute(event, definition))["branch"] == "legal"
-    event.payload["record"]["metadata"]["date"] = 20261023
+
+    event = command(metadata=metadata | {"date": 20261023})
     assert (
         asyncio.run(handler.execute(event, definition))["branch"] == "general"
     )
@@ -217,7 +233,7 @@ def test_metadata_conditions_match_expected_values_without_type_coercion() -> (
 
 def test_slm_receives_document_content_and_only_selected_metadata() -> None:
     def respond(request: httpx.Request) -> httpx.Response:
-        content = json.loads(json.loads(request.content)["text"])
+        content = _scribe_content(request)
         assert content == {
             "content": "dossier 42",
             "metadata": {"record.metadata.title": "Appeal"},
@@ -228,15 +244,8 @@ def test_slm_receives_document_content_and_only_selected_metadata() -> None:
         )
 
     async def run() -> None:
-        definition = step("slm")
-        definition.params.model_extra["metadata_fields"] = [
-            "record.metadata.title"
-        ]
-        event = command()
-        event.payload["record"]["metadata"] = {
-            "title": "Appeal",
-            "private": "excluded",
-        }
+        definition = step("slm", metadata_fields=["record.metadata.title"])
+        event = command(metadata={"title": "Appeal", "private": "excluded"})
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(respond)
         ) as client:
@@ -251,19 +260,17 @@ def test_absent_optional_metadata_does_not_prevent_slm_content_routing() -> (
     None
 ):
     def respond(request: httpx.Request) -> httpx.Response:
-        body = json.loads(json.loads(request.content)["text"])
-        assert body["content"] == "dossier 42"
-        assert body["metadata"] == {"record.metadata.title": None}
+        assert _scribe_content(request) == {
+            "content": "dossier 42",
+            "metadata": {"record.metadata.title": None},
+        }
         return httpx.Response(
             200,
             json={"branch": "legal", "model_alias": "local", "fallback": False},
         )
 
     async def run() -> None:
-        definition = step("slm")
-        definition.params.model_extra["metadata_fields"] = [
-            "record.metadata.title"
-        ]
+        definition = step("slm", metadata_fields=["record.metadata.title"])
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(respond)
         ) as client:
@@ -272,10 +279,6 @@ def test_absent_optional_metadata_does_not_prevent_slm_content_routing() -> (
             )
 
     asyncio.run(run())
-
-
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
 
 
 def test_business_conditions_require_both_recipient_and_subject_without_payload_paths() -> (
@@ -361,7 +364,13 @@ def test_slm_without_trusted_transfer_cannot_send_private_content() -> None:
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(response)
         ) as client:
-            with pytest.raises(GolDenied):
+            with (
+                patch(
+                    "galadril_vision.adapters.routing.protected_gol_effect",
+                    new=protected_gol_effect,
+                ),
+                pytest.raises(GolDenied),
+            ):
                 await SlmRouter(
                     definition, "http://scribe", client=client
                 ).execute(command("private-document"), definition)
@@ -371,9 +380,19 @@ def test_slm_without_trusted_transfer_cannot_send_private_content() -> None:
 
 
 def test_explicit_gol_routes_are_distinct_from_algorithm_options() -> None:
-    definition = step()
-    definition.params.model_extra["gol_transfer_symbol_key"] = (
-        "communication.mail::Message"
-    )
+    definition = step(gol_transfer_symbol_key="communication.mail::Message")
     result = asyncio.run(RegexRouter(definition).execute(command(), definition))
     assert result["branch"] == "legal"
+
+
+def test_route_adapter_rejects_steps_without_a_routing_strategy() -> None:
+    definition = PipelineStep.model_validate(
+        {"step": "persist", "type": "sink"}
+    )
+
+    with pytest.raises(ValueError, match="Unknown native routing strategy"):
+        RoutingStepAdapter(definition, "http://scribe")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

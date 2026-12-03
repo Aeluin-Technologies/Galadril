@@ -679,6 +679,36 @@ def test_vision_kafka_probe_has_a_transport_deadline(
     }
 
 
+@pytest.mark.parametrize(
+    ("database_state", "reason"),
+    [
+        ("timeout", "PostgreSQL connection timed out"),
+        ("schema_pending", "PostgreSQL schema is incomplete"),
+        ("ready", "Kafka consumer groups are not ready"),
+    ],
+)
+def test_vision_runtime_reports_the_unready_dependency(
+    monkeypatch: pytest.MonkeyPatch, database_state: str, reason: str
+) -> None:
+    """Preserves dependency-specific evidence across readiness retries."""
+    kafka_probes: list[str] = []
+
+    async def probe_database() -> bool | None:
+        if database_state == "timeout":
+            raise e2e_clients.psycopg.errors.ConnectionTimeout("socket timeout")
+        return True if database_state == "ready" else None
+
+    def probe_consumers() -> None:
+        kafka_probes.append("kafka")
+
+    monkeypatch.setattr(e2e_clients, "vision_database_ready", probe_database)
+    monkeypatch.setattr(e2e_clients, "_vision_consumers_ready", probe_consumers)
+
+    with pytest.raises(RuntimeError, match=reason):
+        asyncio.run(e2e_clients.vision_runtime_ready())
+    assert kafka_probes == (["kafka"] if database_state == "ready" else [])
+
+
 def test_operations_require_a_previous_real_login() -> None:
     """Prevents fixture callers from silently manufacturing an identity."""
     with pytest.raises(RuntimeError, match="has not authenticated"):
@@ -1598,6 +1628,7 @@ def test_configuration_archive_contains_required_runfiles() -> None:
         "observability/otel-collector.yaml",
         "observability/tempo.yaml",
         "application/site-packages/e2e_inference_model.py",
+        "application/site-packages/sitecustomize.py",
         "application/spicedb/schema.zed",
         "database/003-install-extensions.sh",
         "database/004-create-galadril-app.sh",

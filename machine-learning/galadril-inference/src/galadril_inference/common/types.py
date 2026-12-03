@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum, unique
-from typing import Any
 from uuid import uuid4
+
+from pydantic import JsonValue
+
+type ModelSchema = dict[str, JsonValue]
 
 
 def _utcnow() -> datetime:
@@ -59,13 +63,13 @@ class PredictionRequest:
 
     Attributes:
         model_name: Which model should handle this request.
-        features: The input feature dict — keys and types depend on the model.
+        features: Model-owned input values. Models parse their own feature schema.
         request_id: Correlation ID for tracing. Auto-generated if omitted.
         timestamp: When the request was created.
     """
 
     model_name: str
-    features: dict[str, Any]
+    features: Mapping[str, object]
     request_id: str = field(default_factory=_request_id)
     timestamp: datetime = field(default_factory=_utcnow)
 
@@ -76,11 +80,11 @@ class PredictionRequest:
 
 @dataclass(frozen=True, slots=True)
 class PredictionResult:
-    """The outcome of a single inference call."""
+    """Return named model outputs without assuming a model-independent schema."""
 
     model_name: str
     model_version: str
-    prediction: Any
+    prediction: Mapping[str, object]
     confidence: float | None = None
     request_id: str = ""
     latency_ms: float = 0.0

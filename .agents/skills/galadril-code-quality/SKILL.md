@@ -20,5 +20,8 @@ description: >-
 4. Improve assertions, properties or genuinely complex design. Preserve API
    behavior and avoid hiding risk by splitting cohesive functions or suppressing
    diagnostics.
+   In TypeScript and Vue, prefer named `const` arrow bindings over function
+   declarations. Keep ordinary class methods; use a declaration only when a
+   concrete language constraint requires hoisting or overloads.
 5. Report complexity, coverage source and fraction, CRAP, reviewed duplicate
    candidates, surviving mutants and verification limits as applicable.

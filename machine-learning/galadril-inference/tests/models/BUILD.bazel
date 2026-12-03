@@ -1,5 +1,22 @@
 load("@rules_python//python:defs.bzl", "py_test")
 
+# gazelle:resolve py torch //third_party/hipporag/cpu:torch_cpu
+
+alias(
+    name = "eru_contract_test",
+    actual = ":test_eru_contract",
+)
+
+py_test(
+    name = "test_eru_contract",
+    srcs = ["test_eru_contract.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/text",
+        "@pip//pytest",
+    ],
+)
+
 py_test(
     name = "qwen_reranking_test",
     srcs = ["test_qwen_reranking.py"],
@@ -37,8 +54,8 @@ py_test(
     srcs = ["test_siglip.py"],
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/common",
-        "//machine-learning/galadril-inference/src/galadril_inference/core",
-        "//machine-learning/galadril-inference/src/galadril_inference/loading",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding",
+        "@pip//numpy",
         "@pip//pytest",
     ],
 )
@@ -62,6 +79,7 @@ py_test(
     srcs = ["test_runtime.py"],
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/models",
+        "@pip//numpy",
         "@pip//pytest",
     ],
 )
@@ -107,27 +125,51 @@ py_test(
     ],
 )
 
-py_test(
+alias(
     name = "qwen_vl_embedding_test",
-    srcs = ["test_qwen_vl_embedding.py"],
-    main = "test_qwen_vl_embedding.py",
-    deps = [
-        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
-        "//third_party/hipporag/cpu:torch_cpu",
-        "@pip//pillow",
-        "@pip//pytest",
-        "@pip//torchao",
-    ],
+    actual = ":test_qwen_vl_embedding",
 )
 
 py_test(
+    name = "test_qwen_vl_embedding",
+    srcs = ["test_qwen_vl_embedding.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
+        "//third_party/hipporag/cpu:torch_cpu",
+        "@pip//huggingface_hub",
+        "@pip//pillow",
+        "@pip//pytest",
+        "@pip//torchao",
+        "@pip//transformers",
+    ],
+)
+
+alias(
     name = "qwen_vl_embedding_live_test",
-    srcs = ["test_qwen_vl_embedding_live.py"],
-    main = "test_qwen_vl_embedding_live.py",
+    actual = ":test_qwen_vl_embedding_live",
+)
+
+py_test(
+    name = "test_qwen_vl_embedding_live",
     size = "large",
     timeout = "long",
-    tags = ["manual", "requires-network"],
-    exec_properties = {"test.EstimatedMemory": "12GB", "test.EstimatedFreeDiskBytes": "10GB", "test.network": "external"},
-    data = ["//machine-learning/galadril-inference/examples:images/gazelle.png", "//machine-learning/galadril-inference/examples:images/military_camp.png"],
-    deps = ["//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl", "@pip//huggingface_hub", "@pip//pytest"],
+    srcs = ["test_qwen_vl_embedding_live.py"],
+    data = [
+        "//machine-learning/galadril-inference/examples:images/gazelle.png",
+        "//machine-learning/galadril-inference/examples:images/military_camp.png",
+    ],
+    exec_properties = {
+        "test.EstimatedMemory": "12GB",
+        "test.EstimatedFreeDiskBytes": "10GB",
+        "test.network": "external",
+    },
+    tags = [
+        "manual",
+        "requires-network",
+    ],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
+        "@pip//huggingface_hub",
+        "@pip//pytest",
+    ],
 )

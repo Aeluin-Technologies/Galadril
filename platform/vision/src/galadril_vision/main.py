@@ -9,13 +9,13 @@ import re
 import sys
 from collections.abc import Sequence
 
-import structlog
 from faststream import FastStream
 from galadril_registry_api import RegistryClient
+from structlog.stdlib import get_logger
 
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.common.pipelines import (
-    _load_artifact,
+    pipeline_from_artifact,
     wait_for_published_pipeline,
 )
 from galadril_vision.runtime import configure_runtime, prepare_database
@@ -29,7 +29,7 @@ from galadril_vision.telemetry.tracing import (
     shutdown_telemetry,
 )
 
-logger = structlog.get_logger("main")
+logger = get_logger("main")
 
 
 def discovery_tenants(value: str) -> tuple[str, ...]:
@@ -51,13 +51,21 @@ def discovery_tenants(value: str) -> tuple[str, ...]:
     return tenants
 
 
+async def _stop_publication(app: FastStream, task: asyncio.Task[None]) -> None:
+    """Stop the consumer and join its task even when broker shutdown fails."""
+    try:
+        await app.stop()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def serve_publications(
     config: VisionConfig, role: ServiceRole, tenants: tuple[str, ...] | None
 ) -> None:
     """Reload a shared consumer only when immutable deployed revisions change."""
     client = RegistryClient(config.registry)
-    task: asyncio.Task[None] | None = None
-    app: FastStream | None = None
+    consumer: tuple[FastStream, asyncio.Task[None]] | None = None
     current: tuple[tuple[str, str, str], ...] = ()
     try:
         while True:
@@ -87,6 +95,7 @@ async def serve_publications(
                     for tenant, artifact in found
                 )
             )
+            task = consumer[1] if consumer is not None else None
             if identities != current or task is not None and task.done():
                 if task is not None and task.done() and not task.cancelled():
                     error = task.exception()
@@ -96,20 +105,17 @@ async def serve_publications(
                             error_type=type(error).__name__,
                         )
                 pipelines = tuple(
-                    _load_artifact(config, tenant, artifact)
+                    pipeline_from_artifact(config, tenant, artifact)
                     for tenant, artifact in found
                 )
-                if task is not None:
-                    if app is not None:
-                        await app.stop()
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
-                    task = None
+                if consumer is not None:
+                    previous, consumer = consumer, None
+                    await _stop_publication(*previous)
                 if pipelines:
                     app = build_stream_app(
                         config, role=role, pipelines=pipelines
                     )
-                    task = asyncio.create_task(app.run())
+                    consumer = (app, asyncio.create_task(app.run()))
                 current = identities
                 logger.info(
                     "pipeline.discovery.updated",
@@ -117,13 +123,24 @@ async def serve_publications(
                     tenants=len(discovered),
                 )
             await asyncio.sleep(5)
-    finally:
-        if task is not None:
-            if app is not None:
-                await app.stop()
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        await client.close()
+    except BaseException:
+        try:
+            if consumer is not None:
+                await _stop_publication(*consumer)
+        except Exception as error:
+            logger.warning(
+                "pipeline.runtime.stop_failed",
+                error_type=type(error).__name__,
+            )
+        finally:
+            try:
+                await client.close()
+            except Exception as error:
+                logger.warning(
+                    "pipeline.discovery.close_failed",
+                    error_type=type(error).__name__,
+                )
+        raise
 
 
 def create_app(
@@ -139,6 +156,19 @@ def create_app(
     )
     configure_runtime(config, service_name="galadril-vision")
     return build_stream_app(config, role=role)
+
+
+class _Arguments(argparse.Namespace):
+    """Expose the values populated by the command-line parser."""
+
+    bootstrap_config: str
+    role: ServiceRole
+    pipeline_config: str | None
+    prepare_database_only: bool
+    discover_tenants: str | None
+    tenant_id: str | None
+    pipeline_id: str | None
+    revision_id: str | None
 
 
 async def main(argv: Sequence[str] | None = None) -> None:
@@ -189,7 +219,8 @@ async def main(argv: Sequence[str] | None = None) -> None:
         default=os.getenv("VISION_PIPELINE_REVISION"),
         help="Optional immutable Registry revision.",
     )
-    args = parser.parse_args(argv)
+    args = _Arguments()
+    parser.parse_args(argv, namespace=args)
     if args.prepare_database_only:
         config = await asyncio.to_thread(
             VisionConfig.from_yaml, args.bootstrap_config
@@ -201,6 +232,7 @@ async def main(argv: Sequence[str] | None = None) -> None:
         config = await asyncio.to_thread(
             VisionConfig.from_yaml, args.bootstrap_config, args.pipeline_config
         )
+        configure_runtime(config, service_name="galadril-vision")
         pipelines = None
     else:
         config = await asyncio.to_thread(
@@ -234,7 +266,6 @@ async def main(argv: Sequence[str] | None = None) -> None:
                 args.revision_id,
             ),
         )
-    configure_runtime(config, service_name="galadril-vision")
     app = (
         build_stream_app(config, role=args.role)
         if pipelines is None

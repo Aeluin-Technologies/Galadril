@@ -80,7 +80,7 @@ def test_analyze_temporal_data_aligns_and_infers_interval() -> None:
             "outcome": np.arange(12, dtype=float) * 2.0,
         }
     )
-    dag = nx.DiGraph()
+    dag: nx.DiGraph[str] = nx.DiGraph()
     dag.add_edge(
         "cause",
         "outcome",
@@ -208,7 +208,7 @@ def test_windowed_discovery_uses_resampling_fallback_and_prior_support() -> (
             "y": np.arange(30, dtype=float),
         }
     )
-    discovered = nx.DiGraph()
+    discovered: nx.DiGraph[str] = nx.DiGraph()
     discovered.add_edge("x", "y", confidence_score=0.8, optimal_lag=1)
     prior = nx.DiGraph([("x", "y")])
     with patch(
@@ -278,7 +278,7 @@ def test_router_rejects_invalid_computation_budgets(
 def test_static_discovery_uses_only_prior_graph_evidence() -> None:
     """Filters ontology evidence to observable scalar variables."""
     frame = pd.DataFrame({"x": [1.0], "y": [2.0], "label": ["a"]})
-    prior = nx.DiGraph()
+    prior: nx.DiGraph[str] = nx.DiGraph()
     prior.add_edge("x", "y", confidence_score=0.8)
     prior.add_edge("x", "missing")
 
@@ -298,7 +298,7 @@ def test_static_discovery_requires_prior_graph() -> None:
 
 def test_aggregate_dags_calibrates_statistics_and_breaks_cycles() -> None:
     """Uses median evidence, stability filtering, and confidence cycle pruning."""
-    first = nx.DiGraph()
+    first: nx.DiGraph[str] = nx.DiGraph()
     first.add_edge(
         "a",
         "b",
@@ -311,7 +311,7 @@ def test_aggregate_dags_calibrates_statistics_and_breaks_cycles() -> None:
     )
     first.add_edge("b", "a", effect_size=0.1, confidence_score=0.2)
     first.add_edge("rare", "edge", confidence_score=0.9)
-    second = nx.DiGraph()
+    second: nx.DiGraph[str] = nx.DiGraph()
     second.add_edge(
         "a",
         "b",
@@ -355,7 +355,7 @@ def test_align_temporal_data_handles_missing_zero_and_positive_lags() -> None:
     )
     router = AmarthRouter()
     assert router._align_temporal_data(frame, nx.DiGraph(), "out") is frame
-    dag = nx.DiGraph()
+    dag: nx.DiGraph[str] = nx.DiGraph()
     dag.add_edge("cause", "out", optimal_lag=1)
     dag.add_edge("zero", "out", optimal_lag=0)
     aligned = router._align_temporal_data(frame, dag, "out")
@@ -393,7 +393,7 @@ def test_estimate_effects_filters_failures_and_failed_refutations() -> None:
 
 def test_causal_link_defensively_normalizes_optional_attributes() -> None:
     """Clamps probabilities and defaults malformed optional graph attributes."""
-    dag = nx.DiGraph()
+    dag: nx.DiGraph[str] = nx.DiGraph()
     dag.add_edge(
         "source.pc0",
         "target",
@@ -438,8 +438,12 @@ def test_target_resolution_interval_and_cycle_helpers() -> None:
     assert router._infer_interval(frame.iloc[:1], "timestamp") == 0.0
     assert router._infer_interval(frame, None) == 0.0
 
-    cycle = nx.DiGraph()
+    cycle: nx.DiGraph[str] = nx.DiGraph()
     cycle.add_edge("a", "b", confidence_score=0.9)
     cycle.add_edge("b", "a", confidence_score=0.1)
     clean = router._break_cycles(cycle)
     assert list(clean.edges) == [("a", "b")]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

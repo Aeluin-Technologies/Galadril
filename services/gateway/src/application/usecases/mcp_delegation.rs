@@ -18,6 +18,16 @@ pub struct McpContext {
     pub parent: String,
 }
 
+impl McpContext {
+    /// Returns the grant lifetime at the point where access is released.
+    pub fn remaining_at(&self, now: Instant) -> Result<Duration> {
+        self.expires
+            .checked_duration_since(now)
+            .filter(|remaining| !remaining.is_zero())
+            .context("MCP delegation expired")
+    }
+}
+
 #[derive(Default)]
 pub struct McpDelegations {
     grants: Mutex<HashMap<String, Arc<McpContext>>>,
@@ -39,16 +49,22 @@ impl McpDelegations {
             anyhow::anyhow!("MCP delegation registry unavailable")
         })?;
         grants.retain(|_, entry| entry.expires > now);
-        if let Some((token, _)) = grants.iter().find(|(_, entry)| {
-            entry.expires > now + Duration::from_secs(5) &&
-                entry.parent == context.parent &&
-                entry.capability == context.capability &&
-                entry.resource == context.resource &&
-                entry.user == context.user &&
-                entry.tenant == context.tenant &&
-                entry.generation == context.generation &&
-                entry.temporary == context.temporary
-        }) {
+        // Reuse only a grant whose lifetime fits the requested attenuation.
+        if let Some((token, _)) = grants
+            .iter()
+            .filter(|(_, entry)| {
+                entry.expires > now + Duration::from_secs(5) &&
+                    entry.expires <= context.expires &&
+                    entry.parent == context.parent &&
+                    entry.capability == context.capability &&
+                    entry.resource == context.resource &&
+                    entry.user == context.user &&
+                    entry.tenant == context.tenant &&
+                    entry.generation == context.generation &&
+                    entry.temporary == context.temporary
+            })
+            .max_by_key(|(_, entry)| entry.expires)
+        {
             return Ok(token.clone());
         }
         ensure!(grants.len() < 256, "MCP delegation capacity exceeded");
@@ -105,6 +121,33 @@ mod tests {
         for _ in 0..512 {
             assert_eq!(grants.issue(scope())?, token);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn reissuing_a_grant_cannot_extend_the_requested_deadline() -> Result<()> {
+        let grants = McpDelegations::default();
+        let now = Instant::now();
+        let scope = |seconds| McpContext {
+            tenant: "tenant".into(),
+            user: "user".into(),
+            generation: "run".into(),
+            temporary: false,
+            capability: "fixture".into(),
+            resource: "https://mcp.example".into(),
+            expires: now + Duration::from_secs(seconds),
+            parent: "parent".into(),
+        };
+        let long = grants.issue(scope(60))?;
+        let short = grants.issue(scope(15))?;
+        assert_ne!(short, long);
+        assert_eq!(
+            grants
+                .resolve(&short, "fixture", "https://mcp.example")?
+                .expires,
+            scope(15).expires
+        );
+        assert_eq!(grants.issue(scope(60))?, long);
         Ok(())
     }
 

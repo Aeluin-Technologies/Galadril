@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import vue from "eslint-plugin-vue";
 import ts from "typescript-eslint";
-import { typePolicy } from "../testing/type-policy.ts";
+import { arrowFunctionPolicy, typePolicy } from "../testing/type-policy.ts";
 
 export default ts.config(
   ...ts.configs.recommendedTypeChecked,
@@ -22,6 +22,7 @@ export default ts.config(
     linterOptions: { noInlineConfig: true },
     rules: {
       ...typePolicy,
+      ...arrowFunctionPolicy,
       "vue/multi-word-component-names": "off",
       "vue/max-attributes-per-line": "off",
       "vue/html-self-closing": "off",

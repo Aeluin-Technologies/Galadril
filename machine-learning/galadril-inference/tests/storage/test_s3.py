@@ -1,61 +1,87 @@
-import os
-from collections.abc import AsyncGenerator
+"""Exercise artifact caching against an isolated S3 HTTP endpoint."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Literal
 
 import aioboto3
 import pytest
+import pytest_asyncio
 from galadril_inference.common.exceptions import ArtifactResolutionError
 from galadril_inference.storage.s3 import S3Loader
-from moto import mock_aws
+from moto.server import ThreadedMotoServer
+
+if TYPE_CHECKING:
+    from types_aiobotocore_s3 import S3Client
+
+_BUCKET = "models"
+
+
+@dataclass(frozen=True, slots=True)
+class S3Fixture:
+    """Keep test traffic and placeholder credentials scoped to the emulator."""
+
+    client: S3Client
+    endpoint: str
+
+    def loader(self, cache_dir: Path) -> S3Loader:
+        """Create a loader wired only to the test endpoint."""
+        return S3Loader(
+            bucket=_BUCKET,
+            cache_dir=cache_dir,
+            endpoint_url=self.endpoint,
+            aws_access_key="testing",
+            aws_secret_key="testing",
+        )
 
 
 @pytest.fixture
-def aws_credentials() -> None:
-    """Mock AWS credentials for testing."""
-    os.environ["AWS_ACCESS_KEY_ID"] = "testing"
-    os.environ["AWS_SECRET_ACCESS_KEY"] = "testing"
-    os.environ["AWS_SECURITY_TOKEN"] = "testing"
-    os.environ["AWS_SESSION_TOKEN"] = "testing"
-    os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
+def s3_endpoint() -> Iterator[str]:
+    """Serve actual HTTP responses so the asynchronous SDK can consume them."""
+    server = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
+    server.start()
+    try:
+        host, port = server.get_host_and_port()
+        yield f"http://{host}:{port}"
+    finally:
+        server.stop()
 
 
-@pytest.fixture
-async def mock_s3_env(
-    aws_credentials: None,
-) -> AsyncGenerator[tuple[Any, str], None]:
-    """Provide a mocked S3 environment prepopulated with dummy data.
-
-    Yields:
-        A tuple containing the active aioboto3 client and the mock bucket name.
-    """
-    with mock_aws():
-        session = aioboto3.Session()
-        async with session.client("s3", region_name="us-east-1") as client:  # type: ignore
-            bucket_name = "models"
-            await client.create_bucket(Bucket=bucket_name)
-
-            await client.put_object(
-                Bucket=bucket_name,
-                Key="test_model/v1/config.json",
-                Body=b'{"type": "mock"}',
-            )
-            await client.put_object(
-                Bucket=bucket_name,
-                Key="test_model/v1/weights.bin",
-                Body=b"01010101",
-            )
-
-            yield client, bucket_name
+@pytest_asyncio.fixture
+async def mock_s3_env(s3_endpoint: str) -> AsyncIterator[S3Fixture]:
+    """Seed a version with two files before handing the client to a test."""
+    session = aioboto3.Session()
+    async with session.client(
+        "s3",
+        region_name="us-east-1",
+        endpoint_url=s3_endpoint,
+        aws_access_key_id="testing",
+        aws_secret_access_key="testing",
+    ) as client:
+        await client.create_bucket(Bucket=_BUCKET)
+        await client.put_object(
+            Bucket=_BUCKET,
+            Key="test_model/v1/config.json",
+            Body=b'{"type": "mock"}',
+        )
+        await client.put_object(
+            Bucket=_BUCKET,
+            Key="test_model/v1/weights.bin",
+            Body=b"01010101",
+        )
+        yield S3Fixture(client, s3_endpoint)
 
 
 @pytest.mark.asyncio
 async def test_s3_loader_upload_and_resolve_nested_artifacts(
-    mock_s3_env: tuple[Any, str],
+    mock_s3_env: S3Fixture,
     tmp_path: Path,
 ) -> None:
     """Test uploading a nested artifact tree and resolving it back locally."""
-    s3_client, bucket_name = mock_s3_env
     cache_dir = tmp_path / "cache"
     source_dir = tmp_path / "source"
     nested_dir = source_dir / "assets" / "nested"
@@ -63,25 +89,21 @@ async def test_s3_loader_upload_and_resolve_nested_artifacts(
     (source_dir / "config.json").write_text('{"type": "uploaded"}')
     (nested_dir / "weights.bin").write_bytes(b"01010101")
 
-    loader = S3Loader(
-        bucket=bucket_name,
-        prefix="",
-        cache_dir=cache_dir,
-    )
+    loader = mock_s3_env.loader(cache_dir)
 
     await loader.upload("uploaded_model", "v1", str(source_dir))
 
     assert await loader.exists("uploaded_model", "v1") is True
 
-    config_response = await s3_client.get_object(
-        Bucket=bucket_name,
+    config_response = await mock_s3_env.client.get_object(
+        Bucket=_BUCKET,
         Key="uploaded_model/v1/config.json",
     )
     async with config_response["Body"] as stream:
         assert (await stream.read()).decode() == '{"type": "uploaded"}'
 
-    weights_response = await s3_client.get_object(
-        Bucket=bucket_name,
+    weights_response = await mock_s3_env.client.get_object(
+        Bucket=_BUCKET,
         Key="uploaded_model/v1/assets/nested/weights.bin",
     )
     async with weights_response["Body"] as stream:
@@ -96,17 +118,72 @@ async def test_s3_loader_upload_and_resolve_nested_artifacts(
 
 
 @pytest.mark.asyncio
+async def test_concurrent_resolves_publish_one_complete_artifact(
+    mock_s3_env: S3Fixture,
+    tmp_path: Path,
+) -> None:
+    """Concurrent loader instances can share the same disk cache."""
+    loaders = [mock_s3_env.loader(tmp_path) for _ in range(4)]
+
+    paths = await asyncio.gather(
+        *(loader.resolve("test_model", "v1") for loader in loaders)
+    )
+
+    assert len(set(paths)) == 1
+    [artifact] = set(paths)
+    destination = Path(artifact)
+    assert (destination / "weights.bin").read_bytes() == b"01010101"
+    assert (destination / "config.json").read_text() == '{"type": "mock"}'
+    assert list(destination.parent.iterdir()) == [destination]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed_coordinate", ("endpoint", "region", "identity")
+)
+async def test_s3_cache_partitions_connection_coordinates(
+    mock_s3_env: S3Fixture,
+    tmp_path: Path,
+    changed_coordinate: Literal["endpoint", "region", "identity"],
+) -> None:
+    primary = mock_s3_env.loader(tmp_path)
+    primary_path = Path(await primary.resolve("test_model", "v1"))
+    await mock_s3_env.client.put_object(
+        Bucket=_BUCKET, Key="test_model/v1/weights.bin", Body=b"changed"
+    )
+
+    secondary = S3Loader(
+        bucket=_BUCKET,
+        cache_dir=tmp_path,
+        endpoint_url=(
+            mock_s3_env.endpoint.replace("127.0.0.1", "localhost")
+            if changed_coordinate == "endpoint"
+            else mock_s3_env.endpoint
+        ),
+        aws_access_key=(
+            "another-test-principal"
+            if changed_coordinate == "identity"
+            else "testing"
+        ),
+        aws_secret_key="testing",
+        aws_region="eu-west-1"
+        if changed_coordinate == "region"
+        else "us-east-1",
+    )
+    secondary_path = Path(await secondary.resolve("test_model", "v1"))
+
+    assert primary_path != secondary_path
+    assert (primary_path / "weights.bin").read_bytes() == b"01010101"
+    assert (secondary_path / "weights.bin").read_bytes() == b"changed"
+
+
+@pytest.mark.asyncio
 async def test_s3_loader_resolve_success(
-    mock_s3_env: tuple[Any, str],
+    mock_s3_env: S3Fixture,
     tmp_path: Path,
 ) -> None:
     """Test resolving downloads files from S3 and caches them locally."""
-    _, bucket_name = mock_s3_env
-    loader = S3Loader(
-        bucket=bucket_name,
-        prefix="",
-        cache_dir=tmp_path,
-    )
+    loader = mock_s3_env.loader(tmp_path)
 
     resolved_path_str = await loader.resolve("test_model", "v1")
     resolved_path = Path(resolved_path_str)
@@ -119,24 +196,19 @@ async def test_s3_loader_resolve_success(
 
 @pytest.mark.asyncio
 async def test_s3_loader_resolve_cache_hit(
-    mock_s3_env: tuple[Any, str],
+    mock_s3_env: S3Fixture,
     tmp_path: Path,
 ) -> None:
     """Test resolving uses the local cache if it is already valid."""
-    s3_client, bucket_name = mock_s3_env
-    loader = S3Loader(
-        bucket=bucket_name,
-        prefix="",
-        cache_dir=tmp_path,
-    )
+    loader = mock_s3_env.loader(tmp_path)
 
     path1 = await loader.resolve("test_model", "v1")
 
-    await s3_client.delete_object(
-        Bucket=bucket_name, Key="test_model/v1/config.json"
+    await mock_s3_env.client.delete_object(
+        Bucket=_BUCKET, Key="test_model/v1/config.json"
     )
-    await s3_client.delete_object(
-        Bucket=bucket_name, Key="test_model/v1/weights.bin"
+    await mock_s3_env.client.delete_object(
+        Bucket=_BUCKET, Key="test_model/v1/weights.bin"
     )
 
     path2 = await loader.resolve("test_model", "v1")
@@ -146,16 +218,11 @@ async def test_s3_loader_resolve_cache_hit(
 
 @pytest.mark.asyncio
 async def test_s3_loader_resolve_raises_when_missing(
-    mock_s3_env: tuple[Any, str],
+    mock_s3_env: S3Fixture,
     tmp_path: Path,
 ) -> None:
     """Test resolving an unknown model raises an ArtifactResolutionError."""
-    _, bucket_name = mock_s3_env
-    loader = S3Loader(
-        bucket=bucket_name,
-        prefix="",
-        cache_dir=tmp_path,
-    )
+    loader = mock_s3_env.loader(tmp_path)
 
     with pytest.raises(ArtifactResolutionError):
         await loader.resolve("missing_model", "v1")
@@ -163,16 +230,11 @@ async def test_s3_loader_resolve_raises_when_missing(
 
 @pytest.mark.asyncio
 async def test_s3_loader_exists(
-    mock_s3_env: tuple[Any, str],
+    mock_s3_env: S3Fixture,
     tmp_path: Path,
 ) -> None:
     """Test existence checking directly queries S3 correctly."""
-    _, bucket_name = mock_s3_env
-    loader = S3Loader(
-        bucket=bucket_name,
-        prefix="",
-        cache_dir=tmp_path,
-    )
+    loader = mock_s3_env.loader(tmp_path)
 
     assert await loader.exists("test_model", "v1") is True
     assert await loader.exists("test_model", "v2") is False
@@ -180,19 +242,18 @@ async def test_s3_loader_exists(
 
 @pytest.mark.asyncio
 async def test_s3_loader_invalidate_cache(
-    mock_s3_env: tuple[Any, str],
+    mock_s3_env: S3Fixture,
     tmp_path: Path,
 ) -> None:
     """Test cache invalidation correctly removes the local directory."""
-    _, bucket_name = mock_s3_env
-    loader = S3Loader(
-        bucket=bucket_name,
-        prefix="",
-        cache_dir=tmp_path,
-    )
+    loader = mock_s3_env.loader(tmp_path)
 
     resolved_path = Path(await loader.resolve("test_model", "v1"))
     assert resolved_path.exists()
 
     await loader.invalidate_cache("test_model", "v1")
     assert not resolved_path.exists()
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

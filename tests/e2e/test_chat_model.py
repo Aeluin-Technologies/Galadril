@@ -5,8 +5,11 @@ import json
 import httpx
 import pytest
 from e2e_chat_model import app
-from galadril_scribe.contracts import RunRequest, Settings
+from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
 from galadril_scribe.runtime import Runtime
+from pydantic import JsonValue, SecretStr, TypeAdapter
+
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
 @pytest.fixture
@@ -34,8 +37,9 @@ async def test_native_agent_uses_tool_results_as_the_only_answer_oracle() -> (
     async def route(request: httpx.Request) -> httpx.Response:
         if request.url.host == "model":
             return await fixture.handle_async_request(request)
-        arguments = json.loads(request.content)
+        arguments = _JSON_OBJECT.validate_json(request.content)
         operation = arguments["operation"]
+        assert isinstance(operation, str)
         operations.append(operation)
         assert request.headers["authorization"] == "Bearer " + "a" * 64
         if operation == "search":
@@ -45,7 +49,9 @@ async def test_native_agent_uses_tool_results_as_the_only_answer_oracle() -> (
 
     settings = Settings(
         gateway_tools_url="http://gateway/internal/chat/tools",
-        models={"fixture": {"model": "e2e", "base_url": "http://model/v1"}},
+        models={
+            "fixture": ModelConfig(model="e2e", base_url="http://model/v1")
+        },
         default_model="fixture",
         max_output_tokens=8192,
     )
@@ -64,14 +70,14 @@ async def test_native_agent_uses_tool_results_as_the_only_answer_oracle() -> (
                             "question": "Find evidence",
                         }
                     ),
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                 )
             )
         ]
     assert sorted(operations) == ["causal", "graph", "search"]
     assert chunks[-1].kind == "completed"
     assert (
-        json.loads(
+        _JSON_OBJECT.validate_json(
             "".join(
                 chunk.content for chunk in chunks if chunk.kind == "content"
             )
@@ -119,33 +125,34 @@ async def test_shared_project_generation_with_attachment_and_calculator_uses_nat
     from galadril_scribe.sandbox import Sandbox
 
     fixture = httpx.ASGITransport(app=app)
-    model_requests: list[dict[str, object]] = []
-    state: dict[str, object] = {}
+    model_requests: list[dict[str, JsonValue]] = []
+    state: dict[str, JsonValue] = {}
 
     async def route(request: httpx.Request) -> httpx.Response:
         if request.url.host == "gateway":
             assert request.headers["authorization"] == "Bearer " + "a" * 64
-            arguments = json.loads(request.content)
+            arguments = _JSON_OBJECT.validate_json(request.content)
             assert arguments["operation"] == "agent_state"
-            if arguments.get("value") is not None:
-                state[arguments["key"]] = arguments["value"]
+            key = arguments["key"]
+            assert isinstance(key, str)
+            value = arguments.get("value")
+            if value is not None:
+                state[key] = value
                 return httpx.Response(200, json=True)
-            return httpx.Response(
-                200, content=json.dumps(state.get(arguments["key"]))
-            )
+            return httpx.Response(200, content=json.dumps(state.get(key)))
         assert request.url.host == "model"
-        model_requests.append(json.loads(request.content))
+        model_requests.append(_JSON_OBJECT.validate_json(request.content))
         return await fixture.handle_async_request(request)
 
     settings = Settings(
         gateway_tools_url="http://gateway/internal/chat/tools",
         models={
-            "fixture": {
-                "model": "e2e",
-                "base_url": "http://model/v1",
-                "reasoning_efforts": ["medium"],
-                "default_reasoning_effort": "medium",
-            }
+            "fixture": ModelConfig(
+                model="e2e",
+                base_url="http://model/v1",
+                reasoning_efforts=("medium",),
+                default_reasoning_effort="medium",
+            )
         },
         default_model="fixture",
         max_output_tokens=8192,
@@ -169,7 +176,7 @@ async def test_shared_project_generation_with_attachment_and_calculator_uses_nat
                             "pengolo": True,
                         }
                     ),
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     attachments=[
                         Attachment(
                             kind="text",
@@ -178,16 +185,18 @@ async def test_shared_project_generation_with_attachment_and_calculator_uses_nat
                     ],
                     library_enabled=True,
                     conversation_memory=True,
-                    tool_ids=[],
+                    tool_ids=(),
                 )
             )
         ]
     assert chunks[-1].kind == "completed"
-    answer = json.loads(
+    answer = _JSON_OBJECT.validate_json(
         "".join(chunk.content for chunk in chunks if chunk.kind == "content")
     )
     assert answer["run_python"] == 2
-    assert answer["_fixture"]["reasoning_effort"] == "medium"
+    fixture_metadata = answer["_fixture"]
+    assert isinstance(fixture_metadata, dict)
+    assert fixture_metadata["reasoning_effort"] == "medium"
     assert len(model_requests) == 2
     assert "checkpoint" in state
 
@@ -223,20 +232,23 @@ async def test_fixture_streams_large_tool_results_in_bounded_chunks() -> None:
             },
         )
     response.raise_for_status()
-    content = []
+    content: list[str] = []
     for line in response.text.splitlines():
-        if line.startswith("data: ") and line != "data: [DONE]":
-            delta = json.loads(line.removeprefix("data: "))["choices"][0][
-                "delta"
-            ]
-            if "content" in delta:
-                content.append(delta["content"])
+        if not line.startswith("data: ") or line == "data: [DONE]":
+            continue
+        frame = _JSON_OBJECT.validate_json(line.removeprefix("data: "))
+        choices = frame["choices"]
+        assert isinstance(choices, list) and choices
+        choice = choices[0]
+        assert isinstance(choice, dict)
+        delta = choice["delta"]
+        assert isinstance(delta, dict)
+        if "content" in delta:
+            text = delta["content"]
+            assert isinstance(text, str)
+            content.append(text)
     assert 2 <= len(content) <= 4
-    assert json.loads("".join(content)) == {"search": evidence}
-
-
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
+    assert _JSON_OBJECT.validate_json("".join(content)) == {"search": evidence}
 
 
 @pytest.mark.anyio
@@ -247,9 +259,11 @@ async def test_document_search_then_read_uses_the_returned_document() -> None:
     async def route(request: httpx.Request) -> httpx.Response:
         if request.url.host == "model":
             return await fixture.handle_async_request(request)
-        arguments = json.loads(request.content)
-        operations.append(arguments["operation"])
-        if arguments["operation"] == "document_search":
+        arguments = _JSON_OBJECT.validate_json(request.content)
+        operation = arguments["operation"]
+        assert isinstance(operation, str)
+        operations.append(operation)
+        if operation == "document_search":
             assert arguments["query"] == "EVdiénce"
             return httpx.Response(
                 200,
@@ -284,7 +298,9 @@ async def test_document_search_then_read_uses_the_returned_document() -> None:
 
     configured = Settings(
         gateway_tools_url="http://gateway/internal/chat/tools",
-        models={"fixture": {"model": "e2e", "base_url": "http://model/v1"}},
+        models={
+            "fixture": ModelConfig(model="e2e", base_url="http://model/v1")
+        },
         default_model="fixture",
     )
     async with httpx.AsyncClient(
@@ -303,7 +319,7 @@ async def test_document_search_then_read_uses_the_returned_document() -> None:
                             "library": True,
                         }
                     ),
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     library_enabled=True,
                 )
             )
@@ -311,3 +327,7 @@ async def test_document_search_then_read_uses_the_returned_document() -> None:
     assert chunks[-1].kind == "completed"
     assert operations == ["document_search", "read_file"]
     assert "forty-two" in "".join(chunk.content for chunk in chunks)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

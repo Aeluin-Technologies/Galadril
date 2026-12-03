@@ -28,11 +28,49 @@ const HARD_LIMIT: usize = 50;
 const SEARCH_BATCH: usize = 32;
 const SEARCH_SCAN_LIMIT: usize = 1024;
 
+/// Traversal order is encoded numerically in existing continuation tokens.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+enum SearchPhase {
+    States = 0,
+    Events = 1,
+    Embeddings = 2,
+}
+
+impl TryFrom<u8> for SearchPhase {
+    type Error = &'static str;
+
+    fn try_from(value: u8) -> std::result::Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::States),
+            1 => Ok(Self::Events),
+            2 => Ok(Self::Embeddings),
+            _ => Err("Invalid search cursor phase"),
+        }
+    }
+}
+
+impl From<SearchPhase> for u8 {
+    fn from(phase: SearchPhase) -> Self {
+        phase as u8
+    }
+}
+
+impl SearchPhase {
+    fn next(self) -> Option<Self> {
+        match self {
+            Self::States => Some(Self::Events),
+            Self::Events => Some(Self::Embeddings),
+            Self::Embeddings => None,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SearchCursor {
     scope: String,
-    phase: u8,
+    phase: SearchPhase,
     offset: u32,
 }
 
@@ -290,16 +328,14 @@ impl SearchService {
             let cursor: SearchCursor =
                 serde_json::from_slice(&URL_SAFE_NO_PAD.decode(after)?)?;
             anyhow::ensure!(
-                cursor.scope == scope &&
-                    cursor.phase < 3 &&
-                    cursor.offset <= 1_000_000,
+                cursor.scope == scope && cursor.offset <= 1_000_000,
                 "Invalid search cursor"
             );
             cursor
         } else {
             SearchCursor {
                 scope,
-                phase: 0,
+                phase: SearchPhase::States,
                 offset: 0,
             }
         };
@@ -307,9 +343,14 @@ impl SearchService {
         let mut items = Vec::with_capacity(limit);
         let mut scanned = 0;
         let mut embedding = None;
-        while cursor.phase < 3 && scanned < SEARCH_SCAN_LIMIT {
+        let after = loop {
+            if scanned >= SEARCH_SCAN_LIMIT {
+                break Some(
+                    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor)?),
+                );
+            }
             let rows: Vec<GlobalSearchHit> = match cursor.phase {
-                0 => {
+                SearchPhase::States => {
                     let rows = if let Some(entity) = query.entity_id {
                         self.states
                             .latest_states_page(
@@ -339,7 +380,9 @@ impl SearchService {
                         })
                         .collect()
                 },
-                1 if query.event_type.is_some() || query.text.is_some() => {
+                SearchPhase::Events
+                    if query.event_type.is_some() || query.text.is_some() =>
+                {
                     self.store
                         .search_events_page(
                             tenant,
@@ -360,7 +403,7 @@ impl SearchService {
                         })
                         .collect()
                 },
-                2 if query.text.is_some() => {
+                SearchPhase::Embeddings if query.text.is_some() => {
                     if embedding.is_none() {
                         embedding = Some(
                             self.embed
@@ -393,7 +436,7 @@ impl SearchService {
                         })
                         .collect()
                 },
-                _ => Vec::new(),
+                SearchPhase::Events | SearchPhase::Embeddings => Vec::new(),
             };
             let exhausted = rows.len() < SEARCH_BATCH;
             for hit in rows {
@@ -422,14 +465,12 @@ impl SearchService {
                 scanned += 1;
             }
             if exhausted {
-                cursor.phase += 1;
+                let Some(next) = cursor.phase.next() else {
+                    break None;
+                };
+                cursor.phase = next;
                 cursor.offset = 0;
             }
-        }
-        let after = if cursor.phase < 3 {
-            Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor)?))
-        } else {
-            None
         };
         tracing::debug!(
             returned = items.len(),
@@ -695,7 +736,7 @@ impl SearchService {
         Ok(())
     }
 
-    /// Searches embeddings while enforcing per-entity visibility.
+    /// Returns visible embeddings with private worker provenance removed.
     pub async fn search_embeddings_explicit(
         &self,
         tenant_id: &str,
@@ -717,10 +758,10 @@ impl SearchService {
             .await?;
 
         let mut out = Vec::with_capacity(rows.len());
-        for r in rows {
+        for mut row in rows {
             let ctx = QueryContext {
-                entity_id: Some(r.entity_id.clone()),
-                modality: Some(r.modality.clone()),
+                entity_id: Some(row.entity_id.clone()),
+                modality: Some(row.modality.clone()),
                 state_type: None,
                 gis_zone: None,
                 ..policy_context.clone()
@@ -730,19 +771,20 @@ impl SearchService {
                     tenant_id,
                     user_id,
                     &ctx,
-                    &r.entity_id,
-                    &r.metadata,
+                    &row.entity_id,
+                    &row.metadata,
                 )
                 .await?;
             if ok {
-                out.push(r);
+                row.metadata = redact_worker_provenance(row.metadata);
+                out.push(row);
             }
         }
 
         Ok(out)
     }
 
-    /// Searches events while enforcing per-event visibility.
+    /// Returns visible events with private worker provenance removed.
     pub async fn search_events_explicit(
         &self,
         tenant_id: &str,
@@ -757,7 +799,7 @@ impl SearchService {
             .search_events(tenant_id, event_type, text, limit)
             .await?;
         let mut authorized = Vec::with_capacity(rows.len());
-        for row in rows {
+        for mut row in rows {
             if self
                 .auth
                 .is_authorized(
@@ -770,6 +812,7 @@ impl SearchService {
                 )
                 .await?
             {
+                row.properties = redact_worker_provenance(row.properties);
                 authorized.push(row);
             }
         }
@@ -916,7 +959,7 @@ mod tests {
         async fn evidence_page(
             &self,
             tenant: &str,
-            _: &crate::domain::evidence::EvidenceFilter,
+            _: &crate::domain::evidence::ValidatedEvidenceFilter,
             _: Option<&str>,
             offset: u32,
             _: usize,
@@ -951,7 +994,7 @@ mod tests {
                 event_id: "event-1".to_owned(),
                 event_type: "changed".to_owned(),
                 event_time_ms: 2,
-                properties: serde_json::json!({"value": 2}),
+                properties: serde_json::json!({"value": 2, "gol_receipt": "private"}),
             }])
         }
 
@@ -968,7 +1011,7 @@ mod tests {
                 entity_id: "embedding-entity-1".to_owned(),
                 modality: "text".to_owned(),
                 created_at_ms: 3,
-                metadata: serde_json::json!({"source": "verified", "event_id": "event-1"}),
+                metadata: serde_json::json!({"source": "verified", "event_id": "event-1", "gol_state_value": "private"}),
                 score: 0.25,
             }])
         }
@@ -1118,6 +1161,15 @@ mod tests {
         ));
         let cursor =
             first.after.as_deref().context("Missing next search page")?;
+        let decoded: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(cursor)?)?;
+        assert_eq!(decoded.get("phase"), Some(&serde_json::json!(1)));
+        let invalid = serde_json::json!({
+            "scope": decoded.get("scope").context("Missing cursor scope")?,
+            "phase": 3,
+            "offset": 0,
+        });
+        assert!(serde_json::from_value::<SearchCursor>(invalid).is_err());
         let second = allowed
             .global_search_page(
                 "tenant_a",
@@ -1268,34 +1320,31 @@ mod tests {
             )
             .await?;
         ensure!(hits.len() == 3);
-        ensure!(
-            allowed
-                .search_embeddings_explicit(
-                    "tenant_a",
-                    "user_a",
-                    &context,
-                    "alpha",
-                    Some("text"),
-                    10,
-                )
-                .await?
-                .len() ==
-                1
-        );
-        ensure!(
-            allowed
-                .search_events_explicit(
-                    "tenant_a",
-                    "user_a",
-                    &context,
-                    Some("changed"),
-                    None,
-                    10,
-                )
-                .await?
-                .len() ==
-                1
-        );
+        let embeddings = allowed
+            .search_embeddings_explicit(
+                "tenant_a",
+                "user_a",
+                &context,
+                "alpha",
+                Some("text"),
+                10,
+            )
+            .await?;
+        ensure!(matches!(embeddings.as_slice(), [embedding]
+                if embedding.metadata == serde_json::json!({"source": "verified", "event_id": "event-1"})));
+
+        let events = allowed
+            .search_events_explicit(
+                "tenant_a",
+                "user_a",
+                &context,
+                Some("changed"),
+                None,
+                10,
+            )
+            .await?;
+        ensure!(matches!(events.as_slice(), [event]
+                if event.properties == serde_json::json!({"value": 2})));
 
         let denied = service(AuthorizationDecision::Deny);
         ensure!(

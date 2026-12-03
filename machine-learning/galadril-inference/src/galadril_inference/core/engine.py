@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import os
 import pkgutil
 import shutil
 import tempfile
 import time
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Sequence
+from contextvars import copy_context
+from dataclasses import dataclass
+from functools import partial
 
-import structlog
+from structlog.stdlib import get_logger
 
 import galadril_inference.models as _models_pkg
 from galadril_inference.common.exceptions import (
@@ -28,12 +29,69 @@ from galadril_inference.common.types import (
 )
 from galadril_inference.core.registry import ModelRegistry
 from galadril_inference.loading.loader import ArtifactLoader
+from galadril_inference.models.base import BaseModel
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
+
+
+@dataclass(slots=True)
+class _StagingDirectory:
+    """Keep the temporary path available to the owner if download fails."""
+
+    path: str | None = None
+
+    def download(self, model: BaseModel) -> str:
+        path = tempfile.mkdtemp()
+        self.path = path
+        model.download(path)
+        return path
+
+
+async def _run_owned_native[T](
+    operation: Callable[[], T], model_name: str
+) -> T:
+    """Drain native work before the caller releases its staging or model."""
+    loop = asyncio.get_running_loop()
+    work = loop.run_in_executor(None, copy_context().run, operation)
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        while not work.cancelled():
+            try:
+                await asyncio.shield(work)
+                break
+            except asyncio.CancelledError:
+                continue
+            except Exception as error:
+                logger.warning(
+                    "model_native_work_failed_after_cancellation",
+                    model_name=model_name,
+                    error_type=type(error).__name__,
+                )
+                break
+        raise
+
+
+async def _initialize_native_weights(
+    model: BaseModel, initialize: Callable[[], None], name: str
+) -> None:
+    """Release native weights if initialization can no longer be published."""
+    try:
+        await _run_owned_native(initialize, name)
+    except asyncio.CancelledError:
+        try:
+            await _run_owned_native(model.cleanup, name)
+        except Exception as error:
+            logger.warning(
+                "cancelled_model_cleanup_failed",
+                model_name=name,
+                error_type=type(error).__name__,
+            )
+        raise
 
 
 class InferenceEngine:
-    """Manages model lifecycles and handles prediction orchestration."""
+    """Own model initialization and dispatch predictions to ready models."""
 
     def __init__(self, loader: ArtifactLoader) -> None:
         """Initializes the inference engine.
@@ -43,345 +101,157 @@ class InferenceEngine:
         """
         self._loader = loader
         self._registry = ModelRegistry()
+        self._loads: dict[str, asyncio.Task[None]] = {}
         logger.info("engine_initialized")
 
-    def _import_model_lazily(self, target_name: str) -> None:
-        """Dynamically scans and imports modules until the target model is found.
-
-        Args:
-            target_name: The name of the model to search for.
-        """
-        if hasattr(self._registry, "discover"):
-            self._registry.discover()
-        if any(
-            meta.name == target_name for meta in self._registry.list_models()
-        ):
+    def _discover_models(self, target: str | None = None) -> None:
+        """Load built-in model modules and register explicitly imported extensions."""
+        self._registry.discover()
+        if target is not None and target in self._registry:
             return
 
-        for module_info in pkgutil.walk_packages(
-            _models_pkg.__path__,
-            prefix=_models_pkg.__name__ + ".",
+        for module in pkgutil.walk_packages(
+            _models_pkg.__path__, prefix=_models_pkg.__name__ + "."
         ):
             if any(
-                skip in module_info.name
-                for skip in [".tests", ".utils", ".benchmarks", "test_"]
+                part in {"tests", "utils", "benchmarks"}
+                or part.startswith("test_")
+                for part in module.name.split(".")
             ):
                 continue
 
             try:
-                importlib.import_module(module_info.name)
-                if hasattr(self._registry, "discover"):
-                    self._registry.discover()
-                if any(
-                    meta.name == target_name
-                    for meta in self._registry.list_models()
-                ):
-                    return
-            except Exception:
-                logger.exception(
+                importlib.import_module(module.name)
+            except Exception as exc:
+                logger.warning(
                     "model_module_import_failed",
-                    module_name=module_info.name,
+                    module_name=module.name,
+                    error_type=type(exc).__name__,
                 )
-
-        for module_info in pkgutil.iter_modules():
-            if module_info.name.startswith(
-                ("_", "test", "distutils", "pydoc", "unittest", "encodings")
-            ):
-                continue
-            if module_info.name in (
-                "boto3",
-                "botocore",
-                "daft",
-                "numpy",
-                "cv2",
-                "asyncio",
-                "structlog",
-                "threading",
-                "tempfile",
-                "shutil",
-                "hashlib",
-                "importlib",
-                "pkgutil",
-                "inspect",
-                "sys",
-                "os",
-                "pathlib",
-                "typing",
-                "collections",
-                "traceback",
-                "uuid",
-                "datetime",
-                "orjson",
-                "ray",
-            ):
                 continue
 
-            try:
-                if module_info.ispkg:
-                    if any(
-                        kw in module_info.name
-                        for kw in ("model", "inference", "plugin", "galadril")
-                    ):
-                        mod = importlib.import_module(module_info.name)
-                        if hasattr(mod, "__path__"):
-                            for sub_info in pkgutil.walk_packages(
-                                mod.__path__, prefix=mod.__name__ + "."
-                            ):
-                                try:
-                                    importlib.import_module(sub_info.name)
-                                    if hasattr(self._registry, "discover"):
-                                        self._registry.discover()
-                                    if any(
-                                        meta.name == target_name
-                                        for meta in self._registry.list_models()
-                                    ):
-                                        return
-                                except Exception:
-                                    pass
-                    else:
-                        try:
-                            models_submodule = f"{module_info.name}.models"
-                            importlib.import_module(models_submodule)
-                            models_mod = importlib.import_module(
-                                models_submodule
-                            )
-                            if hasattr(models_mod, "__path__"):
-                                for sub_info in pkgutil.walk_packages(
-                                    models_mod.__path__,
-                                    prefix=models_mod.__name__ + ".",
-                                ):
-                                    try:
-                                        importlib.import_module(sub_info.name)
-                                        if hasattr(self._registry, "discover"):
-                                            self._registry.discover()
-                                        if any(
-                                            meta.name == target_name
-                                            for meta in self._registry.list_models()
-                                        ):
-                                            return
-                                    except Exception:
-                                        pass
-                        except ImportError:
-                            pass
-                else:
-                    if (
-                        "model" in module_info.name
-                        or "inference" in module_info.name
-                    ):
-                        importlib.import_module(module_info.name)
-                        if hasattr(self._registry, "discover"):
-                            self._registry.discover()
-                        if any(
-                            meta.name == target_name
-                            for meta in self._registry.list_models()
-                        ):
-                            return
-            except Exception:
-                pass
-
-        if hasattr(self._registry, "discover"):
             self._registry.discover()
+            if target is not None and target in self._registry:
+                return
 
-    def _import_all_model_modules_full(self) -> None:
-        """Performs a comprehensive scan and imports all model modules."""
-        for module_info in pkgutil.walk_packages(
-            _models_pkg.__path__,
-            prefix=_models_pkg.__name__ + ".",
-        ):
-            if any(
-                skip in module_info.name
-                for skip in [".tests", ".utils", ".benchmarks", "test_"]
-            ):
-                continue
-            try:
-                importlib.import_module(module_info.name)
-            except Exception:
-                logger.exception(
-                    "model_module_import_failed",
-                    module_name=module_info.name,
-                )
+    async def load_model(
+        self,
+        name: str,
+        *,
+        initialize: Callable[[BaseModel, str], None] | None = None,
+    ) -> None:
+        """Load a model once per engine and let callers wait independently.
 
-        for module_info in pkgutil.iter_modules():
-            if module_info.name.startswith(
-                ("_", "test", "distutils", "pydoc", "unittest", "encodings")
-            ):
-                continue
-            if module_info.name in (
-                "boto3",
-                "botocore",
-                "daft",
-                "numpy",
-                "cv2",
-                "asyncio",
-                "structlog",
-                "threading",
-                "tempfile",
-                "shutil",
-                "hashlib",
-                "importlib",
-                "pkgutil",
-                "inspect",
-                "sys",
-                "os",
-                "pathlib",
-                "typing",
-                "collections",
-                "traceback",
-                "uuid",
-                "datetime",
-                "orjson",
-                "ray",
-            ):
-                continue
-            try:
-                if module_info.ispkg:
-                    if any(
-                        kw in module_info.name
-                        for kw in ("model", "inference", "plugin", "galadril")
-                    ):
-                        mod = importlib.import_module(module_info.name)
-                        if hasattr(mod, "__path__"):
-                            for sub_info in pkgutil.walk_packages(
-                                mod.__path__, prefix=mod.__name__ + "."
-                            ):
-                                try:
-                                    importlib.import_module(sub_info.name)
-                                except Exception:
-                                    pass
-                else:
-                    if (
-                        "model" in module_info.name
-                        or "inference" in module_info.name
-                    ):
-                        importlib.import_module(module_info.name)
-            except Exception:
-                pass
-
-        if hasattr(self._registry, "discover"):
-            self._registry.discover()
-
-    async def load_model(self, name: str, **kwargs: Any) -> None:
-        """Loads a model's artifacts into memory, bootstrapping from the backend if required.
+        The engine retains an in-progress load if a caller cancels its wait.
+        Concurrent callers share the initializer of the initiating call.
 
         Args:
             name: Name of the model to load.
-            **kwargs: Additional parameters passed to the model's load hook.
+            initialize: Optional model adapter for non-default initialization.
+                It receives the selected model and resolved artifact path.
 
         Raises:
             ModelLoadError: If loading, downloading, or bootstrapping fails.
         """
-        if not any(meta.name == name for meta in self._registry.list_models()):
-            await asyncio.to_thread(self._import_model_lazily, name)
+        if name not in self._registry:
+            await asyncio.to_thread(self._discover_models, name)
 
         model = self._registry.get(name)
-        meta = model.meta()
 
         if self._registry.status(name) == ModelStatus.READY:
             logger.debug("model_already_loaded", model_name=name)
             return
 
-        self._registry.set_status(name, ModelStatus.LOADING)
+        task = self._loads.get(name)
+        if task is None or task.done():
+            self._registry.set_status(name, ModelStatus.LOADING)
+            load = (
+                model.load if initialize is None else partial(initialize, model)
+            )
+            task = asyncio.create_task(self._initialize_model(model, load))
+            self._loads[name] = task
+            task.add_done_callback(partial(self._release_load, name))
 
+        await asyncio.shield(task)
+
+    def _release_load(self, name: str, task: asyncio.Future[None]) -> None:
+        """Release the completed load even when every caller has gone away."""
+        if self._loads.get(name) is task:
+            del self._loads[name]
+        if not task.cancelled():
+            task.exception()
+
+    async def _initialize_model(
+        self, model: BaseModel, initialize: Callable[[str], None]
+    ) -> None:
+        """Prepare and initialize weights while the engine owns the load."""
+        meta = model.meta()
         try:
             if not await self._loader.exists(meta.name, meta.version):
-                logger.warning(
-                    "model_missing_on_remote_storage_starting_bootstrap",
-                    model_name=meta.name,
-                    version=meta.version,
-                )
-
-                tmpdir = await asyncio.to_thread(tempfile.mkdtemp)
-                try:
-                    logger.info(
-                        "instantiating_model_for_upstream_download",
-                        model_name=meta.name,
-                        version=meta.version,
-                    )
-                    await asyncio.to_thread(model.download, tmpdir)
-
-                    logger.info(
-                        "uploading_bootstrapped_artifacts_to_remote",
-                        model_name=meta.name,
-                        version=meta.version,
-                    )
-
-                    if hasattr(self._loader, "upload"):
-                        await self._loader.upload(
-                            meta.name, meta.version, tmpdir
-                        )
-                    elif hasattr(self._loader, "bucket") and hasattr(
-                        self._loader, "prefix"
-                    ):
-                        import aioboto3
-
-                        session = aioboto3.Session()
-                        endpoint_url = getattr(
-                            self._loader, "endpoint_url", None
-                        )
-                        bucket = self._loader.bucket
-                        remote_prefix = f"{self._loader.prefix}/{meta.name}/{meta.version}".strip(
-                            "/"
-                        )
-
-                        def _collect_local_files() -> list[tuple[str, str]]:
-                            collected = []
-                            for root, _, files in os.walk(tmpdir):
-                                for file in files:
-                                    local_file_path = os.path.join(root, file)
-                                    relative_path = os.path.relpath(
-                                        local_file_path, tmpdir
-                                    )
-                                    collected.append(
-                                        (local_file_path, relative_path)
-                                    )
-                            return collected
-
-                        local_files = await asyncio.to_thread(
-                            _collect_local_files
-                        )
-                        io_semaphore = asyncio.Semaphore(10)
-
-                        client_context: Any = session.client(
-                            "s3", endpoint_url=endpoint_url
-                        )
-                        async with client_context as s3_client:
-
-                            async def _upload_task(
-                                local_path: str, rel_path: str
-                            ) -> None:
-                                s3_key = f"{remote_prefix}/{rel_path}"
-                                async with io_semaphore:
-                                    await s3_client.upload_file(
-                                        local_path, bucket, s3_key
-                                    )
-
-                            await asyncio.gather(
-                                *(
-                                    _upload_task(lp, rp)
-                                    for lp, rp in local_files
-                                )
-                            )
-                    else:
-                        raise NotImplementedError(
-                            f"The artifact loader '{type(self._loader).__name__}' does not implement 'upload' "
-                            f"and no agnostical S3 fallback layout could be determined."
-                        )
-                finally:
-                    await asyncio.to_thread(shutil.rmtree, tmpdir)
+                await self._bootstrap_artifacts(model, meta)
 
             artifact_path = await self._loader.resolve(meta.name, meta.version)
-            await asyncio.to_thread(model.load, artifact_path, **kwargs)
+            await _initialize_native_weights(
+                model, partial(initialize, artifact_path), meta.name
+            )
 
+        except asyncio.CancelledError:
+            self._registry.set_status(meta.name, ModelStatus.ERROR)
+            raise
         except Exception as exc:
-            self._registry.set_status(name, ModelStatus.ERROR)
-            raise ModelLoadError(name, str(exc)) from exc
+            self._registry.set_status(meta.name, ModelStatus.ERROR)
+            logger.warning(
+                "model_load_failed",
+                model_name=meta.name,
+                version=meta.version,
+                error_type=type(exc).__name__,
+            )
+            raise ModelLoadError(
+                meta.name,
+                "Artifact preparation or model initialization failed.",
+            ) from None
 
-        self._registry.set_status(name, ModelStatus.READY)
+        self._registry.set_status(meta.name, ModelStatus.READY)
         logger.info("model_ready", model_name=meta.name, version=meta.version)
+
+    async def _bootstrap_artifacts(
+        self, model: BaseModel, meta: ModelMeta
+    ) -> None:
+        """Stage upstream weights without obscuring a failed publication."""
+        logger.info(
+            "model_artifact_bootstrap_started",
+            model_name=meta.name,
+            version=meta.version,
+        )
+
+        staging = _StagingDirectory()
+        published = False
+        try:
+            staged_path = await _run_owned_native(
+                partial(staging.download, model), meta.name
+            )
+            await self._loader.upload(meta.name, meta.version, staged_path)
+            published = True
+        finally:
+            path = staging.path
+            if path is not None:
+                try:
+                    await _run_owned_native(
+                        partial(shutil.rmtree, path), meta.name
+                    )
+                except OSError as error:
+                    if published:
+                        raise
+                    logger.warning(
+                        "model_artifact_cleanup_failed",
+                        model_name=meta.name,
+                        version=meta.version,
+                        error_type=type(error).__name__,
+                    )
 
     async def load_all(self) -> None:
         """Discovers and loads all available models."""
-        await asyncio.to_thread(self._import_all_model_modules_full)
+        await asyncio.to_thread(self._discover_models)
         for meta in self._registry.list_models():
             try:
                 await self.load_model(meta.name)
@@ -389,18 +259,26 @@ class InferenceEngine:
                 logger.exception("model_load_skipped", model_name=meta.name)
 
     def unload_model(self, name: str) -> None:
-        """Unloads the specified model and triggers its cleanup method.
+        """Clean up the specified model when initialization has settled.
 
         Args:
             name: Name of the model to unload.
+
+        Raises:
+            ModelNotReadyError: If model initialization is in progress.
         """
         model = self._registry.get(name)
+        if self._registry.status(name) == ModelStatus.LOADING:
+            raise ModelNotReadyError(
+                f"Model '{name}' cannot be unloaded during initialization."
+            )
+
         model.cleanup()
         self._registry.set_status(name, ModelStatus.UNLOADED)
         logger.info("model_unloaded", model_name=name)
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
-        """Executes execution on the given request payload and measures execution latency.
+        """Run a ready model and attach caller correlation and elapsed time.
 
         Args:
             request: Prediction request containing model intent and input payload.
@@ -413,8 +291,8 @@ class InferenceEngine:
         """
         name = request.model_name
 
-        if not any(meta.name == name for meta in self._registry.list_models()):
-            self._import_model_lazily(name)
+        if name not in self._registry:
+            self._discover_models(name)
 
         status = self._registry.status(name)
 

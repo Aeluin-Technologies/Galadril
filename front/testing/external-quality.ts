@@ -3,8 +3,11 @@ import { spawnSync } from "node:child_process";
 import {
   cpSync,
   mkdtempSync,
+  readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,6 +20,16 @@ const workspace = mkdtempSync(
 );
 process.on("exit", () => rmSync(workspace, { recursive: true, force: true }));
 
+const stagedTypeScriptFiles = (directory: string): string[] =>
+  readdirSync(directory).flatMap((name) => {
+    const path = join(directory, name);
+    return statSync(path).isDirectory()
+      ? stagedTypeScriptFiles(path)
+      : name.endsWith(".ts")
+        ? [realpathSync(path)]
+        : [];
+  });
+
 for (const path of [
   "infrastructure/envoy",
   "tests/e2e/dashboard",
@@ -27,6 +40,15 @@ for (const path of [
     dereference: true,
   });
 }
+const prettierFiles = [
+  "front/testing",
+  "infrastructure/envoy",
+  "tests/e2e/dashboard",
+].flatMap((directory) => stagedTypeScriptFiles(join(workspace, directory)));
+assert(
+  prettierFiles.length > 0,
+  "No TypeScript files were staged for Prettier",
+);
 symlinkSync(
   join(root, "front/ui/node_modules"),
   join(workspace, "node_modules"),
@@ -72,11 +94,7 @@ const checks = [
       "0",
     ],
   ],
-  [
-    "prettier",
-    "bin/prettier.cjs",
-    ["--check", "{front,infrastructure,tests}/**/*.ts"],
-  ],
+  ["prettier", "bin/prettier.cjs", ["--check", ...prettierFiles]],
   ["typescript", "bin/tsc", ["--project", "tsconfig.json"]],
 ] as const;
 let failed = false;

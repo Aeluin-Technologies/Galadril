@@ -11,13 +11,13 @@ from galadril_inference.loading.loader import ArtifactLoader
 class HuggingFaceMockLoader(ArtifactLoader):
     """Resolve the GLM-OCR model directly from Hugging Face."""
 
-    async def resolve(self, name: str, version: str) -> str:
+    async def resolve(self, model_name: str, version: str) -> str:
         """Return the Hugging Face repository identifier."""
         return "zai-org/GLM-OCR"
 
-    async def exists(self, name: str, version: str) -> bool:
+    async def exists(self, model_name: str, version: str) -> bool:
         """Report whether the requested model is available."""
-        return name == "glm_ocr"
+        return model_name == "glm_ocr"
 
     async def upload(
         self,

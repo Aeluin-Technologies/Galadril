@@ -337,6 +337,63 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn uses_file_extension_when_the_notification_has_no_specific_media_type() {
+        for (key, expected) in [
+            ("capture.CSV", "TABULAR"),
+            ("capture.ndjson", "STRUCTURED"),
+            ("capture.md", "TEXT"),
+            ("capture.pdf", "DOCUMENT"),
+            ("capture.webp", "IMAGE"),
+            ("capture.flac", "AUDIO"),
+            ("capture.webm", "VIDEO"),
+            ("capture.laz", "POINT_CLOUD"),
+            ("capture.raw", "BINARY"),
+        ] {
+            assert_eq!(
+                classify_input_type("application/octet-stream", key),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn spatial_metadata_uses_explicit_coordinates_before_geometry() {
+        let record = json!({
+            "latitude": 48.0, "longitude": 2.0, "altitude_meters": 40,
+            "geometry": {
+                "top_left_lat": 54.0, "top_left_lon": 1.0,
+                "bottom_right_lat": 50.0, "bottom_right_lon": 3.0
+            }
+        });
+        let direct = spatial_metadata(Some(&record));
+        assert_eq!(
+            direct.as_ref().and_then(|value| value.get("latitude")),
+            Some(&json!(48.0))
+        );
+        assert_eq!(
+            direct
+                .as_ref()
+                .and_then(|value| value.get("altitude_meters")),
+            Some(&json!(40.0))
+        );
+
+        let geometry = json!({ "geometry": record.get("geometry") });
+        let inferred = spatial_metadata(Some(&geometry));
+        assert_eq!(
+            inferred.as_ref().and_then(|value| value.get("latitude")),
+            Some(&json!(52.0))
+        );
+        assert_eq!(
+            inferred.as_ref().and_then(|value| value.get("longitude")),
+            Some(&json!(2.0))
+        );
+        assert!(
+            spatial_metadata(Some(&json!({"geometry": {"top_left_lat": 1}})))
+                .is_none()
+        );
+    }
+
     fn event() -> FileEvent {
         FileEvent {
             bucket: "bronze".to_string(),
@@ -349,13 +406,13 @@ mod tests {
         }
     }
 
-    fn route() -> ResolvedRoute {
-        ResolvedRoute {
-            identity: crate::domain::ports::PipelineIdentity {
-                tenant_id: "tenant".to_owned(),
-                pipeline_id: "daily".to_owned(),
-                revision_id: "revision_1".to_owned(),
-            },
+    fn route() -> Result<ResolvedRoute> {
+        Ok(ResolvedRoute {
+            identity: crate::domain::ports::PipelineIdentity::new(
+                "tenant",
+                "daily",
+                "revision_1",
+            )?,
             source_id: "camera-east".to_string(),
             topic: "vision.silver".to_string(),
             schema_path: Some("image.avsc".to_string()),
@@ -364,7 +421,7 @@ mod tests {
             sensor_id: Some("cam-1".to_string()),
             sensor_type: Some("rgb".to_string()),
             device_id: None,
-        }
+        })
     }
 
     #[test]
@@ -375,7 +432,7 @@ mod tests {
     #[test]
     fn context_classifies_input_and_preserves_uncertainty() -> Result<()> {
         let event = event();
-        let route = route();
+        let route = route()?;
         let ids = observation_ids(&event);
         let mut record =
             json!({"confidence": 0.8, "covariance": [1.0, 0.0, 0.0, 1.0]});
@@ -388,16 +445,35 @@ mod tests {
             0,
         )?;
 
-        assert_eq!(record["observation"]["observation_id"], observation_id);
-        assert_eq!(record["observation"]["input_type"], "IMAGE");
         assert_eq!(
-            record["observation"]["lineage"]["correlation_id"],
-            ids.source_object_id
+            record
+                .pointer("/observation/observation_id")
+                .and_then(Value::as_str),
+            Some(observation_id.as_str())
         );
-        assert_eq!(record["observation"]["quality"]["confidence"], 0.8);
         assert_eq!(
-            record["observation"]["quality"]["attributes"]["event_time_source"],
-            "ingestion_fallback"
+            record
+                .pointer("/observation/input_type")
+                .and_then(Value::as_str),
+            Some("IMAGE")
+        );
+        assert_eq!(
+            record
+                .pointer("/observation/lineage/correlation_id")
+                .and_then(Value::as_str),
+            Some(ids.source_object_id.as_str())
+        );
+        assert_eq!(
+            record
+                .pointer("/observation/quality/confidence")
+                .and_then(Value::as_f64),
+            Some(0.8)
+        );
+        assert_eq!(
+            record
+                .pointer("/observation/quality/attributes/event_time_source")
+                .and_then(Value::as_str),
+            Some("ingestion_fallback")
         );
         Ok(())
     }

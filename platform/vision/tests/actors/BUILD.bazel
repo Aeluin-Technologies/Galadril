@@ -18,6 +18,7 @@ py_test(
     srcs = ["test_actor_processor.py"],
     legacy_create_init = False,
     deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//platform/ontology/src/galadril_ontology",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",

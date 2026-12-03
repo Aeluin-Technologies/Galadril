@@ -4,15 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import repeat
+from typing import Literal, NamedTuple, NotRequired, TypedDict, cast
 
 import orjson
-import structlog
+from galadril_ontology import GolDenied, GolEffect
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    ValidationError,
+)
+from structlog.stdlib import get_logger
 
 from galadril_vision.common.config import PostgresConnectorConfig
 from galadril_vision.common.eskg import (
@@ -31,18 +41,17 @@ from galadril_vision.common.types import (
     normalize_tenant_id,
 )
 from galadril_vision.compute.helpers import (
-    _build_state_value,
-    _document_evidence,
-    _extract_embedding_items,
-    _get_vector_dimensions,
-    _get_vector_search_timeout_s,
-    _pad_embedding_if_needed,
+    build_state_value,
+    document_evidence,
+    extract_embedding_items,
+    pad_embedding_if_needed,
     source_metadata,
+    vector_dimensions,
+    vector_search_timeout_seconds,
 )
 from galadril_vision.connectors.postgres.client import PostgresClient
 from galadril_vision.connectors.postgres.graph import GraphStore
 from galadril_vision.connectors.postgres.vector import (
-    CandidateSnapshot,
     IdentityCandidate,
     VectorStore,
 )
@@ -55,24 +64,23 @@ from galadril_vision.identity.contracts import (
     SpatialEvidence,
 )
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _GOL_VALUE = TypeAdapter(dict[str, JsonValue])
+
+
+class PostgresStores(NamedTuple):
+    """The connected client and stores sharing its actor-local ownership."""
+
+    client: PostgresClient
+    vector: VectorStore
+    graph: GraphStore
 
 
 @dataclass(slots=True)
 class PostgresRuntimeState:
-    """Runtime cache containing connection handles and store interfaces.
+    """Publish the complete store group after successful pool initialization."""
 
-    Attributes:
-        client: Cached Postgres client infrastructure mapping.
-        vector_store: Vector operations layer client instance.
-        graph_store: Property graph data storage layout interface.
-        init_lock: Exclusion lock guarding worker initialization blocks.
-    """
-
-    client: PostgresClient | None = None
-    vector_store: VectorStore | None = None
-    graph_store: GraphStore | None = None
+    stores: PostgresStores | None = None
     init_lock: asyncio.Lock | None = None
 
 
@@ -95,77 +103,265 @@ def _clone_postgres_config(
 
 async def get_pg_stores(
     postgres_config: PostgresConnectorConfig, state: PostgresRuntimeState
-) -> tuple[PostgresClient, VectorStore, GraphStore]:
-    """Retrieves or initializes cached structural database layer entities.
-
-    Args:
-        postgres_config: Source connection parameters layout config context.
-        state: Runtime state reference managing cache properties.
-
-    Returns:
-        A tuple containing an operational client, vector store, and graph store.
-    """
-    if (
-        state.client is not None
-        and state.vector_store is not None
-        and state.graph_store is not None
-    ):
-        return state.client, state.vector_store, state.graph_store
+) -> PostgresStores:
+    """Open one pool after composing both stores or return the ready group."""
+    if state.stores is not None:
+        return state.stores
 
     if state.init_lock is None:
         state.init_lock = asyncio.Lock()
 
     async with state.init_lock:
-        if (
-            state.client is not None
-            and state.vector_store is not None
-            and state.graph_store is not None
-        ):
-            return state.client, state.vector_store, state.graph_store
+        if state.stores is not None:
+            return state.stores
 
-        runtime_config = _clone_postgres_config(postgres_config)
+        config = _clone_postgres_config(postgres_config)
         logger.debug(
             "before_get_pg",
-            min_connections=getattr(runtime_config, "min_connections", None),
-            max_connections=getattr(runtime_config, "max_connections", None),
+            min_connections=config.min_connections,
+            max_connections=config.max_connections,
         )
-        client = PostgresClient(runtime_config)
+        client = PostgresClient(config)
+        stores = PostgresStores(
+            client=client,
+            vector=VectorStore(client, config),
+            graph=GraphStore(client, config),
+        )
 
-        try:
-            await client.connect(initialize_database_infrastructure=False)
-            state.client = client
-            state.vector_store = VectorStore(client, runtime_config)
-            state.graph_store = GraphStore(client, runtime_config)
-            logger.info(
-                "postgres_pool_initialized_on_worker",
-                min_connections=getattr(
-                    runtime_config, "min_connections", None
-                ),
-                max_connections=getattr(
-                    runtime_config, "max_connections", None
-                ),
-            )
-        except Exception:
-            state.client = None
-            state.vector_store = None
-            state.graph_store = None
-            raise
+        await client.connect(initialize_database_infrastructure=False)
 
-    assert state.client is not None
-    assert state.vector_store is not None
-    assert state.graph_store is not None
-    return state.client, state.vector_store, state.graph_store
+        state.stores = stores
+        logger.info(
+            "postgres_pool_initialized_on_worker",
+            min_connections=config.min_connections,
+            max_connections=config.max_connections,
+        )
+        return stores
 
 
 def _vector_concurrency_limit(
     postgres_config: PostgresConnectorConfig, item_count: int
 ) -> int:
-    """Calculates maximum execution slots allowable given active pool targets."""
-    max_connections = max(
-        int(getattr(postgres_config, "max_connections", 5)),
-        1,
+    """Bound concurrent work by both the pool and the available items."""
+    return max(1, min(postgres_config.max_connections, item_count))
+
+
+async def _resolve_and_confirm_identity(
+    *,
+    vector_store: VectorStore,
+    resolver: IdentityResolver,
+    tenant_id: str,
+    modality: str,
+    embedding: Sequence[float],
+    top_k: int,
+    timeout_seconds: float,
+    request_for: Callable[[Sequence[IdentityCandidate]], ResolutionRequest],
+) -> ResolutionDecision:
+    """Resolve outside the lock and publish only against a confirmed snapshot.
+
+    The tenant transaction covers confirmation and prototype publication.
+    The resolver can be called again when the catalogue changes before the lock
+    was acquired, so inference must have no durable side effects.
+
+    Raises:
+        IdentityResolutionError: Discovery failed or the catalogue never
+            stabilized within the confirmation limit.
+    """
+    for _ in range(4):
+        try:
+            snapshot = await asyncio.wait_for(
+                vector_store.discover_resolution_candidates(
+                    embedding=embedding,
+                    modality=modality,
+                    tenant_id=tenant_id,
+                    top_k=top_k,
+                ),
+                timeout=timeout_seconds,
+            )
+        except TimeoutError:
+            logger.warning(
+                "identity.candidate_search.failed", reason="deadline"
+            )
+            raise IdentityResolutionError(
+                "candidate discovery timed out"
+            ) from None
+        except Exception:
+            logger.warning("identity.candidate_search.failed", reason="backend")
+            raise IdentityResolutionError(
+                "candidate discovery failed"
+            ) from None
+
+        request = request_for(snapshot.candidates)
+        decision = await resolver.resolve(request)
+
+        async with vector_store.resolution_transaction(
+            tenant_id, modality
+        ) as connection:
+            if not await vector_store.confirm_resolution_candidates(
+                connection, tenant_id, modality, snapshot
+            ):
+                continue
+
+            if (
+                decision.entity_id is not None
+                and decision.licorne_identity_id is not None
+                and not any(
+                    candidate.entity_id == decision.entity_id
+                    for candidate in snapshot.candidates
+                )
+            ):
+                await vector_store.store_identity_prototype_on_connection(
+                    connection,
+                    tenant_id=tenant_id,
+                    modality=modality,
+                    embedding=embedding,
+                    decision=decision,
+                    observation_key=request.observation_key,
+                    spatial=request.spatial,
+                )
+
+        return decision
+
+    raise IdentityResolutionError(
+        "identity candidate domain changed during confirmation"
     )
-    return max(1, min(max_connections, item_count))
+
+
+class _PendingResolution(NamedTuple):
+    """The output envelope and source evidence owned by one batch worker."""
+
+    item: dict[str, object]
+    tenant_id: str
+    modality: str
+    record: Mapping[str, object]
+    ordinal: int
+
+
+async def _resolve_item(
+    pending: _PendingResolution,
+    *,
+    vector_store: VectorStore,
+    postgres_config: PostgresConnectorConfig,
+    resolver: IdentityResolver | None,
+    threshold: float,
+    candidate_top_k: int,
+) -> None:
+    """Resolve one worker-owned envelope and attach the decision for the sink."""
+    item, tenant_id_val, modality_key, record, ordinal = pending
+    padded_vector = pad_embedding_if_needed(
+        item["embedding"],
+        expected_dim=vector_dimensions(postgres_config),
+    )
+    if padded_vector is None:
+        return
+
+    item["embedding"] = padded_vector
+    spatial = _spatial_evidence(record.get("spatial"))
+    probability = _pipeline_probability(item)
+    record_id = str(record.get("record_id") or "record")
+    observation_key = f"{record_id}:{modality_key}:{ordinal}"
+
+    if resolver is not None:
+
+        def request_for(
+            candidates: Sequence[IdentityCandidate],
+        ) -> ResolutionRequest:
+            return ResolutionRequest(
+                tenant_id=tenant_id_val,
+                observation_key=observation_key,
+                source=str(record.get("source") or "unknown"),
+                modality=modality_key,
+                event_time_micros=_event_time_micros(record.get("timestamp")),
+                pipeline_probability=probability,
+                candidates=tuple(
+                    CandidateEvidence(
+                        entity_id=candidate.entity_id,
+                        similarity=candidate.similarity,
+                        licorne_identity_id=candidate.licorne_identity_id,
+                        spatial=_candidate_spatial(candidate),
+                    )
+                    for candidate in candidates
+                ),
+                spatial=spatial,
+                vector_similarity_midpoint=threshold,
+            )
+
+        decision = await _resolve_and_confirm_identity(
+            vector_store=vector_store,
+            resolver=resolver,
+            tenant_id=tenant_id_val,
+            modality=modality_key,
+            embedding=padded_vector,
+            top_k=candidate_top_k,
+            timeout_seconds=vector_search_timeout_seconds(postgres_config),
+            request_for=request_for,
+        )
+    else:
+        try:
+            candidates = await asyncio.wait_for(
+                vector_store.find_resolution_candidates(
+                    embedding=padded_vector,
+                    modality=modality_key,
+                    tenant_id=tenant_id_val,
+                    top_k=candidate_top_k,
+                ),
+                timeout=vector_search_timeout_seconds(postgres_config),
+            )
+        except TimeoutError:
+            logger.warning(
+                "identity.candidate_search.failed", reason="deadline"
+            )
+            raise IdentityResolutionError(
+                "candidate search timed out; refusing to create an "
+                "identity from an unverified empty domain"
+            ) from None
+        except Exception:
+            logger.warning("identity.candidate_search.failed", reason="backend")
+            raise IdentityResolutionError(
+                "candidate search failed; refusing to create an "
+                "identity from an unverified empty domain"
+            ) from None
+
+        if candidates and candidates[0].similarity >= threshold:
+            item["resolved_entity_id"] = candidates[0].entity_id
+            item["is_unknown"] = False
+            item["resolution_action"] = "assign_legacy"
+        else:
+            item["resolved_entity_id"] = _fallback_entity_id(
+                tenant_id_val,
+                record_id,
+                modality_key,
+                ordinal,
+            )
+            item["is_unknown"] = True
+            item["resolution_action"] = "create_legacy"
+        return
+
+    item.update(
+        {
+            "resolved_entity_id": decision.entity_id,
+            "is_unknown": decision.entity_id is None,
+            "resolution_action": decision.action,
+            "resolution_probability": decision.selected_probability,
+            "resolution_probabilities": decision.probabilities,
+            "licorne_identity_id": decision.licorne_identity_id,
+            "licorne_observation_id": decision.observation_id,
+            "licorne_decision_id": decision.decision_id,
+            "licorne_inference_id": decision.inference_id,
+            "licorne_version": decision.final_version,
+            "licorne_created_identity": decision.created_identity,
+            "licorne_iterations": decision.iterations,
+            "licorne_residual": decision.residual,
+            "licorne_exact": decision.exact,
+            "h3_cell": decision.h3_cell,
+        }
+    )
+    if spatial is not None:
+        item["spatial"] = {
+            "latitude": spatial.latitude,
+            "longitude": spatial.longitude,
+            "accuracy_meters": spatial.accuracy_meters,
+        }
 
 
 async def resolve_entities_batch(
@@ -180,21 +376,14 @@ async def resolve_entities_batch(
     records: list[dict[str, object]] | None = None,
     candidate_top_k: int = 8,
 ) -> list[list[dict[str, object]]]:
-    """Resolves extracted entities through pgvector candidates and LI-ESKG.
-
-    Args:
-        state: Runtime database connections state reference tracking active storage layers.
-        postgres_config: Target system connection properties configuration metadata blocks.
-        inference_results: Unstructured record output arrays returned from active prediction targets.
-        tenant_ids: Matching list containing authorization tracking string indices.
-        modality: Fallback processing identity used when inference variables lack explicit type definitions.
-        threshold: Calibrated vector-similarity midpoint.
-        resolver: Actor-local LI-ESKG runtime, or None for the kill-switch path.
-        records: Canonical input records aligned with inference results.
-        candidate_top_k: Bounded pgvector candidate domain size.
+    """Resolve inference results against their admitted tenant and evidence.
 
     Returns:
-        Nested list containing localized dictionary elements mapping resolved database parameters.
+        Resolved items in input order, including empty results.
+
+    Raises:
+        TenantIsolationError: Input rows lack aligned tenant or source evidence.
+        IdentityResolutionError: Candidate lookup or native inference failed.
     """
     if not -1.0 <= threshold <= 1.0:
         raise ValueError(
@@ -202,257 +391,41 @@ async def resolve_entities_batch(
         )
     if not 1 <= candidate_top_k <= 256:
         raise ValueError("candidate_top_k must be within [1, 256]")
-    logger.debug(
-        "before_get_pg",
-        step="resolve_entities",
-        items=len(inference_results),
-    )
-    _, vector_store, _ = await get_pg_stores(postgres_config, state)
-    logger.debug(
-        "after_get_pg",
-        step="resolve_entities",
-        items=len(inference_results),
-    )
+
+    record_count = len(inference_results)
+    if record_count != len(tenant_ids) or (
+        records is not None and len(records) != record_count
+    ):
+        raise TenantIsolationError("identity batch evidence is misaligned")
+    try:
+        tenants = tuple(normalize_tenant_id(tenant) for tenant in tenant_ids)
+    except ValueError:
+        raise TenantIsolationError("identity batch tenant is invalid") from None
+
     resolved_batch: list[list[dict[str, object]]] = []
-    pending_resolutions: list[
-        tuple[dict[str, object], str, str, dict[str, object], int]
-    ] = []
+    pending_resolutions: list[_PendingResolution] = []
 
-    async def _resolve_item(
-        item: dict[str, object],
-        tenant_id_val: str,
-        modality_key: str,
-        record: dict[str, object],
-        ordinal: int,
-        semaphore: asyncio.Semaphore,
-    ) -> None:
-        async with semaphore:
-            vector = item.get("embedding")
-            if vector is None:
-                return
-
-            padded_vector = _pad_embedding_if_needed(
-                vector,
-                expected_dim=_get_vector_dimensions(postgres_config),
-            )
-            if padded_vector is None:
-                return
-
-            item["embedding"] = padded_vector
-            item["model_name"] = modality_key
-            item.setdefault("modality", modality_key)
-            spatial = _spatial_evidence(record.get("spatial"))
-            probability = _pipeline_probability(item)
-            record_id = str(record.get("record_id") or "record")
-            observation_key = f"{record_id}:{modality_key}:{ordinal}"
-
-            async def find_candidates() -> Sequence[
-                IdentityCandidate | _LegacyCandidate
-            ]:
-                try:
-                    if hasattr(vector_store, "find_resolution_candidates"):
-                        return await asyncio.wait_for(
-                            vector_store.find_resolution_candidates(
-                                embedding=padded_vector,
-                                modality=modality_key,
-                                tenant_id=tenant_id_val,
-                                top_k=candidate_top_k,
-                            ),
-                            timeout=_get_vector_search_timeout_s(
-                                postgres_config
-                            ),
-                        )
-                    matches = await asyncio.wait_for(
-                        vector_store.find_similar(
-                            embedding=padded_vector,
-                            modality=modality_key,
-                            tenant_id=tenant_id_val,
-                            top_k=candidate_top_k,
-                        ),
-                        timeout=_get_vector_search_timeout_s(postgres_config),
-                    )
-                    return [
-                        _LegacyCandidate(entity_id, similarity)
-                        for entity_id, similarity in matches
-                    ]
-                except TimeoutError:
-                    logger.warning(
-                        "identity.candidate_search.failed", reason="deadline"
-                    )
-                    raise IdentityResolutionError(
-                        "candidate search timed out; refusing to create an "
-                        "identity from an unverified empty domain"
-                    ) from None
-                except Exception:
-                    logger.warning(
-                        "identity.candidate_search.failed", reason="backend"
-                    )
-                    raise IdentityResolutionError(
-                        "candidate search failed; refusing to create an "
-                        "identity from an unverified empty domain"
-                    ) from None
-
-            async def native_decision(
-                active_resolver: IdentityResolver,
-                candidates: Sequence[IdentityCandidate | _LegacyCandidate],
-            ) -> ResolutionDecision:
-                candidate_evidence = tuple(
-                    CandidateEvidence(
-                        entity_id=candidate.entity_id,
-                        similarity=candidate.similarity,
-                        licorne_identity_id=getattr(
-                            candidate, "licorne_identity_id", None
-                        ),
-                        spatial=_candidate_spatial(candidate),
-                    )
-                    for candidate in candidates
-                )
-                return await active_resolver.resolve(
-                    ResolutionRequest(
-                        tenant_id=tenant_id_val,
-                        observation_key=observation_key,
-                        source=str(record.get("source") or "unknown"),
-                        modality=modality_key,
-                        event_time_micros=_event_time_micros(
-                            record.get("timestamp")
-                        ),
-                        pipeline_probability=probability,
-                        candidates=candidate_evidence,
-                        spatial=spatial,
-                        vector_similarity_midpoint=threshold,
-                    )
-                )
-
-            if resolver is not None and isinstance(vector_store, VectorStore):
-
-                async def discover() -> CandidateSnapshot:
-                    try:
-                        return await asyncio.wait_for(
-                            vector_store.discover_resolution_candidates(
-                                embedding=padded_vector,
-                                modality=modality_key,
-                                tenant_id=tenant_id_val,
-                                top_k=candidate_top_k,
-                            ),
-                            timeout=_get_vector_search_timeout_s(
-                                postgres_config
-                            ),
-                        )
-                    except TimeoutError:
-                        logger.warning(
-                            "identity.candidate_search.failed",
-                            reason="deadline",
-                        )
-                        raise IdentityResolutionError(
-                            "candidate discovery timed out"
-                        ) from None
-                    except Exception:
-                        logger.warning(
-                            "identity.candidate_search.failed", reason="backend"
-                        )
-                        raise IdentityResolutionError(
-                            "candidate discovery failed"
-                        ) from None
-
-                for _ in range(4):
-                    snapshot = await discover()
-                    decision = await native_decision(
-                        resolver, snapshot.candidates
-                    )
-                    async with vector_store.resolution_transaction(
-                        tenant_id_val, modality_key
-                    ) as connection:
-                        if not await vector_store.confirm_resolution_candidates(
-                            connection, tenant_id_val, modality_key, snapshot
-                        ):
-                            continue
-                        if (
-                            decision.entity_id is not None
-                            and decision.licorne_identity_id is not None
-                            and not any(
-                                candidate.entity_id == decision.entity_id
-                                for candidate in snapshot.candidates
-                            )
-                        ):
-                            await vector_store.store_identity_prototype_on_connection(
-                                connection,
-                                tenant_id=tenant_id_val,
-                                modality=modality_key,
-                                embedding=padded_vector,
-                                decision=decision,
-                                observation_key=observation_key,
-                                spatial=spatial,
-                            )
-                        break
-                else:
-                    raise IdentityResolutionError(
-                        "identity candidate domain changed during confirmation"
-                    )
-            else:
-                candidates = await find_candidates()
-                if resolver is None:
-                    if candidates and candidates[0].similarity >= threshold:
-                        item["resolved_entity_id"] = candidates[0].entity_id
-                        item["is_unknown"] = False
-                        item["resolution_action"] = "assign_legacy"
-                    else:
-                        item["resolved_entity_id"] = _fallback_entity_id(
-                            tenant_id_val,
-                            record_id,
-                            modality_key,
-                            ordinal,
-                        )
-                        item["is_unknown"] = True
-                        item["resolution_action"] = "create_legacy"
-                    return
-                decision = await native_decision(resolver, candidates)
-
-            item.update(
-                {
-                    "resolved_entity_id": decision.entity_id,
-                    "is_unknown": decision.entity_id is None,
-                    "resolution_action": decision.action,
-                    "resolution_probability": decision.selected_probability,
-                    "resolution_probabilities": decision.probabilities,
-                    "licorne_identity_id": decision.licorne_identity_id,
-                    "licorne_observation_id": decision.observation_id,
-                    "licorne_decision_id": decision.decision_id,
-                    "licorne_inference_id": decision.inference_id,
-                    "licorne_version": decision.final_version,
-                    "licorne_created_identity": decision.created_identity,
-                    "licorne_iterations": decision.iterations,
-                    "licorne_residual": decision.residual,
-                    "licorne_exact": decision.exact,
-                    "h3_cell": decision.h3_cell,
-                }
-            )
-            if spatial is not None:
-                item["spatial"] = {
-                    "latitude": spatial.latitude,
-                    "longitude": spatial.longitude,
-                    "accuracy_meters": spatial.accuracy_meters,
-                }
-
-    aligned_records = records or [{} for _ in inference_results]
+    aligned_records: Iterable[dict[str, object]] = (
+        records if records is not None else repeat({}, record_count)
+    )
     for inference_data, tenant_id, record in zip(
-        inference_results, tenant_ids, aligned_records, strict=False
+        inference_results, tenants, aligned_records, strict=True
     ):
         if not inference_data or inference_data.get("error"):
             resolved_batch.append([])
             continue
 
-        tenant_id_val = tenant_id or "acme"
-        prediction = inference_data.get("prediction") or {}
+        prediction = inference_data.get("prediction")
         raw_model_name = inference_data.get("model_name")
         model_name = (
             raw_model_name if isinstance(raw_model_name, str) else modality
         )
-        items = _extract_embedding_items(prediction, model_name)
+        items = extract_embedding_items(prediction, model_name)
         raw_modality = inference_data.get("raw_modality")
         model_version = inference_data.get("model_version")
         confidence = inference_data.get("confidence")
 
-        for item in items:
+        for ordinal, item in enumerate(items):
             if raw_modality is not None:
                 item.setdefault("raw_modality", raw_modality)
             if model_version is not None:
@@ -460,63 +433,61 @@ async def resolve_entities_batch(
             if confidence is not None:
                 item.setdefault("confidence", confidence)
 
-        for ordinal, item in enumerate(items):
-            if item.get("embedding") is None:
-                continue
             item_modality = normalize_embedding_modality(
                 item.get("model_name") or item.get("modality") or modality
             )
             item["model_name"] = item_modality
             item.setdefault("modality", item_modality)
             pending_resolutions.append(
-                (item, tenant_id_val, item_modality, record, ordinal)
+                _PendingResolution(
+                    item, tenant_id, item_modality, record, ordinal
+                )
             )
 
         resolved_batch.append(items)
 
     if pending_resolutions:
+        _, vector_store, _ = await get_pg_stores(postgres_config, state)
+        worker_limit = _vector_concurrency_limit(
+            postgres_config, len(pending_resolutions)
+        )
         logger.info(
-            "before_gather",
-            step="resolve_entities",
-            tasks=len(pending_resolutions),
+            "identity.batch.started",
+            items=len(pending_resolutions),
+            workers=worker_limit,
         )
-        semaphore = asyncio.Semaphore(
-            _vector_concurrency_limit(postgres_config, len(pending_resolutions))
-        )
-        await asyncio.gather(
-            *(
-                _resolve_item(
+
+        pending = iter(pending_resolutions)
+
+        async def run_worker() -> None:
+            # Claim the next item on the event loop before yielding to I/O.
+            for item in pending:
+                await _resolve_item(
                     item,
-                    tenant_id_val,
-                    item_modality,
-                    record,
-                    ordinal,
-                    semaphore,
+                    vector_store=vector_store,
+                    postgres_config=postgres_config,
+                    resolver=resolver,
+                    threshold=threshold,
+                    candidate_top_k=candidate_top_k,
                 )
-                for (
-                    item,
-                    tenant_id_val,
-                    item_modality,
-                    record,
-                    ordinal,
-                ) in pending_resolutions
-            )
-        )
-        logger.info(
-            "after_gather",
-            step="resolve_entities",
-            tasks=len(pending_resolutions),
-        )
+
+        workers: list[asyncio.Task[None]] = []
+        try:
+            async with asyncio.TaskGroup() as group:
+                for _ in range(worker_limit):
+                    workers.append(group.create_task(run_worker()))
+        except ExceptionGroup as failure:
+            # Keep the normal single-error contract after all siblings drain.
+            if len(failure.exceptions) == 1:
+                raise failure.exceptions[0] from None
+            raise
+
+        if any(worker.cancelled() for worker in workers):
+            raise asyncio.CancelledError
+
+        logger.info("identity.batch.completed", items=len(pending_resolutions))
 
     return resolved_batch
-
-
-@dataclass(frozen=True, slots=True)
-class _LegacyCandidate:
-    """Compatibility shape for vector-store test doubles and kill-switch mode."""
-
-    entity_id: str
-    similarity: float
 
 
 def _pipeline_probability(item: dict[str, object]) -> float:
@@ -536,9 +507,10 @@ def _spatial_evidence(value: object) -> SpatialEvidence | None:
     """Parses canonical spatial JSON into fixed-size resolver evidence."""
     if not isinstance(value, dict):
         return None
-    latitude = value.get("latitude")
-    longitude = value.get("longitude")
-    accuracy = value.get("accuracy_meters", 0.0)
+    fields = cast(dict[object, object], value)
+    latitude = fields.get("latitude")
+    longitude = fields.get("longitude")
+    accuracy = fields.get("accuracy_meters", 0.0)
     if not isinstance(latitude, (int, float)) or not isinstance(
         longitude, (int, float)
     ):
@@ -548,17 +520,13 @@ def _spatial_evidence(value: object) -> SpatialEvidence | None:
     return SpatialEvidence(float(latitude), float(longitude), float(accuracy))
 
 
-def _candidate_spatial(candidate: object) -> SpatialEvidence | None:
-    """Returns candidate location only when both PostGIS coordinates exist."""
-    latitude = getattr(candidate, "latitude", None)
-    longitude = getattr(candidate, "longitude", None)
+def _candidate_spatial(candidate: IdentityCandidate) -> SpatialEvidence | None:
+    """Return candidate location only when both PostGIS coordinates exist."""
+    latitude = candidate.latitude
+    longitude = candidate.longitude
     if latitude is None or longitude is None:
         return None
-    return SpatialEvidence(
-        float(latitude),
-        float(longitude),
-        float(getattr(candidate, "accuracy_meters", 0.0)),
-    )
+    return SpatialEvidence(latitude, longitude, candidate.accuracy_meters)
 
 
 def _event_time_micros(value: object) -> int:
@@ -631,42 +599,100 @@ async def _upsert_identity_link(
         """,
         (tenant_id, entity_id, licorne_identity_id, licorne_version),
     )
-    row = await cursor.fetchone()
-    if row is None or int(row[0]) != licorne_identity_id:
+    row = cast(tuple[int] | None, await cursor.fetchone())
+    if row is None or row[0] != licorne_identity_id:
         raise RuntimeError(
             "PostgreSQL entity is already linked to a different LI-ESKG identity"
         )
 
 
-def _normalize_authz_tuple(
-    tuple_data: object, tenant_id_val: str
-) -> dict[str, object]:
-    """Validates an Intake relationship without dropping malformed grants."""
-    if not isinstance(tuple_data, dict):
-        raise TenantIsolationError("authorization tuple is not an object")
+class _IntakeRelationship(BaseModel):
+    """Parse the transport shape before resolving tenant-scoped references."""
 
-    resource = tuple_data.get("resource") or tuple_data.get("object")
-    relation = tuple_data.get("relation") or tuple_data.get("permission")
-    subject = (
-        tuple_data.get("subject")
-        or tuple_data.get("principal")
-        or tuple_data.get("user")
+    resource: str = Field(
+        validation_alias=AliasChoices("resource", "object"), min_length=1
+    )
+    relation: Literal["parent", "owner", "reader", "processor"] = Field(
+        validation_alias=AliasChoices("relation", "permission")
+    )
+    subject: str = Field(
+        validation_alias=AliasChoices("subject", "principal", "user"),
+        min_length=1,
+    )
+    source_principal: str | None = None
+
+
+class _IntakeAuthorization(BaseModel):
+    tuples: list[_IntakeRelationship] = Field(default_factory=list)
+    requested_resource: str | None = None
+
+
+class _OutboxRelationship(TypedDict):
+    tenant_id: str
+    resource: str
+    relation: str
+    subject: str
+    source_principal: NotRequired[str]
+
+
+@dataclass(slots=True)
+class _ObservationRelationships:
+    """A source binding and the pending writes owned by its observation."""
+
+    source: str
+    tuples: list[_OutboxRelationship]
+
+
+def _prepare_observation_relationships(
+    payload: dict[str, object] | None, tenant: str
+) -> _ObservationRelationships | None:
+    """Resolve Intake relationships before holding a GOL permit or a pool."""
+    raw_authz = payload.get("authz") if payload is not None else None
+    if raw_authz is None:
+        return None
+
+    try:
+        authz = _IntakeAuthorization.model_validate(raw_authz, strict=True)
+    except ValidationError:
+        raise TenantIsolationError(
+            "invalid Intake authorization payload"
+        ) from None
+    if not authz.tuples:
+        return None
+
+    prefix = f"raw:{tenant}/"
+    source = authz.requested_resource
+    if source is None or not source.startswith(prefix) or source == prefix:
+        raise TenantIsolationError(
+            "derived relationship source is not tenant scoped"
+        )
+
+    return _ObservationRelationships(
+        source,
+        [
+            _bind_intake_relationship(item, tenant, prefix)
+            for item in authz.tuples
+        ],
     )
 
-    if not isinstance(resource, str) or not resource:
-        raise TenantIsolationError("authorization resource is missing")
-    if not resource.startswith(f"raw:{tenant_id_val}/"):
+
+def _bind_intake_relationship(
+    relationship: _IntakeRelationship, tenant: str, prefix: str
+) -> _OutboxRelationship:
+    """Keep every raw grant within Vision's delegated resource boundary."""
+    resource = relationship.resource
+    if not resource.startswith(prefix) or resource == prefix:
         raise TenantIsolationError(
             "authorization resource crosses tenant boundary"
         )
-    if relation not in {"parent", "owner", "reader", "processor"}:
-        raise TenantIsolationError("authorization relation is not Vision-owned")
-    if not isinstance(subject, str) or ":" not in subject:
-        raise TenantIsolationError("authorization subject is not typed")
-    subject_type, subject_id = subject.split(":", 1)
+
+    subject = relationship.subject
+    subject_type, _, subject_id = subject.partition(":")
     if not subject_type or not subject_id:
         raise TenantIsolationError("authorization subject is incomplete")
-    if relation == "parent" and subject != f"tenant:{tenant_id_val}":
+
+    relation = relationship.relation
+    if relation == "parent" and subject != f"tenant:{tenant}":
         raise TenantIsolationError(
             "authorization parent crosses tenant boundary"
         )
@@ -677,18 +703,15 @@ def _normalize_authz_tuple(
     }:
         raise TenantIsolationError("authorization grant subject is invalid")
 
-    normalized: dict[str, object] = {
-        "tenant_id": tenant_id_val,
+    result: _OutboxRelationship = {
+        "tenant_id": tenant,
         "resource": resource,
         "relation": relation,
         "subject": subject,
     }
-
-    source_principal = tuple_data.get("source_principal")
-    if isinstance(source_principal, str) and source_principal:
-        normalized["source_principal"] = source_principal
-
-    return normalized
+    if relationship.source_principal:
+        result["source_principal"] = relationship.source_principal
+    return result
 
 
 @dataclass(slots=True)
@@ -707,89 +730,303 @@ class _SinkObservation:
     event: EventRecord
     effect_index: int
     record_id: str
-    raw_payload: dict[str, object] | None
+    relationships: _ObservationRelationships | None
     entities: list[_SinkEntity]
 
 
 async def _write_observation_outbox(
     conn: AsyncConnection[TupleRow], observation: _SinkObservation
 ) -> None:
-    raw_payload = observation.raw_payload
-    tenant_id_val = observation.event.tenant_id
-    if isinstance(raw_payload, dict):
-        authz_block = raw_payload.get("authz")
-        if isinstance(authz_block, dict):
-            authz_tuples = authz_block.get("tuples")
-            if isinstance(authz_tuples, list) and authz_tuples:
-                canonical_tuples = [
-                    _normalize_authz_tuple(item, tenant_id_val)
-                    for item in authz_tuples
-                ]
-                source_resource = authz_block.get("requested_resource")
-                if not isinstance(
-                    source_resource, str
-                ) or not source_resource.startswith(f"raw:{tenant_id_val}/"):
-                    raise TenantIsolationError(
-                        "derived relationship source is not tenant scoped"
-                    )
-                tenant_subject = f"tenant:{tenant_id_val}"
-                event_resource = (
-                    f"event:{tenant_id_val}/{observation.event.event_id}"
-                )
-                canonical_tuples.extend(
-                    [
-                        {
-                            "tenant_id": tenant_id_val,
-                            "resource": event_resource,
-                            "relation": "parent",
-                            "subject": tenant_subject,
-                        },
-                        {
-                            "tenant_id": tenant_id_val,
-                            "resource": event_resource,
-                            "relation": "source",
-                            "subject": source_resource,
-                        },
-                    ]
-                )
-                entity_ids = {
-                    entry.vertex.vertex_id for entry in observation.entities
+    relationships = observation.relationships
+    if relationships is None:
+        return
+
+    tenant = observation.event.tenant_id
+    tenant_subject = f"tenant:{tenant}"
+    entity_ids = dict.fromkeys(
+        entry.vertex.vertex_id for entry in observation.entities
+    )
+    resources = (
+        f"event:{tenant}/{observation.event.event_id}",
+        *(f"entity_state:{tenant}/{entity_id}" for entity_id in entity_ids),
+    )
+    tuples = relationships.tuples
+    for resource in resources:
+        tuples.extend(
+            (
+                {
+                    "tenant_id": tenant,
+                    "resource": resource,
+                    "relation": "parent",
+                    "subject": tenant_subject,
+                },
+                {
+                    "tenant_id": tenant,
+                    "resource": resource,
+                    "relation": "source",
+                    "subject": relationships.source,
+                },
+            )
+        )
+
+    await conn.execute(
+        """
+        INSERT INTO authz_outbox (
+            tenant_id, object_id, tuples_json, attempts,
+            next_retry_at, created_at, updated_at
+        ) VALUES (%s, %s, %s, 0, NOW(), NOW(), NOW())
+        ON CONFLICT (tenant_id, object_id) DO UPDATE
+        SET tuples_json = EXCLUDED.tuples_json, updated_at = NOW()
+        """,
+        (tenant, observation.record_id, orjson.dumps(tuples).decode("utf-8")),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _SinkEntityProjection:
+    """Defaults and GOL selectors for the entity side of each observation."""
+
+    entity_type: str
+    modality: str
+    edge_type: str
+    state_type: str
+    vector_dimensions: int
+    entity_target: str
+    edge_target: str | None
+    state_target: str | None
+    embedding_target: str | None
+
+
+def _prepare_sink_entity(
+    item: dict[str, object],
+    event: EventRecord,
+    ordinal: int,
+    projection: _SinkEntityProjection,
+    effects: list[GolEffect],
+) -> _SinkEntity | None:
+    """Project one resolved entity and reserve its positions in the effect batch.
+
+    Returns:
+        The storage inputs for the resolved entity, or None without a resolved ID.
+
+    Raises:
+        GolDenied: A mandatory GOL selector or entity proposal is unavailable.
+        ValueError: The native identity reports an invalid version.
+    """
+    entity_id = item.get("resolved_entity_id")
+    if not isinstance(entity_id, str) or not entity_id:
+        return None
+    if not projection.edge_target or not projection.state_target:
+        raise GolDenied("ESKG writes require edge and state GOL targets")
+    target = item.get("gol_symbol_key") or projection.entity_target
+    if not isinstance(target, str):
+        raise GolDenied("ESKG classification unavailable")
+    try:
+        value = _GOL_VALUE.validate_python(item.get("gol_value"), strict=True)
+    except ValidationError:
+        raise GolDenied("ESKG business proposal unavailable") from None
+    tenant = event.tenant_id
+    event_id = event.event_id
+    observed_modality = item.get("modality")
+    raw_modality = item.get("raw_modality")
+    resolution_probability = item.get("resolution_probability")
+    identity = item.get("licorne_identity_id")
+    raw_version = item.get("licorne_version")
+
+    vertex = GraphVertex(
+        vertex_id=entity_id,
+        label=GraphNodeKind.ENTITY,
+        tenant_id=tenant,
+        ontology_ref=resolve_gol_reference(
+            target, tenant, GraphNodeKind.ENTITY
+        ),
+        properties=_GOL_VALUE.validate_python(
+            {
+                "gol_value": value,
+                "observed_type": item.get("entity_type")
+                or item.get("label_type")
+                or projection.entity_type,
+                "is_unknown": item.get("is_unknown", True),
+                "modality": observed_modality or projection.modality,
+                "raw_modality": raw_modality,
+                "label": item.get("label"),
+                "licorne_identity_id": identity,
+                "resolution_probability": resolution_probability,
+            }
+        ),
+    )
+    edge = GraphEdge(
+        entity_id,
+        event_id,
+        str(item.get("edge_type") or projection.edge_type),
+        tenant,
+        _GOL_VALUE.validate_python(
+            {
+                "modality": observed_modality or projection.modality,
+                "raw_modality": raw_modality,
+                "confidence": item.get("confidence"),
+                "resolution_probability": resolution_probability,
+                "licorne_decision_id": item.get("licorne_decision_id"),
+            }
+        ),
+    )
+    modality_key = normalize_embedding_modality(
+        observed_modality or item.get("model_name") or projection.modality
+    )
+    state_name = str(item.get("state_type") or projection.state_type)
+    state_record = EntityStateRecord(
+        entity_id,
+        event_id,
+        state_name,
+        build_state_value(
+            item,
+            modality=modality_key,
+            model_name=modality_key,
+            event_id=event_id,
+        ),
+        event.timestamp,
+        tenant,
+    )
+    raw_embedding = item.get("embedding")
+    vector = (
+        pad_embedding_if_needed(
+            raw_embedding,
+            expected_dim=projection.vector_dimensions,
+        )
+        if raw_embedding is not None
+        else None
+    )
+    embedding = None
+    effect_index = len(effects)
+    effects.extend(
+        (
+            GolEffect(
+                operation="write",
+                target=target,
+                destination="eskg",
+                purpose="persistence",
+                instanceId=entity_id,
+                proposal=value,
+            ),
+            GraphStore.edge_write_effect(edge, projection.edge_target),
+            GraphStore.state_write_effect(
+                state_record, projection.state_target
+            ),
+        )
+    )
+    if vector is not None:
+        if projection.embedding_target is None:
+            raise GolDenied("ESKG writes require an embedding GOL target")
+        embedding = EntityEmbedding(
+            embedding_id=f"{event_id}:{ordinal}",
+            modality=modality_key,
+            vector=vector,
+            tenant_id=tenant,
+            metadata=_GOL_VALUE.validate_python(
+                {
+                    "event_id": event_id,
+                    "timestamp": event.timestamp.isoformat(),
+                    "state_type": state_name,
+                    "entity_type": item.get("entity_type")
+                    or projection.entity_type,
+                    "raw_modality": raw_modality,
+                    "model_name": modality_key,
+                    "model_version": item.get("model_version"),
+                    "licorne_identity_id": identity,
+                    "licorne_version": raw_version,
                 }
-                for entity_id in entity_ids:
-                    entity_resource = (
-                        f"entity_state:{tenant_id_val}/{entity_id}"
+            ),
+        )
+        effects.append(
+            VectorStore.embedding_write_effect(
+                embedding, entity_id, projection.embedding_target
+            )
+        )
+    identity_version = 0
+    if isinstance(identity, int):
+        version = raw_version or 0
+        if not isinstance(version, (str, int, float)):
+            raise ValueError("Invalid LI-ESKG identity version")
+        identity_version = int(version)
+    return _SinkEntity(
+        vertex,
+        effect_index,
+        edge,
+        state_record,
+        embedding,
+        identity if isinstance(identity, int) else None,
+        identity_version,
+    )
+
+
+async def _write_authorized_observations(
+    stores: PostgresStores,
+    *,
+    tenant_id: str,
+    observations: Sequence[_SinkObservation],
+    effects: Sequence[GolEffect],
+    receipts: Sequence[str],
+    edge_target: str | None,
+    state_target: str | None,
+    embedding_target: str | None,
+) -> None:
+    """Persist the authorized write plan in one tenant transaction.
+
+    The caller retains the effect scope until the transaction exits. Receipts
+    must match the effect order recorded in the prepared observations.
+
+    Raises:
+        GolDenied: A resolved entity is missing its authorized proposal.
+    """
+    pg_client, vector_store, graph_store = stores
+    states: list[EntityStateRecord] = []
+    business_values: list[tuple[dict[str, JsonValue], str]] = []
+    embeddings: list[tuple[EntityEmbedding, str]] = []
+    async with (
+        pg_client.tenant_connection(tenant_id) as conn,
+        conn.transaction(),
+    ):
+        for observation in observations:
+            event = observation.event
+            event.properties["gol_receipt"] = receipts[observation.effect_index]
+            await graph_store.insert_event_on_connection(conn, event)
+            await _write_observation_outbox(conn, observation)
+            for entry in observation.entities:
+                vertex = entry.vertex
+                receipt = receipts[entry.effect_index]
+                value = effects[entry.effect_index].proposal
+                if value is None:
+                    raise GolDenied("GOL entity provenance unavailable")
+                vertex.properties["gol_receipt"] = receipt
+                await graph_store.ensure_vertex_on_connection(conn, vertex)
+                if entry.licorne_identity_id is not None:
+                    await _upsert_identity_link(
+                        conn,
+                        tenant_id=tenant_id,
+                        entity_id=vertex.vertex_id,
+                        licorne_identity_id=entry.licorne_identity_id,
+                        licorne_version=entry.licorne_version,
                     )
-                    canonical_tuples.extend(
-                        [
-                            {
-                                "tenant_id": tenant_id_val,
-                                "resource": entity_resource,
-                                "relation": "parent",
-                                "subject": tenant_subject,
-                            },
-                            {
-                                "tenant_id": tenant_id_val,
-                                "resource": entity_resource,
-                                "relation": "source",
-                                "subject": source_resource,
-                            },
-                        ]
-                    )
-                await conn.execute(
-                    """
-                    INSERT INTO authz_outbox (
-                        tenant_id, object_id, tuples_json, attempts,
-                        next_retry_at, created_at, updated_at
-                    ) VALUES (%s, %s, %s, 0, NOW(), NOW(), NOW())
-                    ON CONFLICT (tenant_id, object_id) DO UPDATE
-                    SET tuples_json = EXCLUDED.tuples_json, updated_at = NOW()
-                    """,
-                    (
-                        tenant_id_val,
-                        observation.record_id,
-                        orjson.dumps(canonical_tuples).decode("utf-8"),
-                    ),
+                await graph_store.create_edge_on_connection(
+                    conn, entry.edge, gol_target=edge_target
                 )
+                states.append(entry.state)
+                business_values.append((value, receipt))
+                if entry.embedding is not None:
+                    embeddings.append((entry.embedding, vertex.vertex_id))
+        await graph_store.insert_entity_states_batch_on_connection(
+            conn,
+            states,
+            expected_tenant_id=tenant_id,
+            gol_target=state_target,
+            business_values=business_values,
+        )
+        await vector_store.store_embeddings_batch_on_connection(
+            conn,
+            embeddings,
+            expected_tenant_id=tenant_id,
+            gol_target=embedding_target,
+        )
 
 
 async def sink_to_db_batch(
@@ -815,32 +1052,40 @@ async def sink_to_db_batch(
     gol_embedding_symbol_key: str | None = None,
     event_values: list[dict[str, JsonValue]] | None = None,
 ) -> list[bool]:
-    """Persists resolved model entity graph mappings, state properties, and structural embeddings.
+    """Persist a single tenant's resolved observations under GOL write permits.
+
+    Resolve every observation and validate the effect receipts before opening
+    the write transaction. Commit the graph, vector, and outbox changes
+    together.
 
     Args:
-        state: Connection routing handles state container context.
-        postgres_config: Storage environment properties configuration mappings.
-        resolved_items: Collection arrays parsing identified entity models and vectors.
-        record_ids: Unique primary file mapping sequence keys.
-        sources: Origin tracing label descriptors mapping record paths.
-        tenant_ids: Unique target tracking authorization namespace identifiers.
-        event_types: Type tags defining runtime execution states.
-        raw_payloads: Source parameter dict contexts containing additional authorization configurations.
-        event_times: Canonical event timestamps aligned with input records.
-        spatials: Canonical WGS84 evidence aligned with input records.
-        entity_type: Fallback extractor classification, independent of the graph kind.
-        modality: Global structural modality indicator.
-        edge_type: Relationship edge indicator designation.
-        state_type: Entity metadata classification string category identifier.
-        gol_symbol_key: Entity selector in the admitted generation.
-        gol_event_symbol_key: Entity selector classifying the structural event.
-        gol_edge_symbol_key: Contract for the structural relationship.
-        gol_entity_state_symbol_key: Contract for the persisted state observation.
-        gol_embedding_symbol_key: Contract for the persisted vector and provenance.
-        event_values: Exact business values checked by the trusted GOL host.
+        state: Actor-owned PostgreSQL pool and stores.
+        postgres_config: Connection settings used when opening the stores.
+        resolved_items: Resolved entities grouped by source observation.
+        record_ids: Source record IDs aligned with the observation groups.
+        sources: Source labels aligned with the observations.
+        tenant_ids: Tenant IDs aligned with the observations.
+        event_types: Source event categories.
+        raw_payloads: Original payloads carrying source metadata and relationships.
+        event_times: Optional observed timestamps, one per source record.
+        spatials: Optional WGS84 observations, one per source record.
+        entity_type: Fallback classification for resolved entities.
+        modality: Default embedding modality.
+        edge_type: Default structural link from an entity to its event.
+        state_type: Default category for the resulting entity state.
+        gol_symbol_key: Default entity selector in the admitted generation.
+        gol_event_symbol_key: Selector classifying the structural event.
+        gol_edge_symbol_key: Selector for the structural relationship.
+        gol_entity_state_symbol_key: Selector for the persisted state.
+        gol_embedding_symbol_key: Selector for the persisted vector.
+        event_values: Business values included in each event proposal.
 
     Returns:
-        A list of booleans indicating success flags mapping to matching processed item entries.
+        Success flags in source record order.
+
+    Raises:
+        TenantIsolationError: The observations are misaligned or span tenants.
+        GolDenied: An admission, selector, proposal, or write receipt is missing.
     """
     aligned_lengths = {
         len(resolved_items),
@@ -850,6 +1095,10 @@ async def sink_to_db_batch(
         len(event_types),
         len(raw_payloads),
     }
+    if event_times is not None:
+        aligned_lengths.add(len(event_times))
+    if spatials is not None:
+        aligned_lengths.add(len(spatials))
     if len(aligned_lengths) != 1:
         raise TenantIsolationError("sink batch security arrays are misaligned")
     normalized_tenants = tuple(
@@ -862,8 +1111,6 @@ async def sink_to_db_batch(
     batch_tenant_id = normalized_tenants[0]
 
     from galadril_ontology import (
-        GolDenied,
-        GolEffect,
         active_gol_lease,
         protected_gol_effects,
         scoped_instance_id,
@@ -882,37 +1129,47 @@ async def sink_to_db_batch(
         ]
     except ValidationError:
         raise GolDenied("ESKG event proposal unavailable") from None
+    entity_projection = _SinkEntityProjection(
+        entity_type=entity_type,
+        modality=modality,
+        edge_type=edge_type,
+        state_type=state_type,
+        vector_dimensions=vector_dimensions(postgres_config),
+        entity_target=gol_symbol_key,
+        edge_target=gol_edge_symbol_key,
+        state_target=gol_entity_state_symbol_key,
+        embedding_target=gol_embedding_symbol_key,
+    )
     effects: list[GolEffect] = []
     observations: list[_SinkObservation] = []
     aligned_event_times = (
-        event_times if event_times is not None else [None] * len(resolved_items)
+        event_times
+        if event_times is not None
+        else repeat(None, len(resolved_items))
     )
     aligned_spatials = (
-        spatials if spatials is not None else [None] * len(resolved_items)
+        spatials if spatials is not None else repeat(None, len(resolved_items))
     )
-    for (
-        batch,
-        record_id,
-        source,
-        event_type,
+    for (batch, record_id, source, event_type), (
         raw_payload,
         event_time,
         spatial,
         event_value,
     ) in zip(
-        resolved_items,
-        record_ids,
-        sources,
-        event_types,
-        raw_payloads,
-        aligned_event_times,
-        aligned_spatials,
-        event_values,
+        zip(resolved_items, record_ids, sources, event_types, strict=True),
+        zip(
+            raw_payloads,
+            aligned_event_times,
+            aligned_spatials,
+            event_values,
+            strict=True,
+        ),
         strict=True,
     ):
         if not batch:
             continue
         tenant = batch_tenant_id
+        relationships = _prepare_observation_relationships(raw_payload, tenant)
         parsed_spatial = _spatial_evidence(spatial)
         event_id = scoped_instance_id(f"evt_{record_id}")
         event = EventRecord(
@@ -923,7 +1180,7 @@ async def sink_to_db_batch(
             else EventType.OBSERVATION,
             properties=_GOL_VALUE.validate_python(
                 {
-                    "document_evidence": _document_evidence(raw_payload),
+                    "document_evidence": document_evidence(raw_payload),
                     "source_metadata": source_metadata(raw_payload),
                     "gol_symbol_key": gol_event_symbol_key,
                     "gol_value": event_value,
@@ -951,7 +1208,7 @@ async def sink_to_db_batch(
         if event.ontology_ref is not None:
             event.properties["ontology_id"] = event.ontology_ref.ontology_id
         observation = _SinkObservation(
-            event, len(effects), record_id, raw_payload, []
+            event, len(effects), record_id, relationships, []
         )
         observations.append(observation)
         effects.append(
@@ -965,150 +1222,12 @@ async def sink_to_db_batch(
             )
         )
         for ordinal, item in enumerate(batch):
-            entity_id = item.get("resolved_entity_id")
-            if not isinstance(entity_id, str) or not entity_id:
-                continue
-            if not gol_edge_symbol_key or not gol_entity_state_symbol_key:
-                raise GolDenied(
-                    "ESKG writes require edge and state GOL targets"
-                )
-            target = item.get("gol_symbol_key") or gol_symbol_key
-            if not isinstance(target, str):
-                raise GolDenied("ESKG classification unavailable")
-            try:
-                value = _GOL_VALUE.validate_python(
-                    item.get("gol_value"), strict=True
-                )
-            except ValidationError:
-                raise GolDenied("ESKG business proposal unavailable") from None
-            vertex = GraphVertex(
-                vertex_id=entity_id,
-                label=GraphNodeKind.ENTITY,
-                tenant_id=tenant,
-                ontology_ref=resolve_gol_reference(
-                    target, tenant, GraphNodeKind.ENTITY
-                ),
-                properties=_GOL_VALUE.validate_python(
-                    {
-                        "gol_value": value,
-                        "observed_type": item.get("entity_type")
-                        or item.get("label_type")
-                        or entity_type,
-                        "is_unknown": item.get("is_unknown", True),
-                        "modality": item.get("modality") or modality,
-                        "raw_modality": item.get("raw_modality"),
-                        "label": item.get("label"),
-                        "licorne_identity_id": item.get("licorne_identity_id"),
-                        "resolution_probability": item.get(
-                            "resolution_probability"
-                        ),
-                    }
-                ),
+            entry = _prepare_sink_entity(
+                item, event, ordinal, entity_projection, effects
             )
-            edge = GraphEdge(
-                entity_id,
-                event_id,
-                str(item.get("edge_type") or edge_type),
-                tenant,
-                _GOL_VALUE.validate_python(
-                    {
-                        "modality": item.get("modality") or modality,
-                        "raw_modality": item.get("raw_modality"),
-                        "confidence": item.get("confidence"),
-                        "resolution_probability": item.get(
-                            "resolution_probability"
-                        ),
-                        "licorne_decision_id": item.get("licorne_decision_id"),
-                    }
-                ),
-            )
-            modality_key = normalize_embedding_modality(
-                item.get("modality") or item.get("model_name") or modality
-            )
-            state_name = str(item.get("state_type") or state_type)
-            state_record = EntityStateRecord(
-                entity_id,
-                event_id,
-                state_name,
-                _build_state_value(
-                    item,
-                    modality=modality_key,
-                    model_name=modality_key,
-                    event_id=event_id,
-                ),
-                event.timestamp,
-                tenant,
-            )
-            identity = item.get("licorne_identity_id")
-            vector = (
-                _pad_embedding_if_needed(
-                    item["embedding"],
-                    expected_dim=_get_vector_dimensions(postgres_config),
-                )
-                if item.get("embedding") is not None
-                else None
-            )
-            embedding = None
-            effect_index = len(effects)
-            effects.extend(
-                (
-                    GolEffect(
-                        operation="write",
-                        target=target,
-                        destination="eskg",
-                        purpose="persistence",
-                        instanceId=entity_id,
-                        proposal=value,
-                    ),
-                    GraphStore.edge_write_effect(edge, gol_edge_symbol_key),
-                    GraphStore.state_write_effect(
-                        state_record, gol_entity_state_symbol_key
-                    ),
-                )
-            )
-            if vector is not None:
-                if gol_embedding_symbol_key is None:
-                    raise GolDenied(
-                        "ESKG writes require an embedding GOL target"
-                    )
-                embedding = EntityEmbedding(
-                    embedding_id=f"{event_id}:{ordinal}",
-                    modality=modality_key,
-                    vector=vector,
-                    tenant_id=tenant,
-                    metadata=_GOL_VALUE.validate_python(
-                        {
-                            "event_id": event_id,
-                            "timestamp": event.timestamp.isoformat(),
-                            "state_type": state_name,
-                            "entity_type": item.get("entity_type")
-                            or entity_type,
-                            "raw_modality": item.get("raw_modality"),
-                            "model_name": modality_key,
-                            "model_version": item.get("model_version"),
-                            "licorne_identity_id": identity,
-                            "licorne_version": item.get("licorne_version"),
-                        }
-                    ),
-                )
-                effects.append(
-                    VectorStore.embedding_write_effect(
-                        embedding, entity_id, gol_embedding_symbol_key
-                    )
-                )
-            observation.entities.append(
-                _SinkEntity(
-                    vertex,
-                    effect_index,
-                    edge,
-                    state_record,
-                    embedding,
-                    identity if isinstance(identity, int) else None,
-                    int(item.get("licorne_version") or 0)
-                    if isinstance(identity, int)
-                    else 0,
-                )
-            )
+            if entry is not None:
+                observation.entities.append(entry)
+
     if not effects:
         if active_gol_lease() is None:
             raise GolDenied("ESKG processing requires GOL admission")
@@ -1120,57 +1239,14 @@ async def sink_to_db_batch(
             not receipt for receipt in issued
         ):
             raise GolDenied("GOL effect receipt unavailable")
-        pg_client, vector_store, graph_store = await get_pg_stores(
-            postgres_config, state
+        await _write_authorized_observations(
+            await get_pg_stores(postgres_config, state),
+            tenant_id=batch_tenant_id,
+            observations=observations,
+            effects=effects,
+            receipts=cast("tuple[str, ...]", issued),
+            edge_target=gol_edge_symbol_key,
+            state_target=gol_entity_state_symbol_key,
+            embedding_target=gol_embedding_symbol_key,
         )
-        states: list[EntityStateRecord] = []
-        business_values: list[tuple[dict[str, JsonValue], str]] = []
-        embeddings: list[tuple[EntityEmbedding, str]] = []
-        async with (
-            pg_client.tenant_connection(batch_tenant_id) as conn,
-            conn.transaction(),
-        ):
-            for observation in observations:
-                event = observation.event
-                event.properties["gol_receipt"] = issued[
-                    observation.effect_index
-                ]
-                await graph_store.insert_event_on_connection(conn, event)
-                await _write_observation_outbox(conn, observation)
-                for entry in observation.entities:
-                    vertex = entry.vertex
-                    receipt = issued[entry.effect_index]
-                    value = effects[entry.effect_index].proposal
-                    if not receipt or value is None:
-                        raise GolDenied("GOL entity provenance unavailable")
-                    vertex.properties["gol_receipt"] = receipt
-                    await graph_store.ensure_vertex_on_connection(conn, vertex)
-                    if entry.licorne_identity_id is not None:
-                        await _upsert_identity_link(
-                            conn,
-                            tenant_id=batch_tenant_id,
-                            entity_id=vertex.vertex_id,
-                            licorne_identity_id=entry.licorne_identity_id,
-                            licorne_version=entry.licorne_version,
-                        )
-                    await graph_store.create_edge_on_connection(
-                        conn, entry.edge, gol_target=gol_edge_symbol_key
-                    )
-                    states.append(entry.state)
-                    business_values.append((value, receipt))
-                    if entry.embedding is not None:
-                        embeddings.append((entry.embedding, vertex.vertex_id))
-            await graph_store.insert_entity_states_batch_on_connection(
-                conn,
-                states,
-                expected_tenant_id=batch_tenant_id,
-                gol_target=gol_entity_state_symbol_key,
-                business_values=business_values,
-            )
-            await vector_store.store_embeddings_batch_on_connection(
-                conn,
-                embeddings,
-                expected_tenant_id=batch_tenant_id,
-                gol_target=gol_embedding_symbol_key,
-            )
     return [True] * len(resolved_items)

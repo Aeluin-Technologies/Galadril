@@ -186,15 +186,12 @@ impl ExploreService {
             .await
             .context("Failed to fetch relations from AGE")?;
 
-        let mut allowed_nodes: HashSet<String> =
-            HashSet::with_capacity(raw.nodes.len());
         let mut filtered_nodes: Vec<GraphNode> =
             Vec::with_capacity(raw.nodes.len());
-        let mut allowed_events = HashSet::with_capacity(raw.nodes.len());
 
-        for n in raw.nodes {
+        for node in raw.nodes {
             let Some((resource_type, resource_id)) =
-                map_graph_node_to_resource(&n)
+                map_graph_node_to_resource(&node)
             else {
                 continue;
             };
@@ -220,8 +217,8 @@ impl ExploreService {
                 .await
                 .context("Failed to authorize relation node")?;
 
-            let source_visible = if n.kind == GraphNodeKind::State {
-                if let Some(event_id) = n
+            let source_visible = if node.kind == GraphNodeKind::State {
+                if let Some(event_id) = node
                     .properties
                     .get("event_id")
                     .and_then(Value::as_str)
@@ -246,20 +243,16 @@ impl ExploreService {
             };
 
             if ok && source_visible {
-                allowed_nodes.insert(n.id.clone());
-                if n.kind == GraphNodeKind::Event {
-                    allowed_events.insert(n.id.clone());
-                }
                 filtered_nodes.push(GraphNode {
-                    id: n.id,
-                    kind: n.kind,
+                    id: node.id,
+                    kind: node.kind,
                     ontology_ref: if administrator {
-                        n.ontology_ref
+                        node.ontology_ref
                     } else {
                         None
                     },
                     properties: if administrator {
-                        redact_worker_provenance(n.properties)
+                        redact_worker_provenance(node.properties)
                     } else {
                         serde_json::json!({})
                     },
@@ -267,20 +260,31 @@ impl ExploreService {
             }
         }
 
+        // Index only visible nodes. Edges require both endpoints and an
+        // authorized event to establish the provenance of the relationship.
+        let mut allowed_nodes = HashSet::with_capacity(filtered_nodes.len());
+        let mut allowed_events = HashSet::new();
+        for node in &filtered_nodes {
+            allowed_nodes.insert(node.id.as_str());
+            if node.kind == GraphNodeKind::Event {
+                allowed_events.insert(node.id.as_str());
+            }
+        }
+
         let mut filtered_edges: Vec<GraphEdge> =
             Vec::with_capacity(raw.edges.len());
-        for e in raw.edges {
-            if allowed_nodes.contains(&e.from_id) &&
-                allowed_nodes.contains(&e.to_id) &&
-                (allowed_events.contains(&e.from_id) ||
-                    allowed_events.contains(&e.to_id))
+        for edge in raw.edges {
+            if allowed_nodes.contains(edge.from_id.as_str()) &&
+                allowed_nodes.contains(edge.to_id.as_str()) &&
+                (allowed_events.contains(edge.from_id.as_str()) ||
+                    allowed_events.contains(edge.to_id.as_str()))
             {
                 filtered_edges.push(GraphEdge {
-                    from_id: e.from_id,
-                    to_id: e.to_id,
-                    label: e.label,
+                    from_id: edge.from_id,
+                    to_id: edge.to_id,
+                    label: edge.label,
                     properties: if administrator {
-                        redact_worker_provenance(e.properties)
+                        redact_worker_provenance(edge.properties)
                     } else {
                         serde_json::json!({})
                     },

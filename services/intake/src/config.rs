@@ -1,14 +1,14 @@
-//! Dynamic layer assembling explicit environment metrics and system boots.
+//! Loads trusted connector settings for the Intake composition root.
 
-use std::env;
 use std::path::PathBuf;
+use std::{env, fmt};
 
 use anyhow::{Context, Result};
 use config::{Config, Environment, File, FileFormat};
 use serde::Deserialize;
 
 /// Consolidated engine runtime configurations.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct AppConfig {
     /// Local/remote pub-sub links.
     pub kafka: KafkaConfig,
@@ -19,7 +19,7 @@ pub struct AppConfig {
 }
 
 /// Pub-sub network targets.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct KafkaConfig {
     /// Brokers seed URLs.
     pub brokers: String,
@@ -30,7 +30,6 @@ pub struct KafkaConfig {
 }
 
 /// Shared persistence targets.
-#[derive(Debug, Clone)]
 pub struct S3Config {
     /// target network URL.
     pub endpoint: String,
@@ -46,33 +45,43 @@ pub struct S3Config {
     pub secret_key: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+impl fmt::Debug for S3Config {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("S3Config")
+            .field("region", &self.region)
+            .field("bucket", &self.bucket)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Deserialize)]
 struct RawBootstrapConfig {
     registry: RegistryConfig,
     connectors: RawConnectors,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 struct RawConnectors {
     kafka: RawKafkaConnector,
     s3: RawS3Connector,
 }
 
 /// Internal Registry endpoint used for S3-backed tenant discovery.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct RegistryConfig {
     /// Typed gRPC endpoint; storage coordinates are deliberately absent.
     pub endpoint: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 struct RawKafkaConnector {
     brokers: Vec<String>,
     schema_registry: String,
     consumer_group: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 struct RawS3Connector {
     endpoint: String,
     access_key: String,
@@ -157,6 +166,21 @@ mod tests {
                 },
             },
         }
+    }
+
+    #[test]
+    fn bootstrap_debug_omits_storage_credentials() -> Result<()> {
+        let mut raw = raw_test_config();
+        raw.connectors.s3.access_key = "test-access-identifier".into();
+        raw.connectors.s3.secret_key = "test-storage-secret".into();
+
+        let config = AppConfig::from_raw(raw)?;
+        let diagnostic = format!("{config:?}");
+
+        assert!(!diagnostic.contains("test-access-identifier"));
+        assert!(!diagnostic.contains("test-storage-secret"));
+        assert!(diagnostic.contains("s3"));
+        Ok(())
     }
 
     #[test]

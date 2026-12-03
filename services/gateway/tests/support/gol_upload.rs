@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
+use crate::application::ports::audit_store::AuditOutcome;
 use crate::application::ports::upload_store::UploadAdmission;
 use crate::application::test_support::{
     AuthorizationDecision, TestAuthorization, audit, identity,
@@ -90,6 +91,57 @@ fn subject_context() -> QueryContext {
         request_id: "trusted-request".into(),
         ..QueryContext::default()
     }
+}
+
+#[tokio::test]
+async fn authorization_provider_failure_prevents_promotion() -> Result<()> {
+    let storage = Arc::new(Storage::default());
+    let admission = Arc::new(Admission {
+        allow: true,
+        calls: AtomicUsize::new(0),
+    });
+    let auth = TestAuthorization::new(AuthorizationDecision::Fail);
+    let (audit, events) = audit();
+    let service = UploadService::new(
+        storage.clone(),
+        identity(true),
+        auth,
+        audit,
+        admission.clone(),
+    );
+    let staging = format!("tenant_a/user_a/default/{}", "4".repeat(32));
+
+    let result = service
+        .complete_upload(
+            "tenant_a",
+            "user_a",
+            "https://issuer.invalid",
+            &subject_context(),
+            UploadDestination {
+                staging_key: &staging,
+                target_name: "file.txt",
+                group_id: None,
+            },
+        )
+        .await;
+
+    assert!(result.is_err());
+    assert_eq!(storage.heads.load(Ordering::SeqCst), 0);
+    assert_eq!(admission.calls.load(Ordering::SeqCst), 0);
+    let events = events
+        .events
+        .lock()
+        .map_err(|_| anyhow::anyhow!("test lock"))?;
+    let [attempt, failure] = events.as_slice() else {
+        anyhow::bail!("Expected an attempt and a terminal audit event.");
+    };
+    assert_eq!(attempt.outcome, AuditOutcome::Attempted);
+    assert_eq!(failure.outcome, AuditOutcome::Failed);
+    assert_eq!(
+        failure.failure_kind.as_deref(),
+        Some("authorization_dependency_failed")
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -208,23 +260,31 @@ async fn invalid_staging_capability_cannot_mint_ingress_or_probe_storage()
         audit,
         admission.clone(),
     );
-    let staging = format!("tenant_a/other/default/{}", "3".repeat(32));
-    assert!(
-        service
-            .complete_upload(
-                "tenant_a",
-                "user_a",
-                "https://issuer.invalid",
-                &subject_context(),
-                UploadDestination {
-                    staging_key: &staging,
-                    target_name: "file.txt",
-                    group_id: None
-                }
-            )
-            .await
-            .is_err()
-    );
+    let nonce = "3".repeat(32);
+    for staging in [
+        format!("tenant_a/other/default/{nonce}"),
+        format!("tenant_b/user_a/default/{nonce}"),
+        format!("tenant_a/user_a/other/{nonce}"),
+        format!("tenant_a/user_a/default/{nonce}/extra"),
+        format!("tenant_a/user_a/default/{}", "z".repeat(32)),
+    ] {
+        assert!(
+            service
+                .complete_upload(
+                    "tenant_a",
+                    "user_a",
+                    "https://issuer.invalid",
+                    &subject_context(),
+                    UploadDestination {
+                        staging_key: &staging,
+                        target_name: "file.txt",
+                        group_id: None
+                    }
+                )
+                .await
+                .is_err()
+        );
+    }
     assert_eq!(admission.calls.load(Ordering::SeqCst), 0);
     assert_eq!(storage.heads.load(Ordering::SeqCst), 0);
     assert!(

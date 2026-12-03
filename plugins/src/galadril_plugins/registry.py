@@ -10,7 +10,6 @@ from os import environ
 from types import MappingProxyType
 from typing import Literal, Protocol, cast
 
-import structlog
 from galadril_pipeline.capabilities import (
     Capability,
     CapabilityCatalog,
@@ -24,11 +23,12 @@ from galadril_pipeline.events import PipelineCommand
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from structlog.stdlib import get_logger
 
 from galadril_plugins.ontologies import GolPackageManifest
 from galadril_plugins.validation import compile_parameters, validate_parameters
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class PluginExecutionError(RuntimeError):

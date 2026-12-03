@@ -6,7 +6,6 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import httpx
-import structlog
 from fastapi import FastAPI, HTTPException, Request
 from galadril_pipeline.branching import (
     BranchDecision,
@@ -19,11 +18,12 @@ from pydantic import ValidationError
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.usage import UsageLimits
+from structlog.stdlib import get_logger
 
 if TYPE_CHECKING:
     from galadril_scribe.runtime import Runtime
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 _MAX_ATTEMPTS = 3
 _DECISIONS = metrics.get_meter("galadril.scribe").create_counter(
     "pipeline.routing.decisions"

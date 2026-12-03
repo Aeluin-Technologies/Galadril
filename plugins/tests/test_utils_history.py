@@ -21,6 +21,8 @@ from galadril_plugins.utils.store import MailError, MailStore
 from galadril_plugins.utils.transport import MailTransport
 from pydantic import SecretStr, ValidationError
 
+from plugins.tests.json_assertions import json_at
+
 
 class History(unittest.TestCase):
     def setUp(self) -> None:
@@ -49,6 +51,17 @@ class History(unittest.TestCase):
         self.message_id = self.store.record_message(
             self.owner, self.account, "INBOX", 1, 1, self.message
         )
+
+    def test_history_paths_require_the_expected_json_containers(self) -> None:
+        self.assertEqual(
+            json_at({"items": [{"id": "draft"}]}, "items", 0, "id"), "draft"
+        )
+        with self.assertRaises(AssertionError):
+            json_at({"items": "draft"}, "items", 0)
+        with self.assertRaises(AssertionError):
+            json_at({"items": ["draft"]}, "items", "id")
+        with self.assertRaises(AssertionError):
+            json_at({"items": ["draft"]}, "items", expected=str)
 
     def test_full_collection_does_not_enable_document_indexing(self) -> None:
         self.assertEqual(self.config.initial_sync, "all")
@@ -388,8 +401,10 @@ class History(unittest.TestCase):
                 ),
                 delegated=True,
             )
-            self.assertEqual(value["attachments"][0]["content"], "")
-            self.assertEqual(value["attachments"][0]["name"], "note.txt")
+            self.assertEqual(json_at(value, "attachments", 0, "content"), "")
+            self.assertEqual(
+                json_at(value, "attachments", 0, "name"), "note.txt"
+            )
 
         asyncio.run(run())
 
@@ -417,10 +432,11 @@ class History(unittest.TestCase):
         writer = Principal(tenant="one", user="writer")
         draft = self.store.save_draft(writer, self.account, None, None, value)
         self.assertEqual(
-            draft["content"]["reply_to_message_id"], self.message.message_id
+            json_at(draft["content"], "reply_to_message_id"),
+            self.message.message_id,
         )
         self.assertEqual(
-            draft["content"]["reply_source"],
+            json_at(draft["content"], "reply_source"),
             {"account": self.account, "message": self.message_id},
         )
         self.store.approve(writer, self.account, draft["id"], draft["revision"])
@@ -454,7 +470,7 @@ class History(unittest.TestCase):
         )
         thread = self.store.thread(self.owner, self.account, child)
         self.assertEqual(
-            thread["messages"][1]["parent"], self.message.message_id
+            json_at(thread["messages"], 1, "parent"), self.message.message_id
         )
 
     def test_history_cutoff_is_durable_across_batches_and_validity_changes(
@@ -494,7 +510,7 @@ class History(unittest.TestCase):
         )
         self.assertTrue(
             all(
-                item["message"]["message_id"] != "<old@example.org>"
+                json_at(item["message"], "message_id") != "<old@example.org>"
                 for item in self.store.messages(
                     self.owner,
                     self.account,
@@ -637,10 +653,12 @@ class History(unittest.TestCase):
                 self.message_id,
                 include_attachments=True,
             )
-            self.assertEqual(result["messages"][0]["body"], "Question")
+            self.assertEqual(
+                json_at(result["messages"], 0, "body", expected=str), "Question"
+            )
             self.assertIn(
                 "Private attachment",
-                result["messages"][0]["attachments"][0]["text"],
+                json_at(result["messages"], 0, "attachments", 0, "text"),
             )
             self.assertEqual(len(result["snapshot_id"]), 64)
             self.assertEqual(self.store.drafts(self.owner, self.account), [])
@@ -947,20 +965,26 @@ class History(unittest.TestCase):
             result = await service.context_snapshot(
                 self.owner, self.account, key, include_attachments=True
             )
-            self.assertEqual(result["messages"][0]["email_id"], key)
-            self.assertTrue(result["messages"][0]["body_truncated"])
-            self.assertTrue(result["messages"][0]["attachments_truncated"])
+            self.assertEqual(json_at(result["messages"], 0, "email_id"), key)
+            self.assertTrue(json_at(result["messages"], 0, "body_truncated"))
             self.assertTrue(
-                result["messages"][0]["attachments"][0]["truncated"]
+                json_at(result["messages"], 0, "attachments_truncated")
+            )
+            self.assertTrue(
+                json_at(result["messages"], 0, "attachments", 0, "truncated")
             )
             self.assertEqual(len(result["messages"]), 8)
-            self.assertIn("partial_thread", result["warnings"])
-            self.assertIn("context_truncated", result["warnings"])
+            warnings = result["warnings"]
+            assert isinstance(warnings, list)
+            self.assertIn("partial_thread", warnings)
+            self.assertIn("context_truncated", warnings)
             selected = await service.context_snapshot(
                 self.owner, self.account, key, include_thread=False
             )
             self.assertEqual(len(selected["messages"]), 1)
-            self.assertEqual(selected["messages"][0]["attachments"], [])
+            self.assertEqual(
+                json_at(selected["messages"], 0, "attachments"), []
+            )
 
         asyncio.run(run())
 
@@ -1078,19 +1102,23 @@ class History(unittest.TestCase):
                 ),
                 delegated=True,
             )
-            self.assertEqual(len(first["body"]), 16384)
+            self.assertEqual(len(json_at(first, "body", expected=str)), 16384)
             second = await service.operate(
                 self.owner,
                 Operation(
                     operation="message",
                     account=self.account,
                     message=source,
-                    offset=first["next_offset"],
+                    offset=json_at(first, "next_offset", expected=int),
                 ),
                 delegated=True,
             )
-            self.assertEqual(first["body"] + second["body"], body[:32768])
-            self.assertEqual(second["attachments"][0]["content"], "")
+            self.assertEqual(
+                json_at(first, "body", expected=str)
+                + json_at(second, "body", expected=str),
+                body[:32768],
+            )
+            self.assertEqual(json_at(second, "attachments", 0, "content"), "")
 
         asyncio.run(run())
 

@@ -45,6 +45,22 @@ class FakeChannel:
 
 
 class RegistryClientTenantTest(unittest.IsolatedAsyncioTestCase):
+    async def test_https_endpoint_uses_tls_channel(self) -> None:
+        channel = FakeChannel([])
+        credentials = object()
+        with (
+            patch("grpc.aio.secure_channel", return_value=channel) as secure,
+            patch("grpc.aio.insecure_channel") as insecure,
+            patch(
+                "grpc.ssl_channel_credentials", return_value=credentials
+            ) as create_credentials,
+        ):
+            RegistryClient(RegistryConfig(endpoint="https://registry:50052"))
+
+        create_credentials.assert_called_once_with()
+        secure.assert_called_once_with("registry:50052", credentials)
+        insecure.assert_not_called()
+
     async def test_native_tenant_discovery_reads_every_page(self) -> None:
         channel = FakeChannel(
             [
@@ -85,18 +101,88 @@ class RegistryClientTenantTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await client.list_tenants()
 
-    async def test_gol_binding_transports_only_pins_and_logical_candidates(self) -> None:
-        channel = FakeChannel([registry_pb2.GolBinding(
-            pipeline_id="mail",block_id="extract",ontology_id="communication.mail",
-            generation="a"*32,source_revision="b"*40,symbols=["communication.mail::Message"],
-        ).SerializeToString()])
-        with patch("grpc.aio.insecure_channel",return_value=channel):
-            client=RegistryClient(RegistryConfig())
-        binding=await client.get_gol_binding("tenant_a","mail","c"*40,"extract")
-        self.assertEqual(binding.symbols,("communication.mail::Message",))
-        self.assertEqual(binding.generation,"a"*32)
-        self.assertFalse(hasattr(binding,"ontology_json"))
-        self.assertEqual(channel.calls,["/galadril.registry.v1.Registry/GetGolBinding"])
+    async def test_gol_binding_transports_only_pins_and_logical_candidates(
+        self,
+    ) -> None:
+        channel = FakeChannel(
+            [
+                registry_pb2.GolBinding(
+                    pipeline_id="mail",
+                    block_id="extract",
+                    ontology_id="communication.mail",
+                    generation="a" * 32,
+                    source_revision="b" * 40,
+                    symbols=["communication.mail::Message"],
+                ).SerializeToString()
+            ]
+        )
+        with patch("grpc.aio.insecure_channel", return_value=channel):
+            client = RegistryClient(RegistryConfig())
+        binding = await client.get_gol_binding(
+            "tenant_a", "mail", "c" * 40, "extract"
+        )
+        self.assertEqual(binding.symbols, ("communication.mail::Message",))
+        self.assertEqual(binding.generation, "a" * 32)
+        self.assertFalse(hasattr(binding, "ontology_json"))
+        self.assertEqual(
+            channel.calls, ["/galadril.registry.v1.Registry/GetGolBinding"]
+        )
+
+    async def test_runtime_artifacts_use_the_revision_of_the_compiled_snapshot(
+        self,
+    ) -> None:
+        """Accepts snapshots with absent or historical publication pointers."""
+        published = "a" * 40
+        previous_publication = "b" * 40
+        channel = FakeChannel(
+            [
+                registry_pb2.ListPipelinesResponse(
+                    pipelines=[
+                        registry_pb2.Pipeline(
+                            pipeline_id="mail",
+                            head_revision_id=published,
+                            definition_json=b"{}",
+                        )
+                    ]
+                ).SerializeToString(),
+                registry_pb2.Pipeline(
+                    pipeline_id="mail",
+                    head_revision_id=published,
+                    published_revision_id=previous_publication,
+                    definition_json=b"{}",
+                ).SerializeToString(),
+            ]
+        )
+        with patch("grpc.aio.insecure_channel", return_value=channel):
+            client = RegistryClient(RegistryConfig())
+
+        listed = await client.list_published_pipelines("tenant_a")
+        loaded = await client.get_runtime_pipeline(
+            "tenant_a", "mail", published
+        )
+        self.assertEqual(listed[0].revision_id, published)
+        self.assertEqual(loaded.revision_id, published)
+
+    async def test_runtime_lookup_rejects_a_different_compiled_revision(
+        self,
+    ) -> None:
+        """A historical publication pointer cannot authorize another snapshot."""
+        requested = "a" * 40
+        channel = FakeChannel(
+            [
+                registry_pb2.Pipeline(
+                    pipeline_id="mail",
+                    head_revision_id="b" * 40,
+                    published_revision_id=requested,
+                    definition_json=b"{}",
+                ).SerializeToString(),
+            ]
+        )
+        with patch("grpc.aio.insecure_channel", return_value=channel):
+            client = RegistryClient(RegistryConfig())
+
+        with self.assertRaisesRegex(ValueError, "different runtime revision"):
+            await client.get_runtime_pipeline("tenant_a", "mail", requested)
 
     async def test_empty_validation_is_rejected_locally(self) -> None:
         channel = FakeChannel([])
@@ -105,6 +191,21 @@ class RegistryClientTenantTest(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(ValueError):
             await client.validate_tenants(())
+        self.assertEqual(channel.calls, [])
+
+    async def test_pipeline_reads_reject_unsafe_tenants_before_rpc(
+        self,
+    ) -> None:
+        channel = FakeChannel([])
+        with patch("grpc.aio.insecure_channel", return_value=channel):
+            client = RegistryClient(RegistryConfig())
+
+        with self.assertRaises(ValueError):
+            await client.list_published_pipelines("../foreign")
+        with self.assertRaises(ValueError):
+            await client.get_runtime_pipeline(
+                "../foreign", "daily", "revision-1"
+            )
         self.assertEqual(channel.calls, [])
 
     async def test_tenant_lifecycle_is_typed_and_storage_opaque(self) -> None:

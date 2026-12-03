@@ -27,6 +27,9 @@ These rules extend the repository instructions for all files under `front/`.
   palettes with legends and accessible alternatives.
 * Treat the charter as intended design, not proof of current compliance.
   Migrate touched workflows in reviewable steps and record remaining consumers.
+* Prefer named `const name = (...) => { ... }` bindings over function declarations.
+  Keep ordinary class methods; retain declarations only for concrete language
+  constraints such as overloads.
 * For code changes, write failing behavior tests before implementation; establish
   characterization coverage before behavior-preserving extraction. Documentation
   changes require link and consistency review rather than artificial unit tests.

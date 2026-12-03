@@ -10,6 +10,7 @@ from galadril_ontology import GolRuntimeManager
 from galadril_pipeline.events import PipelineCommand
 from galadril_plugins import PluginRegistry, PluginScope
 from pydantic import JsonValue
+from structlog.stdlib import get_logger
 
 from galadril_vision.adapters.builtin import BuiltinAdapterFactory
 from galadril_vision.application.errors import (
@@ -22,7 +23,7 @@ from galadril_vision.application.execution import (
 )
 from galadril_vision.common.config import VisionConfig
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 type HandlerFactory = Callable[[VisionConfig], Mapping[str, StepHandler]]
 

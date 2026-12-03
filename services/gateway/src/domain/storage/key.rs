@@ -6,21 +6,34 @@ const MAX_TENANT_LEN: usize = 64;
 const MAX_GROUP_LEN: usize = 64;
 const MAX_NAME_LEN: usize = 256;
 
-/// Sanitized upload description (tenant-scoped).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SanitizedUpload {
-    pub tenant_id: String,
-    pub group_id: String,
-    pub object_name: String,
-    pub s3_key: String,
+/// Validated upload components and the associated audit key.
+#[derive(Debug)]
+pub struct SanitizedUpload<'a> {
+    group_id: &'a str,
+    object_name: &'a str,
+    s3_key: String,
+}
+
+impl<'a> SanitizedUpload<'a> {
+    pub fn group_id(&self) -> &'a str {
+        self.group_id
+    }
+
+    pub fn object_name(&self) -> &'a str {
+        self.object_name
+    }
+
+    pub fn s3_key(&self) -> &str {
+        &self.s3_key
+    }
 }
 
 /// Validates upload components and constructs an exact tenant S3 key.
-pub fn sanitize_upload_request(
+pub fn sanitize_upload_request<'a>(
     tenant_id: &str,
-    group_id: Option<&str>,
-    name: &str,
-) -> Result<SanitizedUpload> {
+    group_id: Option<&'a str>,
+    name: &'a str,
+) -> Result<SanitizedUpload<'a>> {
     let tenant_id = sanitize_component(tenant_id, MAX_TENANT_LEN, true)?;
     let group_id = sanitize_upload_group(group_id)?;
     let object_name = sanitize_component(name, MAX_NAME_LEN, false)?;
@@ -28,7 +41,6 @@ pub fn sanitize_upload_request(
     let s3_key = format!("{tenant_id}/raw/{group_id}/{object_name}");
 
     Ok(SanitizedUpload {
-        tenant_id,
         group_id,
         object_name,
         s3_key,
@@ -36,7 +48,7 @@ pub fn sanitize_upload_request(
 }
 
 /// Validates the destination domain before authorization or staging.
-pub fn sanitize_upload_group(group_id: Option<&str>) -> Result<String> {
+pub fn sanitize_upload_group(group_id: Option<&str>) -> Result<&str> {
     sanitize_component(group_id.unwrap_or("default"), MAX_GROUP_LEN, true)
 }
 
@@ -45,7 +57,7 @@ fn sanitize_component(
     input: &str,
     max_len: usize,
     strict: bool,
-) -> Result<String> {
+) -> Result<&str> {
     let trimmed = input.trim();
 
     if trimmed.is_empty() {
@@ -73,41 +85,25 @@ fn sanitize_component(
         }
     }
 
-    let upper = trimmed.to_uppercase();
-    if matches!(
-        upper.as_str(),
-        "CON" |
-            "PRN" |
-            "AUX" |
-            "NUL" |
-            "COM1" |
-            "COM2" |
-            "COM3" |
-            "COM4" |
-            "COM5" |
-            "COM6" |
-            "COM7" |
-            "COM8" |
-            "COM9" |
-            "LPT1" |
-            "LPT2" |
-            "LPT3" |
-            "LPT4" |
-            "LPT5" |
-            "LPT6" |
-            "LPT7" |
-            "LPT8" |
-            "LPT9"
-    ) {
+    let reserved = match trimmed.as_bytes() {
+        [_, _, _] => ["CON", "PRN", "AUX", "NUL"]
+            .iter()
+            .any(|name| trimmed.eq_ignore_ascii_case(name)),
+        [prefix @ .., b'1'..=b'9'] if prefix.len() == 3 => {
+            prefix.eq_ignore_ascii_case(b"COM") ||
+                prefix.eq_ignore_ascii_case(b"LPT")
+        },
+        _ => false,
+    };
+    if reserved {
         bail!("component uses a reserved OS name");
     }
 
-    let sanitized = sanitize_filename::sanitize(trimmed);
-    if sanitized != trimmed {
+    if !sanitize_filename::is_sanitized(trimmed) {
         bail!("component failed secondary sanitization checks");
     }
 
-    Ok(trimmed.to_string())
+    Ok(trimmed)
 }
 
 #[cfg(test)]
@@ -116,8 +112,12 @@ mod tests {
 
     #[test]
     fn sanitize_builds_key() -> anyhow::Result<()> {
-        let s = sanitize_upload_request("t1", Some("g1"), "file.bin")?;
-        assert_eq!(s.s3_key, "t1/raw/g1/file.bin");
+        let group = String::from("g1");
+        let name = String::from("file.bin");
+        let upload = sanitize_upload_request("t1", Some(&group), &name)?;
+        assert_eq!(upload.s3_key(), "t1/raw/g1/file.bin");
+        assert_eq!(upload.group_id().as_ptr(), group.as_ptr());
+        assert_eq!(upload.object_name().as_ptr(), name.as_ptr());
         Ok(())
     }
 
@@ -137,9 +137,26 @@ mod tests {
         );
         assert!(sanitize_upload_request("t1", Some("g1"), "NUL").is_err());
         assert!(
+            sanitize_upload_request("t1", Some("cOm9"), "file.bin").is_err()
+        );
+        assert!(sanitize_upload_request("t1", Some("g1"), "LpT1").is_err());
+        assert!(
             sanitize_upload_request("t1", Some("g1"), "file\0name.bin")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn portable_name_length_matches_the_filename_boundary() -> Result<()> {
+        let accepted = "a".repeat(255);
+        assert_eq!(
+            sanitize_upload_request("t1", None, &accepted)?.object_name,
+            accepted
+        );
+        assert!(
+            sanitize_upload_request("t1", None, &"a".repeat(256)).is_err()
+        );
+        Ok(())
     }
 
     #[test]

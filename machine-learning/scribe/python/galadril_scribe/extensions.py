@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from time import monotonic
 from typing import Self
 
-import structlog
 from galadril_pipeline.capabilities import (
     Capability,
     CapabilityCatalog,
@@ -30,6 +29,7 @@ from pydantic_ai.exceptions import (
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_ai.toolsets.wrapper import WrapperToolset
+from structlog.stdlib import get_logger
 
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.errors import ToolFailure, UnavailableToolResult
@@ -61,7 +61,7 @@ class ToolExtension:
 
 _TOOL_TIMEOUT_SECONDS = 30.0
 _TOOL_RECOVERY_SECONDS = 15.0
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 def failure_types(error: BaseException) -> tuple[str, ...]:

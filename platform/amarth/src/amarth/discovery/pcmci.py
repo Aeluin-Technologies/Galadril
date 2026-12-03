@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Hashable
+
 import networkx as nx
 import numpy as np
 import pandas as pd
-import structlog
+from structlog.stdlib import get_logger
 from tigramite import data_processing as pp
 from tigramite.independence_tests.parcorr import ParCorr
 from tigramite.pcmci import PCMCI
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class PcmciDiscoverer:
@@ -34,10 +36,10 @@ class PcmciDiscoverer:
         self.min_effect_size = min_effect_size
         self.max_conditioning_dimension = max_conditioning_dimension
 
-    def fit(self, df: pd.DataFrame) -> nx.DiGraph:
+    def fit(self, df: pd.DataFrame) -> nx.DiGraph[Hashable]:
         """Runs PCMCI and retains the strongest significant lag per pair."""
         numeric = df.select_dtypes(include=[np.number])
-        graph = nx.DiGraph()
+        graph: nx.DiGraph[Hashable] = nx.DiGraph()
         graph.add_nodes_from(numeric.columns)
         if len(numeric) <= (self.tau_max * 3) or len(numeric.columns) < 2:
             return graph

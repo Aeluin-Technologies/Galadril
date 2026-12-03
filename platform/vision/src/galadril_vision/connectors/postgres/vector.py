@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 import orjson
-import structlog
 from galadril_ontology import (
     GolEffect,
     authorized_gol_reads,
@@ -25,6 +24,7 @@ from pgvector.psycopg import register_vector_async
 from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from structlog.stdlib import get_logger
 
 from galadril_vision.common.eskg import eskg_write_effect
 from galadril_vision.common.exceptions import VectorSearchError
@@ -44,7 +44,7 @@ if TYPE_CHECKING:
         SpatialEvidence,
     )
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 _MAX_PROTOTYPES = 4096
 _MAX_READ_BATCH = 32
@@ -80,12 +80,6 @@ def _cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
         for a, b in zip(left, right, strict=True)
     )
     return max(-1.0, min(similarity, 1.0))
-
-
-class _ConfiguredConnection(Protocol):
-    """Connection extension tracking vector codec registration."""
-
-    _vector_registered: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,14 +156,9 @@ class VectorStore:
         """Returns the configured statement timeout in milliseconds.
 
         Returns:
-            The timeout value, defaulting to 5000 if invalid or unconfigured.
+            The validated timeout, clamped to one millisecond to keep it enabled.
         """
-        raw_value = getattr(self._config, "vector_search_timeout_ms", 5000)
-        try:
-            timeout_ms = int(raw_value)
-        except (TypeError, ValueError):
-            timeout_ms = 5000
-        return max(timeout_ms, 1)
+        return max(self._config.vector_search_timeout_ms, 1)
 
     def _validate_embedding(
         self, embedding: Sequence[float]
@@ -202,9 +191,11 @@ class VectorStore:
         Args:
             conn: The active database connection.
         """
-        if not getattr(conn, "_vector_registered", False):
+        # Registration follows the physical connection across pool leases.
+        connection_state = cast("dict[str, object]", vars(conn))
+        if connection_state.get("_vector_registered") is not True:
             await register_vector_async(conn)
-            cast(_ConfiguredConnection, conn)._vector_registered = True
+            connection_state["_vector_registered"] = True
 
     async def find_similar(
         self,
@@ -297,14 +288,23 @@ class VectorStore:
                             (f"{self._statement_timeout_ms()}ms",),
                         )
                         await cur.execute(query, params)
-                        rows = await cur.fetchall()
-                        return [(row[0], float(row[1]), row[2]) for row in rows]
+                        return cast(
+                            "list[tuple[str, float, str]]", await cur.fetchall()
+                        )
 
     @asynccontextmanager
     async def resolution_transaction(
         self, tenant_id: str, modality: str
-    ) -> AsyncIterator[AsyncConnection[TupleRow]]:
-        """Serializes only confirmation and publication for this domain."""
+    ) -> AsyncGenerator[AsyncConnection[TupleRow]]:
+        """Lock a tenant and modality during candidate confirmation and publication.
+
+        Args:
+            tenant_id: Tenant whose identity state may change.
+            modality: Embedding modality whose catalogue is being confirmed.
+
+        Yields:
+            The tenant-scoped connection holding the transaction advisory lock.
+        """
         tenant_id = normalize_tenant_id(tenant_id)
         modality = normalize_embedding_modality(modality)
         digest = hashlib.blake2b(digest_size=8, person=b"gala-id")
@@ -337,17 +337,31 @@ class VectorStore:
         observation_key: str,
         spatial: SpatialEvidence | None = None,
     ) -> None:
-        """Publishes signed prototype evidence before downstream sink work."""
+        """Publish the prototype on the caller's tenant transaction.
+
+        Args:
+            connection: Connection holding the resolution transaction.
+            tenant_id: Tenant that owns the prototype.
+            modality: Modality of the observed embedding.
+            embedding: Vector to snapshot for both authorization and SQL.
+            decision: Resolution decision with the durable entity identifiers.
+            observation_key: Identifier of the evidence behind the decision.
+            spatial: Optional coordinates and uncertainty for this observation.
+
+        Raises:
+            VectorSearchError: If the prototype is incomplete, lacks a receipt,
+                or conflicts with the existing durable mapping.
+        """
         if decision.entity_id is None or decision.licorne_identity_id is None:
             raise VectorSearchError("unseen identity prototype is incomplete")
         tenant_id = normalize_tenant_id(tenant_id)
         modality = normalize_embedding_modality(modality)
-        embedding = self._validate_embedding(embedding)
+        vector: list[JsonValue] = list(self._validate_embedding(embedding))
         value: dict[str, JsonValue] = {
             "entity_id": decision.entity_id,
             "licorne_identity_id": str(decision.licorne_identity_id),
             "modality": modality,
-            "embedding": list(embedding),
+            "embedding": vector,
             "observation_key": observation_key,
             "latitude": spatial.latitude if spatial is not None else None,
             "longitude": spatial.longitude if spatial is not None else None,
@@ -389,7 +403,7 @@ class VectorStore:
                     decision.entity_id,
                     decision.licorne_identity_id,
                     modality,
-                    self._validate_embedding(embedding),
+                    vector,
                     observation_key,
                     orjson.dumps(value).decode(),
                     receipt,
@@ -446,7 +460,9 @@ class VectorStore:
             raise VectorSearchError("Invalid identity candidate limit")
         normalized = _normalize_similarity_vector(vector)
 
-        async def read(connection: AsyncConnection[TupleRow]) -> list[TupleRow]:
+        async def read(
+            connection: AsyncConnection[TupleRow],
+        ) -> list[tuple[object, JsonValue, object, object]]:
             with tracer.start_as_current_span(
                 "vision.identity.sql.discover",
                 record_exception=False,
@@ -457,7 +473,10 @@ class VectorStore:
                     + _PROTOTYPE_DOMAIN,
                     (tenant_id, modality_key),
                 )
-                rows = await cursor.fetchall()
+                rows = cast(
+                    "list[tuple[object, JsonValue, object, object]]",
+                    await cursor.fetchall(),
+                )
                 span.set_attribute("identity.prototype.count", len(rows))
                 return rows
 
@@ -514,7 +533,7 @@ class VectorStore:
                 target=target,
                 destination="identity_state",
                 purpose="identity_resolution",
-                instance_id=entity_id,
+                instanceId=entity_id,
                 proposal=value,
                 receipt=receipt,
             )
@@ -757,7 +776,9 @@ class VectorStore:
         async with protected_gol_effects(
             effects, tenant_id=tenant_id
         ) as receipts:
-            params = []
+            params: list[
+                tuple[str, str, str, list[float], str, str, datetime]
+            ] = []
             for entry, receipt in zip(prepared, receipts, strict=True):
                 if not receipt:
                     raise VectorSearchError("Embedding GOL receipt unavailable")

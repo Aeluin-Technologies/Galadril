@@ -66,3 +66,7 @@ def test_onnx_models_reject_unknown_quantization(
     """Unknown artifact precision must fail before any network or file access."""
     with pytest.raises(ValueError, match="Unsupported"):
         model._compute_suffix(compute_type)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

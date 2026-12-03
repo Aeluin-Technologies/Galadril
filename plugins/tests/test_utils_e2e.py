@@ -29,6 +29,8 @@ from galadril_plugins.utils.store import MailError, MailStore
 from galadril_plugins.utils.transport import MailTransport
 from pydantic import SecretStr
 
+from plugins.tests.json_assertions import json_at
+
 RAW = b"From: alice@example.org\r\nTo: me@example.org\r\nDate: Fri, 23 Oct 2026 12:00:00 +0000\r\nMessage-ID: <question@example.org>\r\nSubject: Delivery date\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nWhen will this ship?\r\n"
 DELIVERIES: list[bytes] = []
 
@@ -243,9 +245,10 @@ class MailEndToEnd(unittest.TestCase):
                     self.assertEqual(len(store.messages(actor, identifier)), 1)
                     self.assertEqual(store.drafts(actor, identifier), [])
                     self.assertTrue(
-                        store.messages(actor, identifier)[0]["message"][
-                            "historical"
-                        ]
+                        json_at(
+                            store.messages(actor, identifier)[0]["message"],
+                            "historical",
+                        )
                     )
                     await service.operate(
                         actor,

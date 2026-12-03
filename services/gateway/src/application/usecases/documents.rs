@@ -23,16 +23,14 @@ use crate::application::usecases::authorization::{
 };
 use crate::domain::document_retrieval::{
     Feature, IndexStage, SearchInput, SearchMode, SearchPage, Unit,
+    validate_extracted_facts,
 };
 
-fn image_slots<'a>(
-    positions: &[(&str, i32)],
-    image: Option<&'a str>,
-) -> Vec<Option<&'a str>> {
+/// An image enriches its passage, while the following slots embed text facts.
+fn image_slots(fact_count: usize, image: Option<&str>) -> Vec<Option<&str>> {
     match image {
-        Some(image) => positions
-            .iter()
-            .map(|(_, ordinal)| (*ordinal == -1).then_some(image))
+        Some(image) => std::iter::once(Some(image))
+            .chain(std::iter::repeat_n(None, fact_count))
             .collect(),
         None => Vec::new(),
     }
@@ -407,11 +405,15 @@ impl DocumentRetrieval {
         input: &SearchInput,
         context: &QueryContext,
     ) -> Result<SearchPage> {
+        let parameters = input.parameters();
         let mut warnings = Vec::new();
-        let embedding = if input.mode == SearchMode::Lexical {
+        let embedding = if parameters.mode == SearchMode::Lexical {
             None
         } else {
-            match self.embeddings(vec![&input.query], true, Vec::new()).await {
+            match self
+                .embeddings(vec![&parameters.query], true, Vec::new())
+                .await
+            {
                 Ok(value) => Some(value),
                 Err(_) => {
                     warnings.push("embeddings_unavailable".into());
@@ -426,10 +428,7 @@ impl DocumentRetrieval {
             .as_ref()
             .and_then(|embedding| embedding.vectors.first())
             .map(Vec::as_slice);
-        let mut effective = input.clone();
-        if vector.is_none() && input.mode == SearchMode::Semantic {
-            effective.mode = SearchMode::Lexical;
-        }
+        let effective = input.for_index(vector.is_some());
         let mut candidates = self
             .index
             .candidates(
@@ -443,13 +442,14 @@ impl DocumentRetrieval {
             )
             .await?;
         let mut recognized = Vec::new();
-        if input.mode == SearchMode::Hipporag2 && !candidates.facts.is_empty()
+        if parameters.mode == SearchMode::Hipporag2 &&
+            !candidates.facts.is_empty()
         {
             match self
                 .agent
                 .document_operation(
                     DocumentOperation::Recognize,
-                    json!({"query":input.query,"facts":candidates.facts}),
+                    json!({"query":parameters.query,"facts":candidates.facts}),
                 )
                 .await
                 .and_then(|value| {
@@ -521,7 +521,8 @@ impl DocumentRetrieval {
         let mut engine = "first-stage".to_owned();
         let mut graph_links = Vec::new();
         let initial_candidates = candidates.hits.len();
-        if input.mode == SearchMode::Hipporag2 && input.include_eskg {
+        if parameters.mode == SearchMode::Hipporag2 && parameters.include_eskg
+        {
             match self
                 .graph_view(
                     IndexScope {
@@ -582,10 +583,13 @@ impl DocumentRetrieval {
             }
         }
         if !candidates.hits.is_empty() &&
-            matches!(input.mode, SearchMode::Hybrid | SearchMode::Hipporag2)
+            matches!(
+                parameters.mode,
+                SearchMode::Hybrid | SearchMode::Hipporag2
+            )
         {
             let passages: Vec<Value> = candidates.hits.iter().take(256).map(|hit|json!({"id":hit.unit_id,"text":hit.text,"dense_score":hit.similarity.unwrap_or(0.),"visual":hit.mime.starts_with("image/"),"facts":hit.facts})).collect();
-            let mut ranking = self.agent.document_operation(DocumentOperation::Rank, json!({"query":input.query,"passages":passages,"facts":candidates.facts,"strategy":if input.mode==SearchMode::Hipporag2 {"hipporag2"} else {"hybrid"},"min_relevance":input.min_relevance,"recognized":{"indices":recognized},"eskg_links":graph_links})).await;
+            let mut ranking = self.agent.document_operation(DocumentOperation::Rank, json!({"query":parameters.query,"passages":passages,"facts":candidates.facts,"strategy":if parameters.mode==SearchMode::Hipporag2 {"hipporag2"} else {"hybrid"},"min_relevance":parameters.min_relevance,"recognized":{"indices":recognized},"eskg_links":graph_links})).await;
             if !graph_links.is_empty() {
                 let units: Vec<_> = candidates
                     .hits
@@ -682,7 +686,7 @@ impl DocumentRetrieval {
             *count += 1;
             *count <= 2
         });
-        candidates.hits.truncate(input.limit);
+        candidates.hits.truncate(parameters.limit);
         for hit in &mut candidates.hits {
             hit.eskg_refs = graph_links
                 .iter()
@@ -707,7 +711,10 @@ impl DocumentRetrieval {
         })
     }
 
-    async fn source_content(&self, job: &IndexJob) -> Result<Vec<u8>> {
+    async fn source_content(
+        &self,
+        job: &IndexJob,
+    ) -> Result<(Vec<u8>, sha2::digest::Output<Sha256>)> {
         let key = job
             .file
             .data
@@ -716,21 +723,24 @@ impl DocumentRetrieval {
             .context("Missing source key")?;
         let mut stream = self.objects.read(key).await?;
         let mut content = Vec::new();
+        let mut digest = Sha256::new();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
             ensure!(
                 content.len() + chunk.len() <= 25 * 1024 * 1024,
                 "Document indexing size exceeded"
             );
+            digest.update(&chunk);
             content.extend_from_slice(&chunk);
         }
         let stored =
             base64::engine::general_purpose::STANDARD.decode(&job.checksum)?;
+        let digest = digest.finalize();
         ensure!(
-            stored.as_slice() == Sha256::digest(&content).as_slice(),
+            stored.as_slice() == digest.as_slice(),
             "Source checksum mismatch"
         );
-        Ok(content)
+        Ok((content, digest))
     }
 
     #[tracing::instrument(skip_all)]
@@ -750,44 +760,45 @@ impl DocumentRetrieval {
             job.file.data.get("privateContext").and_then(Value::as_bool) ==
                 Some(true);
         let resumed = if private { None } else { resumed };
-        let image_content = if !private && mime.starts_with("image/") {
-            Some(self.source_content(job).await?)
-        } else {
-            None
-        };
-        let image = image_content.as_ref().map(|content| {
-            base64::engine::general_purpose::STANDARD.encode(content)
-        });
-        let (mut indexed_units, mut warnings) = if let Some(units) = resumed {
-            (units, Vec::new())
+        let needs_image = !private && mime.starts_with("image/");
+        let (mut indexed_units, mut warnings, image) = if let Some(units) =
+            resumed
+        {
+            let image = if needs_image {
+                let (content, _) = self.source_content(job).await?;
+                Some(base64::engine::general_purpose::STANDARD.encode(content))
+            } else {
+                None
+            };
+            (units, Vec::new(), image)
         } else {
             self.index
                 .progress(tenant, job, IndexStage::Reading, 2)
                 .await?;
-            let content = match image_content.as_deref() {
-                Some(content) => std::borrow::Cow::Borrowed(content),
-                None => {
-                    std::borrow::Cow::Owned(self.source_content(job).await?)
-                },
-            };
-            let checksum = format!("{:x}", Sha256::digest(content.as_ref()));
+            let (content, digest) = self.source_content(job).await?;
+            let encoded =
+                base64::engine::general_purpose::STANDARD.encode(content);
+            let image = needs_image.then(|| encoded.clone());
+
             self.index
                 .progress(tenant, job, IndexStage::Parsing, 10)
                 .await?;
-            let mut request = json!({
-                "mime": mime,
-                "content": base64::engine::general_purpose::STANDARD.encode(content.as_ref()),
-                "checksum": checksum,
-            });
+            let mut request = serde_json::Map::new();
+            request.insert("mime".into(), json!(mime));
+            request.insert("content".into(), Value::String(encoded));
+            request.insert(
+                "checksum".into(),
+                Value::String(format!("{digest:x}")),
+            );
             if private {
-                request
-                    .as_object_mut()
-                    .context("Invalid parse request")?
-                    .insert("pseudonymized".into(), json!(true));
+                request.insert("pseudonymized".into(), Value::Bool(true));
             }
             let parsed: Parsed = serde_json::from_value(
                 self.agent
-                    .document_operation(DocumentOperation::Parse, request)
+                    .document_operation(
+                        DocumentOperation::Parse,
+                        Value::Object(request),
+                    )
                     .await?,
             )?;
             ensure!(
@@ -824,7 +835,7 @@ impl DocumentRetrieval {
                     facts: Vec::new(),
                 })
                 .collect();
-            (indexed_units, warnings)
+            (indexed_units, warnings, image)
         };
         if private {
             for batch in indexed_units.chunks(32) {
@@ -859,7 +870,7 @@ impl DocumentRetrieval {
         // Integer estimates bound progress writes independently of chunk
         // count.
         let mut reported = 10;
-        for (batch, units) in indexed_units.chunks_mut(1).enumerate() {
+        for (batch, unit) in indexed_units.iter_mut().enumerate() {
             let ordinal = resumed_units + batch;
             let mut extraction_complete = false;
             let percent = u8::try_from(15 + 80 * ordinal / total_units)?;
@@ -869,15 +880,11 @@ impl DocumentRetrieval {
                     .await?;
                 reported = percent;
             }
-            let passages: Vec<Value> = units
-                .iter()
-                .map(|unit| json!({"id":unit.id,"text":unit.text}))
-                .collect();
             match self
                 .agent
                 .document_operation(
                     DocumentOperation::Extract,
-                    json!({"passages":passages}),
+                    json!({"passages":[{"id":unit.id,"text":unit.text}]}),
                 )
                 .await
                 .and_then(|value| {
@@ -885,15 +892,14 @@ impl DocumentRetrieval {
                 }) {
                 Ok(extracted) => {
                     ensure!(
-                        extracted.passages.len() <= units.len(),
+                        extracted.passages.len() <= 1,
                         "Invalid extraction count"
                     );
                     ensure!(
                         extracted.warnings.len() <= 8,
                         "Extraction warnings exceed limit"
                     );
-                    extraction_complete = extracted.passages.len() ==
-                        units.len() &&
+                    extraction_complete = extracted.passages.len() == 1 &&
                         !extracted.warnings.iter().any(|warning| {
                             warning.ends_with("_unavailable") ||
                                 warning.ends_with("_unconfigured")
@@ -903,17 +909,13 @@ impl DocumentRetrieval {
                             warnings.push(warning);
                         }
                     }
-                    let mut seen = HashSet::new();
-                    for item in extracted.passages {
+                    if let Some(item) = extracted.passages.into_iter().next() {
                         ensure!(
-                            seen.insert(item.id.clone()),
-                            "Duplicate extraction evidence"
+                            unit.id == item.id,
+                            "Unknown extraction evidence"
                         );
-                        units
-                            .iter_mut()
-                            .find(|unit| unit.id == item.id)
-                            .context("Unknown extraction evidence")?
-                            .facts = item.facts;
+                        validate_extracted_facts(&item.facts)?;
+                        unit.facts = item.facts;
                     }
                 },
                 Err(_) => {
@@ -925,6 +927,7 @@ impl DocumentRetrieval {
                     }
                 },
             }
+            let units = std::slice::from_ref(unit);
             let mut features = Vec::new();
             if !lexical_only {
                 let percent =
@@ -935,57 +938,48 @@ impl DocumentRetrieval {
                         .await?;
                     reported = percent;
                 }
-                let mut texts: Vec<String> =
-                    Vec::with_capacity(units.len() * 9);
-                let mut positions = Vec::with_capacity(units.len() * 9);
-                for unit in units.iter() {
-                    texts.push(unit.text.clone());
-                    positions.push((unit.id.as_str(), -1));
-                    for (ordinal, fact) in unit.facts.iter().enumerate() {
-                        texts.push(format!(
+                let facts: Vec<_> = unit
+                    .facts
+                    .iter()
+                    .map(|fact| {
+                        format!(
                             "{} {} {}",
                             fact.subject, fact.predicate, fact.object
-                        ));
-                        positions
-                            .push((unit.id.as_str(), i32::try_from(ordinal)?));
-                    }
-                }
-                for (values, positions) in
-                    texts.chunks(32).zip(positions.chunks(32))
-                {
-                    match self
-                        .embeddings(
-                            values.iter().map(String::as_str).collect(),
-                            false,
-                            image_slots(positions, image.as_deref()),
                         )
-                        .await
-                    {
-                        Ok(embedded) => {
-                            ensure!(
-                                profile
-                                    .as_ref()
-                                    .is_none_or(|profile| profile ==
-                                        &embedded.profile_id),
-                                "Embedding profile changed during indexing"
-                            );
-                            profile = Some(embedded.profile_id);
-                            features.extend(
-                                positions.iter().zip(embedded.vectors).map(
-                                    |((id, ordinal), embedding)| Feature {
-                                        unit_id: (*id).into(),
-                                        ordinal: *ordinal,
-                                        embedding,
-                                    },
-                                ),
-                            );
-                        },
-                        Err(_) => {
-                            lexical_only = true;
-                            warnings.push("embeddings_unavailable".into());
-                            break;
-                        },
-                    }
+                    })
+                    .collect();
+                let texts = std::iter::once(unit.text.as_str())
+                    .chain(facts.iter().map(String::as_str))
+                    .collect();
+                match self
+                    .embeddings(
+                        texts,
+                        false,
+                        image_slots(facts.len(), image.as_deref()),
+                    )
+                    .await
+                {
+                    Ok(embedded) => {
+                        ensure!(
+                            profile.as_ref().is_none_or(
+                                |profile| profile == &embedded.profile_id
+                            ),
+                            "Embedding profile changed during indexing"
+                        );
+                        profile = Some(embedded.profile_id);
+                        features = (-1..)
+                            .zip(embedded.vectors)
+                            .map(|(ordinal, embedding)| Feature {
+                                unit_id: unit.id.clone(),
+                                ordinal,
+                                embedding,
+                            })
+                            .collect();
+                    },
+                    Err(_) => {
+                        lexical_only = true;
+                        warnings.push("embeddings_unavailable".into());
+                    },
                 }
             }
             self.index
@@ -1005,21 +999,18 @@ impl DocumentRetrieval {
     }
 
     pub async fn tick(&self) -> Result<()> {
+        use super::document_scheduling::{BATCH_SIZE, run};
+
+        let mut first_failure = None;
         for tenant in self.index.tenants_with_work().await? {
-            let mut jobs =
-                Vec::with_capacity(super::document_scheduling::BATCH_SIZE);
-            for _ in 0..super::document_scheduling::BATCH_SIZE {
-                match self.index.claim(&tenant).await? {
-                    Some(job) => jobs.push(job),
-                    None => break,
-                }
-            }
-            tracing::debug!(
-                event.name = "document.index.batch",
-                documents = jobs.len()
-            );
             let tenant = tenant.as_str();
-            let operations = jobs.into_iter().map(|mut job| async move {
+
+            // Claim within each bounded slot so a failed claim cannot strand
+            // a lease already acquired by another slot.
+            let operations = (0..BATCH_SIZE).map(|_| async move {
+                let Some(mut job) = self.index.claim(tenant).await? else {
+                    return Ok(());
+                };
                 let resumed = job.units.take();
                 let indexing = with_lease_renewal(
                     self.index_job(tenant, &job, resumed),
@@ -1039,9 +1030,16 @@ impl DocumentRetrieval {
                 }
                 Ok(())
             });
-            super::document_scheduling::run(operations).await?;
+            if let Err(error) = run(operations).await &&
+                first_failure.is_none()
+            {
+                first_failure = Some(error);
+            }
         }
-        Ok(())
+        match first_failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
@@ -1289,10 +1287,9 @@ fn unknown_ranked_evidence_is_rejected_before_mutating_candidates()
 
 #[test]
 fn visual_inputs_follow_passages_but_not_extracted_facts() {
-    let positions = [("passage", -1), ("passage", 0), ("passage", 1)];
     assert_eq!(
-        image_slots(&positions, Some("pixels")),
+        image_slots(2, Some("pixels")),
         vec![Some("pixels"), None, None]
     );
-    assert!(image_slots(&positions, None).is_empty());
+    assert!(image_slots(2, None).is_empty());
 }

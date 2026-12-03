@@ -5,12 +5,12 @@ import {
   ClockIcon,
   XMarkIcon,
 } from "@heroicons/vue/24/outline";
-import {
-  projectActivities,
-  type AgentQuestion,
-  type VisibleQuestion,
-  type WarningSource,
-} from "~/utils/pengolo-activity";
+import type {
+  AgentQuestion,
+  VisibleQuestion,
+  WarningSource,
+} from "~/types/pengolo-activity";
+import { projectActivities } from "~/utils/pengolo-activity";
 import type { QuestionResponse } from "~/utils/pengolo-api";
 
 const { t } = useI18n();

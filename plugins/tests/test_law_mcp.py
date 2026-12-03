@@ -749,12 +749,22 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
             ),
             {"value": "public"},
         )
+        self.assertEqual(
+            _public_result(
+                CallToolResult(
+                    content=[text("unstructured fallback")],
+                    structured_content={"value": [True, None, {"count": 3}]},
+                )
+            ),
+            {"value": [True, None, {"count": 3}]},
+        )
         for result in (
             CallToolResult(content=[], is_error=True),
             CallToolResult(content=[]),
             CallToolResult(content=[text("{}"), text("{}")]),
             CallToolResult(content=[text("x" * 262145)]),
             CallToolResult(content=[text("[]")]),
+            CallToolResult(content=[text("{invalid json")]),
             CallToolResult(
                 content=[], structured_content={"value": "x" * 262144}
             ),

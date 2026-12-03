@@ -5,6 +5,18 @@ from __future__ import annotations
 import re
 from typing import Annotated, Literal
 
+from galadril_mcp_core.mail_draft import (
+    Attachment as Attachment,
+)
+from galadril_mcp_core.mail_draft import (
+    DraftInput as DraftInput,
+)
+from galadril_mcp_core.mail_draft import (
+    ReplySource as ReplySource,
+)
+from galadril_mcp_core.mail_draft import (
+    validate_address as validate_address,
+)
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -57,15 +69,6 @@ class Principal(Contract):
     user: str = Field(
         min_length=1, max_length=256, pattern=r"^[A-Za-z0-9_@.:-]+$"
     )
-
-
-def validate_address(value: str) -> str:
-    if not re.fullmatch(
-        r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?",
-        value,
-    ):
-        raise ValueError("Invalid email address")
-    return value
 
 
 def contains_contact_address(body: str) -> bool:
@@ -160,12 +163,6 @@ class PasswordReplacement(Contract):
         return Credentials.safe_password(value)
 
 
-class Attachment(Contract):
-    name: str = Field(max_length=255)
-    content_type: str = Field(max_length=128)
-    content: str = Field(max_length=16 * 1024 * 1024)
-
-
 class MailMessage(Contract):
     historical: bool = False
     in_reply_to: str = Field(default="", max_length=998)
@@ -182,46 +179,6 @@ class MailMessage(Contract):
     references: str = Field(max_length=8192)
     reply_allowed: bool
     attachments: tuple[Attachment, ...] = Field(default=(), max_length=32)
-
-
-class ReplySource(Contract):
-    account: str = Field(pattern=r"^[a-f0-9]{32}$")
-    message: str = Field(pattern=r"^[a-f0-9]{32}$")
-
-
-class DraftInput(Contract):
-    reply_source: ReplySource | None = None
-    track_opens: bool = False
-    reference: str = Field(default="", pattern=r"^(?:GDR-[A-F0-9]{32})?$")
-    thread_reference: str = Field(default="", max_length=1050)
-    thread_number: int = Field(default=0, ge=0)
-    thread_id: str = Field(default="", max_length=998)
-    to: tuple[str, ...] = Field(min_length=1, max_length=20)
-    cc: tuple[str, ...] = Field(default=(), max_length=20)
-    bcc: tuple[str, ...] = Field(default=(), max_length=20)
-    subject: str = Field(min_length=1, max_length=998)
-    body: str = Field(min_length=1, max_length=262144)
-    reply_to_message_id: str = Field(default="", max_length=998)
-    references: str = Field(default="", max_length=8192)
-    attachments: tuple[Attachment, ...] = Field(default=(), max_length=16)
-
-    @field_validator("to", "cc", "bcc")
-    @classmethod
-    def recipients_valid(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(validate_address(item) for item in value)
-
-    @field_validator(
-        "subject",
-        "reply_to_message_id",
-        "references",
-        "thread_reference",
-        "thread_id",
-    )
-    @classmethod
-    def safe_header(cls, value: str) -> str:
-        if any(ord(char) < 32 or ord(char) == 127 for char in value):
-            raise ValueError("Invalid header")
-        return value
 
 
 class ThreadSummary(Contract):

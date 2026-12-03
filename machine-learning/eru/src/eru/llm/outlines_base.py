@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import Any, TypeVar
 
-import structlog
 from pydantic import BaseModel, ValidationError
+from structlog.stdlib import get_logger
 
 from eru.common.exceptions import ReasoningError
 
 T = TypeVar("T", bound=BaseModel)
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class OutlinesGenerator:

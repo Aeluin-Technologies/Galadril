@@ -49,12 +49,12 @@ struct PipelineRule {
 
 /// Cached tenant state containing all compiled source limits.
 #[derive(Debug, Clone)]
-pub struct TenantRules {
+struct TenantRules {
     rules: Vec<PipelineRule>,
 }
 
 #[derive(Debug, Clone)]
-pub enum TenantCacheState {
+enum TenantCacheState {
     Active(Arc<TenantRules>),
     NoRulesFound,
     InvalidConfig(String),
@@ -62,13 +62,13 @@ pub enum TenantCacheState {
 
 /// Directs incoming events to tenant-specific execution chains.
 pub struct PipelineRouter {
-    storage: Arc<dyn PipelineCatalog>,
+    storage: Box<dyn PipelineCatalog>,
     cache: Cache<String, TenantCacheState>,
 }
 
 impl PipelineRouter {
     /// Mounts the concurrent cache engine.
-    pub fn new(storage: Arc<dyn PipelineCatalog>, max_capacity: u64) -> Self {
+    pub fn new(storage: Box<dyn PipelineCatalog>, max_capacity: u64) -> Self {
         let cache = Cache::builder()
             .max_capacity(max_capacity)
             .time_to_live(Duration::from_secs(5))
@@ -134,13 +134,13 @@ impl PipelineRouter {
             if rule
                 .group_id
                 .as_deref()
-                .is_none_or(|expected| Some(expected) == group)
-                && (rule.content_types.is_empty()
-                    || rule.content_types.iter().any(|expected| {
+                .is_none_or(|expected| Some(expected) == group) &&
+                (rule.content_types.is_empty() ||
+                    rule.content_types.iter().any(|expected| {
                         expected.eq_ignore_ascii_case(media_type)
-                    }))
-                && rule.regex.is_match(s3_key)
-                && !matches.contains(&&rule.route)
+                    })) &&
+                rule.regex.is_match(s3_key) &&
+                !matches.contains(&&rule.route)
             {
                 matches.push(&rule.route);
             }
@@ -153,8 +153,8 @@ impl PipelineRouter {
             1.. => {
                 for (index, route) in matches.iter().enumerate() {
                     if matches.iter().skip(index + 1).any(|candidate| {
-                        candidate.identity == route.identity
-                            && candidate != route
+                        candidate.identity == route.identity &&
+                            candidate != route
                     }) {
                         bail!(
                             "Ambiguous routing constraint within pipeline {}",
@@ -165,10 +165,10 @@ impl PipelineRouter {
                 let mut resolved: Vec<ResolvedRoute> =
                     matches.into_iter().cloned().collect();
                 resolved.sort_by(|left, right| {
-                    (&left.identity.pipeline_id, &left.identity.revision_id)
+                    (left.identity.pipeline_id(), left.identity.revision_id())
                         .cmp(&(
-                            &right.identity.pipeline_id,
-                            &right.identity.revision_id,
+                            right.identity.pipeline_id(),
+                            right.identity.revision_id(),
                         ))
                 });
                 Ok(resolved)
@@ -194,7 +194,7 @@ impl PipelineRouter {
         let definitions = self.storage.published(tenant).await?;
         let mut compiled_rules = Vec::new();
         for published in definitions {
-            if published.identity.tenant_id != tenant {
+            if published.identity.tenant_id() != tenant {
                 bail!("Published pipeline tenant capability mismatch");
             }
             if published.definition.len() > 5 * 1024 * 1024 {
@@ -205,19 +205,19 @@ impl PipelineRouter {
             let config = parse_tenant_pipeline(&published.definition)?;
             for source in config.sources {
                 if source.group_id.as_deref().is_some_and(|value| {
-                    value.is_empty()
-                        || value.len() > 64
-                        || !value.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric()
-                                || byte == b'_'
-                                || byte == b'-'
+                    value.is_empty() ||
+                        value.len() > 64 ||
+                        !value.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() ||
+                                byte == b'_' ||
+                                byte == b'-'
                         })
-                }) || source.content_types.len() > 16
-                    || source.content_types.iter().any(|value| {
-                        value.len() > 128
-                            || !value.contains('/')
-                            || value.contains(';')
-                            || value.chars().any(char::is_whitespace)
+                }) || source.content_types.len() > 16 ||
+                    source.content_types.iter().any(|value| {
+                        value.len() > 128 ||
+                            !value.contains('/') ||
+                            value.contains(';') ||
+                            value.chars().any(char::is_whitespace)
                     })
                 {
                     bail!("Invalid source ingestion filters");
@@ -312,7 +312,7 @@ mod tests {
     #[tokio::test]
     async fn published_routes_are_isolated_and_invalid_tenants_fail()
     -> Result<()> {
-        let router = PipelineRouter::new(Arc::new(Catalog), 10);
+        let router = PipelineRouter::new(Box::new(Catalog), 10);
         assert_eq!(
             router
                 .resolve_routes("tenant_a", "images/a.jpg")
@@ -373,7 +373,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_sources_preserve_each_immutable_pipeline() -> Result<()> {
-        let router = PipelineRouter::new(Arc::new(SharedSourceCatalog), 10);
+        let router = PipelineRouter::new(Box::new(SharedSourceCatalog), 10);
 
         let routes = router.resolve_routes("tenant_a", "images/a.jpg").await?;
         assert_eq!(routes.len(), 2);
@@ -382,7 +382,7 @@ mod tests {
                 .first()
                 .context("archive route is missing")?
                 .identity
-                .pipeline_id,
+                .pipeline_id(),
             "archive"
         );
         assert_eq!(
@@ -390,13 +390,13 @@ mod tests {
                 .get(1)
                 .context("daily route is missing")?
                 .identity
-                .pipeline_id,
+                .pipeline_id(),
             "daily"
         );
         assert!(
             routes
                 .iter()
-                .all(|route| route.identity.tenant_id == "tenant_a")
+                .all(|route| route.identity.tenant_id() == "tenant_a")
         );
         Ok(())
     }
@@ -425,7 +425,7 @@ mod tests {
     #[tokio::test]
     async fn semantic_source_filters_do_not_confuse_all_text_with_email()
     -> Result<()> {
-        let router = PipelineRouter::new(Arc::new(MailCatalog), 10);
+        let router = PipelineRouter::new(Box::new(MailCatalog), 10);
         let routes = router
             .resolve_event_routes(
                 "tenant_a",
@@ -465,7 +465,7 @@ mod tests {
 
     #[tokio::test]
     async fn unavailable_database_fails_closed() {
-        let router = PipelineRouter::new(Arc::new(BrokenCatalog), 10);
+        let router = PipelineRouter::new(Box::new(BrokenCatalog), 10);
         assert!(
             router
                 .resolve_routes("tenant_a", "images/a.jpg")

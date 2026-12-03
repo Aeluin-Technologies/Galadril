@@ -1,12 +1,13 @@
 """Tests for persistable causal-link enrichment."""
 
 import networkx as nx
+import pytest
 from amarth.router import AmarthRouter
 
 
 def test_causal_link_contains_lag_confidence_and_eskg_provenance() -> None:
     """Converts a discovered lag into the required first-class graph contract."""
-    graph = nx.DiGraph()
+    graph: nx.DiGraph[str] = nx.DiGraph()
     graph.add_edge(
         "FacialExpressionShift.confidence",
         "TextSentimentChange.sentiment",
@@ -35,3 +36,7 @@ def test_causal_link_contains_lag_confidence_and_eskg_provenance() -> None:
     assert link.source_node_ids == ("vision-event",)
     assert link.target_node_ids == ("text-state",)
     assert link.supports_counterfactual is True
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import cast
 from uuid import NAMESPACE_URL, uuid5
 
-import structlog
 from croniter import croniter
 from galadril_ontology import GolDenied
 from galadril_pipeline.config import PipelineConfig, TriggerType
@@ -20,13 +20,14 @@ from galadril_pipeline.routing import PipelineRouteTable
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 from pydantic import JsonValue
+from structlog.stdlib import get_logger
 
 from galadril_vision.streaming.handlers import Publisher
 from galadril_vision.streaming.security import PublicationGate
 from galadril_vision.streaming.topics import TopicLayout
 from galadril_vision.telemetry.context import current_trace_identifiers
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +53,7 @@ class ScheduledCommandFactory:
     ) -> None:
         """Precomputes schedules and rejects incomplete cron definitions."""
         self._tenant = tenant_id
-        schedules = []
+        schedules: list[CronSchedule] = []
         for step in config.pipeline:
             if step.params.trigger is not TriggerType.CRON:
                 continue
@@ -61,11 +62,11 @@ class ScheduledCommandFactory:
                     f"Scheduled step '{step.step}' is missing cron"
                 )
             extra = step.params.model_extra or {}
-            configured_targets = extra.get("targets")
+            configured_targets = cast(object, extra.get("targets"))
             targets = (
                 tuple(
                     target
-                    for target in configured_targets
+                    for target in cast(list[object], configured_targets)
                     if isinstance(target, str) and target
                 )
                 if isinstance(configured_targets, list)
@@ -98,7 +99,7 @@ class ScheduledCommandFactory:
         if tenant_id is None:
             raise ValueError("scheduled pipelines require a tenant identity")
         route = self._routes.route(schedule.step)
-        commands = []
+        commands: list[PipelineCommand] = []
         for target in schedule.targets:
             identity = (
                 f"{self._pipeline}:{schedule.step}:{target or '-'}:"
@@ -241,8 +242,6 @@ class CronCommandPublisher:
 def _next_run(expression: str, after: datetime) -> datetime:
     """Returns an aware UTC cron occurrence strictly after the reference time."""
     next_run = croniter(expression, after).get_next(datetime)
-    if not isinstance(next_run, datetime):
-        raise TypeError("croniter returned a non-datetime occurrence")
     if next_run.tzinfo is None:
         next_run = next_run.replace(tzinfo=UTC)
     return next_run.astimezone(UTC)

@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-import structlog
 from pydantic import BaseModel, Field
+from structlog.stdlib import get_logger
 
 from eru.common.exceptions import ExtractionError
 from eru.common.types import EntityMention, ExtractedCandidate
 from eru.llm.outlines_base import OutlinesGenerator
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class StructuredMention(BaseModel):

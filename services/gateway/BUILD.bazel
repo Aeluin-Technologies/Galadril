@@ -16,6 +16,7 @@ rust_test(
         "src/application/ports/audit_store.rs",
         "src/application/ports/user_directory.rs",
         "src/application/usecases/audit.rs",
+        "src/application/usecases/authorization/context.rs",
         "src/application/usecases/identity.rs",
         "src/application/usecases/uploads.rs",
         "src/application/test_support.rs",
@@ -23,7 +24,7 @@ rust_test(
     ],
     crate_root = "tests/gol_upload_test.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = crate_deps(["anyhow", "sanitize-filename", "serde_json", "tokio", "tracing", "urlencoding", "uuid"]),
+    deps = crate_deps(["anyhow", "sanitize-filename", "serde", "serde_json", "tokio", "tracing", "urlencoding", "uuid"]),
 )
 
 rust_test(
@@ -67,12 +68,12 @@ rust_test(
 rust_test(
     name = "gol_permissions_test",
     srcs = [
-        "src/application/usecases/gol/spicedb.rs",
+        "src/application/usecases/gol/spicedb/decision.rs",
         "src/application/usecases/relationship_retry.rs",
         "tests/gol_permissions.rs",
     ],
     crate_root = "tests/gol_permissions.rs",
-    deps = ["//platform/ontology/rust:ontology", "//platform/registry"] + crate_deps(["anyhow", "loth", "sha2", "tokio", "tonic", "tracing"]),
+    deps = ["//platform/ontology/rust:ontology"] + crate_deps(["loth", "tokio", "tonic", "tracing"]),
 )
 
 rust_test(
@@ -126,6 +127,7 @@ rust_binary(
     testonly = True,
     srcs = [
         "src/authentication.rs",
+        "src/domain/federation.rs",
         "tests/auth_server.rs",
     ] + glob(["src/authentication/*.rs"]),
     compile_data = ["//schemas/spicedb:spicedb_contract"],
@@ -203,8 +205,8 @@ rust_test(
 
 rust_test(
     name = "federation_policy_test",
-    srcs = ["src/authentication/federation.rs"],
-    crate_root = "src/authentication/federation.rs",
+    srcs = ["src/domain/federation.rs"],
+    crate_root = "src/domain/federation.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = all_crate_deps(normal = True),
 )
@@ -236,9 +238,7 @@ rust_test(
     name = "gateway_test",
     size = "large",
     compile_data = [
-        "tests/gol_control_plane.rs",
         "tests/support/gol_upload.rs",
-        "tests/gol_clearance.rs",
         "//front/dashboard:navigation_catalog",
         "//platform/pipeline/src/galadril_pipeline:builtin_capabilities.json",
         "//front/dashboard:administration_graphql_contract",

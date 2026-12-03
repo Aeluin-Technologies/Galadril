@@ -7,7 +7,7 @@ import logging
 import os
 import re
 import stat
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from os import PathLike
 from typing import Literal
@@ -204,7 +204,7 @@ class GatewayGolClient:
         admission: str,
         *,
         effects: Sequence[GolEffect | Mapping[str, object]],
-    ) -> AsyncIterator[tuple[str | None, ...]]:
+    ) -> AsyncGenerator[tuple[str | None, ...], None]:
         """Retains the host's exclusion boundary until real I/O has completed."""
         async with self._protected_batch(
             request, selected, admission, effects=effects, select_readable=False
@@ -219,7 +219,7 @@ class GatewayGolClient:
         admission: str,
         *,
         effects: Sequence[GolEffect],
-    ) -> AsyncIterator[tuple[bool, ...]]:
+    ) -> AsyncGenerator[tuple[bool, ...], None]:
         """Returns a positional mask only while the live read scope is held."""
         async with self._protected_batch(
             request, selected, admission, effects=effects, select_readable=True
@@ -237,7 +237,9 @@ class GatewayGolClient:
         *,
         effects: Sequence[GolEffect | Mapping[str, object]],
         select_readable: bool,
-    ) -> AsyncIterator[tuple[tuple[str | None, ...], tuple[bool, ...] | None]]:
+    ) -> AsyncGenerator[
+        tuple[tuple[str | None, ...], tuple[bool, ...] | None], None
+    ]:
 
         if not effects or len(effects) > 256:
             raise GolDenied("GOL effect batch unavailable")

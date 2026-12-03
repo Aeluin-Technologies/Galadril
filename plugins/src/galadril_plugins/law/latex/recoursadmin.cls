@@ -371,6 +371,7 @@
   \else\noindent\fi}
 \newcommand{\ReinitialiserParagraphes}{\setcounter{paragraphecontentieux}{0}}
 
+\newif\ifRecoursCitationAttribution
 \RenewDocumentEnvironment{quote}{o +b}{%
   \par\addvspace{.65\baselineskip}%
   \begin{addmargin}[1.15em]{1.15em}%
@@ -379,13 +380,13 @@
   \IfNoValueF{#1}{%
     \par\smallskip\noindent\hfill
     \begin{minipage}{.94\linewidth}\raggedleft\footnotesize\normalfont
-      \color{MetaTexte}#1\end{minipage}\par}%
+      \color{MetaTexte}\RecoursCitationAttributiontrue#1\end{minipage}\par}%
   \end{addmargin}%
   \par\addvspace{.38\baselineskip}%
 }{}
 \NewDocumentEnvironment{citationjuridique}{o +b}{%
   \IfNoValueTF{#1}{\begin{quote}#2\end{quote}}%
-    {\begin{quote}[#1]#2\end{quote}}%
+    {\begin{quote}[{#1}]#2\end{quote}}%
 }{}
 \newcommand{\ParCesMotifs}{%
  \par\addvspace{1.45em}\begin{center}
@@ -477,21 +478,29 @@
 \NewExpandableDocumentCommand{\DernierePiece}{}{\int_use:N \g_ra_piece_compteur_int}
 \NewDocumentCommand{\RefPiece}{m}{pièce~\no~#1}
 
-\cs_new_protected:Npn \ra_citation_piece:n #1
+\cs_new_protected:Npn \ra_citation_piece:nn #1#2
  {
-  \par\addvspace{.38\baselineskip}
-  \begingroup
-    \raggedleft\footnotesize\itshape\color{MetaTexte}
-    Pièce~\no~#1~:~%
-    \prop_if_in:NnTF \g_ra_pieces_prop {#1}
-      {\prop_item:Nn \g_ra_pieces_prop {#1}}
-      {\ClassWarning{recoursadmin}{Piece~#1~non~declaree}%
-       [intitulé~à~compléter]}
-    \par
-  \endgroup
-  \addvspace{.34\baselineskip}
+  Pièce~\no~#1~:~
+  \prop_if_in:NnTF \g_ra_pieces_prop {#1}
+    {\prop_item:Nn \g_ra_pieces_prop {#1}}
+    {\ClassWarning{recoursadmin}{Piece~#1~non~declaree}%
+     [intitulé~à~compléter]}
+  \IfNoValueF{#2}{~(#2)}
  }
-\NewDocumentCommand{\CitationPiece}{m}{\exp_args:Nx \ra_citation_piece:n {#1}}
+\cs_new_protected:Npn \ra_citation_piece_display:nn #1#2
+ {
+  \ifRecoursCitationAttribution
+    \ra_citation_piece:nn {#1}{#2}
+  \else
+    \par\addvspace{.38\baselineskip}
+    \begingroup
+      \raggedleft\footnotesize\itshape\color{MetaTexte}
+      \ra_citation_piece:nn {#1}{#2}\par
+    \endgroup
+    \addvspace{.34\baselineskip}
+  \fi
+ }
+\NewDocumentCommand{\CitationPiece}{o m}{\exp_args:Nx \ra_citation_piece_display:nn {#2}{#1}}
 \NewCommandCopy{\pieceint}{\CitationPiece}
 
 \NewDocumentCommand{\BordereauPieces}{}

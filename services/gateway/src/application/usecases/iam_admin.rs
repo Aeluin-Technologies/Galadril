@@ -124,7 +124,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::application::ports::iam_store::{
-        IamRole, IamUser, RoleAssignment,
+        IamRole, IamUser, RoleAssignment, UserMutationDenied,
     };
     use crate::application::test_support::{
         AuthorizationDecision, TestAuthorization, audit, identity,
@@ -240,15 +240,15 @@ pub(crate) mod tests {
             is_active: bool,
             upsert: bool,
         ) -> Result<()> {
-            ensure!(
-                is_active || actor_id != user_id,
-                "You cannot suspend or delete your own account"
-            );
+            if !is_active && actor_id == user_id {
+                return Err(UserMutationDenied::OwnAccount.into());
+            }
+
             let mut state = self.lock()?;
-            ensure!(
-                state.users.get(actor_id) == Some(&true),
-                "An active administrator must perform this operation"
-            );
+            if state.users.get(actor_id) != Some(&true) {
+                return Err(UserMutationDenied::InactiveAdministrator.into());
+            }
+
             ensure!(
                 upsert || state.users.contains_key(user_id),
                 "User is unavailable"

@@ -1,5 +1,7 @@
 # Engineering migration inventory
 
+See [Component conformance](CONFORMANCE.md) for the active source review.
+
 The baseline is Galadril `fa8e6ae58` plus the verification infrastructure.
 The measurements below are from macOS on 2026-11-27. Existing diagnostics
 remain blocking. Counts are diagnostic counts and may include multiple
@@ -9,9 +11,9 @@ findings on a single line or function.
 
 | Scope | Observation | Follow-up |
 | --- | --- | --- |
-| Architecture | The MCP workspace contract imports `galadril_plugins.utils.models.DraftInput` in `services/mcp/src/galadril_mcp_service/providers/workspace_contracts.py:7`. | Put the draft input contract on a host-owned interface and keep the plugin implementation behind it. |
-| Python suppressions | Three `type: ignore` comments in `machine-learning/galadril-inference/src/galadril_inference/models/text/eru.py:175`, `machine-learning/galadril-inference/tests/storage/test_s3.py:34` and `platform/amarth/tests/test_discovery.py:46`. | Resolve dependency and fixture types, then remove the suppressions. |
-| Ruff | The workspace format scan flags `platform/registry/python/tests/test_client.py`. The workspace lint scan produced zero diagnostic records with the existing Ruff configuration. | Format the fixture in the migration. |
+| Architecture | The historical MCP dependency on `galadril_plugins.utils.models.DraftInput` no longer exists. `services/mcp/.../workspace_contracts.py` imports `DraftInput` from `galadril_mcp_core.mail_draft`, and the plugin's public model module re-exports that host-owned contract. Commit `868d6f158` moved ownership to the host boundary. | Resolved for the MCP mail draft contract; continue reviewing other host/plugin dependencies. |
+| Python suppressions | The three historical `type: ignore` comments in Eru, S3 storage tests and Amarth discovery are absent from the current branch. Commits `27872eae8`, `3b87390a3` and `a5625b0d3` contain the corresponding fixes. The Amarth discovery facade and regression tests were reviewed again on 2026-12-01; `//platform/amarth/tests:test_discovery` passes with the strict lock. | Resolved for the cited paths; the rest of these packages remain in the component review queue. |
+| Ruff | The historical format finding for `platform/registry/python/tests/test_client.py` no longer reproduces. On 2026-12-01, both Registry Python files in the focused changes passed `uv run --no-sync ruff check` and `ruff format --check`; Registry client tests passed after tenant validation and HTTPS transport fixes. | Resolved for the cited files; workspace Ruff conformance remains open. |
 | BasedPyright | A local run using the existing application Python environment analyzed 596 files and reported 13,321 errors. The largest categories were propagated `Any` (3,949), unknown members (2,369), variables (1,502) and arguments (1,260), argument incompatibilities (1,126), and explicit `Any` (221). | Resolve imports and dependency stubs first. Then model and validate wire data, focusing on the APIs that propagate untyped values. Rerun with the Bazel environment before using the counts as a release baseline. |
 | Dashboard ESLint | The initial typed pass reported 858 errors and 260 warnings. The current dashboard passes typed ESLint and both Vue TSC projects. | Retain typed fixtures and validated wire contracts in the normal test path. |
 | Shared UI ESLint | The initial run had 12 errors after generating playground types, including unawaited promises, an unbound method and narrowing assertions. The shared UI lint and type check pass in both verified Linux runs. | Keep the typed fixture and framework boundaries in the existing tests. |
@@ -22,12 +24,20 @@ findings on a single line or function.
 The full local `bazel test //...` invocation encountered missing C++
 toolchains for `//build/document_compiler:native` and was interrupted when
 disk space became constrained.
+On 2026-12-01, `bazel test //... --lockfile_mode=error` was retried from
+`/private/tmp/galadril-engineering-standard`. Analysis again found no C++
+toolchain for `//build/document_compiler:native` while analyzing
+`//services/document-compiler:worker_container_compatibility_test`; Bazel
+executed zero of the 178 discovered tests, so the workspace result remains
+unverified.
 
 BuildBuddy Linux analyzed 83 selected Rust targets. Rustfmt rejected files
 in Gateway and Intake. Clippy rejected `//services/gateway:gol_upload_test`
-for dead code and a redundant struct update, among other findings. The
-complete Rustdoc target passed. Re-run the Rust aspect lane as fixes land
-to collect the next diagnostics for each target.
+for dead code and a redundant struct update, among other findings. On
+2026-12-01, the current branch passed the Gateway and Intake focused targets'
+local engineering Rustfmt/Clippy aspects and Bazel tests. This clears those
+target-level diagnostics only; the full Rust aspect lane remains open. The
+complete Rustdoc target passed in the prior workspace run.
 
 The deliberate violations were verified under Bazel on BuildBuddy Linux.
 Gazelle regenerated the Python manifest on the Linux runner using the updated

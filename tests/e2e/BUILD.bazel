@@ -447,6 +447,7 @@ py_test(
         "//tests/e2e/fixtures:chat_model",
         "//machine-learning/scribe/python/galadril_scribe",
         "@pip//httpx",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )
@@ -463,6 +464,7 @@ py_test(
         "//infrastructure/observability:collector_configuration",
         "//schemas:avro_schema",
         "//tests/e2e/fixtures:e2e_inference_model.py",
+        "//tests/e2e/fixtures:vision_sitecustomize.py",
     ],
     main = "test_support.py",
     deps = [
@@ -749,6 +751,7 @@ py_test(
     data = glob(["dashboard/*"]) + [
         "//front:testing/browser-profile.ts",
         "//front:testing/browser-test.ts",
+        "//front:testing/coverage-report.ts",
         "//front/dashboard:shared/records.ts",
         "//front/dashboard:tests/email-profile.spec.ts",
         "//front/dashboard:tests/email-ui.spec.ts",

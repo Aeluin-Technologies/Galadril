@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Any, Final
 
 import numpy as np
-import structlog
 from numpy.typing import NDArray
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
     ModelLoadError,
@@ -16,13 +16,18 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
 from galadril_inference.models.base import BaseModel
-from galadril_inference.models.runtime import create_session
+from galadril_inference.models.runtime import (
+    OnnxSession,
+    create_session,
+    run_tensors,
+)
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _MODEL_NAME: Final = "grounded_sam"
 _MODEL_VERSION: Final = "1.2.0"
@@ -34,9 +39,9 @@ class GroundedSamModel(BaseModel):
     """Zero-shot object detection with optional SAM mask generation."""
 
     def __init__(self) -> None:
-        self._detector_session: Any | None = None
-        self._vision_session: Any | None = None
-        self._prompt_session: Any | None = None
+        self._detector_session: OnnxSession | None = None
+        self._vision_session: OnnxSession | None = None
+        self._prompt_session: OnnxSession | None = None
         self._detector_processor: Any | None = None
         self._segmenter_processor: Any | None = None
 
@@ -164,7 +169,7 @@ class GroundedSamModel(BaseModel):
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
         """Detect prompted concepts and optionally generate instance masks."""
-        self._ensure_loaded()
+        detector, vision, prompt = self._ensure_loaded()
         from PIL import Image
 
         image = self._extract_image(request)
@@ -192,6 +197,7 @@ class GroundedSamModel(BaseModel):
 
         try:
             detections = self._detect(
+                detector,
                 pil_image,
                 labels,
                 threshold=threshold,
@@ -209,7 +215,7 @@ class GroundedSamModel(BaseModel):
                     [detection["box"] for detection in detections],
                     dtype=np.float32,
                 )
-                masks = self._segment(pil_image, boxes)
+                masks = self._segment(vision, prompt, pil_image, boxes)
 
             concepts: dict[str, dict[str, Any]] = {}
             for index, detection in enumerate(detections):
@@ -238,6 +244,7 @@ class GroundedSamModel(BaseModel):
 
     def _detect(
         self,
+        session: OnnxSession,
         image: Any,
         labels: list[str],
         *,
@@ -248,7 +255,7 @@ class GroundedSamModel(BaseModel):
     ) -> list[dict[str, Any]]:
         """Run detection over one image or overlapping tiles."""
         if not use_tiling:
-            return self._detect_tile(image, labels, threshold, 0, 0)
+            return self._detect_tile(session, image, labels, threshold, 0, 0)
 
         width, height = image.size
         stride = max(1, int(tile_size * (1.0 - tile_overlap)))
@@ -259,12 +266,13 @@ class GroundedSamModel(BaseModel):
                 bottom = min(y + tile_size, height)
                 tile = image.crop((x, y, right, bottom))
                 detections.extend(
-                    self._detect_tile(tile, labels, threshold, x, y)
+                    self._detect_tile(session, tile, labels, threshold, x, y)
                 )
         return detections
 
     def _detect_tile(
         self,
+        session: OnnxSession,
         image: Any,
         labels: list[str],
         threshold: float,
@@ -276,9 +284,9 @@ class GroundedSamModel(BaseModel):
         values = self._detector_processor(
             images=image, text=prompt, return_tensors="np"
         )
-        feeds = self._session_feeds(self._detector_session, values)
-        output_meta = self._detector_session.get_outputs()
-        output_values = self._detector_session.run(None, feeds)
+        feeds = self._session_feeds(session, values)
+        output_meta = session.get_outputs()
+        output_values = run_tensors(session, feeds)
         outputs = {
             meta.name: value
             for meta, value in zip(output_meta, output_values, strict=True)
@@ -335,13 +343,17 @@ class GroundedSamModel(BaseModel):
         return spans
 
     def _segment(
-        self, image: Any, boxes: NDArray[np.float32]
+        self,
+        vision: OnnxSession,
+        prompt: OnnxSession,
+        image: Any,
+        boxes: NDArray[np.float32],
     ) -> list[NDArray[np.uint8]]:
         """Encode an image once and decode a mask for every detected box."""
         values = self._segmenter_processor(images=image, return_tensors="np")
-        vision_feeds = self._session_feeds(self._vision_session, values)
-        vision_meta = self._vision_session.get_outputs()
-        vision_values = self._vision_session.run(None, vision_feeds)
+        vision_feeds = self._session_feeds(vision, values)
+        vision_meta = vision.get_outputs()
+        vision_values = run_tensors(vision, vision_feeds)
         vision_outputs = {
             meta.name: value
             for meta, value in zip(vision_meta, vision_values, strict=True)
@@ -371,8 +383,8 @@ class GroundedSamModel(BaseModel):
                 "image_positional_embeddings"
             ],
         }
-        prompt_meta = self._prompt_session.get_outputs()
-        prompt_values = self._prompt_session.run(None, prompt_feeds)
+        prompt_meta = prompt.get_outputs()
+        prompt_values = run_tensors(prompt, prompt_feeds)
         prompt_outputs = {
             meta.name: value
             for meta, value in zip(prompt_meta, prompt_values, strict=True)
@@ -502,7 +514,9 @@ class GroundedSamModel(BaseModel):
         return None
 
     @staticmethod
-    def _session_feeds(session: Any, values: dict[str, Any]) -> dict[str, Any]:
+    def _session_feeds(
+        session: OnnxSession, values: dict[str, Any]
+    ) -> dict[str, NDArray[np.generic]]:
         """Filter processor outputs to graph inputs and ensure contiguous buffers."""
         input_names = {value.name for value in session.get_inputs()}
         return {
@@ -564,19 +578,21 @@ class GroundedSamModel(BaseModel):
             )
         return image
 
-    def _ensure_loaded(self) -> None:
-        """Raise when any stage of the ONNX pipeline is unavailable."""
-        if any(
-            value is None
-            for value in (
-                self._detector_session,
-                self._vision_session,
-                self._prompt_session,
-                self._detector_processor,
-                self._segmenter_processor,
-            )
+    def _ensure_loaded(self) -> tuple[OnnxSession, OnnxSession, OnnxSession]:
+        """Return the three native stages only once the inference assets are ready."""
+
+        detector = self._detector_session
+        vision = self._vision_session
+        prompt = self._prompt_session
+        if (
+            detector is None
+            or vision is None
+            or prompt is None
+            or self._detector_processor is None
+            or self._segmenter_processor is None
         ):
             raise ModelLoadError(_MODEL_NAME, "Models are not loaded.")
+        return detector, vision, prompt
 
     @staticmethod
     def _result(prediction: dict[str, Any]) -> PredictionResult:
@@ -588,7 +604,7 @@ class GroundedSamModel(BaseModel):
             confidence=1.0,
         )
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> ModelSchema:
         """Return the JSON input schema."""
         return {
             "type": "object",
@@ -605,7 +621,7 @@ class GroundedSamModel(BaseModel):
             },
         }
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> ModelSchema:
         """Return the JSON output schema."""
         return {
             "type": "object",

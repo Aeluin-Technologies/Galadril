@@ -14,10 +14,7 @@ pub async fn invoke(
     headers: HeaderMap,
     Json(request): Json<ToolRequest>,
 ) -> Result<Json<Value>, (StatusCode, &'static str)> {
-    let token = headers
-        .get("authorization")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
+    let token = super::callback_bearer(&headers)
         .ok_or((StatusCode::UNAUTHORIZED, "Unauthorized"))?;
     tools
         .execute(token, request)

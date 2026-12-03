@@ -10,10 +10,37 @@ from galadril_plugins.utils.models import (
     Principal,
 )
 from galadril_plugins.utils.store import MailError, MailStore
-from pydantic import SecretStr
+from pydantic import JsonValue, SecretStr, TypeAdapter
+
+from plugins.tests.json_assertions import json_at
+
+
+def _entries_at(
+    result: dict[str, JsonValue], key: str = "items"
+) -> list[JsonValue]:
+    """Require a JSON array before inspecting a page or thread's entries."""
+
+    entries = result[key]
+    if not isinstance(entries, list):
+        raise AssertionError(f"Expected a JSON array in {key!r}")
+    return entries
 
 
 class ConnectionSecurity(unittest.TestCase):
+    def test_malformed_persisted_grants_fail_closed(self) -> None:
+        identifier = self.account_id
+        self.store.grant(self.owner, identifier, self.editor.user, ("edit",))
+        self.store.connection(self.editor, identifier, "edit")
+
+        with self.store.database() as db:
+            db.execute(
+                "UPDATE grants SET rights=? WHERE tenant=? AND account=? AND user=?",
+                ('"edit"', self.owner.tenant, identifier, self.editor.user),
+            )
+
+        with self.assertRaisesRegex(MailError, "FORBIDDEN"):
+            self.store.connection(self.editor, identifier, "edit")
+
     def test_default_signature_contains_no_visible_reference(self) -> None:
         from galadril_plugins.utils.models import ResponseProfile
 
@@ -31,26 +58,29 @@ class ConnectionSecurity(unittest.TestCase):
             b"From: sender@example.org\r\nTo: owner@example.org\r\nMessage-ID: <reply-independent@example.org>\r\nReferences: <root-independent@example.org>\r\nIn-Reply-To: <root-independent@example.org>\r\nSubject: Different title\r\n\r\nNo visible reference"
         )
         self.store.record_message(
-            self.owner, self.account["id"], "INBOX", 1, 301, root
+            self.owner, self.account_id, "INBOX", 1, 301, root
         )
         reply_id = self.store.record_message(
-            self.owner, self.account["id"], "INBOX", 1, 302, reply
+            self.owner, self.account_id, "INBOX", 1, 302, reply
         )
-        matches = self.store.message_page(
-            self.owner, self.account["id"], query=reply.message_id
-        )["items"]
-        self.assertEqual([item["id"] for item in matches], [reply_id])
+        matches = _entries_at(
+            self.store.message_page(
+                self.owner, self.account_id, query=reply.message_id
+            )
+        )
         self.assertEqual(
-            len(
-                self.store.message_page(
-                    self.owner, self.account["id"], query=root.thread_id
-                )["items"]
-            ),
-            2,
+            [json_at(item, "id", expected=str) for item in matches], [reply_id]
         )
-        thread = self.store.thread(self.owner, self.account["id"], reply_id)
+        thread_matches = _entries_at(
+            self.store.message_page(
+                self.owner, self.account_id, query=root.thread_id
+            )
+        )
+        self.assertEqual(len(thread_matches), 2)
+
+        thread = self.store.thread(self.owner, self.account_id, reply_id)
         self.assertEqual(thread["thread_id"], root.message_id)
-        self.assertEqual(len(thread["messages"]), 2)
+        self.assertEqual(len(_entries_at(thread, "messages")), 2)
 
     def test_proposal_delivery_status_survives_reload_without_revealing_the_sender(
         self,
@@ -63,20 +93,17 @@ class ConnectionSecurity(unittest.TestCase):
         )
         draft = self.store.save_draft(
             self.owner,
-            self.account["id"],
+            self.account_id,
             draft_id,
             None,
             DraftInput(
                 to=("recipient@example.org",), subject="Hello", body="Review"
             ),
         )
-        self.store.approve(
-            self.owner, self.account["id"], draft_id, draft["revision"]
-        )
-        self.store.claim_send(
-            self.owner, self.account["id"], draft_id, draft["revision"]
-        )
-        self.store.finish_send(self.owner, self.account["id"], draft_id, True)
+        revision = json_at(draft, "revision", expected=int)
+        self.store.approve(self.owner, self.account_id, draft_id, revision)
+        self.store.claim_send(self.owner, self.account_id, draft_id, revision)
+        self.store.finish_send(self.owner, self.account_id, draft_id, True)
         result = self.store.proposal_status(self.owner, draft_id)
         self.assertEqual(result, {"status": "sent"})
         with self.assertRaises(MailError):
@@ -93,7 +120,7 @@ class ConnectionSecurity(unittest.TestCase):
             "From: sender@example.org\r\nTo: support@example.org\r\nMessage-ID: <search@example.org>\r\nSubject: Changement de contenu de Mathématiques L3\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nProgramme modifié".encode()
         )
         self.store.record_message(
-            self.owner, self.account["id"], "INBOX", 1, 1, message
+            self.owner, self.account_id, "INBOX", 1, 1, message
         )
         for query in (
             "mathematiques",
@@ -103,24 +130,25 @@ class ConnectionSecurity(unittest.TestCase):
             "mathématiqeus",
             "contennu",
         ):
-            self.assertEqual(
-                len(
-                    self.store.message_page(
-                        self.owner, self.account["id"], query=query
-                    )["items"]
-                ),
-                1,
+            matches = _entries_at(
+                self.store.message_page(
+                    self.owner, self.account_id, query=query
+                )
             )
+            self.assertEqual(len(matches), 1)
+
         self.assertEqual(
-            self.store.message_page(
-                self.owner, self.account["id"], query="unknown"
-            )["items"],
+            _entries_at(
+                self.store.message_page(
+                    self.owner, self.account_id, query="unknown"
+                )
+            ),
             [],
         )
         self.assertEqual(
-            self.store.message_page(self.owner, self.account["id"], query="L4")[
-                "items"
-            ],
+            _entries_at(
+                self.store.message_page(self.owner, self.account_id, query="L4")
+            ),
             [],
         )
 
@@ -134,24 +162,24 @@ class ConnectionSecurity(unittest.TestCase):
             b"From: sender@example.org\r\nTo: support@example.org\r\nMessage-ID: <root@example.org>\r\nSubject: Help\r\n\r\nQuestion"
         )
         root_id = self.store.record_message(
-            self.owner, self.account["id"], "INBOX", 1, 101, root
+            self.owner, self.account_id, "INBOX", 1, 101, root
         )
-        first = self.store.message(self.owner, self.account["id"], root_id)
+        first = self.store.message(self.owner, self.account_id, root_id)
         self.assertEqual(first.thread_reference, "<root@example.org>/1")
         reply = parse_message(
             b"From: sender@example.org\r\nTo: support@example.org\r\nMessage-ID: <reply@example.org>\r\nReferences: <root@example.org>\r\nIn-Reply-To: <root@example.org>\r\nSubject: Re: Help\r\n\r\nMore"
         )
         reply_id = self.store.record_message(
-            self.owner, self.account["id"], "INBOX", 1, 102, reply
+            self.owner, self.account_id, "INBOX", 1, 102, reply
         )
         self.store.record_message(
-            self.owner, self.account["id"], "Archive", 1, 10, reply
+            self.owner, self.account_id, "Archive", 1, 10, reply
         )
-        second = self.store.message(self.owner, self.account["id"], reply_id)
+        second = self.store.message(self.owner, self.account_id, reply_id)
         self.assertEqual(second.thread_reference, "<root@example.org>/2")
         outgoing = self.store.save_draft(
             self.owner,
-            self.account["id"],
+            self.account_id,
             None,
             None,
             DraftInput(
@@ -164,25 +192,28 @@ class ConnectionSecurity(unittest.TestCase):
             source_reference=second.reference,
         )
         self.assertEqual(
-            outgoing["content"]["thread_reference"], "<root@example.org>/3"
+            json_at(outgoing["content"], "thread_reference"),
+            "<root@example.org>/3",
         )
         self.store.mark_ingested(
             self.owner,
-            self.account["id"],
+            self.account_id,
             root_id,
             source_key="tenant-a/raw/email/source.json",
         )
-        graph = self.store.thread(self.owner, self.account["id"], root_id)
+        graph = self.store.thread(self.owner, self.account_id, root_id)
+        messages = _entries_at(graph, "messages")
         self.assertEqual(
-            graph["messages"][0]["source_key"], "tenant-a/raw/email/source.json"
+            json_at(messages[0], "source_key"),
+            "tenant-a/raw/email/source.json",
         )
         self.assertEqual(
-            [item["number"] for item in graph["messages"]], [1, 2, 3]
+            [json_at(item, "number") for item in messages], [1, 2, 3]
         )
         self.assertNotIn("private-password", str(graph))
         self.assertNotIn("private-login", str(graph))
         with self.assertRaises(MailError):
-            self.store.thread(self.outsider, self.account["id"], root_id)
+            self.store.thread(self.outsider, self.account_id, root_id)
 
     def test_draft_pages_are_bounded_and_keep_the_account_boundary(
         self,
@@ -192,7 +223,7 @@ class ConnectionSecurity(unittest.TestCase):
         for number in range(26):
             self.store.save_draft(
                 self.owner,
-                self.account["id"],
+                self.account_id,
                 None,
                 None,
                 DraftInput(
@@ -201,20 +232,24 @@ class ConnectionSecurity(unittest.TestCase):
                     body="Body",
                 ),
             )
-        first = self.store.draft_page(self.owner, self.account["id"])
-        self.assertEqual(len(first["items"]), 25)
-        self.assertGreater(first["next_before"], 0)
+        first = self.store.draft_page(self.owner, self.account_id)
+        first_items = _entries_at(first)
+        self.assertEqual(len(first_items), 25)
+        next_before = json_at(first, "next_before", expected=int)
+        self.assertGreater(next_before, 0)
+
         second = self.store.draft_page(
-            self.owner, self.account["id"], before=first["next_before"]
+            self.owner, self.account_id, before=next_before
         )
-        self.assertEqual(len(second["items"]), 1)
+        second_items = _entries_at(second)
+        self.assertEqual(len(second_items), 1)
         self.assertEqual(second["next_before"], 0)
         self.assertFalse(
-            {item["id"] for item in first["items"]}
-            & {item["id"] for item in second["items"]}
+            {json_at(item, "id", expected=str) for item in first_items}
+            & {json_at(item, "id", expected=str) for item in second_items}
         )
         with self.assertRaises(MailError):
-            self.store.draft_page(self.outsider, self.account["id"])
+            self.store.draft_page(self.outsider, self.account_id)
 
     def test_receiving_our_own_sent_message_keeps_its_verified_reference(
         self,
@@ -222,39 +257,41 @@ class ConnectionSecurity(unittest.TestCase):
         from galadril_plugins.utils.mime import compose_reply, parse_message
         from galadril_plugins.utils.models import DraftInput
 
-        config, _ = self.store.connection(self.owner, self.account["id"], "use")
+        config, _ = self.store.connection(self.owner, self.account_id, "use")
         draft = self.store.save_draft(
             self.owner,
-            self.account["id"],
+            self.account_id,
             None,
             None,
             DraftInput(to=(config.address,), subject="Test", body="Test"),
         )
-        self.store.approve(
-            self.owner, self.account["id"], draft["id"], draft["revision"]
-        )
+        draft_id = json_at(draft, "id", expected=str)
+        revision = json_at(draft, "revision", expected=int)
+        self.store.approve(self.owner, self.account_id, draft_id, revision)
         content = self.store.claim_send(
-            self.owner, self.account["id"], draft["id"], draft["revision"]
+            self.owner, self.account_id, draft_id, revision
         )
-        self.store.finish_send(
-            self.owner, self.account["id"], draft["id"], True
-        )
+        self.store.finish_send(self.owner, self.account_id, draft_id, True)
         message = parse_message(
-            compose_reply(config.address, content, draft["delivery_id"])
+            compose_reply(
+                config.address,
+                content,
+                json_at(draft, "delivery_id", expected=str),
+            )
         )
         key = self.store.record_message(
-            self.owner, self.account["id"], "INBOX", 1, 42, message
+            self.owner, self.account_id, "INBOX", 1, 42, message
         )
-        received = self.store.message(self.owner, self.account["id"], key)
+        received = self.store.message(self.owner, self.account_id, key)
         self.assertEqual(received.reference, content.reference)
         forged = message.model_copy(
             update={"message_id": "<unrecognized@example.org>"}
         )
         other = self.store.record_message(
-            self.owner, self.account["id"], "INBOX", 1, 43, forged
+            self.owner, self.account_id, "INBOX", 1, 43, forged
         )
         self.assertNotEqual(
-            self.store.message(self.owner, self.account["id"], other).reference,
+            self.store.message(self.owner, self.account_id, other).reference,
             content.reference,
         )
 
@@ -266,25 +303,23 @@ class ConnectionSecurity(unittest.TestCase):
             b"From: sender@example.org\r\nTo: support@example.org\r\nMessage-ID: <reference@example.org>\r\nSubject: Help\r\n\r\nQuestion"
         )
         key = self.store.record_message(
-            self.owner, self.account["id"], "INBOX", 1, 1, message
+            self.owner, self.account_id, "INBOX", 1, 1, message
         )
         repeated = self.store.record_message(
-            self.owner, self.account["id"], "INBOX", 1, 1, message
+            self.owner, self.account_id, "INBOX", 1, 1, message
         )
         self.assertEqual(key, repeated)
-        collected = self.store.message(self.owner, self.account["id"], key)
+        collected = self.store.message(self.owner, self.account_id, key)
         self.assertEqual(collected.reference, "GDR-" + key.upper())
-        self.assertEqual(
-            len(
-                self.store.message_page(
-                    self.owner, self.account["id"], query=collected.reference
-                )["items"]
-            ),
-            1,
+        matches = _entries_at(
+            self.store.message_page(
+                self.owner, self.account_id, query=collected.reference
+            )
         )
+        self.assertEqual(len(matches), 1)
         draft = self.store.save_draft(
             self.owner,
-            self.account["id"],
+            self.account_id,
             None,
             None,
             DraftInput(
@@ -292,12 +327,14 @@ class ConnectionSecurity(unittest.TestCase):
             ),
             source_reference=collected.reference,
         )
-        self.assertEqual(draft["content"]["reference"], collected.reference)
+        self.assertEqual(
+            json_at(draft["content"], "reference"), collected.reference
+        )
         edited = self.store.save_draft(
             self.owner,
-            self.account["id"],
-            draft["id"],
-            draft["revision"],
+            self.account_id,
+            json_at(draft, "id", expected=str),
+            json_at(draft, "revision", expected=int),
             DraftInput(
                 to=("sender@example.org",),
                 subject="Edited",
@@ -305,7 +342,9 @@ class ConnectionSecurity(unittest.TestCase):
                 reference="GDR-" + "F" * 32,
             ),
         )
-        self.assertEqual(edited["content"]["reference"], collected.reference)
+        self.assertEqual(
+            json_at(edited["content"], "reference"), collected.reference
+        )
 
     def test_one_proposal_cannot_be_resent_through_another_account(
         self,
@@ -322,11 +361,15 @@ class ConnectionSecurity(unittest.TestCase):
         )
         identifier = "d" * 32
         self.store.save_draft(
-            self.owner, self.account["id"], identifier, None, draft
+            self.owner, self.account_id, identifier, None, draft
         )
         with self.assertRaisesRegex(MailError, "CONFLICT"):
             self.store.save_draft(
-                self.owner, second["id"], identifier, None, draft
+                self.owner,
+                json_at(second, "id", expected=str),
+                identifier,
+                None,
+                draft,
             )
 
     def test_password_only_rotation_preserves_private_login_and_blocks_redirection(
@@ -334,27 +377,27 @@ class ConnectionSecurity(unittest.TestCase):
     ) -> None:
         from galadril_plugins.utils.models import PasswordReplacement
 
-        self.store.grant(self.owner, self.account["id"], "editor", ("edit",))
+        self.store.grant(self.owner, self.account_id, "editor", ("edit",))
         config, original = self.store.connection(
-            self.owner, self.account["id"], "use"
+            self.owner, self.account_id, "use"
         )
         updated = self.store.update(
             self.editor,
-            self.account["id"],
+            self.account_id,
             1,
             config,
             PasswordReplacement(password=SecretStr("replacement")),
         )
-        current = self.store.reveal(self.owner, self.account["id"])
+        current = self.store.reveal(self.owner, self.account_id)
         self.assertEqual(current.username, original.username)
         self.assertEqual(current.password.get_secret_value(), "replacement")
         with self.assertRaises(MailError):
-            self.store.reveal(self.editor, self.account["id"])
+            self.store.reveal(self.editor, self.account_id)
         with self.assertRaises(MailError):
             self.store.update(
                 self.editor,
-                self.account["id"],
-                updated["revision"],
+                self.account_id,
+                json_at(updated, "revision", expected=int),
                 config.model_copy(update={"imap_host": "attacker.example.org"}),
                 PasswordReplacement(password=SecretStr("new-secret")),
             )
@@ -367,14 +410,14 @@ class ConnectionSecurity(unittest.TestCase):
             )
 
     def test_modification_right_exposes_only_editable_metadata(self) -> None:
-        self.store.grant(self.owner, self.account["id"], "editor", ("edit",))
+        self.store.grant(self.owner, self.account_id, "editor", ("edit",))
         visible = self.store.accounts(self.editor)
         self.assertEqual(len(visible), 1)
         self.assertNotIn("private-password", str(visible))
         self.assertFalse(visible[0]["can_manage_access"])
         self.assertTrue(self.store.accounts(self.owner)[0]["can_manage_access"])
         with self.assertRaises(MailError):
-            self.store.reveal(self.editor, self.account["id"])
+            self.store.reveal(self.editor, self.account_id)
 
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
@@ -392,7 +435,8 @@ class ConnectionSecurity(unittest.TestCase):
         self.secrets = Credentials(
             username="private-login", password=SecretStr("private-password")
         )
-        self.account = self.store.create(self.owner, self.value, self.secrets)
+        account = self.store.create(self.owner, self.value, self.secrets)
+        self.account_id = json_at(account, "id", expected=str)
 
     def tearDown(self) -> None:
         self.directory.cleanup()
@@ -403,14 +447,12 @@ class ConnectionSecurity(unittest.TestCase):
         self.assertEqual(self.store.accounts(self.editor), [])
         for actor in (self.editor, self.outsider):
             with self.assertRaises(MailError):
-                self.store.reveal(actor, self.account["id"])
+                self.store.reveal(actor, self.account_id)
             with self.assertRaises(MailError):
-                self.store.update(
-                    actor, self.account["id"], 1, self.value, None
-                )
+                self.store.update(actor, self.account_id, 1, self.value, None)
 
     def test_editor_rotates_without_reading_old_credentials(self) -> None:
-        identifier = self.account["id"]
+        identifier = self.account_id
         self.store.grant(
             self.owner, identifier, "editor", ("view", "edit", "delete")
         )
@@ -444,21 +486,25 @@ class ConnectionSecurity(unittest.TestCase):
         self.assertNotIn(b"private-login", disk)
         self.assertNotIn(b"private-password", disk)
         with self.store.database() as db:
-            ciphertext = db.execute("SELECT secrets FROM accounts").fetchone()[
-                0
-            ]
+            cursor = db.cursor()
+            cursor.row_factory = None
+            cursor.execute("SELECT secrets FROM accounts")
+            (ciphertext,) = TypeAdapter(tuple[str]).validate_python(
+                cursor.fetchone(), strict=True
+            )
+
         with self.assertRaises(MailError):
             self.store.decrypt(
-                "tenant-b", self.account["id"], "credentials", ciphertext
+                "tenant-b", self.account_id, "credentials", ciphertext
             )
         reopened = MailStore(self.path, {"v1": bytes(range(32))}, "v1")
         self.assertEqual(
-            reopened.reveal(self.owner, self.account["id"]).username,
+            reopened.reveal(self.owner, self.account_id).username,
             "private-login",
         )
 
     def test_revision_conflicts_and_grant_escalation_fail_closed(self) -> None:
-        identifier = self.account["id"]
+        identifier = self.account_id
         self.store.grant(self.owner, identifier, "editor", ("edit",))
         with self.assertRaises(MailError):
             self.store.grant(self.editor, identifier, "editor", ("reveal",))
@@ -471,7 +517,7 @@ class ConnectionSecurity(unittest.TestCase):
     def test_editor_cannot_redirect_saved_credentials_to_another_server(
         self,
     ) -> None:
-        identifier = self.account["id"]
+        identifier = self.account_id
         self.store.grant(self.owner, identifier, "editor", ("edit",))
         with self.assertRaises(MailError):
             self.store.update(

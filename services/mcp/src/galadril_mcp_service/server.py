@@ -9,7 +9,7 @@ import logging
 import os
 import re
 import ssl
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import cast
 from urllib.parse import urlsplit
@@ -289,7 +289,7 @@ async def serve() -> None:
                 routes[metadata + namespace.path] = app
 
         @asynccontextmanager
-        async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        async def lifespan(app: Starlette) -> AsyncGenerator[None, None]:
             async with AsyncExitStack() as stack:
                 for application in apps:
                     await stack.enter_async_context(

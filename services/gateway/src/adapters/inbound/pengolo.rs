@@ -62,7 +62,9 @@ async fn chatgpt_callback(
     )
 }
 
-use crate::application::usecases::pengolo::PengoloService;
+use crate::application::usecases::pengolo::{
+    OutputCallbackStage, PengoloService,
+};
 use crate::domain::pengolo::OutputEvent;
 
 #[derive(Deserialize)]
@@ -74,17 +76,24 @@ pub struct GenerationOutput {
     content: String,
 }
 
+impl GenerationOutput {
+    fn has_valid_sequence(&self) -> bool {
+        match self.sequence {
+            0 => self.kind == "heartbeat" && self.content.is_empty(),
+            1.. => self.kind != "heartbeat",
+            _ => false,
+        }
+    }
+}
+
 pub async fn events(
     Extension(service): Extension<Arc<PengoloService>>,
     headers: HeaderMap,
     Json(output): Json<GenerationOutput>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, &'static str)> {
-    let token = headers
-        .get("authorization")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
+    let token = super::callback_bearer(&headers)
         .ok_or((StatusCode::UNAUTHORIZED, "Unauthorized"))?;
-    if output.sequence < 0 || output.content.len() > 65536 {
+    if !output.has_valid_sequence() || output.content.len() > 65536 {
         return Err((StatusCode::BAD_REQUEST, "Invalid generation event"));
     }
     service
@@ -101,13 +110,9 @@ pub async fn events(
         .map(|()| Json(serde_json::json!({"active":true})))
         .map_err(|error| {
             let status = callback_failure_status(&error);
-            let stage = ["resolve", "authorize", "validate", "persist"]
-                .into_iter()
-                .find(|stage| {
-                    let marker = format!("pengolo.callback.{stage}");
-                    error.chain().any(|cause| cause.to_string() == marker)
-                })
-                .unwrap_or("unknown");
+            let stage = error
+                .downcast_ref::<OutputCallbackStage>()
+                .map_or("unknown", |stage| stage.as_str());
             let database_code = error
                 .downcast_ref::<sqlx::Error>()
                 .and_then(sqlx::Error::as_database_error)
@@ -168,6 +173,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_empty_heartbeats_use_the_reserved_zero_sequence() {
+        for (sequence, kind, content, expected) in [
+            (0, "heartbeat", "", true),
+            (0, "heartbeat", "unexpected", false),
+            (0, "content", "fragment", false),
+            (1, "content", "fragment", true),
+            (1, "heartbeat", "", false),
+            (-1, "failed", "", false),
+        ] {
+            let output = GenerationOutput {
+                generation_id: String::new(),
+                sequence,
+                kind: kind.into(),
+                content: content.into(),
+            };
+            assert_eq!(output.has_valid_sequence(), expected);
+        }
+    }
+
+    #[test]
     fn callback_dependency_failures_remain_retryable_without_granting_access()
     {
         for error in [
@@ -178,7 +203,11 @@ mod tests {
             )),
         ] {
             let failure = anyhow::Error::from(error)
-                .context("callback persistence failed");
+                .context(OutputCallbackStage::Persist);
+            assert_eq!(
+                failure.downcast_ref::<OutputCallbackStage>(),
+                Some(&OutputCallbackStage::Persist)
+            );
             assert_eq!(
                 callback_failure_status(&failure),
                 StatusCode::SERVICE_UNAVAILABLE

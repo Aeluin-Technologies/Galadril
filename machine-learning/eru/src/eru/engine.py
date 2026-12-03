@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-import structlog
+from typing import Protocol
+
 from pydantic import BaseModel
+from structlog.stdlib import BoundLogger, get_logger
 
 from eru.common.exceptions import (
     ExtractionError,
@@ -12,17 +14,33 @@ from eru.common.exceptions import (
 )
 from eru.common.types import (
     CandidateExtractor,
+    CanonicalEntity,
     CoreferenceResolver,
     EntityMerger,
+    ExtractedCandidate,
     ImplicitEntityGenerator,
     LogicValidator,
+    RelationCandidate,
     RelationCandidateGenerator,
     SemanticNormalizer,
-    SemanticReasoner,
 )
 from eru.schema import GraphSchema
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
+
+
+class SemanticReasoner[TGraph: BaseModel](Protocol):
+    """Build a graph from canonical entities and proposed directed edges."""
+
+    def reason(
+        self,
+        text: str,
+        entities: list[CanonicalEntity],
+        candidates: list[RelationCandidate],
+        schema: GraphSchema,
+    ) -> TGraph:
+        """Return a graph conforming to the pipeline schema."""
+        ...
 
 
 class EruEngine[TGraph: BaseModel]:
@@ -97,22 +115,39 @@ class EruEngine[TGraph: BaseModel]:
         log = logger.bind(text_length=text_length)
         log.info("eru_engine_pipeline_execution_started")
 
+        extracted = self._extract_candidates(text, log)
+        entities = self._canonicalize(text, extracted, log)
+        graph = self._reason(text, entities, log)
+        validated = self._validate_graph(graph, log)
+
+        log.info("eru_engine_pipeline_execution_completed_successfully")
+        return validated
+
+    def _extract_candidates(
+        self, text: str, log: BoundLogger
+    ) -> list[ExtractedCandidate]:
         log.info("pipeline_stage_1_entity_extraction_started")
         try:
             extracted = self.extractor.extract(text)
-            log.info(
-                "pipeline_stage_1_entity_extraction_completed",
-                extracted_candidates_count=len(extracted),
-            )
-        except Exception as e:
+        except Exception as exc:
             log.warning(
                 "pipeline_stage_1_entity_extraction_failed",
-                error_type=type(e).__name__,
+                error_type=type(exc).__name__,
             )
-            raise ExtractionError("Entity extraction failed") from e
+            raise ExtractionError("Entity extraction failed") from exc
 
+        log.info(
+            "pipeline_stage_1_entity_extraction_completed",
+            extracted_candidates_count=len(extracted),
+        )
+        return extracted
+
+    def _canonicalize(
+        self, text: str, extracted: list[ExtractedCandidate], log: BoundLogger
+    ) -> list[CanonicalEntity]:
+        """Merge explicit and inferred entities into the relation-stage contract."""
         references = None
-        if self.coreference:
+        if self.coreference is not None:
             log.info("pipeline_stage_2_coreference_resolution_started")
             references = self.coreference.resolve(text, extracted)
             log.info("pipeline_stage_2_coreference_resolution_completed")
@@ -120,7 +155,7 @@ class EruEngine[TGraph: BaseModel]:
             log.debug("pipeline_stage_2_coreference_resolution_skipped")
 
         normalization = None
-        if self.normalizer and references:
+        if self.normalizer is not None and references is not None:
             log.info("pipeline_stage_3_semantic_normalization_started")
             normalization = self.normalizer.normalize(
                 text, extracted, references
@@ -142,10 +177,17 @@ class EruEngine[TGraph: BaseModel]:
             canonical_entities_count=len(entities),
         )
 
-        if self.implicit_entities:
+        if self.implicit_entities is not None:
             log.info("pipeline_stage_5_implicit_entity_generation_started")
             generated = self.implicit_entities.generate(text, entities)
-            entities.extend(generated.entities)
+            entities.extend(
+                CanonicalEntity(
+                    canonical_name=entity.canonical_name,
+                    labels=[entity.canonical_label],
+                    metadata={"implicit_evidence": entity.evidence},
+                )
+                for entity in generated.entities
+            )
             log.info(
                 "pipeline_stage_5_implicit_entity_generation_completed",
                 generated_entities_count=len(generated.entities),
@@ -154,6 +196,11 @@ class EruEngine[TGraph: BaseModel]:
         else:
             log.debug("pipeline_stage_5_implicit_entity_generation_skipped")
 
+        return entities
+
+    def _reason(
+        self, text: str, entities: list[CanonicalEntity], log: BoundLogger
+    ) -> TGraph:
         log.info("pipeline_stage_6_relation_proposing_started")
         candidates = self.relation_candidates.propose(entities)
         log.info(
@@ -166,27 +213,30 @@ class EruEngine[TGraph: BaseModel]:
             graph = self.reasoner.reason(
                 text, entities, candidates, self.schema
             )
-            log.info("pipeline_stage_7_semantic_reasoning_completed")
-        except Exception as e:
+        except Exception as exc:
             log.warning(
                 "pipeline_stage_7_semantic_reasoning_failed",
-                error_type=type(e).__name__,
+                error_type=type(exc).__name__,
             )
-            raise ReasoningError("Graph reasoning failed") from e
+            raise ReasoningError("Graph reasoning failed") from exc
 
-        if self.validator:
-            log.info("pipeline_stage_8_graph_logic_validation_started")
-            try:
-                graph = self.validator.validate(graph)
-                log.info("pipeline_stage_8_graph_logic_validation_completed")
-            except Exception as e:
-                log.warning(
-                    "pipeline_stage_8_graph_logic_validation_failed",
-                    error_type=type(e).__name__,
-                )
-                raise LogicValidationError("Graph validation failed") from e
-        else:
-            log.debug("pipeline_stage_8_graph_logic_validation_skipped")
-
-        log.info("eru_engine_pipeline_execution_completed_successfully")
+        log.info("pipeline_stage_7_semantic_reasoning_completed")
         return graph
+
+    def _validate_graph(self, graph: TGraph, log: BoundLogger) -> TGraph:
+        if self.validator is None:
+            log.debug("pipeline_stage_8_graph_logic_validation_skipped")
+            return graph
+
+        log.info("pipeline_stage_8_graph_logic_validation_started")
+        try:
+            validated = self.validator.validate(graph)
+        except Exception as exc:
+            log.warning(
+                "pipeline_stage_8_graph_logic_validation_failed",
+                error_type=type(exc).__name__,
+            )
+            raise LogicValidationError("Graph validation failed") from exc
+
+        log.info("pipeline_stage_8_graph_logic_validation_completed")
+        return validated

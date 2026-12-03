@@ -13,12 +13,12 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
-import structlog
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
 from galadril_plugins import PluginScope
 from galadril_plugins.utils.models import Contract, validate_address
 from pydantic import ConfigDict, Field, JsonValue, TypeAdapter, field_validator
+from structlog.stdlib import get_logger
 
 _OBJECT = TypeAdapter(dict[str, JsonValue])
 
@@ -101,9 +101,7 @@ class EmailParticipants:
                 )
         except (ValueError, TypeError, OverflowError):
             # A malformed Date header must not erase Intake's authenticated timestamp.
-            structlog.get_logger(__name__).warning(
-                "email.pipeline.invalid_date"
-            )
+            get_logger(__name__).warning("email.pipeline.invalid_date")
         record["event_type"] = "Observation"
         record["gol_symbol_key"] = "communication.mail::Message"
         record["gol_value"] = {

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Literal, Protocol
 
 from galadril_ontology import protected_gol_state_effect
 from pydantic import JsonValue
@@ -17,11 +17,11 @@ class BrokerPublisher(Protocol):
 
     async def publish(
         self,
-        message: object,
+        message: dict[str, JsonValue],
         topic: str,
         *,
         key: bytes | str | None = None,
-        no_confirm: bool = False,
+        no_confirm: Literal[False] = False,
     ) -> object: ...
 
 

@@ -2,9 +2,30 @@
 
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use crate::application::ports::user_directory::{UserDirectory, UserStatus};
+
+/// The directory could not establish an active tenant identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdentityUnavailable {
+    Disabled,
+    NotFound,
+}
+
+impl std::fmt::Display for IdentityUnavailable {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Disabled => "User account is disabled",
+            Self::NotFound => "User account not found",
+        })
+    }
+}
+
+impl std::error::Error for IdentityUnavailable {}
 
 pub struct IdentityService {
     users: Arc<dyn UserDirectory>,
@@ -24,8 +45,8 @@ impl IdentityService {
     ) -> Result<()> {
         match self.users.get_user_status(tenant_id, user_id).await? {
             UserStatus::Active => Ok(()),
-            UserStatus::Disabled => bail!("User '{user_id}' is disabled"),
-            UserStatus::NotFound => bail!("User '{user_id}' not found"),
+            UserStatus::Disabled => Err(IdentityUnavailable::Disabled.into()),
+            UserStatus::NotFound => Err(IdentityUnavailable::NotFound.into()),
         }
     }
 }
@@ -64,6 +85,12 @@ mod tests {
         let svc = IdentityService::new(Arc::new(FakeDir {
             status: UserStatus::Disabled,
         }));
-        assert!(svc.verify_user("t1", "u1").await.is_err());
+        let error = svc.verify_user("t1", "u1").await.err();
+        assert_eq!(
+            error
+                .as_ref()
+                .and_then(|error| error.downcast_ref::<IdentityUnavailable>()),
+            Some(&IdentityUnavailable::Disabled)
+        );
     }
 }

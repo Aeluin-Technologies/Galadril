@@ -18,6 +18,8 @@ from galadril_plugins.utils.store import MailError, MailStore
 from galadril_plugins.utils.tracking import OpenTracking
 from pydantic import SecretStr
 
+from plugins.tests.json_assertions import json_at
+
 
 class OpeningTrackingTest(unittest.TestCase):
     def test_private_capture_and_human_history_have_distinct_authority(
@@ -233,7 +235,7 @@ class OpeningTrackingTest(unittest.TestCase):
             [item["ip"] for item in opens["items"]],
             ["2001:db8::2", "203.0.113.7"],
         )
-        self.assertEqual(opens["items"][0]["opened_at"], now + 10)
+        self.assertEqual(json_at(opens["items"], 0, "opened_at"), now + 10)
         with self.assertRaises(MailError):
             self.tracking.history(self.other, self.account["id"], draft["id"])
         with self.store.database() as db:

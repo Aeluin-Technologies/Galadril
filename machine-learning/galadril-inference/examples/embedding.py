@@ -22,11 +22,11 @@ MULTILINGUAL_CANDIDATES = {
 
 
 class LocalArtifactLoader(ArtifactLoader):
-    async def resolve(self, name: str, version: str) -> str:
+    async def resolve(self, model_name: str, version: str) -> str:
         return str(EXAMPLES_DIR / "artifacts")
 
-    async def exists(self, name: str, version: str) -> bool:
-        return name == "qwen_embedding"
+    async def exists(self, model_name: str, version: str) -> bool:
+        return model_name == "qwen_embedding"
 
     async def upload(
         self, model_name: str, version: str, local_path: str
@@ -52,9 +52,7 @@ async def main():
     loader = LocalArtifactLoader()
     engine = InferenceEngine(loader=loader)
 
-    await engine.load_model(
-        "qwen_embedding", model_tier="0.6b", compute_type="q6_k"
-    )
+    await engine.load_model("qwen_embedding")
 
     image_payload = f"Picture: {IMAGE_PATH}"
     img_vec = get_embedding(engine, text_content=image_payload)

@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from typing import Protocol
 
-import structlog
 from galadril_ontology import GolProjection, GolSymbolKind, active_gol_lease
 from pydantic import BaseModel, ConfigDict, Field
+from structlog.stdlib import get_logger
 
 from eru.common.types import (
     CandidateExtractor,
@@ -246,7 +246,7 @@ class OpenInformationPipeline:
                     object=fact.object,
                 )
             )
-        structlog.get_logger().info(
+        get_logger().info(
             "eru.open_projection.completed",
             entities=len(entities),
             facts=len(accepted),
@@ -470,7 +470,7 @@ class DocumentPipeline:
                     )
                 )
             facts = tuple(accepted)
-        structlog.get_logger().info(
+        get_logger().info(
             "eru.document_projection.completed",
             entities=len(nodes),
             facts=len(facts),

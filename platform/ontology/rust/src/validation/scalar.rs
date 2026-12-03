@@ -1,6 +1,7 @@
 //! Exact Rust domains prevent serialization from inventing capabilities.
 
 use std::cmp::Ordering;
+use std::ops::{Add, Div, Mul, Sub};
 
 use super::{Budget, Error};
 use crate::checked::{BinaryOp, Literal, UnaryOp};
@@ -338,63 +339,120 @@ fn arithmetic<'a>(
     op: BinaryOp,
     right: Scalar<'a>,
 ) -> Result<Scalar<'a>, Error> {
-    if let (Some((at, a)), Some((bt, b))) = (left.signed(), right.signed()) &&
-        at == bt
-    {
-        let value = match op {
-            BinaryOp::Add => a.checked_add(b),
-            BinaryOp::Subtract => a.checked_sub(b),
-            BinaryOp::Multiply => a.checked_mul(b),
-            BinaryOp::Divide => a.checked_div(b),
-            BinaryOp::Remainder => a.checked_rem(b),
-            _ => return Err(Error::Unsupported),
-        }
-        .ok_or(Error::Arithmetic)?;
-        return signed(at, value);
+    if let (Some((ty, a)), Some((_, b))) = (left.signed(), right.signed()) {
+        return signed_arithmetic(ty, a, op, b);
     }
-    if let (Some((at, a)), Some((bt, b))) = (left.unsigned(), right.unsigned()) &&
-        at == bt
+    if let (Some((ty, a)), Some((_, b))) = (left.unsigned(), right.unsigned())
     {
-        let value = match op {
-            BinaryOp::Add => a.checked_add(b),
-            BinaryOp::Subtract => a.checked_sub(b),
-            BinaryOp::Multiply => a.checked_mul(b),
-            BinaryOp::Divide => a.checked_div(b),
-            BinaryOp::Remainder => a.checked_rem(b),
-            _ => return Err(Error::Unsupported),
-        }
-        .ok_or(Error::Arithmetic)?;
-        return unsigned(at, value);
+        return unsigned_arithmetic(ty, a, op, b);
     }
+
     match (left, right) {
         (Scalar::F32(a), Scalar::F32(b)) => {
-            let value = match op {
-                BinaryOp::Add => a + b,
-                BinaryOp::Subtract => a - b,
-                BinaryOp::Multiply => a * b,
-                BinaryOp::Divide if b != 0.0 => a / b,
-                _ => return Err(Error::Arithmetic),
-            };
-            if value.is_finite() {
-                Ok(Scalar::F32(value))
-            } else {
-                Err(Error::Arithmetic)
-            }
+            float_arithmetic(a, op, b).map(Scalar::F32)
         },
         (Scalar::F64(a), Scalar::F64(b)) => {
-            let value = match op {
-                BinaryOp::Add => a + b,
-                BinaryOp::Subtract => a - b,
-                BinaryOp::Multiply => a * b,
-                BinaryOp::Divide if b != 0.0 => a / b,
-                _ => return Err(Error::Arithmetic),
-            };
-            if value.is_finite() {
-                Ok(Scalar::F64(value))
-            } else {
-                Err(Error::Arithmetic)
-            }
+            float_arithmetic(a, op, b).map(Scalar::F64)
         },
         _ => Err(Error::Unsupported),
+    }
+}
+
+fn signed_arithmetic(
+    ty: Primitive,
+    left: i128,
+    op: BinaryOp,
+    right: i128,
+) -> Result<Scalar<'static>, Error> {
+    let value = match op {
+        BinaryOp::Add => left.checked_add(right),
+        BinaryOp::Subtract => left.checked_sub(right),
+        BinaryOp::Multiply => left.checked_mul(right),
+        BinaryOp::Divide => left.checked_div(right),
+        BinaryOp::Remainder => return signed_remainder(ty, left, right),
+        _ => return Err(Error::Unsupported),
+    }
+    .ok_or(Error::Arithmetic)?;
+    signed(ty, value)
+}
+
+fn signed_remainder(
+    ty: Primitive,
+    left: i128,
+    right: i128,
+) -> Result<Scalar<'static>, Error> {
+    if right == -1 {
+        // Rust rejects MIN % -1 at the operand width even though zero fits.
+        let quotient = left.checked_neg().ok_or(Error::Arithmetic)?;
+        signed(ty, quotient)?;
+        return signed(ty, 0);
+    }
+
+    signed(ty, left.checked_rem(right).ok_or(Error::Arithmetic)?)
+}
+
+fn unsigned_arithmetic(
+    ty: Primitive,
+    left: u128,
+    op: BinaryOp,
+    right: u128,
+) -> Result<Scalar<'static>, Error> {
+    let value = match op {
+        BinaryOp::Add => left.checked_add(right),
+        BinaryOp::Subtract => left.checked_sub(right),
+        BinaryOp::Multiply => left.checked_mul(right),
+        BinaryOp::Divide => left.checked_div(right),
+        BinaryOp::Remainder => left.checked_rem(right),
+        _ => return Err(Error::Unsupported),
+    }
+    .ok_or(Error::Arithmetic)?;
+    unsigned(ty, value)
+}
+
+trait FiniteFloat:
+    Copy
+    + PartialEq
+    + Add<Output = Self>
+    + Sub<Output = Self>
+    + Mul<Output = Self>
+    + Div<Output = Self>
+{
+    const ZERO: Self;
+
+    fn is_finite(self) -> bool;
+}
+
+impl FiniteFloat for f32 {
+    const ZERO: Self = 0.0;
+
+    fn is_finite(self) -> bool {
+        f32::is_finite(self)
+    }
+}
+
+impl FiniteFloat for f64 {
+    const ZERO: Self = 0.0;
+
+    fn is_finite(self) -> bool {
+        f64::is_finite(self)
+    }
+}
+
+fn float_arithmetic<T: FiniteFloat>(
+    left: T,
+    op: BinaryOp,
+    right: T,
+) -> Result<T, Error> {
+    let value = match op {
+        BinaryOp::Add => left + right,
+        BinaryOp::Subtract => left - right,
+        BinaryOp::Multiply => left * right,
+        BinaryOp::Divide if right != T::ZERO => left / right,
+        _ => return Err(Error::Arithmetic),
+    };
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(Error::Arithmetic)
     }
 }

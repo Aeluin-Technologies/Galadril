@@ -3,22 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
+import inspect
+import json
 import os
+import secrets
 import shutil
 import tempfile
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 import aioboto3
-import structlog
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import ArtifactResolutionError
 from galadril_inference.loading.loader import ArtifactLoader
 
-logger = structlog.get_logger(__name__)
+if TYPE_CHECKING:
+    from types_aiobotocore_s3 import S3Client
+
+logger = get_logger(__name__)
 
 _DEFAULT_CACHE_DIR = Path(tempfile.gettempdir()) / "galadril_artifact_cache"
 
@@ -64,6 +71,23 @@ class S3Loader(ArtifactLoader):
         self._aws_access_key = aws_access_key
         self._aws_secret_key = aws_secret_key
         self._aws_region = aws_region
+
+        # Ambient providers can change principals without changing S3 coordinates.
+        principal = (
+            ("configured", aws_access_key)
+            if aws_access_key and aws_secret_key
+            else ("loader", secrets.token_hex(16))
+        )
+        origin = (
+            self._bucket,
+            self._prefix,
+            endpoint_url,
+            aws_region,
+            principal,
+        )
+        self._cache_namespace = hashlib.sha256(
+            json.dumps(origin).encode("utf-8")
+        ).hexdigest()
         self._session = aioboto3.Session()
         self._cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -75,9 +99,9 @@ class S3Loader(ArtifactLoader):
         )
 
     @asynccontextmanager
-    async def _get_client(self) -> AsyncGenerator[Any, None]:
+    async def _get_client(self) -> AsyncGenerator[S3Client, None]:
         """Yields an active aioboto3 S3 client context."""
-        client_context: Any = self._session.client(
+        client_context = self._session.client(
             "s3",
             region_name=self._aws_region,
             endpoint_url=self._endpoint_url,
@@ -238,7 +262,7 @@ class S3Loader(ArtifactLoader):
                 version=version,
             )
 
-    async def _list_objects(self, client: Any, prefix: str) -> list[str]:
+    async def _list_objects(self, client: S3Client, prefix: str) -> list[str]:
         """Lists object keys matching the given S3 prefix."""
         keys: list[str] = []
         paginator = client.get_paginator("list_objects_v2")
@@ -247,33 +271,34 @@ class S3Loader(ArtifactLoader):
             Bucket=self._bucket, Prefix=prefix
         ):
             for obj in page.get("Contents", []):
-                key = obj["Key"]
+                key = obj.get("Key")
+                if key is None:
+                    raise ValueError(
+                        "S3 listing returned an object without a key"
+                    )
                 if not key.endswith("/"):
                     keys.append(key)
         return keys
 
     async def _download_artifacts(
         self,
-        client: Any,
+        client: S3Client,
         objects: list[str],
         s3_prefix: str,
         dest: Path,
     ) -> None:
-        """Downloads files to a temporary location before swapping to destination."""
-        tmp_dir = dest.with_suffix(".tmp")
-
-        if await asyncio.to_thread(tmp_dir.exists):
-            await asyncio.to_thread(shutil.rmtree, tmp_dir)
-        if await asyncio.to_thread(dest.exists):
-            await asyncio.to_thread(shutil.rmtree, dest)
-
-        await asyncio.to_thread(tmp_dir.mkdir, parents=True)
+        """Publish a complete artifact without replacing a concurrent winner."""
+        await asyncio.to_thread(dest.parent.mkdir, parents=True, exist_ok=True)
+        staging = tempfile.TemporaryDirectory(
+            dir=dest.parent, prefix=f".{dest.name}-"
+        )
+        tmp_dir = Path(staging.name)
         io_semaphore = asyncio.Semaphore(10)
 
         async def _download_task(key: str) -> None:
             relative = key[len(s3_prefix) :].lstrip("/")
             local_file = (tmp_dir / relative).resolve()
-            if not local_file.is_relative_to(tmp_dir.resolve()):
+            if not local_file.is_relative_to(tmp_dir):
                 raise ArtifactResolutionError(
                     model_name="",
                     version="",
@@ -288,25 +313,36 @@ class S3Loader(ArtifactLoader):
             logger.debug("file_downloaded", bucket=self._bucket, key=key)
 
         try:
-            await asyncio.gather(*(_download_task(k) for k in objects))
-            await asyncio.to_thread(tmp_dir.rename, dest)
-        except Exception:
-            if await asyncio.to_thread(tmp_dir.exists):
-                await asyncio.to_thread(shutil.rmtree, tmp_dir)
-            raise
+            outcomes = await asyncio.gather(
+                *(_download_task(key) for key in objects),
+                return_exceptions=True,
+            )
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    raise outcome
+
+            try:
+                await asyncio.to_thread(tmp_dir.rename, dest)
+            except OSError as error:
+                if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                    raise
+                if not await asyncio.to_thread(self._is_cache_valid, dest):
+                    raise
+        finally:
+            await asyncio.to_thread(staging.cleanup)
 
     async def _bootstrap_model_to_s3(
-        self, client: Any, model_name: str, version: str, s3_prefix: str
+        self, client: S3Client, model_name: str, version: str, s3_prefix: str
     ) -> None:
         """Discovers a matching BaseModel class, executes its download hook, and uploads to S3."""
         from galadril_inference.models.base import BaseModel
 
-        def _scan_for_class() -> Any:
+        def _scan_for_class() -> type[BaseModel] | None:
             work = list(BaseModel.__subclasses__())
             while work:
                 child = work.pop()
                 work.extend(child.__subclasses__())
-                if not getattr(child, "__abstractmethods__", set()):
+                if not inspect.isabstract(child):
                     try:
                         instance = child()
                         meta = instance.meta()
@@ -389,11 +425,8 @@ class S3Loader(ArtifactLoader):
             raise ValueError(
                 f"Unsafe path traversal components in model_name or version: {model_name=}, {version=}"
             )
-        source_id = hashlib.sha256(
-            f"{self._bucket}:{self._prefix}".encode()
-        ).hexdigest()[:12]
         target_path = (
-            self._cache_dir / source_id / model_name / version
+            self._cache_dir / self._cache_namespace / model_name / version
         ).resolve()
         if not target_path.is_relative_to(self._cache_dir):
             raise ValueError(

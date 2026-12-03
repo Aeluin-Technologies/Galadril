@@ -24,8 +24,7 @@ impl RegistryPipelineCatalog {
 #[async_trait::async_trait]
 impl PipelineCatalog for RegistryPipelineCatalog {
     fn authorize_tenant(&self, tenant_id: &str) -> Result<()> {
-        validate_pipeline_tenant(tenant_id)?;
-        Ok(())
+        validate_pipeline_tenant(tenant_id)
     }
 
     async fn published(
@@ -56,22 +55,33 @@ impl PipelineCatalog for RegistryPipelineCatalog {
             .context("Registry published pipeline request failed")?
             .into_inner()
             .pipelines;
-        let mut definitions = Vec::with_capacity(pipelines.len());
-        for pipeline in pipelines {
-            let identity = PipelineIdentity::new(
-                tenant_id,
-                &pipeline.pipeline_id,
-                &pipeline.head_revision_id,
-            )?;
-            let definition = String::from_utf8(pipeline.definition_json)
-                .context("Registry returned invalid pipeline JSON encoding")?;
-            definitions.push(PublishedPipeline {
-                identity,
-                definition,
-            });
-        }
-        Ok(definitions)
+        pipelines
+            .into_iter()
+            .map(|pipeline| decode_publication(tenant_id, pipeline))
+            .collect()
     }
+}
+
+/// Converts the runtime view into the coordinates forwarded to Vision.
+///
+/// The Registry list-published endpoint sets the view's head revision to the
+/// compiled runtime revision, independently of any working draft.
+fn decode_publication(
+    tenant_id: &str,
+    pipeline: proto::Pipeline,
+) -> Result<PublishedPipeline> {
+    let identity = PipelineIdentity::new(
+        tenant_id,
+        &pipeline.pipeline_id,
+        &pipeline.head_revision_id,
+    )?;
+    let definition = String::from_utf8(pipeline.definition_json)
+        .context("Registry returned invalid pipeline JSON encoding")?;
+
+    Ok(PublishedPipeline {
+        identity,
+        definition,
+    })
 }
 
 #[cfg(test)]
@@ -79,6 +89,39 @@ mod tests {
     use galadril_registry::grpc::registry_client;
 
     use super::*;
+
+    #[test]
+    fn runtime_views_preserve_the_revision_and_require_utf8() -> Result<()> {
+        let pipeline = decode_publication(
+            "tenant",
+            proto::Pipeline {
+                pipeline_id: "daily".into(),
+                head_revision_id: "revision_1".into(),
+                definition_json: b"{}".to_vec(),
+                ..Default::default()
+            },
+        )?;
+
+        assert_eq!(
+            pipeline.identity.execution_identity(),
+            "tenant/daily/revision_1"
+        );
+        assert_eq!(pipeline.definition, "{}");
+
+        assert!(
+            decode_publication(
+                "tenant",
+                proto::Pipeline {
+                    pipeline_id: "daily".into(),
+                    head_revision_id: "revision_1".into(),
+                    definition_json: vec![0xff],
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn tenant_boundary_rejects_paths_and_untrusted_context() -> Result<()>
@@ -95,6 +138,7 @@ mod tests {
         ] {
             assert!(catalog.authorize_tenant(tenant).is_err());
         }
+        assert!(catalog.published("tenant/foreign").await.is_err());
         assert!(catalog.authorize_tenant("tenant_A-1").is_ok());
         assert!(catalog.authorize_tenant("tenant_b").is_ok());
         Ok(())

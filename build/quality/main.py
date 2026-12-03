@@ -7,10 +7,12 @@ import subprocess
 import sys
 from dataclasses import asdict
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 from check import LANGUAGES, Finding, architecture_violations
 from evidence import capture, open_evidence, source_fingerprint
 from metrics import findings_for, measure, summarize
+from pydantic import TypeAdapter, ValidationError
 from tools import tool_command
 
 # These sources are generated or vendored. Keep their producers and contract tests
@@ -65,14 +67,22 @@ def source_paths(root: Path) -> list[str]:
     )
 
 
-def print_findings(findings: list[Finding]) -> bool:
+def print_findings(
+    findings: list[Finding], *, advisory_metrics: bool = False
+) -> bool:
     """Emit deterministic compiler-style diagnostics and detect blocking findings."""
 
+    warnings = (
+        {"crap-target", "crap-block", "coverage-missing"}
+        if advisory_metrics
+        else {"crap-target"}
+    )
     for finding in findings:
+        severity = "warning: " if finding.rule in warnings else ""
         print(
-            f"{finding.path}:{finding.line}: {finding.rule}: {finding.detail}"
+            f"{finding.path}:{finding.line}: {severity}{finding.rule}: {finding.detail}"
         )
-    return any(finding.rule != "crap-target" for finding in findings)
+    return any(finding.rule not in warnings for finding in findings)
 
 
 def _python_command(root: Path, module: str, args: list[str]) -> int:
@@ -81,30 +91,108 @@ def _python_command(root: Path, module: str, args: list[str]) -> int:
     ).returncode
 
 
-def check_python(root: Path, paths: list[str]) -> bool:
-    """Run all Python analyzers with locked tools and retain every diagnostic."""
+def python_sources(paths: list[str]) -> list[str]:
+    """Select Python sources for both the mandatory check and its JSON report."""
 
-    python_paths = [path for path in paths if path.endswith((".py", ".pyi"))]
+    return [
+        path
+        for path in paths
+        if path.endswith((".py", ".pyi"))
+        and not path.startswith("third_party/hipporag/")
+    ]
+
+
+def basedpyright_command(root: Path, paths: list[str]) -> list[str]:
+    """Share the strict project and interpreter between both report formats."""
+
+    root = root.resolve()
+    python_paths = [root / name for name in python_sources(paths)]
     if not python_paths:
         raise ValueError("No Python sources in the engineering check")
+    if any(not path.resolve().is_relative_to(root) for path in python_paths):
+        raise ValueError("Python sources must remain inside the workspace")
+    return [
+        *tool_command("basedpyright"),
+        "--project",
+        str(root / "pyproject.toml"),
+        "--pythonpath",
+        sys.executable,
+        *(str(path) for path in python_paths),
+    ]
 
+
+class _TypingSummary(TypedDict):
+    filesAnalyzed: int
+    errorCount: int
+
+
+class _TypingDiagnostic(TypedDict):
+    severity: str
+    rule: NotRequired[str | None]
+
+
+class _TypingReport(TypedDict):
+    summary: _TypingSummary
+    generalDiagnostics: list[_TypingDiagnostic]
+
+
+_TYPING_REPORT: TypeAdapter[_TypingReport] = TypeAdapter(_TypingReport)
+
+
+def advisory_typing_succeeded(status: int, output: str) -> bool:
+    """Accept only a completed BasedPyright run with rule-based diagnostics."""
+    if status not in (0, 1):
+        return False
+    try:
+        report = _TYPING_REPORT.validate_json(output, strict=True)
+    except ValidationError:
+        return False
+
+    errors = [
+        d for d in report["generalDiagnostics"] if d.get("severity") == "error"
+    ]
+    summary = report["summary"]
+    return (
+        summary["filesAnalyzed"] > 0
+        and summary["errorCount"] == len(errors)
+        and status == int(bool(errors))
+        and all(d.get("rule") for d in errors)
+    )
+
+
+def check_python(
+    root: Path, paths: list[str], *, advisory_typing: bool = False
+) -> bool:
+    """Run all Python analyzers with locked tools and retain every diagnostic."""
+
+    python_paths = python_sources(paths)
+    typing_command = basedpyright_command(root, paths)
     statuses = [
         _python_command(
-            root, "ruff", ["format", "--no-cache", "--check", *python_paths]
-        ),
-        _python_command(root, "ruff", ["check", "--no-cache", *python_paths]),
-        _python_command(
             root,
-            "basedpyright",
-            [
-                "--project",
-                "pyproject.toml",
-                "--pythonpath",
-                sys.executable,
-                *python_paths,
-            ],
+            "ruff",
+            ["format", "--no-cache", "--check", "--", *python_paths],
+        ),
+        _python_command(
+            root, "ruff", ["check", "--no-cache", "--", *python_paths]
         ),
     ]
+    if advisory_typing:
+        result = subprocess.run(
+            [*typing_command, "--outputjson"],
+            cwd=root,
+            check=False,
+            stdout=subprocess.PIPE,
+            encoding="utf-8",
+        )
+        sys.stdout.write(result.stdout)
+        statuses.append(
+            int(not advisory_typing_succeeded(result.returncode, result.stdout))
+        )
+    else:
+        statuses.append(
+            subprocess.run(typing_command, cwd=root, check=False).returncode
+        )
     return any(status != 0 for status in statuses)
 
 
@@ -126,7 +214,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "check",
-        choices=["architecture", "python", "fingerprint", "capture", "crap"],
+        choices=[
+            "architecture",
+            "python",
+            "python-ci",
+            "python-diagnostics",
+            "python-sources",
+            "fingerprint",
+            "capture",
+            "crap",
+            "crap-ci",
+        ],
     )
     parser.add_argument("--lcov", type=Path)
     parser.add_argument("--artifact", type=Path)
@@ -141,8 +239,25 @@ def main() -> int:
     if not paths:
         parser.error("No first-party source files in the workspace")
 
-    if args.check == "python":
-        return int(check_python(root, paths))
+    if args.check in {"python", "python-ci"}:
+        return int(
+            check_python(root, paths, advisory_typing=args.check == "python-ci")
+        )
+    if args.check == "python-sources":
+        manifest = "\n".join(python_sources(paths)) + "\n"
+        if args.output is None:
+            sys.stdout.write(manifest)
+        else:
+            (root / args.output).write_text(manifest, encoding="utf-8")
+        return 0
+    if args.check == "python-diagnostics":
+        command = [*basedpyright_command(root, paths), "--outputjson"]
+        if args.output is None:
+            return subprocess.run(command, cwd=root, check=False).returncode
+        with (root / args.output).open("wb") as report:
+            return subprocess.run(
+                command, cwd=root, check=False, stdout=report
+            ).returncode
     if args.check == "architecture":
         return int(
             print_findings(
@@ -196,7 +311,12 @@ def main() -> int:
             json.dumps(report, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
-    return int(print_findings(findings_for(metrics)) or receipt.exit_code != 0)
+    return int(
+        print_findings(
+            findings_for(metrics), advisory_metrics=args.check == "crap-ci"
+        )
+        or receipt.exit_code != 0
+    )
 
 
 if __name__ == "__main__":

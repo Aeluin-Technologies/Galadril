@@ -44,20 +44,24 @@ const hints = reactive(new Map<string, HTMLElement>());
 const portalTarget = computed(
   () => anchor.value?.closest("dialog") ?? undefined,
 );
-const filtered = computed(() =>
-  props.options.filter((option) =>
+const filtered = computed(() => {
+  const searchTerm = query.value.trim().toLocaleLowerCase();
+  if (!searchTerm) return props.options;
+
+  return props.options.filter((option) =>
     (option.label + " " + (option.description ?? ""))
       .toLocaleLowerCase()
-      .includes(query.value.trim().toLocaleLowerCase()),
-  ),
-);
+      .includes(searchTerm),
+  );
+});
+
 const groups = computed(() => {
-  const result = new Map<string, Array<(typeof filtered.value)[number]>>();
+  const result = new Map<string, Array<(typeof props.options)[number]>>();
   for (const option of filtered.value) {
     const group = option.group ?? "";
-    const items = result.get(group) ?? [];
-    items.push(option);
-    result.set(group, items);
+    const items = result.get(group);
+    if (items) items.push(option);
+    else result.set(group, [option]);
   }
   return [...result];
 });
@@ -72,7 +76,7 @@ const labelText = computed(
       .map((option) => option.label)
       .join(", ") || props.label,
 );
-function update(value: unknown) {
+const update = (value: unknown) => {
   if (
     props.multiple &&
     Array.isArray(value) &&
@@ -80,12 +84,13 @@ function update(value: unknown) {
   )
     model.value = value;
   else if (!props.multiple && typeof value === "string") model.value = value;
-}
-function hint(id: string, element: unknown) {
+};
+
+const hint = (id: string, element: unknown) => {
   if (element instanceof HTMLElement && hints.get(id) !== element)
     hints.set(id, element);
   else if (element === null) hints.delete(id);
-}
+};
 </script>
 <template>
   <Field :label="label" v-slot="field">

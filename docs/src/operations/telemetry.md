@@ -6,6 +6,11 @@ containers do not expose scrape endpoints and do not select observability
 backends. Exporters use bounded queues and background workers; queue overflow
 drops telemetry instead of delaying application work.
 
+Rust binaries initialize process-wide telemetry once inside the Tokio runtime
+before creating library meters. The binary holds the exporter shutdown handle
+and drains all providers before leaving the runtime. A rejected subscriber
+registration does not replace the active OpenTelemetry providers.
+
 ## Resource attributes
 
 Every signal carries these lowercase resource attributes:
@@ -14,7 +19,7 @@ Every signal carries these lowercase resource attributes:
 | --- | --- |
 | `service.name` | `galadril-intake` |
 | `service.version` | `0.1.1` |
-| `deployment.environment` | `production` |
+| `deployment.environment.name` | `production` |
 | `service.instance.id` | container hostname |
 | `telemetry.sdk.language` | `rust` or `python` |
 

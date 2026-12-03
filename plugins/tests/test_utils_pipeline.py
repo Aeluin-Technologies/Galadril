@@ -13,6 +13,8 @@ from galadril_pipeline.events import PipelineCommand
 from galadril_plugins import PluginRegistry, PluginScope
 from galadril_plugins.utils.pipeline import email_participants, email_reply
 
+from plugins.tests.json_assertions import json_at
+
 
 class EmailReplyTransport(unittest.IsolatedAsyncioTestCase):
     async def test_ambient_proxy_cannot_receive_the_service_credential(
@@ -176,7 +178,9 @@ class EmailPipeline(unittest.TestCase):
                 self.assertNotIn("sender", request)
                 if operation == "compose":
                     self.assertEqual(
-                        request["composition"]["source_attachment_indices"],
+                        json_at(
+                            request["composition"], "source_attachment_indices"
+                        ),
                         [1, 2],
                     )
                 if operation == "reply":
@@ -251,25 +255,30 @@ class EmailPipeline(unittest.TestCase):
         second = asyncio.run(handler.execute(command, step))
         self.assertEqual(first, second)
         self.assertEqual(
-            first["record"]["timestamp"], "2026-10-26T09:30:00+00:00"
+            json_at(first["record"], "timestamp"), "2026-10-26T09:30:00+00:00"
         )
         self.assertEqual(len(first["data"]), 2)
         self.assertEqual(
-            first["record"]["raw_payload"]["metadata"]["message_id"],
+            json_at(first["record"], "raw_payload", "metadata", "message_id"),
             "<one@example.org>",
         )
-        self.assertEqual(first["data"][0]["roles"], ["sender", "recipient"])
         self.assertEqual(
-            first["data"][0]["gol_symbol_key"], "communication.people::Person"
+            json_at(first["data"], 0, "roles"), ["sender", "recipient"]
         )
         self.assertEqual(
-            first["data"][0]["gol_value"], {"name": "alice@example.org"}
+            json_at(first["data"], 0, "gol_symbol_key"),
+            "communication.people::Person",
         )
         self.assertEqual(
-            first["record"]["gol_symbol_key"], "communication.mail::Message"
+            json_at(first["data"], 0, "gol_value"),
+            {"name": "alice@example.org"},
         )
         self.assertEqual(
-            first["record"]["gol_value"],
+            json_at(first["record"], "gol_symbol_key"),
+            "communication.mail::Message",
+        )
+        self.assertEqual(
+            json_at(first["record"], "gol_value"),
             {
                 "subject": "Meeting",
                 "id": "<one@example.org>",
@@ -284,8 +293,8 @@ class EmailPipeline(unittest.TestCase):
             )
         )
         self.assertNotEqual(
-            first["data"][0]["resolved_entity_id"],
-            other["data"][0]["resolved_entity_id"],
+            json_at(first["data"], 0, "resolved_entity_id"),
+            json_at(other["data"], 0, "resolved_entity_id"),
         )
 
     def test_extraction_is_discoverable_and_does_not_accept_an_injected_header(

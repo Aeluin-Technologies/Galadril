@@ -1,130 +1,106 @@
+"""Exercise SigLIP resource ownership with the ONNX adapter boundary stubbed."""
+
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType
+from typing import Self
+
+import numpy as np
 import pytest
-from galadril_inference.common.exceptions import (
-    ModelLoadError,
-    ModelNotReadyError,
-)
-from galadril_inference.common.types import ModelStatus, PredictionRequest
-from galadril_inference.core.engine import InferenceEngine
-from galadril_inference.loading.loader import ArtifactLoader
+from galadril_inference.common.exceptions import ModelLoadError
+from galadril_inference.common.types import PredictionRequest
+from galadril_inference.models.embedding import siglip
+from galadril_inference.models.embedding.siglip import SigLIPModel
+from numpy.typing import NDArray
 
 
-class DummyLoader(ArtifactLoader):
-    """A mock artifact loader for simulating path resolution and download errors."""
+@dataclass(frozen=True, slots=True)
+class _Tensor:
+    name: str
 
-    def resolve(self, model_name: str, version: str) -> str:
-        """Resolves a model name and version to a mock local path.
 
-        Args:
-            model_name: The name of the model to resolve.
-            version: The semantic version string.
+class _Session:
+    def get_inputs(self) -> list[_Tensor]:
+        return [_Tensor("input_ids")]
 
-        Returns:
-            A string representing the mock artifact path.
+    def get_outputs(self) -> list[_Tensor]:
+        return [_Tensor("text_embeds")]
 
-        Raises:
-            ValueError: If the model_name is "error_model", simulating a failure.
-        """
-        if model_name == "error_model":
-            raise ValueError("Simulated download error")
-        return f"/tmp/mock/{model_name}/{version}"
+    def get_providers(self) -> list[str]:
+        return ["CPUExecutionProvider"]
 
-    def exists(self, model_name: str, version: str) -> bool:
-        """Simulates a check for the existence of model artifacts.
+    def run(
+        self, outputs: None, feeds: dict[str, NDArray[np.int64]]
+    ) -> list[NDArray[np.float32]]:
+        assert outputs is None
+        assert tuple(feeds) == ("input_ids",)
+        np.testing.assert_array_equal(feeds["input_ids"], [[1, 2]])
+        return [np.array([[3.0, 4.0]], dtype=np.float32)]
 
-        Args:
-            model_name: Name of the model.
-            version: Version of the model.
 
-        Returns:
-            True, assuming the artifacts always exist in this mock context.
-        """
-        return True
+class _Processor:
+    @classmethod
+    def from_pretrained(cls, path: str, *, local_files_only: bool) -> Self:
+        assert Path(path).is_dir()
+        assert local_files_only
+        return cls()
 
-    def upload(self, model_name: str, version: str, local_path: str) -> None:
-        """No-op upload implementation for test doubles."""
-        return None
+    def __call__(
+        self, *, text: list[str], padding: str, return_tensors: str
+    ) -> dict[str, NDArray[np.int64]]:
+        assert text == ["fixture"]
+        assert padding == "max_length"
+        assert return_tensors == "np"
+        return {"input_ids": np.array([[1, 2]], dtype=np.int64)}
 
 
 @pytest.fixture
-def engine():
-    """Provides a fresh InferenceEngine instance for each test case.
-
-    Returns:
-        InferenceEngine: An engine instance configured with the DummyLoader.
-    """
-    return InferenceEngine(loader=DummyLoader())
-
-
-def test_engine_initialization(engine):
-    """Verifies that the engine discovers models correctly upon initialization.
-
-    Args:
-        engine: The InferenceEngine fixture.
-    """
-    models = engine.list_models()
-    assert len(models) > 0
-    assert any(m.name == "dummy_test" for m in models)
+def artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    folder = tmp_path / "onnx"
+    folder.mkdir()
+    (folder / "vision_model_int8.onnx").touch()
+    (folder / "text_model_int8.onnx").touch()
+    transformers = ModuleType("transformers")
+    vars(transformers)["AutoProcessor"] = _Processor
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    return tmp_path
 
 
-def test_engine_load_and_unload(engine):
-    """Tests the full loading and unloading lifecycle of a model.
+def test_reload_failure_preserves_the_ready_model(
+    artifacts: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[tuple[str, str]] = []
 
-    Ensures the internal state transitions from UNLOADED to READY and back.
+    def create_session(path: Path, *, device: str) -> _Session:
+        opened.append((path.name, device))
+        if device == "cuda" and path.name == "text_model_int8.onnx":
+            raise RuntimeError("fixture accelerator unavailable")
+        return _Session()
 
-    Args:
-        engine: The InferenceEngine fixture.
-    """
-    assert engine.model_status("dummy_test") == ModelStatus.UNLOADED
-
-    engine.load_model("dummy_test")
-    assert engine.model_status("dummy_test") == ModelStatus.READY
-    assert "dummy_test" in engine.ready_models()
-
-    engine.unload_model("dummy_test")
-    assert engine.model_status("dummy_test") == ModelStatus.UNLOADED
-    assert "dummy_test" not in engine.ready_models()
-
-
-def test_engine_predict_lifecycle(engine):
-    """Tests the prediction workflow and requirement for models to be READY.
-
-    Validates that predictions fail when a model is not loaded and succeed
-    when it is, including verification of performance metrics.
-
-    Args:
-        engine: The InferenceEngine fixture.
-    """
-    req = PredictionRequest(model_name="dummy_test", features={})
-
-    with pytest.raises(ModelNotReadyError):
-        engine.predict(req)
-
-    engine.load_model("dummy_test")
-
-    result = engine.predict(req)
-    assert result.model_name == "dummy_test"
-    assert result.prediction == {"result": "ok"}
-    assert result.latency_ms is not None
-
-
-def test_engine_load_error(engine):
-    """Tests engine error handling when a model fails to load.
-
-    Uses monkeypatching to simulate a runtime failure during the model's
-    internal loading process and verifies the engine sets an ERROR status.
-
-    Args:
-        engine: The InferenceEngine fixture.
-    """
-    model = engine._registry.get("dummy_test")
-
-    def failing_load(path):
-        """Mock function that always raises a RuntimeError."""
-        raise RuntimeError("Load crash")
-
-    model.load = failing_load
+    monkeypatch.setattr(siglip, "create_session", create_session)
+    model = SigLIPModel()
+    request = PredictionRequest(
+        model_name="siglip2",
+        features={"action": "embed_text", "text": "fixture"},
+    )
+    model.load(str(artifacts), device="cpu")
+    assert model.predict(request).confidence == 1.0
 
     with pytest.raises(ModelLoadError):
-        engine.load_model("dummy_test")
+        model.load(str(artifacts), device="cuda")
 
-    assert engine.model_status("dummy_test") == ModelStatus.ERROR
+    assert model.predict(request).confidence == 1.0
+    assert opened == [
+        ("vision_model_int8.onnx", "cpu"),
+        ("text_model_int8.onnx", "cpu"),
+        ("vision_model_int8.onnx", "cuda"),
+        ("text_model_int8.onnx", "cuda"),
+    ]
+    model.cleanup()
+    with pytest.raises(ModelLoadError, match="not loaded"):
+        model.predict(request)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

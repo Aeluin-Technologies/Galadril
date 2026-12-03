@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-import structlog
+from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
     ModelLoadError,
@@ -13,12 +13,13 @@ from galadril_inference.common.exceptions import (
 )
 from galadril_inference.common.types import (
     ModelMeta,
+    ModelSchema,
     PredictionRequest,
     PredictionResult,
 )
 from galadril_inference.models.base import BaseModel
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 _MODEL_NAME = "geoclip"
 _MODEL_VERSION = "1.0.0"
@@ -240,7 +241,7 @@ class GeoCLIPModel(BaseModel):
                 ],
             )
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self) -> ModelSchema:
         """Return a JSON Schema dict describing expected input features."""
         return {
             "type": "object",
@@ -274,7 +275,7 @@ class GeoCLIPModel(BaseModel):
             "required": [],
         }
 
-    def output_schema(self) -> dict[str, Any]:
+    def output_schema(self) -> ModelSchema:
         """Return a JSON Schema dict describing the prediction output."""
         return {
             "type": "object",

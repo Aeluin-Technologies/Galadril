@@ -65,5 +65,9 @@ py_test(
         "//infrastructure/kubernetes:configuration",
     ],
     legacy_create_init = False,
-    deps = ["@pip//pyyaml", "//infrastructure/dev:bootstrap"],
+    deps = [
+        "//infrastructure/dev:bootstrap",
+        "@pip//pydantic",
+        "@pip//pyyaml",
+    ],
 )

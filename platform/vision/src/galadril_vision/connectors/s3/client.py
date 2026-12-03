@@ -2,57 +2,35 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from types import TracebackType
-from typing import Protocol, cast
+from typing import TYPE_CHECKING
 
 import aioboto3
-import structlog
 from botocore.config import Config
+from structlog.stdlib import get_logger
 
-logger = structlog.get_logger(__name__)
+if TYPE_CHECKING:
+    from types_aiobotocore_s3 import S3Client as SDKClient
 
-
-class _AsyncBody(Protocol):
-    async def __aenter__(self) -> _AsyncBody: ...
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> bool | None: ...
-
-    async def read(self) -> bytes: ...
+logger = get_logger(__name__)
 
 
-class _S3Paginator(Protocol):
-    def paginate(
-        self, *, Bucket: str, Prefix: str
-    ) -> AsyncIterator[dict[str, object]]: ...
+@dataclass(frozen=True, slots=True)
+class _Connection:
+    """Publish the entered client and its cleanup owner together."""
 
-
-class _AsyncS3Client(Protocol):
-    def get_paginator(self, operation_name: str) -> _S3Paginator: ...
-
-    async def get_object(
-        self, *, Bucket: str, Key: str
-    ) -> dict[str, object]: ...
-
-
-class _S3ClientContext(Protocol):
-    async def __aenter__(self) -> _AsyncS3Client: ...
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> bool | None: ...
+    context: AbstractAsyncContextManager[SDKClient]
+    client: SDKClient
 
 
 class S3Client:
-    """Manages an active S3 client session and network resources.
+    """Own a reusable S3 connection on one event loop.
+
+    First-use connection and close are serialized. The caller drains in-flight
+    object operations before closing the owner.
 
     Attributes:
         bucket: Default target S3 bucket name.
@@ -83,8 +61,8 @@ class S3Client:
         self._aws_region = aws_region
 
         self._session = aioboto3.Session()
-        self._client_context: _S3ClientContext | None = None
-        self._client: _AsyncS3Client | None = None
+        self._connection: _Connection | None = None
+        self._lifecycle = asyncio.Lock()
 
     async def __aenter__(self) -> S3Client:
         """Enters the asynchronous context and opens the client connection."""
@@ -101,28 +79,34 @@ class S3Client:
         await self.close()
 
     async def connect(self) -> None:
-        """Establishes the S3 client connection if not already connected."""
-        if self._client is not None:
-            return
+        """Open the client before first use or reuse the established session."""
+        await self._connected_client()
 
-        boto_config = Config(
-            region_name=self._aws_region,
-            signature_version="s3v4",
-            retries={"max_attempts": 3, "mode": "standard"},
-            max_pool_connections=50,
-        )
+    async def _connected_client(self) -> SDKClient:
+        """Return one shared SDK client after successful context entry."""
+        connection = self._connection
+        if connection is not None:
+            return connection.client
 
-        self._client_context = cast(
-            _S3ClientContext,
-            self._session.client(
-                "s3",
-                endpoint_url=self._endpoint_url,
-                aws_access_key_id=self._aws_access_key,
-                aws_secret_access_key=self._aws_secret_key,
-                config=boto_config,
-            ),
-        )
-        self._client = await self._client_context.__aenter__()
+        async with self._lifecycle:
+            connection = self._connection
+            if connection is None:
+                context = self._session.client(
+                    "s3",
+                    endpoint_url=self._endpoint_url,
+                    aws_access_key_id=self._aws_access_key,
+                    aws_secret_access_key=self._aws_secret_key,
+                    config=Config(
+                        region_name=self._aws_region,
+                        signature_version="s3v4",
+                        retries={"max_attempts": 3, "mode": "standard"},
+                        max_pool_connections=50,
+                    ),
+                )
+                connection = _Connection(context, await context.__aenter__())
+                self._connection = connection
+
+            return connection.client
 
     async def list_object_keys(
         self,
@@ -138,22 +122,16 @@ class S3Client:
         Returns:
             A list of matching object keys.
         """
-        await self.connect()
-        if self._client is None:
-            raise RuntimeError("S3 client initialization failed")
-        paginator = self._client.get_paginator("list_objects_v2")
+        client = await self._connected_client()
+        paginator = client.get_paginator("list_objects_v2")
         keys: list[str] = []
 
         async for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
-            contents = page.get("Contents", [])
-            if not isinstance(contents, list):
-                continue
-            for obj in contents:
-                if not isinstance(obj, dict):
-                    continue
-                key = obj.get("Key")
-                if isinstance(key, str) and key.endswith(suffix):
+            for entry in page.get("Contents", []):
+                key = entry.get("Key")
+                if key is not None and key.endswith(suffix):
                     keys.append(key)
+
         return keys
 
     async def get_object_bytes(
@@ -168,18 +146,7 @@ class S3Client:
         Returns:
             The raw bytes content of the object.
         """
-        await self.connect()
-        if self._client is None:
-            raise RuntimeError("S3 client initialization failed")
-        bucket_name = target_bucket or self.bucket
-        response = await self._client.get_object(Bucket=bucket_name, Key=key)
-        body = response.get("Body")
-        if body is None:
-            raise TypeError("S3 response is missing its body")
-        async with cast(_AsyncBody, body) as stream:
-            content = await stream.read()
-        if not isinstance(content, bytes):
-            raise TypeError("S3 object body must return bytes")
+        content, _ = await self.get_object_with_metadata(key, target_bucket)
         return content
 
     async def get_object_with_metadata(
@@ -194,26 +161,27 @@ class S3Client:
         Returns:
             A tuple containing the object bytes and the content type string.
         """
-        await self.connect()
-        if self._client is None:
-            raise RuntimeError("S3 client initialization failed")
+        client = await self._connected_client()
         bucket_name = target_bucket or self.bucket
-        response = await self._client.get_object(Bucket=bucket_name, Key=key)
-        raw_mime_type = response.get("ContentType")
-        mime_type = raw_mime_type if isinstance(raw_mime_type, str) else None
-        body = response.get("Body")
-        if body is None:
-            raise TypeError("S3 response is missing its body")
-        async with cast(_AsyncBody, body) as stream:
-            content = await stream.read()
-        if not isinstance(content, bytes):
-            raise TypeError("S3 object body must return bytes")
-        return content, mime_type
+        response = await client.get_object(Bucket=bucket_name, Key=key)
+
+        try:
+            body = response["Body"]
+        except KeyError:
+            raise TypeError("S3 response is missing its body") from None
+
+        async with body:
+            content = await body.read()
+
+        return content, response.get("ContentType")
 
     async def close(self) -> None:
-        """Closes the underlying active S3 client context."""
-        if self._client_context is not None:
-            await self._client_context.__aexit__(None, None, None)
-            self._client = None
-            self._client_context = None
+        """Release the entered SDK context after the owner drains its reads."""
+        async with self._lifecycle:
+            connection = self._connection
+            if connection is None:
+                return
+
+            await connection.context.__aexit__(None, None, None)
+            self._connection = None
             logger.info("s3_client_connection_closed")

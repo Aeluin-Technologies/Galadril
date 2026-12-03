@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from galadril_plugins.utils.models import Principal
 from galadril_plugins.utils.oauth import OAuthBroker, OAuthClient
 from galadril_plugins.utils.store import MailError, MailStore
+from pydantic import SecretStr
 
 
 class ConsentSecurity(unittest.TestCase):
@@ -19,7 +20,7 @@ class ConsentSecurity(unittest.TestCase):
                 {
                     "google": OAuthClient(
                         client_id="app",
-                        client_secret="secret",
+                        client_secret=SecretStr("secret"),
                         redirect_uri="https://galadril.example/settings/email",
                     )
                 },

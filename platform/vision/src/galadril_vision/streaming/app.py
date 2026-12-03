@@ -7,12 +7,12 @@ import logging
 import os
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from enum import StrEnum
+from importlib import import_module
 from typing import Protocol, cast
 
-import structlog
 from faststream import FastStream
 from faststream.confluent import KafkaBroker, KafkaMessage
 from faststream.confluent.helpers.config import ConfluentConfig
@@ -22,6 +22,7 @@ from galadril_ontology import GatewayGolClient, GolRuntimeManager
 from galadril_pipeline.events import PipelineCommand, ResourceClass
 from opentelemetry import metrics as otel_metrics
 from opentelemetry import trace
+from structlog.stdlib import get_logger
 
 from galadril_vision.actors.dispatcher import ActorHandle, RayActorDispatcher
 from galadril_vision.common.config import VisionConfig
@@ -41,6 +42,7 @@ from galadril_vision.streaming.handlers import (
     CommandHandler,
     CommandInProgress,
     IngressHandler,
+    Publisher,
 )
 from galadril_vision.streaming.security import GatewayPublicationGate
 from galadril_vision.streaming.timer import (
@@ -50,7 +52,7 @@ from galadril_vision.streaming.timer import (
 from galadril_vision.streaming.topics import TopicLayout
 from galadril_vision.telemetry.metrics import PipelineMetrics
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 faststream_logger = logging.getLogger("galadril_vision.faststream")
 _LOCAL_RAY_AGENT_REGISTER_TIMEOUT_MS = 120_000
 _BACKGROUND_START_TIMEOUT_SECONDS = 30.0
@@ -74,10 +76,29 @@ class _RayTask(Protocol):
 
 
 class _RayRuntime(Protocol):
-    """Driver operations required to prove a Ray node remains usable."""
+    """Driver operations used to acquire and release the local Ray lifecycle."""
+
+    def init(
+        self,
+        *,
+        address: str | None,
+        namespace: str,
+        ignore_reinit_error: bool,
+        log_to_driver: bool,
+        num_cpus: int | None = None,
+        num_gpus: int | None = None,
+        include_dashboard: bool | None = None,
+        _system_config: dict[str, int] | None = None,
+        _metrics_export_port: int | None = None,
+    ) -> object: ...
+
+    def is_initialized(self) -> bool: ...
+
+    def shutdown(self) -> None: ...
 
     def remote(self, function: Callable[[], bool]) -> _RayTask:
         """Binds one function for remote execution."""
+        ...
 
     def get(self, reference: object) -> object:
         """Reads one driver-owned probe object."""
@@ -119,7 +140,7 @@ class _Runtime:
         self.ray_started = False
         self.command_handler: dict[str, CommandHandler] | None = None
 
-    async def start(self, broker: KafkaBroker) -> None:
+    async def start(self, publisher: Publisher) -> None:
         """Initializes process-owned runtimes before accepting broker traffic."""
         if not self.resources:
             return
@@ -137,7 +158,7 @@ class _Runtime:
         self.command_handler = {
             config.name: CommandHandler(
                 routes=self.registry.routes_for(config.name),
-                publisher=broker,
+                publisher=publisher,
                 dispatcher=dispatcher,
                 ledger=ledger,
                 topics=self.topics,
@@ -147,7 +168,7 @@ class _Runtime:
             for config in self.registry.configs
         }
 
-    async def start_background(self, broker: KafkaBroker) -> None:
+    async def start_background(self, publisher: Publisher) -> None:
         """Starts the CPU-owned authorization outbox after Kafka is connected."""
         if ResourceClass.CPU not in self.resources or self.postgres is None:
             return
@@ -159,7 +180,7 @@ class _Runtime:
         flusher = AuthzOutboxFlusher(
             spicedb_cfg=self.config.spicedb,
             kafka_cfg=self.config.kafka,
-            dlq_producer=KafkaJsonProducer(broker),
+            dlq_producer=KafkaJsonProducer(publisher),
             subject_normalization_type=normalization,
         )
         ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -199,11 +220,11 @@ class _Runtime:
                 timeout=_BACKGROUND_START_TIMEOUT_SECONDS,
             )
         except (Exception, asyncio.CancelledError):
+            # No startup waiter remains to consume a secondary readiness error.
+            ready.cancel()
             self.authz_task.cancel()
             try:
-                await self.authz_task
-            except asyncio.CancelledError:
-                logger.debug("authz_outbox_worker_cancelled")
+                await asyncio.gather(self.authz_task, return_exceptions=True)
             finally:
                 self.authz_task = None
             raise
@@ -226,13 +247,15 @@ class _Runtime:
             self.authz_task = None
 
     async def close(self) -> None:
-        """Flushes Ray and database resources owned by this process."""
-        if self.ray_started:
-            await asyncio.to_thread(_shutdown_ray)
-            self.ray_started = False
-        if self.postgres is not None:
-            await self.postgres.close()
-            self.postgres = None
+        """Stop owned Ray work and release the database even if Ray fails."""
+        try:
+            if self.ray_started:
+                await asyncio.to_thread(_shutdown_ray)
+                self.ray_started = False
+        finally:
+            if self.postgres is not None:
+                await self.postgres.close()
+                self.postgres = None
 
 
 class _MultiPipelineIngress:
@@ -347,6 +370,8 @@ def build_stream_app(
         ),
         logger=faststream_logger,
     )
+    # FastStream accepts JSON values but declares an invariant recursive dict.
+    publisher = cast(Publisher, cast(object, broker))
     ingress_handler = _MultiPipelineIngress(
         registry,
         {
@@ -354,7 +379,7 @@ def build_stream_app(
                 pipeline=pipeline.name,
                 tenant_id=pipeline.runtime_tenant_id,
                 routes=registry.routes_for(pipeline.name),
-                publisher=broker,
+                publisher=publisher,
                 topics=topic_layout,
                 metrics=pipeline_metrics,
                 publication_gate=_publication_gate(pipeline),
@@ -380,16 +405,17 @@ def build_stream_app(
         _register_command_worker(broker, config, runtime, resource)
 
     @asynccontextmanager
-    async def lifespan() -> AsyncIterator[None]:
-        try:
-            await runtime.start(broker)
-            await runtime.start_background(broker)
-            yield
-        finally:
-            await runtime.stop_background()
+    async def lifespan() -> AsyncGenerator[None]:
+        async with AsyncExitStack() as cleanup:
+            # Drain the outbox first while its database connection is usable.
+            cleanup.push_async_callback(runtime.close)
             if decoder is not None:
-                await decoder.close()
-            await runtime.close()
+                cleanup.push_async_callback(decoder.close)
+            cleanup.push_async_callback(runtime.stop_background)
+
+            await runtime.start(publisher)
+            await runtime.start_background(publisher)
+            yield
 
     app = FastStream(
         broker,
@@ -404,7 +430,7 @@ def build_stream_app(
                 registry.routes_for(pipeline.name),
                 tenant_id=pipeline.runtime_tenant_id,
             ),
-            publisher=broker,
+            publisher=publisher,
             topics=topic_layout,
             publication_gate=_publication_gate(pipeline),
         )
@@ -538,20 +564,33 @@ def _inherit_ray_pythonpath() -> None:
     )
 
 
-def _initialize_ray(config: VisionConfig) -> bool:
-    """Connects to shared Ray or starts an embedded single-node runtime."""
-    import ray
+def _load_ray_driver() -> _RayRuntime:
+    """Load Ray lazily and use only the broker's driver contract."""
+    # Ray's dynamic overloads do not describe the driver's narrow protocol.
+    driver = cast(object, import_module("ray"))
+    return cast(_RayRuntime, driver)
 
-    if ray.is_initialized():
+
+def _initialize_ray(config: VisionConfig) -> bool:
+    """Acquire Ray on the broker process before accepting work.
+
+    Args:
+        config: Driver namespace and local or remote runtime settings.
+
+    Returns:
+        True if this process started a runtime and must shut it down.
+
+    Raises:
+        Exception: If startup or either driver readiness probe fails.
+    """
+    runtime = _load_ray_driver()
+    if runtime.is_initialized():
         return False
     address = _resolve_ray_address(config)
     if address is None:
         _inherit_ray_pythonpath()
         metrics_port = os.getenv("RAY_METRICS_EXPORT_PORT")
-        metrics_options = (
-            {"_metrics_export_port": int(metrics_port)} if metrics_port else {}
-        )
-        ray.init(
+        runtime.init(
             address=None,
             namespace=config.ray.namespace,
             ignore_reinit_error=True,
@@ -566,16 +605,27 @@ def _initialize_ray(config: VisionConfig) -> bool:
                     _LOCAL_RAY_AGENT_REGISTER_TIMEOUT_MS
                 )
             },
-            **metrics_options,
+            _metrics_export_port=int(metrics_port) if metrics_port else None,
         )
     else:
-        ray.init(
+        runtime.init(
             address=address,
             namespace=config.ray.namespace,
             ignore_reinit_error=True,
             log_to_driver=False,
         )
-    _verify_ray_runtime(ray)
+    try:
+        _verify_ray_runtime(runtime)
+    except BaseException:
+        # The caller only takes ownership after successful readiness probes.
+        try:
+            runtime.shutdown()
+        except Exception as error:
+            logger.warning(
+                "ray_runtime_startup_cleanup_failed",
+                error_type=type(error).__name__,
+            )
+        raise
     logger.info(
         "ray_runtime_initialized",
         mode="cluster" if address else "local",
@@ -607,9 +657,7 @@ def _resolve_ray_address(config: VisionConfig) -> str | None:
 
 def _shutdown_ray() -> None:
     """Closes the Ray Client or embedded runtime outside the event loop."""
-    import ray
-
-    ray.shutdown()
+    _load_ray_driver().shutdown()
 
 
 def _create_actor_pool(
@@ -655,7 +703,7 @@ def _create_actor_pool(
             ),
             telemetry,
         )
-        handles.append(cast(ActorHandle, handle))
+        handles.append(cast(ActorHandle, cast(object, handle)))
     return tuple(handles)
 
 

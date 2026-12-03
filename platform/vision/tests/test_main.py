@@ -120,7 +120,7 @@ def test_main_loads_only_the_requested_tenant_pipeline() -> None:
             "galadril_vision.main.wait_for_published_pipeline",
             AsyncMock(return_value=published),
         ) as load,
-        patch("galadril_vision.main.configure_runtime"),
+        patch("galadril_vision.main.configure_runtime") as configure,
         patch(
             "galadril_vision.main.build_stream_app", return_value=app
         ) as factory,
@@ -145,6 +145,7 @@ def test_main_loads_only_the_requested_tenant_pipeline() -> None:
     load.assert_awaited_once_with(
         bootstrap, "tenant_a", "daily", "aaaaaaaaaaaaaaaaaaaa"
     )
+    configure.assert_called_once_with(bootstrap, service_name="galadril-vision")
     prepare.assert_awaited_once_with(bootstrap)
     factory.assert_called_once_with(
         bootstrap,
@@ -234,7 +235,7 @@ def test_native_discovery_finds_new_tenants_and_preserves_runtime_on_outage() ->
     with (
         patch("galadril_vision.main.RegistryClient", return_value=client),
         patch(
-            "galadril_vision.main._load_artifact", return_value=config
+            "galadril_vision.main.pipeline_from_artifact", return_value=config
         ) as load,
         patch(
             "galadril_vision.main.build_stream_app", return_value=app
@@ -298,7 +299,9 @@ def test_discovery_reloads_changed_publications_and_stops_on_cancellation() -> (
 
     with (
         patch("galadril_vision.main.RegistryClient", return_value=client),
-        patch("galadril_vision.main._load_artifact", return_value=config),
+        patch(
+            "galadril_vision.main.pipeline_from_artifact", return_value=config
+        ),
         patch(
             "galadril_vision.main.build_stream_app", return_value=app
         ) as build,
@@ -349,3 +352,60 @@ def test_graphical_layout_is_accepted_without_changing_service_connectors() -> (
                 "connectors": {},
             },
         )
+
+
+@pytest.mark.parametrize("fail_on_reload", [False, True])
+def test_discovery_joins_consumer_and_closes_registry_when_stop_fails(
+    fail_on_reload: bool,
+) -> None:
+    from galadril_registry_api import PipelineArtifact
+    from galadril_vision.main import serve_publications
+
+    async def verify_shutdown() -> None:
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def run() -> None:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        async def tick(delay: float) -> None:
+            await started.wait()
+            if not fail_on_reload:
+                raise asyncio.CancelledError
+
+        config = _vision_config()
+        artifact = PipelineArtifact("mail", "a" * 32, b"{}")
+        client = MagicMock()
+        client.list_published_pipelines = AsyncMock(
+            side_effect=[(artifact,), ()]
+        )
+        close = AsyncMock()
+        client.close = close
+        app = MagicMock()
+        app.run = run
+        stop = AsyncMock(side_effect=RuntimeError("stop failed"))
+        app.stop = stop
+
+        with (
+            patch("galadril_vision.main.RegistryClient", return_value=client),
+            patch(
+                "galadril_vision.main.pipeline_from_artifact",
+                return_value=config,
+            ),
+            patch("galadril_vision.main.build_stream_app", return_value=app),
+            patch("galadril_vision.main.asyncio.sleep", side_effect=tick),
+            pytest.raises(
+                RuntimeError if fail_on_reload else asyncio.CancelledError
+            ),
+        ):
+            await serve_publications(config, ServiceRole.ALL, ("tenant",))
+
+        assert stopped.is_set()
+        stop.assert_awaited_once()
+        close.assert_awaited_once()
+
+    asyncio.run(verify_shutdown())

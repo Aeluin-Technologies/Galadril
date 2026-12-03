@@ -198,19 +198,25 @@ impl AuditService {
         if !target.details.is_object() {
             anyhow::bail!("Audit details must be a JSON object");
         }
-        let operation = AuditOperation {
+        let mut operation = AuditOperation {
             store: Arc::clone(&self.store),
-            tenant_id: tenant_id.to_owned(),
-            operation_id: Uuid::new_v4().simple().to_string(),
-            actor_id: actor_id.to_owned(),
-            action: target.action.as_str().to_owned(),
-            resource_type: target.resource_type,
-            resource_id: target.resource_id,
-            request_id: context.request_id.clone(),
-            trace_id: context.trace_id.clone(),
-            revision_id: target.revision_id,
-            publication_id: target.publication_id,
-            details: target.details,
+            event: NewAuditEvent {
+                tenant_id: tenant_id.to_owned(),
+                audit_id: String::new(),
+                operation_id: Uuid::new_v4().simple().to_string(),
+                actor_type: "user".to_owned(),
+                actor_id: actor_id.to_owned(),
+                action: target.action.as_str().to_owned(),
+                resource_type: target.resource_type,
+                resource_id: target.resource_id,
+                outcome: AuditOutcome::Attempted,
+                failure_kind: None,
+                request_id: context.request_id.clone(),
+                trace_id: context.trace_id.clone(),
+                revision_id: target.revision_id,
+                publication_id: target.publication_id,
+                details: target.details,
+            },
         };
         operation.record(AuditOutcome::Attempted, None).await?;
         Ok(operation)
@@ -232,63 +238,41 @@ impl AuditService {
 /// Owns immutable identity shared by one attempt and terminal outcome.
 pub struct AuditOperation {
     store: Arc<dyn AuditStore>,
-    tenant_id: String,
-    operation_id: String,
-    actor_id: String,
-    action: String,
-    resource_type: String,
-    resource_id: String,
-    request_id: String,
-    trace_id: Option<String>,
-    revision_id: Option<String>,
-    publication_id: Option<String>,
-    details: Value,
+    event: NewAuditEvent,
 }
 
 impl AuditOperation {
     /// Replaces a provisional audit identifier with the committed native ID.
     pub fn with_revision_id(mut self, revision_id: impl Into<String>) -> Self {
-        self.revision_id = Some(revision_id.into());
+        self.event.revision_id = Some(revision_id.into());
         self
     }
 
     /// Appends one immutable outcome and emits matching OTLP trace fields.
     async fn record(
-        &self,
+        &mut self,
         outcome: AuditOutcome,
         failure_kind: Option<&str>,
     ) -> Result<()> {
-        let event = NewAuditEvent {
-            tenant_id: self.tenant_id.clone(),
-            audit_id: Uuid::new_v4().simple().to_string(),
-            operation_id: self.operation_id.clone(),
-            actor_type: "user".to_owned(),
-            actor_id: self.actor_id.clone(),
-            action: self.action.clone(),
-            resource_type: self.resource_type.clone(),
-            resource_id: self.resource_id.clone(),
-            outcome,
-            failure_kind: failure_kind.map(str::to_owned),
-            request_id: self.request_id.clone(),
-            trace_id: self.trace_id.clone(),
-            revision_id: self.revision_id.clone(),
-            publication_id: self.publication_id.clone(),
-            details: self.details.clone(),
-        };
-        self.store.append(&event).await?;
+        let event = &mut self.event;
+        event.audit_id = Uuid::new_v4().simple().to_string();
+        event.outcome = outcome;
+        event.failure_kind = failure_kind.map(str::to_owned);
+
+        self.store.append(event).await?;
         tracing::info!(
             event.name = "audit.event.persisted",
-            tenant_id = self.tenant_id,
-            operation_id = self.operation_id,
+            tenant_id = event.tenant_id,
+            operation_id = event.operation_id,
             actor_type = "user",
-            actor_id = self.actor_id,
-            action = self.action,
-            resource_type = self.resource_type,
-            resource_id = self.resource_id,
+            actor_id = event.actor_id,
+            action = event.action,
+            resource_type = event.resource_type,
+            resource_id = event.resource_id,
             outcome = outcome.as_str(),
             failure_kind,
-            request_id = self.request_id,
-            trace_id = self.trace_id.as_deref(),
+            request_id = event.request_id,
+            trace_id = event.trace_id.as_deref(),
             service = "gateway",
             "durable audit event persisted"
         );
@@ -296,17 +280,17 @@ impl AuditOperation {
     }
 
     /// Persists successful completion of the operation.
-    pub async fn succeeded(self) -> Result<()> {
+    pub async fn succeeded(mut self) -> Result<()> {
         self.record(AuditOutcome::Succeeded, None).await
     }
 
     /// Persists a dependency or domain failure without sensitive payloads.
-    pub async fn failed(self, failure_kind: &str) -> Result<()> {
+    pub async fn failed(mut self, failure_kind: &str) -> Result<()> {
         self.record(AuditOutcome::Failed, Some(failure_kind)).await
     }
 
     /// Persists a fail-closed identity or authorization denial.
-    pub async fn denied(self, failure_kind: &str) -> Result<()> {
+    pub async fn denied(mut self, failure_kind: &str) -> Result<()> {
         self.record(AuditOutcome::Denied, Some(failure_kind)).await
     }
 }
@@ -390,6 +374,7 @@ mod tests {
         assert_eq!(attempted.outcome, AuditOutcome::Attempted);
         assert_eq!(succeeded.outcome, AuditOutcome::Succeeded);
         assert_eq!(attempted.operation_id, succeeded.operation_id);
+        assert_ne!(attempted.audit_id, succeeded.audit_id);
         assert_eq!(succeeded.request_id, "request-1");
         assert_eq!(succeeded.details, serde_json::json!({}));
         Ok(())

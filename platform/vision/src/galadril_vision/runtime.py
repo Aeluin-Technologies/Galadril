@@ -4,22 +4,35 @@ from __future__ import annotations
 
 import os
 
-import structlog
+from structlog.stdlib import get_logger
 
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.connectors.postgres.client import PostgresClient
 from galadril_vision.telemetry.logging import configure_logging
 from galadril_vision.telemetry.tracing import configure_telemetry
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 async def prepare_database(config: VisionConfig) -> None:
-    """Provision shared search tables even while no pipeline is published."""
+    """Provision shared search tables even while no pipeline is published.
+
+    Preserve the provisioning failure or cancellation if releasing the
+    temporary client also fails.
+    """
     client = PostgresClient(config.postgres)
     try:
         await client.connect(initialize_database_infrastructure=True)
-    finally:
+    except BaseException:
+        try:
+            await client.close()
+        except Exception as error:
+            logger.warning(
+                "vision_database_startup_cleanup_failed",
+                error_type=type(error).__name__,
+            )
+        raise
+    else:
         await client.close()
 
 

@@ -6,7 +6,7 @@ import asyncio
 import json
 import ssl
 import time
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol, cast
@@ -1003,11 +1003,23 @@ def _vision_consumers_ready() -> bool | None:
     return True if _vision_consumer_groups_have_members(member_counts) else None
 
 
-async def vision_runtime_ready() -> bool | None:
-    """Confirms both Vision schema initialization and Kafka membership."""
-    if await vision_database_ready() is None:
-        return None
-    return await asyncio.to_thread(_vision_consumers_ready)
+async def vision_runtime_ready() -> bool:
+    """Confirms both Vision schema initialization and Kafka membership.
+
+    Raises:
+        RuntimeError: A dependency is still unavailable within this probe.
+    """
+    try:
+        database_ready = await vision_database_ready()
+    except psycopg.errors.ConnectionTimeout as error:
+        raise RuntimeError("Vision PostgreSQL connection timed out") from error
+
+    if not database_ready:
+        raise RuntimeError("Vision PostgreSQL schema is incomplete")
+    if not await asyncio.to_thread(_vision_consumers_ready):
+        raise RuntimeError("Vision Kafka consumer groups are not ready")
+
+    return True
 
 
 async def upload_presigned(
@@ -1201,7 +1213,7 @@ async def read_tempo_trace(trace_id: str) -> dict[str, object] | None:
 
 
 @asynccontextmanager
-async def capture_tempo_failure(trace_id: str) -> AsyncIterator[None]:
+async def capture_tempo_failure(trace_id: str) -> AsyncGenerator[None, None]:
     """Adds bounded error spans while the test's collector is still running."""
     try:
         yield

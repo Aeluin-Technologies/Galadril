@@ -4,10 +4,9 @@
 use anyhow::Result;
 
 use crate::adapters::outbound::database::connection::Database;
-use crate::application::ports::federation::{
-    FederationConfig, FederationStore,
-};
+use crate::application::ports::federation::FederationStore;
 use crate::authentication::federation;
+use crate::domain::federation::FederationConfig;
 
 pub struct PgFederationStore {
     database: Database,
@@ -136,7 +135,7 @@ mod tests {
         sqlx::query("CREATE CONSTRAINT TRIGGER reject_sync_commit AFTER INSERT OR UPDATE ON sso_role_sync_configs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_sync_commit()").execute(&mut *tx).await?;
         tx.commit().await?;
         let config: FederationConfig = serde_json::from_value(
-            json!({"connectionId":"provider","claim":"groups","enabled":true,"mappings":[{"externalGroup":"Finance","roleName":"approved-role"}]}),
+            json!({"connectionId":"provider","claim":"groups","enabled":true,"mappings":[{"externalGroup":"Finance","roleName":"approved-role"},{"externalGroup":"Operations","roleName":"second-role"}]}),
         )?;
         assert!(
             store
@@ -145,6 +144,7 @@ mod tests {
                 .is_err()
         );
         assert!(!iam.role_exists("acme", "approved-role").await?);
+        assert!(!iam.role_exists("acme", "second-role").await?);
         assert!(store.configurations("acme").await?.is_empty());
         let mut tx = database.tenant("acme").await?;
         sqlx::query(
@@ -155,6 +155,7 @@ mod tests {
         tx.commit().await?;
         store.configure_approved_roles("acme", &config).await?;
         assert!(iam.role_exists("acme", "approved-role").await?);
+        assert!(iam.role_exists("acme", "second-role").await?);
         assert_eq!(store.configurations("acme").await?.len(), 1);
         assert!(!iam.role_exists("other", "approved-role").await?);
         Ok(())

@@ -12,10 +12,10 @@ import lightgbm as lgb
 import networkx as nx
 import numpy as np
 import pandas as pd
-import structlog
 from dowhy import CausalModel
 from sklearn.decomposition import PCA
 from sklearn.exceptions import DataConversionWarning
+from structlog.stdlib import get_logger
 
 warnings.filterwarnings(action="ignore", category=DataConversionWarning)
 warnings.filterwarnings(
@@ -27,7 +27,7 @@ warnings.filterwarnings(
     "ignore", message="Co-variance matrix is underdetermined.*"
 )
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 @dataclass

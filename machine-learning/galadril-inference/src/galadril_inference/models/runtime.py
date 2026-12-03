@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
+from enum import StrEnum
+from importlib import import_module
 from pathlib import Path
-from typing import Any, Final
+from typing import Final, Protocol, TypeIs, runtime_checkable
+
+import numpy as np
+from numpy.typing import NDArray
 
 _PROVIDER_PRIORITY: Final[tuple[str, ...]] = (
     "TensorrtExecutionProvider",
@@ -16,16 +21,39 @@ _PROVIDER_PRIORITY: Final[tuple[str, ...]] = (
     "OpenVINOExecutionProvider",
     "CPUExecutionProvider",
 )
-_DEVICE_PROVIDERS: Final[Mapping[str, tuple[str, ...]]] = {
-    "cpu": ("CPUExecutionProvider",),
-    "gpu": _PROVIDER_PRIORITY[:-1],
-    "cuda": ("TensorrtExecutionProvider", "CUDAExecutionProvider"),
-    "tensorrt": ("TensorrtExecutionProvider", "CUDAExecutionProvider"),
-    "rocm": ("ROCMExecutionProvider",),
-    "directml": ("DmlExecutionProvider",),
-    "dml": ("DmlExecutionProvider",),
-    "coreml": ("CoreMLExecutionProvider",),
-    "openvino": ("OpenVINOExecutionProvider",),
+_CPU: Final = "CPUExecutionProvider"
+
+
+class _Device(StrEnum):
+    AUTO = "auto"
+    CPU = "cpu"
+    GPU = "gpu"
+    CUDA = "cuda"
+    TENSORRT = "tensorrt"
+    ROCM = "rocm"
+    DIRECTML = "directml"
+    DML = "dml"
+    COREML = "coreml"
+    OPENVINO = "openvino"
+
+
+# CPU is deliberately last for every accelerator request so the same
+# configuration can run on wheels without that accelerator.
+_DEVICE_PROVIDERS: Final[Mapping[_Device, tuple[str, ...]]] = {
+    _Device.AUTO: _PROVIDER_PRIORITY,
+    _Device.CPU: (_CPU,),
+    _Device.GPU: _PROVIDER_PRIORITY,
+    _Device.CUDA: ("TensorrtExecutionProvider", "CUDAExecutionProvider", _CPU),
+    _Device.TENSORRT: (
+        "TensorrtExecutionProvider",
+        "CUDAExecutionProvider",
+        _CPU,
+    ),
+    _Device.ROCM: ("ROCMExecutionProvider", _CPU),
+    _Device.DIRECTML: ("DmlExecutionProvider", _CPU),
+    _Device.DML: ("DmlExecutionProvider", _CPU),
+    _Device.COREML: ("CoreMLExecutionProvider", _CPU),
+    _Device.OPENVINO: ("OpenVINOExecutionProvider", _CPU),
 }
 
 
@@ -46,33 +74,122 @@ def resolve_providers(
         ValueError: If the requested device name is unsupported.
         RuntimeError: If ONNX Runtime exposes no usable execution provider.
     """
-    requested = (device or os.getenv("GALADRIL_DEVICE", "auto")).strip().lower()
-    if requested != "auto" and requested not in _DEVICE_PROVIDERS:
-        choices = ", ".join(("auto", *_DEVICE_PROVIDERS))
-        raise ValueError(
-            f"Unsupported ONNX device '{requested}'. Expected one of: {choices}."
-        )
+    raw_device = (
+        os.getenv("GALADRIL_DEVICE", _Device.AUTO) if device is None else device
+    )
+    requested = _parse_device(raw_device)
 
     available_set = frozenset(available)
-    preferred = (
-        _PROVIDER_PRIORITY
-        if requested == "auto"
-        else _DEVICE_PROVIDERS[requested]
+    selected = tuple(
+        provider
+        for provider in _DEVICE_PROVIDERS[requested]
+        if provider in available_set
     )
-    selected = [provider for provider in preferred if provider in available_set]
 
-    # Accelerator requests intentionally fall back to CPU for portable deploys.
-    if (
-        "CPUExecutionProvider" in available_set
-        and "CPUExecutionProvider" not in selected
-    ):
-        selected.append("CPUExecutionProvider")
     if not selected:
         raise RuntimeError(
             "The installed ONNX Runtime wheel exposes no provider compatible "
             f"with device '{requested}'. Available providers: {sorted(available_set)}."
         )
-    return tuple(selected)
+    return selected
+
+
+def _parse_device(raw: str) -> _Device:
+    """Parse an external device name before selecting execution providers."""
+    normalized = raw.strip().lower()
+    try:
+        return _Device(normalized)
+    except ValueError:
+        choices = ", ".join(_Device)
+        raise ValueError(
+            f"Unsupported ONNX device '{normalized}'. Expected one of: {choices}."
+        ) from None
+
+
+class TensorMetadata(Protocol):
+    """The node metadata needed to match buffers with ONNX tensor names."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def shape(self) -> Sequence[int | str | None] | None: ...
+
+
+@runtime_checkable
+class OnnxSession(Protocol):
+    """The ONNX operations used by native inference models."""
+
+    def get_inputs(self) -> Sequence[TensorMetadata]: ...
+
+    def get_outputs(self) -> Sequence[TensorMetadata]: ...
+
+    def get_providers(self) -> Sequence[str]: ...
+
+    def run(
+        self,
+        output_names: Sequence[str] | None,
+        input_feed: Mapping[str, NDArray[np.generic]],
+        /,
+    ) -> Sequence[object]: ...
+
+
+class _SessionOptions(Protocol):
+    graph_optimization_level: object
+    execution_mode: object
+    enable_cpu_mem_arena: bool
+    enable_mem_pattern: bool
+    intra_op_num_threads: int
+    inter_op_num_threads: int
+
+
+class _OptimizationLevel(Protocol):
+    ORT_ENABLE_ALL: object
+
+
+class _ExecutionMode(Protocol):
+    ORT_SEQUENTIAL: object
+
+
+@runtime_checkable
+class _OrtRuntime(Protocol):
+    GraphOptimizationLevel: _OptimizationLevel
+    ExecutionMode: _ExecutionMode
+
+    def SessionOptions(self) -> _SessionOptions: ...
+
+    def InferenceSession(
+        self,
+        path: str,
+        /,
+        *,
+        sess_options: _SessionOptions,
+        providers: list[str],
+        provider_options: list[Mapping[str, str]] | None = None,
+    ) -> object: ...
+
+    def get_available_providers(self) -> Sequence[str]: ...
+
+
+def _tensor_outputs(
+    outputs: Sequence[object],
+) -> TypeIs[Sequence[NDArray[np.generic]]]:
+    return all(isinstance(value, np.ndarray) for value in outputs)
+
+
+def run_tensors(
+    session: OnnxSession, feeds: Mapping[str, NDArray[np.generic]]
+) -> Sequence[NDArray[np.generic]]:
+    """Run a tensor-only model and return its native output buffers.
+
+    Raises:
+        TypeError: If ONNX returns a non-tensor value for this model.
+    """
+
+    outputs = session.run(None, feeds)
+    if not _tensor_outputs(outputs):
+        raise TypeError("ONNX inference expected NumPy tensor outputs.")
+    return outputs
 
 
 def create_session(
@@ -80,18 +197,23 @@ def create_session(
     *,
     device: str | None = None,
     provider_options: Sequence[Mapping[str, str]] | None = None,
-) -> Any:
+) -> OnnxSession:
     """Create an optimized ONNX inference session for the current environment.
 
     Thread counts can be pinned with ``GALADRIL_ONNX_INTRA_OP_THREADS`` and
     ``GALADRIL_ONNX_INTER_OP_THREADS`` to prevent runtime oversubscription.
     """
     try:
-        import onnxruntime as ort
+        ort = import_module("onnxruntime")
     except ImportError as exc:
         raise RuntimeError(
             "ONNX Runtime is not installed. Install the 'cpu' or 'gpu' extra."
         ) from exc
+
+    if not isinstance(ort, _OrtRuntime):
+        raise TypeError(
+            "ONNX Runtime does not expose the expected session API."
+        )
 
     options = ort.SessionOptions()
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -106,17 +228,22 @@ def create_session(
     )
 
     providers = resolve_providers(ort.get_available_providers(), device)
-    kwargs: dict[str, Any] = {
-        "sess_options": options,
-        "providers": list(providers),
-    }
-    if provider_options is not None:
-        if len(provider_options) != len(providers):
-            raise ValueError(
-                "provider_options must contain one mapping per selected provider."
-            )
-        kwargs["provider_options"] = list(provider_options)
-    return ort.InferenceSession(str(model_path), **kwargs)
+    if provider_options is not None and len(provider_options) != len(providers):
+        raise ValueError(
+            "provider_options must contain one mapping per selected provider."
+        )
+
+    session = ort.InferenceSession(
+        str(model_path),
+        sess_options=options,
+        providers=list(providers),
+        provider_options=list(provider_options)
+        if provider_options is not None
+        else None,
+    )
+    if not isinstance(session, OnnxSession):
+        raise TypeError("ONNX Runtime did not create an inference session.")
+    return session
 
 
 def _positive_env_int(name: str) -> int:

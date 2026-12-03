@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -16,6 +16,7 @@ from galadril_ontology import GolDenied, GolEffect
 from galadril_vision.common.config import IdentityResolutionConfig
 from galadril_vision.identity.contracts import (
     CandidateEvidence,
+    IdentityResolutionError,
     ResolutionRequest,
     SpatialEvidence,
 )
@@ -33,6 +34,14 @@ def test_native_binding_is_packaged_with_identity_runtime() -> None:
     """Ensures Ray actors can import the native resolver from image runfiles."""
     module = _load_licorne()
     assert hasattr(module, "AsyncResolver")
+
+
+def test_incomplete_native_binding_is_rejected_before_use() -> None:
+    with pytest.raises(IdentityResolutionError, match="native bindings"):
+        LicorneActorRuntime(
+            IdentityResolutionConfig(),
+            licorne_module=SimpleNamespace(AsyncResolver=object()),
+        )
 
 
 class _Candidate:
@@ -122,17 +131,20 @@ class _Observation:
         self.payload = payload
 
 
+@dataclass(slots=True)
 class _Resolution:
-    action = "create"
-    identity_id = 7
-    host_reference = None
-    created_identity = True
-    probabilities = [("new", 0.91), ("noise", 0.09)]
-    decision_id = 11
-    inference_id = 12
-    iterations = 1
-    residual = 0.0
-    exact = True
+    action: str = "create"
+    identity_id: int | None = 7
+    host_reference: tuple[int, str, int] | None = None
+    created_identity: bool = True
+    probabilities: list[tuple[str, float]] = field(
+        default_factory=lambda: [("new", 0.91), ("noise", 0.09)]
+    )
+    decision_id: int = 11
+    inference_id: int = 12
+    iterations: int = 1
+    residual: float = 0.0
+    exact: bool = True
 
 
 @dataclass(slots=True)
@@ -149,6 +161,8 @@ class _AsyncResolver:
     def __init__(self, **kwargs: object) -> None:
         self.providers = kwargs["providers"]
         self.closed = False
+        self.close_calls = 0
+        self.wait_calls = 0
         self._queue: asyncio.Queue[_Batch] = asyncio.Queue()
         self._ticket = 0
 
@@ -168,11 +182,16 @@ class _AsyncResolver:
         return await self._queue.get()
 
     def close(self) -> None:
+        self.close_calls += 1
         self.closed = True
         self._queue.put_nowait(_Batch([], []))
 
     async def wait_closed(self) -> None:
-        return None
+        self.wait_calls += 1
+
+
+def _geo_point(latitude: float, longitude: float) -> tuple[float, float]:
+    return latitude, longitude
 
 
 def _licorne() -> SimpleNamespace:
@@ -180,11 +199,199 @@ def _licorne() -> SimpleNamespace:
         AsyncResolver=_AsyncResolver,
         Candidate=_Candidate,
         FactorTable=_FactorTable,
-        GeoPoint=lambda latitude, longitude: (latitude, longitude),
+        GeoPoint=_geo_point,
         H3CandidateIndex=_H3Index,
         Observation=_Observation,
         ScoreContribution=_ScoreContribution,
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("phase", ["submit", "flush"])
+async def test_releases_native_generation_once_on_initialization_failure(
+    phase: str,
+) -> None:
+    generations: list[_AsyncResolver] = []
+    held = False
+
+    @asynccontextmanager
+    async def scope(
+        *_effects: object, **_scope: object
+    ) -> AsyncGenerator[tuple[str, ...]]:
+        nonlocal held
+        held = True
+        try:
+            yield ("receipt",)
+        finally:
+            held = False
+
+    class Resolver(_AsyncResolver):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)
+            generations.append(self)
+
+        def submit(self, observation: _Observation, *, tenant_id: str) -> int:
+            if phase == "submit" and len(generations) == 1:
+                raise RuntimeError("native submit failed")
+            return super().submit(observation, tenant_id=tenant_id)
+
+        def flush(self, *, tenant_id: str) -> None:
+            if phase == "flush" and len(generations) == 1:
+                raise RuntimeError("native flush failed")
+            super().flush(tenant_id=tenant_id)
+
+        async def wait_closed(self) -> None:
+            assert held, "native cleanup escaped the calculation permit"
+            await super().wait_closed()
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
+    runtime = LicorneActorRuntime(
+        IdentityResolutionConfig(result_timeout_seconds=1.0),
+        licorne_module=module,
+    )
+    request = ResolutionRequest(
+        tenant_id="tenant-a",
+        observation_key="submission",
+        source="source",
+        modality="text",
+        event_time_micros=1,
+        pipeline_probability=0.9,
+        candidates=(),
+    )
+
+    with patch(
+        "galadril_vision.identity.licorne.protected_gol_effects", new=scope
+    ):
+        with pytest.raises(RuntimeError, match=f"native {phase} failed"):
+            await runtime.resolve(request)
+        (first,) = generations
+        assert (first.close_calls, first.wait_calls) == (1, 1)
+
+        await runtime.resolve(request)
+        assert len(generations) == 2
+        assert (generations[1].close_calls, generations[1].wait_calls) == (1, 1)
+
+        await runtime.close()
+        with pytest.raises(IdentityResolutionError, match="closed"):
+            await runtime.resolve(request)
+    assert not held
+
+
+@pytest.mark.anyio
+async def test_repeated_cancellation_waits_for_native_shutdown_inside_permit() -> (
+    None
+):
+    polling = asyncio.Event()
+    shutdown_started = asyncio.Event()
+    complete_shutdown = asyncio.Event()
+    shutdown_finished = asyncio.Event()
+    permit_finished = asyncio.Event()
+
+    @asynccontextmanager
+    async def scope(
+        *_effects: object, **_scope: object
+    ) -> AsyncGenerator[tuple[str, ...]]:
+        try:
+            yield ("receipt",)
+        finally:
+            permit_finished.set()
+
+    class Resolver(_AsyncResolver):
+        async def next_result(self) -> _Batch:
+            polling.set()
+            await asyncio.Future[None]()
+            raise AssertionError("Native polling resumed without cancellation")
+
+        async def wait_closed(self) -> None:
+            shutdown_started.set()
+            await complete_shutdown.wait()
+            assert not permit_finished.is_set()
+            shutdown_finished.set()
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
+    runtime = LicorneActorRuntime(
+        IdentityResolutionConfig(result_timeout_seconds=10.0),
+        licorne_module=module,
+    )
+    request = ResolutionRequest(
+        tenant_id="tenant-a",
+        observation_key="cancellation",
+        source="source",
+        modality="text",
+        event_time_micros=1,
+        pipeline_probability=0.9,
+        candidates=(),
+    )
+
+    with patch(
+        "galadril_vision.identity.licorne.protected_gol_effects", new=scope
+    ):
+        task = asyncio.create_task(runtime.resolve(request))
+        try:
+            await asyncio.wait_for(polling.wait(), timeout=5)
+            task.cancel()
+            await asyncio.wait_for(shutdown_started.wait(), timeout=5)
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert not permit_finished.is_set()
+        finally:
+            complete_shutdown.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=5)
+
+    assert shutdown_finished.is_set()
+    assert permit_finished.is_set()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("batch", "reason"),
+    [
+        (_Batch([1], [], error="backend failure"), "result unavailable"),
+        (_Batch([2], [_Resolution()]), "ticket mismatch"),
+        (_Batch([1], []), "cardinality mismatch"),
+    ],
+)
+async def test_invalid_native_result_still_releases_its_generation(
+    batch: _Batch,
+    reason: str,
+) -> None:
+    generations: list[_AsyncResolver] = []
+
+    class Resolver(_AsyncResolver):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)
+            generations.append(self)
+
+        async def next_result(self) -> _Batch:
+            return batch
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
+    runtime = LicorneActorRuntime(
+        IdentityResolutionConfig(result_timeout_seconds=1.0),
+        licorne_module=module,
+    )
+    request = ResolutionRequest(
+        tenant_id="tenant-a",
+        observation_key="malformed-result",
+        source="source",
+        modality="text",
+        event_time_micros=1,
+        pipeline_probability=0.9,
+        candidates=(),
+    )
+
+    with pytest.raises(IdentityResolutionError, match=reason):
+        await runtime.resolve(request)
+
+    (generation,) = generations
+    assert (generation.close_calls, generation.wait_calls) == (1, 1)
 
 
 def test_provider_preserves_identity_kind_and_emits_finite_evidence() -> None:
@@ -228,12 +435,99 @@ def test_provider_preserves_identity_kind_and_emits_finite_evidence() -> None:
     assert factors[0].log_potentials[0] > factors[0].log_potentials[1]
 
 
+def test_provider_rejects_malformed_candidates_instead_of_using_an_empty_domain() -> (
+    None
+):
+    provider = _CalibratedPostgresProvider(
+        _licorne(), IdentityResolutionConfig()
+    )
+    observation = _Observation(
+        1,
+        2,
+        3,
+        4,
+        orjson.dumps(
+            {
+                "pipeline_probability": 0.9,
+                "vector_similarity_midpoint": 0.85,
+                "candidates": ["missing candidate evidence"],
+            }
+        ),
+    )
+
+    with pytest.raises(IdentityResolutionError, match="observation evidence"):
+        provider.generate_candidates([observation], object())
+
+
+def test_provider_releases_h3_keys_after_partial_registration_failure() -> None:
+    registered: set[int] = set()
+
+    class Index(_H3Index):
+        def __init__(self, resolution: int, ring_size: int) -> None:
+            super().__init__(resolution, ring_size)
+            self.identities = registered
+
+        def register(
+            self,
+            identity_id: int,
+            point: tuple[float, float],
+            accuracy: float,
+        ) -> int:
+            super().register(identity_id, point, accuracy)
+            if len(registered) == 2:
+                raise RuntimeError("H3 registration failed")
+            return identity_id
+
+    module = _licorne()
+    module.H3CandidateIndex = Index
+    provider = _CalibratedPostgresProvider(module, IdentityResolutionConfig())
+    spatial = {"latitude": 51.5, "longitude": -0.1, "accuracy_meters": 5.0}
+    observation = _Observation(
+        1,
+        2,
+        3,
+        4,
+        orjson.dumps(
+            {
+                "pipeline_probability": 0.9,
+                "vector_similarity_midpoint": 0.85,
+                "spatial": spatial,
+                "candidates": [
+                    {
+                        "entity_id": "first",
+                        "similarity": 0.95,
+                        "spatial": spatial,
+                    },
+                    {
+                        "entity_id": "second",
+                        "similarity": 0.9,
+                        "spatial": spatial,
+                    },
+                ],
+            }
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="H3 registration failed"):
+        provider.generate_candidates([observation], object())
+    assert registered == set()
+
+
 @pytest.mark.anyio
 async def test_native_state_is_not_reused_between_calculations() -> None:
     """Native caches must not retain evidence omitted by a later projection."""
+    generations: list[_AsyncResolver] = []
+
+    class Resolver(_AsyncResolver):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)
+            generations.append(self)
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
     runtime = LicorneActorRuntime(
         IdentityResolutionConfig(result_timeout_seconds=1.0),
-        licorne_module=_licorne(),
+        licorne_module=module,
     )
     request = ResolutionRequest(
         tenant_id="tenant-a",
@@ -245,14 +539,15 @@ async def test_native_state_is_not_reused_between_calculations() -> None:
         candidates=(),
     )
     first = await runtime.resolve(request)
-    assert runtime._resolver is None
-    assert not runtime._providers
+    assert generations[-1].closed
+    assert generations[-1].wait_calls == 1
     second = await runtime.resolve(
         replace(request, tenant_id="tenant-b", observation_key="second")
     )
     assert first.entity_id != second.entity_id
-    assert runtime._resolver is None
-    assert not runtime._providers
+    assert len(generations) == 2
+    assert generations[-1].closed
+    assert generations[-1].wait_calls == 1
     await runtime.close()
 
 
@@ -287,6 +582,71 @@ async def test_actor_runtime_correlates_native_decision_and_h3_cell() -> None:
     assert decision.selected_probability == 0.91
     assert decision.h3_cell is not None
     assert decision.final_version == 13
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("host_reference", "identity", "action", "label", "accepted"),
+    [
+        ((1, "candidate", 0), None, "assign", "known:1:candidate", True),
+        ((2, "candidate", 0), None, "assign", "known:1:candidate", False),
+        ((1, "candidate", 1), None, "assign", "known:1:candidate", False),
+        ((1, "unknown", 0), None, "assign", "known:1:unknown", False),
+        (None, 41, "assign", "identity:41", True),
+        (None, 43, "assign", "identity:43", False),
+        (None, None, "reject_noise", "noise", True),
+    ],
+)
+async def test_actor_runtime_binds_native_decision_to_candidate_domain(
+    host_reference: tuple[int, str, int] | None,
+    identity: int | None,
+    action: str,
+    label: str,
+    accepted: bool,
+) -> None:
+    class Resolver(_AsyncResolver):
+        def flush(self, *, tenant_id: str) -> None:
+            decision = _Resolution(
+                action=action,
+                identity_id=identity,
+                host_reference=host_reference,
+                created_identity=False,
+                probabilities=[(label, 0.8)],
+            )
+            self._queue.put_nowait(_Batch([self._ticket], [decision]))
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
+    runtime = LicorneActorRuntime(
+        IdentityResolutionConfig(result_timeout_seconds=1.0),
+        licorne_module=module,
+    )
+    request = ResolutionRequest(
+        tenant_id="tenant-a",
+        observation_key="record",
+        source="source",
+        modality="text",
+        event_time_micros=1,
+        pipeline_probability=0.9,
+        candidates=(CandidateEvidence("candidate", 0.95, 41),),
+    )
+
+    try:
+        if accepted:
+            decision = await runtime.resolve(request)
+            expected_entity = None if action == "reject_noise" else "candidate"
+            assert decision.entity_id == expected_entity
+            assert decision.selected_probability == 0.8
+            assert decision.licorne_identity_id == (
+                None if expected_entity is None else 41
+            )
+        else:
+            with pytest.raises(
+                IdentityResolutionError, match="authorized evidence"
+            ):
+                await runtime.resolve(request)
+    finally:
+        await runtime.close()
 
 
 @pytest.mark.anyio
@@ -346,9 +706,15 @@ def anyio_backend() -> str:
 async def test_missing_state_admission_does_not_initialize_native_ledger() -> (
     None
 ):
+    class Resolver(_AsyncResolver):
+        def __init__(self, **_kwargs: object) -> None:
+            raise AssertionError("Native resolver opened before admission")
+
+    module = _licorne()
+    module.AsyncResolver = Resolver
     runtime = LicorneActorRuntime(
         IdentityResolutionConfig(result_timeout_seconds=1.0),
-        licorne_module=_licorne(),
+        licorne_module=module,
     )
     request = ResolutionRequest(
         tenant_id="tenant-1",
@@ -362,8 +728,6 @@ async def test_missing_state_admission_does_not_initialize_native_ledger() -> (
     try:
         with pytest.raises(GolDenied):
             await runtime.resolve(request)
-        assert runtime._resolver is None
-        assert not runtime._providers
     finally:
         await runtime.close()
 
@@ -371,7 +735,7 @@ async def test_missing_state_admission_does_not_initialize_native_ledger() -> (
 @asynccontextmanager
 async def _unit_batch(
     effects: tuple[GolEffect, ...], **_kwargs: object
-) -> AsyncIterator[tuple[str, ...]]:
+) -> AsyncGenerator[tuple[str, ...]]:
     """The native unit adapter exercises I/O ordering independently of policy engines."""
     yield tuple("unit-receipt" for _ in effects)
 
@@ -407,7 +771,7 @@ def _admitted_sql_transport(request: pytest.FixtureRequest) -> Iterator[None]:
         ),
         patch(
             "galadril_vision.identity.licorne.scoped_instance_id",
-            side_effect=lambda local: local,
+            side_effect=str,
         ),
     ):
         yield
@@ -423,7 +787,7 @@ async def test_native_ledger_io_and_results_remain_inside_the_live_effect_scope(
     @asynccontextmanager
     async def scope(
         *_args: object, **_kwargs: object
-    ) -> AsyncIterator[tuple[str, ...]]:
+    ) -> AsyncGenerator[tuple[str, ...]]:
         nonlocal held
         held = True
         try:
@@ -432,9 +796,13 @@ async def test_native_ledger_io_and_results_remain_inside_the_live_effect_scope(
             held = False
 
     class Resolver(_AsyncResolver):
-        def register_tenant(self, tenant_id: str, **kwargs: object) -> None:
+        def __init__(self, **kwargs: object) -> None:
             assert held, "Native ledger escaped its live permit"
-            super().register_tenant(tenant_id, **kwargs)
+            super().__init__(**kwargs)
+
+        async def wait_closed(self) -> None:
+            assert held, "Native shutdown escaped its live permit"
+            await super().wait_closed()
 
         async def next_result(self) -> _Batch:
             assert held, "Native result escaped its live permit"
@@ -469,7 +837,6 @@ async def test_native_ledger_io_and_results_remain_inside_the_live_effect_scope(
     ):
         try:
             await runtime.resolve(request)
-            assert runtime._pump is None or runtime._pump.done()
         finally:
             await runtime.close()
     assert not held

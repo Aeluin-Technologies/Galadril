@@ -1,6 +1,13 @@
 # gazelle:ignore
 # gazelle:exclude fixtures
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "json_assertions",
+    testonly = True,
+    srcs = ["json_assertions.py"],
+    deps = ["@pip//pydantic"],
+)
 
 py_test(
     name = "mcp_deployment_test",
@@ -61,7 +68,7 @@ py_test(
     srcs = ["test_utils_history.py"],
     main = "test_utils_history.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
 )
 
 py_test(
@@ -69,7 +76,7 @@ py_test(
     srcs = ["test_utils_pipeline.py"],
     main = "test_utils_pipeline.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins", "//platform/pipeline/src/galadril_pipeline/config", "//platform/pipeline/src/galadril_pipeline", "@pip//pydantic"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "//platform/pipeline/src/galadril_pipeline/config", "//platform/pipeline/src/galadril_pipeline", "@pip//pydantic"],
 )
 
 py_test(
@@ -124,6 +131,7 @@ py_test(
     legacy_create_init = False,
     main = "test_deployment.py",
     deps = [
+        ":json_assertions",
         "//plugins:galadril_plugins",
         "@pip//pytest",
     ],
@@ -140,7 +148,7 @@ py_test(
     srcs = ["test_utils_tracking.py"],
     main = "test_utils_tracking.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins", "@pip//pydantic", "@pip//httpx"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic", "@pip//httpx"],
 )
 
 py_test(
@@ -148,7 +156,7 @@ py_test(
     srcs = ["test_utils_security.py"],
     main = "test_utils_security.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins", "@pip//pydantic"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic"],
 )
 
 py_test(
@@ -156,7 +164,7 @@ py_test(
     srcs = ["test_utils_workflows.py"],
     main = "test_utils_workflows.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins", "@pip//pydantic"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic"],
 )
 
 py_test(
@@ -180,7 +188,7 @@ py_test(
     srcs = ["test_utils_api.py"],
     main = "test_utils_api.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins", "@pip//httpx"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//httpx"],
 )
 
 py_test(
@@ -188,7 +196,7 @@ py_test(
     srcs = ["test_utils_e2e.py"],
     main = "test_utils_e2e.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins", "@pip//cryptography", "@pip//pydantic", "@pip//httpx"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//cryptography", "@pip//pydantic", "@pip//httpx"],
 )
 
 py_test(
@@ -239,5 +247,5 @@ py_test(
     srcs = ["test_ontologies.py"],
     main = "test_ontologies.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins"],
+    deps = [":json_assertions", "//plugins:galadril_plugins"],
 )

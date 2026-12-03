@@ -8,15 +8,12 @@ import {
   TraceMap,
   type SourceMapSegment,
 } from "@jridgewell/trace-mapping";
-import {
-  createCoverageMap,
-  type CoverageMapData,
-} from "@vitest/istanbul-lib-coverage";
-import { create, createContext } from "@vitest/istanbul-lib-report";
+import type { CoverageMapData } from "@vitest/istanbul-lib-coverage";
 import { parse as parseComponent } from "@vue/compiler-sfc";
 import { parse } from "acorn";
 import { convert } from "ast-v8-to-istanbul";
 import type { Page } from "@playwright/test";
+import { writeLcov } from "./coverage-report.ts";
 
 interface Source {
   path: string;
@@ -25,20 +22,23 @@ interface Source {
 
 interface SourceMap {
   version: 3;
+  sourceRoot: string | undefined;
   sources: string[];
   sourcesContent: (string | null)[];
   names: string[];
   mappings: string;
 }
 
+type PreparedMap = Omit<SourceMap, "sourceRoot">;
+
 type BrowserProfile = Awaited<ReturnType<Page["coverage"]["stopJSCoverage"]>>;
 
 /** Confirm a logical map path against unique, byte-identical Bazel source inputs. */
-export function resolveSource(
+export const resolveSource = (
   reference: string,
   content: string,
   candidates: readonly Source[],
-): string | undefined {
+): string | undefined => {
   const clean = reference
     .split("?", 1)[0]
     ?.replaceAll("\\", "/")
@@ -52,51 +52,62 @@ export function resolveSource(
         clean.endsWith(`/${source.path}`)),
   );
   return matching.length === 1 ? matching[0]?.path : undefined;
-}
+};
 
-function sourceMap(raw: unknown): SourceMap {
-  if (
-    raw === null ||
-    typeof raw !== "object" ||
-    !("version" in raw) ||
-    raw.version !== 3 ||
-    !("mappings" in raw) ||
-    typeof raw.mappings !== "string" ||
-    !("sources" in raw) ||
-    !isList(raw.sources, isString) ||
-    !("sourcesContent" in raw) ||
-    !isList(raw.sourcesContent, isContent) ||
-    raw.sourcesContent.length !== raw.sources.length ||
-    !("names" in raw) ||
-    !isList(raw.names, isString)
-  ) {
-    throw new Error("Browser coverage needs a complete source map");
+const sourceMap = (raw: unknown): SourceMap => {
+  if (!isRecord(raw)) {
+    throw new Error("Browser coverage needs a source map object");
   }
+
+  if (raw.version !== 3 || typeof raw.mappings !== "string") {
+    throw new Error("Browser coverage needs source map version 3 mappings");
+  }
+  if (raw.sourceRoot !== undefined && typeof raw.sourceRoot !== "string") {
+    throw new Error("Browser source map has an invalid source root");
+  }
+
+  const { sources, sourcesContent, names } = raw;
+  if (
+    !isList(sources, isString) ||
+    !isList(sourcesContent, isContent) ||
+    sourcesContent.length !== sources.length ||
+    !isList(names, isString)
+  ) {
+    throw new Error(
+      "Browser source map has inconsistent source or name tables",
+    );
+  }
+
   return {
     version: 3,
     mappings: raw.mappings,
-    names: raw.names,
-    sources: raw.sources,
-    sourcesContent: raw.sourcesContent,
+    sources,
+    sourcesContent,
+    names,
+    sourceRoot: raw.sourceRoot,
   };
-}
+};
 
-function isList<T>(
+const isRecord = (value: unknown): value is Record<string, unknown> => {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+};
+
+const isList = <T>(
   value: unknown,
   accept: (item: unknown) => item is T,
-): value is T[] {
+): value is T[] => {
   return Array.isArray(value) && value.every(accept);
-}
+};
 
-function isString(value: unknown): value is string {
+const isString = (value: unknown): value is string => {
   return typeof value === "string";
-}
+};
 
-function isContent(value: unknown): value is string | null {
+const isContent = (value: unknown): value is string | null => {
   return value === null || isString(value);
-}
+};
 
-function repositorySources(root: string): Source[] {
+const repositorySources = (root: string): Source[] => {
   const sources: Source[] = [];
   const pending = [join(root, "ui"), join(root, "dashboard")].filter((path) =>
     existsSync(path),
@@ -123,15 +134,15 @@ function repositorySources(root: string): Source[] {
     }
   }
   return sources;
-}
+};
 
-function sourceMapReference(source: string): string | undefined {
+const sourceMapReference = (source: string): string | undefined => {
   return Array.from(source.matchAll(/^\/\/[#@]\s*sourceMappingURL=(\S+)/gm)).at(
     -1,
   )?.[1];
-}
+};
 
-function inlineMap(reference: string): unknown {
+const inlineMap = (reference: string): unknown => {
   const separator = reference.indexOf(",");
   if (separator < 0) throw new Error("Invalid inline browser source map");
   const payload = reference.slice(separator + 1);
@@ -139,23 +150,32 @@ function inlineMap(reference: string): unknown {
     ? Buffer.from(payload, "base64").toString("utf8")
     : decodeURIComponent(payload);
   return JSON.parse(text);
+};
+
+type SourceMapResponse = Pick<
+  Awaited<ReturnType<Page["request"]["get"]>>,
+  "ok" | "status" | "text"
+>;
+
+interface SourceMapClient {
+  get(url: string): Promise<SourceMapResponse>;
 }
 
-async function loadMap(
-  page: Page,
+const loadMap = async (
+  client: SourceMapClient,
   scriptURL: URL,
   reference: string,
-): Promise<unknown> {
+): Promise<unknown> => {
   if (reference.startsWith("data:application/json"))
     return inlineMap(reference);
   const url = new URL(reference, scriptURL);
   if (url.origin !== scriptURL.origin)
     throw new Error("Cross-origin source map in a first-party browser test");
-  const response = await page.request.get(url.href);
+  const response = await client.get(url.href);
   if (!response.ok())
     throw new Error(`Browser source map returned HTTP ${response.status()}`);
   return JSON.parse(await response.text());
-}
+};
 
 interface Script {
   code: string;
@@ -168,126 +188,192 @@ type Measurement =
       status: "measured";
       data: CoverageMapData;
       unmappedTemplateSegments: number;
+      unresolvedSourceInputs: readonly string[];
     }
   | { status: "missing"; reason: string }
   | { status: "external" };
 
-function splitLines(text: string): string[] {
+const splitLines = (text: string): string[] => {
   return text.split(/\r\n|[\n\r\u2028\u2029]/);
+};
+
+interface OriginalSource {
+  path: string;
+  content: string;
+  lines: readonly string[];
 }
 
-function checkMappings(
-  map: SourceMap,
+type VueDescriptors = Map<
+  string,
+  ReturnType<typeof parseComponent>["descriptor"]
+>;
+
+const insideVueTemplate = (
+  source: OriginalSource,
+  line: number,
+  descriptors: VueDescriptors,
+): boolean => {
+  if (!source.path.endsWith(".vue")) return false;
+
+  let descriptor = descriptors.get(source.path);
+  if (!descriptor) {
+    const parsed = parseComponent(source.content, { filename: source.path });
+    if (parsed.errors.length)
+      throw new Error("Invalid Vue source in browser map");
+    descriptor = parsed.descriptor;
+    descriptors.set(source.path, descriptor);
+  }
+
+  const template = descriptor.template?.loc;
+  if (!template || line < template.start.line || line > template.end.line) {
+    return false;
+  }
+
+  return ![descriptor.script, descriptor.scriptSetup].some(
+    (script) =>
+      script && script.loc.start.line <= line && line <= script.loc.end.line,
+  );
+};
+
+const checkOriginalPosition = (
+  original: OriginalSource,
+  line: number,
+  offset: number,
+  descriptors: VueDescriptors,
+): boolean => {
+  const text = original.lines[line];
+  if (text === undefined || offset < 0) {
+    throw new Error("Browser source map points outside original code");
+  }
+  if (offset <= text.length) return true;
+
+  // Vue can emit out-of-line columns for multiline template expressions.
+  // Their segments lose attribution without invalidating nearby script points.
+  if (insideVueTemplate(original, line + 1, descriptors)) return false;
+  throw new Error("Browser source map points outside original code");
+};
+
+const originalSegment = (
+  segment: SourceMapSegment,
+  map: PreparedMap,
+  originals: readonly (OriginalSource | undefined)[],
+  descriptors: VueDescriptors,
+): SourceMapSegment => {
+  const [column, source, line, offset, name] = segment;
+  if (source === undefined) return segment;
+  if (line === undefined || offset === undefined) {
+    throw new Error("Browser source map has an incomplete segment");
+  }
+  if (
+    map.sources[source] === undefined ||
+    (name !== undefined && map.names[name] === undefined)
+  ) {
+    throw new Error("Browser source map references an unknown source or name");
+  }
+
+  const original = originals[source];
+  if (!original || checkOriginalPosition(original, line, offset, descriptors)) {
+    return segment;
+  }
+  return [column];
+};
+
+const checkMappings = (
+  map: PreparedMap,
   code: string,
   verified: ReadonlySet<string>,
-): number {
-  if (!map.mappings || !/^[A-Za-z0-9+/,;]+$/.test(map.mappings))
+): number => {
+  if (!map.mappings || !/^[A-Za-z0-9+/,;]+$/.test(map.mappings)) {
     throw new Error("Browser source map has no valid mappings");
+  }
 
   const generated = splitLines(code);
-  const originals = map.sourcesContent.map((content) =>
-    content === null ? null : splitLines(content),
-  );
-  const vueLocations = new Map<
-    number,
-    ReturnType<typeof parseComponent>["descriptor"]
-  >();
+  const originals = map.sources.map((path, index) => {
+    const content = map.sourcesContent[index];
+    return content == null || !verified.has(path)
+      ? undefined
+      : { path, content, lines: splitLines(content) };
+  });
+  const descriptors: VueDescriptors = new Map();
   let unmapped = 0;
+
   const mappings = decodedMappings(new TraceMap(map)).map((segments, index) =>
-    segments.map((segment): SourceMapSegment => {
-      const [column, source, line, offset, name] = segment;
+    segments.map((segment) => {
+      const [column] = segment;
       const row = generated[index];
-      if (row === undefined || column < 0 || column > row.length)
+      if (row === undefined || column < 0 || column > row.length) {
         throw new Error("Browser source map points outside generated code");
-      if (source === undefined) return segment;
-      if (line === undefined || offset === undefined)
-        throw new Error("Browser source map has an incomplete segment");
-
-      const original = originals[source];
-      if (
-        original === undefined ||
-        (name !== undefined && map.names[name] === undefined)
-      )
-        throw new Error(
-          "Browser source map references an unknown source or name",
-        );
-      const path = map.sources[source];
-      const content = map.sourcesContent[source];
-      if (original === null || path === undefined || !verified.has(path))
-        return segment;
-
-      const text = original[line];
-      if (text === undefined || offset < 0)
-        throw new Error("Browser source map points outside original code");
-      if (offset <= text.length) return segment;
-
-      if (path.endsWith(".vue") && typeof content === "string") {
-        let descriptor = vueLocations.get(source);
-        if (!descriptor) {
-          const parsed = parseComponent(content, { filename: path });
-          if (parsed.errors.length)
-            throw new Error("Invalid Vue source in browser map");
-          descriptor = parsed.descriptor;
-          vueLocations.set(source, descriptor);
-        }
-
-        // Vue can emit out-of-line columns for multiline template expressions.
-        // An unmapped segment retains the surrounding valid script mappings.
-        const position = line + 1;
-        const template = descriptor.template?.loc;
-        const inScript = [descriptor.script, descriptor.scriptSetup].some(
-          (script) =>
-            script &&
-            script.loc.start.line <= position &&
-            position <= script.loc.end.line,
-        );
-        if (
-          template &&
-          template.start.line <= position &&
-          position <= template.end.line &&
-          !inScript
-        ) {
-          unmapped++;
-          return [column];
-        }
       }
-      throw new Error("Browser source map points outside original code");
+
+      const checked = originalSegment(segment, map, originals, descriptors);
+      if (checked !== segment) unmapped++;
+      return checked;
     }),
   );
-  if (unmapped)
+  if (unmapped) {
     map.mappings = encodedMappings(new TraceMap({ ...map, mappings }));
+  }
   return unmapped;
+};
+
+interface MappedSources {
+  map: PreparedMap;
+  verified: ReadonlySet<string>;
+  unresolved: readonly string[];
 }
 
+const identifyOriginalSources = (
+  original: SourceMap,
+  sourceInputs: readonly Source[],
+  workspace: string,
+): MappedSources => {
+  const { sourceRoot, ...map } = original;
+  const references = sourceRoot
+    ? new TraceMap(original).resolvedSources
+    : map.sources;
+  const verified = new Set<string>();
+  const unresolved = new Set<string>();
+
+  const sources = map.sources.map((name, index) => {
+    const reference = references[index] ?? name;
+    const content = map.sourcesContent[index];
+    const canonical =
+      content == null
+        ? undefined
+        : resolveSource(reference, content, sourceInputs);
+    if (canonical) {
+      const path = join(workspace, canonical);
+      verified.add(path);
+      return path;
+    }
+
+    if (
+      !reference.includes("/node_modules/") &&
+      /\.(?:[cm]?ts|tsx|vue)(?:\?|$)/.test(reference)
+    ) {
+      unresolved.add(reference);
+    }
+    return reference;
+  });
+
+  // Verified paths are already canonical. Applying sourceRoot again would
+  // resolve them against the producer's directory a second time.
+  return { map: { ...map, sources }, verified, unresolved: [...unresolved] };
+};
+
 /** Measure transformed code only after establishing its original Bazel source identity. */
-export async function measureScript(
+export const measureScript = async (
   script: Script,
   rawMap: unknown,
   sourceInputs: readonly Source[],
   workspace: string,
-): Promise<Measurement> {
+): Promise<Measurement> => {
   try {
-    const map = sourceMap(rawMap);
-    const verified = new Set<string>();
-    const unresolved: string[] = [];
-    map.sources = map.sources.map((name, offset) => {
-      const content = map.sourcesContent[offset];
-      const canonical =
-        content == null
-          ? undefined
-          : resolveSource(name, content, sourceInputs);
-      if (canonical) {
-        const path = join(workspace, canonical);
-        verified.add(path);
-        return path;
-      }
-      if (
-        !name.includes("/node_modules/") &&
-        /\.(?:[cm]?ts|tsx|vue)(?:\?|$)/.test(name)
-      )
-        unresolved.push(name);
-      return name;
-    });
+    const { map, verified, unresolved } = identifyOriginalSources(
+      sourceMap(rawMap),
+      sourceInputs,
+      workspace,
+    );
     if (verified.size === 0)
       return unresolved.length
         ? {
@@ -324,7 +410,12 @@ export async function measureScript(
     )
       return { status: "missing", reason: "No executable points remapped" };
 
-    return { status: "measured", data: trusted, unmappedTemplateSegments };
+    return {
+      status: "measured",
+      data: trusted,
+      unmappedTemplateSegments,
+      unresolvedSourceInputs: unresolved,
+    };
   } catch (error: unknown) {
     return {
       status: "missing",
@@ -334,65 +425,89 @@ export async function measureScript(
           : "Invalid browser instrumentation",
     };
   }
+};
+
+interface BrowserProfileOutput {
+  origin: string;
+  workspace: string;
+  stagedFront: string;
+  directory: string;
+  assets: string | undefined;
+  diagnostics: string;
 }
 
-/** Use the Istanbul reporter for the LCOV format consumed by Bazel. */
-export function writeLcov(
-  directory: string,
-  file: string,
-  workspace: string,
-  reports: readonly CoverageMapData[],
-): void {
-  const coverageMap = createCoverageMap();
-  for (const report of reports) coverageMap.merge(report);
-  const context = createContext({ dir: directory, coverageMap });
-  create("lcovonly", { file, projectRoot: workspace }).execute(context);
+interface CoverageDiagnostic {
+  script: string;
+  source?: string;
+  reason: string;
 }
 
-/** Record reliable Chromium measurements and preserve instrumentation diagnostics. */
-export async function writeBrowserProfile(
-  page: Page,
+interface Collection {
+  sourceInputs: readonly Source[];
+  workspace: string;
+  reports: CoverageMapData[];
+  failures: CoverageDiagnostic[];
+}
+
+const recordMeasurement = (
+  collection: Collection,
+  script: string,
+  measurement: Measurement,
+): void => {
+  if (measurement.status === "external") return;
+  if (measurement.status === "missing") {
+    collection.failures.push({ script, reason: measurement.reason });
+    return;
+  }
+
+  collection.reports.push(measurement.data);
+  for (const source of measurement.unresolvedSourceInputs) {
+    collection.failures.push({
+      script,
+      source,
+      reason: "Source bytes or paths differ from Bazel inputs",
+    });
+  }
+  if (measurement.unmappedTemplateSegments) {
+    collection.failures.push({
+      script,
+      reason: `${measurement.unmappedTemplateSegments} invalid Vue template map segments left unmeasured`,
+    });
+  }
+};
+
+const collectScript = async (
+  collection: Collection,
+  script: Script,
+  readMap: () => unknown,
+): Promise<void> => {
+  try {
+    const measurement = await measureScript(
+      script,
+      await readMap(),
+      collection.sourceInputs,
+      collection.workspace,
+    );
+    recordMeasurement(collection, script.url, measurement);
+  } catch (error: unknown) {
+    collection.failures.push({ script: script.url, reason: String(error) });
+  }
+};
+
+const collectObservedScripts = async (
+  collection: Collection,
+  client: SourceMapClient,
   profile: BrowserProfile,
   origin: string,
-  workspace: string,
-  stagedFront: string,
-  directory: string,
-  assets: string | undefined,
-  diagnostics: string,
-): Promise<void> {
-  const sourceInputs = repositorySources(stagedFront);
-  const reports: CoverageMapData[] = [];
-  const failures: { script: string; reason: string }[] = [];
+): Promise<Set<string>> => {
   const observed = new Set<string>();
-  const collect = async (script: Script, readMap: () => unknown) => {
-    try {
-      const measurement = await measureScript(
-        script,
-        await readMap(),
-        sourceInputs,
-        workspace,
-      );
-      if (measurement.status === "measured") {
-        reports.push(measurement.data);
-        if (measurement.unmappedTemplateSegments)
-          failures.push({
-            script: script.url,
-            reason: `${measurement.unmappedTemplateSegments} invalid Vue template map segments left unmeasured`,
-          });
-      }
-      if (measurement.status === "missing")
-        failures.push({ script: script.url, reason: measurement.reason });
-    } catch (error: unknown) {
-      failures.push({ script: script.url, reason: String(error) });
-    }
-  };
-
   for (const script of profile) {
     if (!script.url.startsWith(`${origin}/`)) continue;
     const url = new URL(script.url);
     observed.add(url.pathname);
+
     if (!script.source || !script.functions.length) {
-      failures.push({
+      collection.failures.push({
         script: url.pathname,
         reason: "No Chromium profile data",
       });
@@ -400,37 +515,90 @@ export async function writeBrowserProfile(
     }
     const reference = sourceMapReference(script.source);
     if (!reference) {
-      failures.push({ script: url.pathname, reason: "No browser source map" });
+      collection.failures.push({
+        script: url.pathname,
+        reason: "No browser source map",
+      });
       continue;
     }
-    await collect(
+
+    await collectScript(
+      collection,
       { code: script.source, url: script.url, functions: script.functions },
-      () => loadMap(page, url, reference),
+      () => loadMap(client, url, reference),
     );
   }
 
-  // Empty V8 ranges establish zero only for actual emitted code from a profiled build.
-  if (assets && reports.length && existsSync(assets)) {
-    for (const file of readdirSync(assets).sort()) {
-      if (!file.endsWith(".js")) continue;
-      const path = `/_nuxt/${file}`;
-      if (observed.has(path)) continue;
-      const code = readFileSync(join(assets, file), "utf8");
-      const reference = sourceMapReference(code);
-      await collect(
-        { code, url: new URL(path, origin).href, functions: [] },
-        () => {
-          if (!reference) throw new Error("No source map for emitted chunk");
-          if (reference.startsWith("data:application/json"))
-            return inlineMap(reference);
-          if (reference !== `${file}.map`)
-            throw new Error("Unexpected emitted source map path");
-          return JSON.parse(readFileSync(join(assets, reference), "utf8"));
-        },
-      );
-    }
-  }
+  return observed;
+};
 
+const emittedSourceMap = (
+  assets: string,
+  file: string,
+  code: string,
+): unknown => {
+  const reference = sourceMapReference(code);
+  if (!reference) throw new Error("No source map for emitted chunk");
+  if (reference.startsWith("data:application/json"))
+    return inlineMap(reference);
+  if (reference !== `${file}.map`)
+    throw new Error("Unexpected emitted source map path");
+
+  return JSON.parse(readFileSync(join(assets, reference), "utf8"));
+};
+
+const collectNeverLoadedScripts = async (
+  collection: Collection,
+  observed: ReadonlySet<string>,
+  origin: string,
+  assets: string | undefined,
+): Promise<void> => {
+  // Empty V8 ranges establish zero only for actual emitted code from a profiled build.
+  if (!assets || !collection.reports.length || !existsSync(assets)) return;
+
+  for (const file of readdirSync(assets).sort()) {
+    if (!file.endsWith(".js")) continue;
+    const path = `/_nuxt/${file}`;
+    if (observed.has(path)) continue;
+
+    const code = readFileSync(join(assets, file), "utf8");
+    await collectScript(
+      collection,
+      { code, url: new URL(path, origin).href, functions: [] },
+      () => emittedSourceMap(assets, file, code),
+    );
+  }
+};
+
+/** Write measurements and diagnostic artifacts for one Chromium session. */
+export const writeBrowserProfile = async (
+  client: SourceMapClient,
+  profile: BrowserProfile,
+  {
+    origin,
+    workspace,
+    stagedFront,
+    directory,
+    assets,
+    diagnostics,
+  }: BrowserProfileOutput,
+): Promise<void> => {
+  const collection: Collection = {
+    sourceInputs: repositorySources(stagedFront),
+    workspace,
+    reports: [],
+    failures: [],
+  };
+
+  const observed = await collectObservedScripts(
+    collection,
+    client,
+    profile,
+    origin,
+  );
+  await collectNeverLoadedScripts(collection, observed, origin, assets);
+
+  const { failures, reports } = collection;
   if (!reports.length)
     failures.push({
       script: origin,
@@ -445,4 +613,4 @@ export async function writeBrowserProfile(
     );
   if (reports.length)
     writeLcov(directory, `browser-${id}.dat`, workspace, reports);
-}
+};

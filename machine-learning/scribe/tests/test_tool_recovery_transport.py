@@ -16,6 +16,7 @@ from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.extensions import ToolExtension
 from galadril_scribe.runtime import Runtime
 from mcp.server.mcpserver import Context, MCPServer
+from pydantic import SecretStr
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
@@ -147,7 +148,7 @@ class RecoveryTransportTest(unittest.IsolatedAsyncioTestCase):
                             async for chunk in runtime.stream(
                                 RunRequest(
                                     prompt="Continue after the service returns",
-                                    capability="a" * 64,
+                                    capability=SecretStr("a" * 64),
                                     tool_ids=(descriptor.id,),
                                 )
                             )
@@ -251,7 +252,7 @@ class RecoveryTransportTest(unittest.IsolatedAsyncioTestCase):
                             async for chunk in runtime.stream(
                                 RunRequest(
                                     prompt="Use the optional service when it returns",
-                                    capability="a" * 64,
+                                    capability=SecretStr("a" * 64),
                                 )
                             )
                         ]

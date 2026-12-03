@@ -13,7 +13,7 @@ from galadril_scribe.execution import safe_to_replay
 from galadril_scribe.runtime import Runtime
 from galadril_scribe.teams import AgentDefinition, TeamDefinition
 from galadril_scribe.workflows import TaskGraph, TaskResult, TaskSpec
-from pydantic import JsonValue
+from pydantic import JsonValue, SecretStr
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
@@ -247,7 +247,7 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
             )
             request = RunRequest(
                 prompt="Instruis ce mémoire",
-                capability="a" * 64,
+                capability=SecretStr("a" * 64),
                 execution_mode="research",
                 execution_context="law.administratif",
                 web_search=True,

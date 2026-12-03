@@ -17,6 +17,44 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 #[test]
+fn receipt_binding_ignores_object_order_but_keeps_array_order() -> Result<()> {
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let target =
+        ModuleVersion::new("e2e.lifecycle".parse()?, Version::new(1, 0, 0))
+            .reference("ObservationState".parse()?)
+            .into();
+    let scope = ReceiptScope {
+        tenant: "tenant_a",
+        target: &target,
+        instance_id: "observation_1",
+        generation: "abcdef0123456789abcdef0123456789",
+        source_revision: "original_etag",
+        dependencies: &Default::default(),
+        lineage: None,
+    };
+    let original =
+        serde_json::from_str(r#"{"values":[1,2],"metadata":{"z":3,"a":4}}"#)?;
+    let reordered =
+        serde_json::from_str(r#"{"metadata":{"a":4,"z":3},"values":[1,2]}"#)?;
+    let altered =
+        serde_json::from_str(r#"{"metadata":{"a":4,"z":3},"values":[2,1]}"#)?;
+
+    let token = signer.issue(
+        &scope,
+        &Flow::new(Classification::Restricted),
+        &original,
+    )?;
+
+    signer.verify(&token, scope.tenant, scope.instance_id, &reordered)?;
+    assert!(
+        signer
+            .verify(&token, scope.tenant, scope.instance_id, &altered)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn expanded_eskg_metadata_fits_the_worker_receipt_transport() -> Result<()> {
     let signer = ReceiptSigner::new(&[17; 32])?;
     let target =
@@ -99,6 +137,19 @@ fn provenance_preserves_repeated_field_dependencies_within_the_wire_budget()
         &value,
     )?;
     assert!(token.len() <= 65536);
+    let (payload, _) = token
+        .split_once('.')
+        .ok_or_else(|| anyhow::anyhow!("Missing receipt separator"))?;
+    let body: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?;
+    assert_eq!(body.get("format"), Some(&json!(4)));
+    let groups = body
+        .pointer("/dependencies/groups")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            anyhow::anyhow!("Missing grouped dependency wire data")
+        })?;
+    assert_eq!(groups.len(), 37);
     let verified =
         signer.verify(&token, "tenant_a", "observation_1", &value)?;
     assert!(verified.dependencies == dependencies);
@@ -379,6 +430,20 @@ fn provenance_is_deterministic_and_bounded() -> Result<()> {
         &json!({"b":2,"a":1}),
     )?;
     assert_eq!(first, second);
+    let (payload, tag) = first
+        .split_once('.')
+        .ok_or_else(|| anyhow::anyhow!("Missing receipt separator"))?;
+    let payload = URL_SAFE_NO_PAD.decode(payload)?;
+    let tag = URL_SAFE_NO_PAD.decode(tag)?;
+    assert_eq!(tag.len(), 32);
+    assert!(
+        hmac::verify(
+            &hmac::Key::new(hmac::HMAC_SHA256, &[17; 32]),
+            &payload,
+            &tag,
+        )
+        .is_ok()
+    );
     assert!(
         signer
             .issue(

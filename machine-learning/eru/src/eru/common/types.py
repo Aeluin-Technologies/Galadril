@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol, TypeVar
+from typing import Protocol
 
-from pydantic import BaseModel, Field
-
-TGraph = TypeVar("TGraph", bound=BaseModel)
+from pydantic import BaseModel, Field, JsonValue
 
 
 class EntityMention(BaseModel):
@@ -25,7 +23,7 @@ class ExtractedCandidate(BaseModel):
     labels: list[str]
     mentions: list[EntityMention] = Field(default_factory=list)
     confidence: float = 0.0
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class ReferenceCluster(BaseModel):
@@ -63,7 +61,7 @@ class CanonicalEntity(BaseModel):
     aliases: list[str] = Field(default_factory=list)
     mentions: list[EntityMention] = Field(default_factory=list)
     confidence: float = 0.0
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class ImplicitEntity(BaseModel):
@@ -147,20 +145,6 @@ class RelationCandidateGenerator(Protocol):
         self, entities: list[CanonicalEntity]
     ) -> list[RelationCandidate]:
         """Generates possible connection pairs between existing entities."""
-        ...
-
-
-class SemanticReasoner[TGraph: BaseModel](Protocol):
-    """Protocol for reasoning over candidates to create a valid graph schema."""
-
-    def reason(
-        self,
-        text: str,
-        entities: list[CanonicalEntity],
-        candidates: list[RelationCandidate],
-        schema: Any,
-    ) -> TGraph:
-        """Evaluates textual intent and proposed edges to build the final graph."""
         ...
 
 

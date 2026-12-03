@@ -13,7 +13,6 @@ py_library(
     name = "compute",
     srcs = [
         "__init__.py",
-        "loader.py",
         "tasks.py",
     ],
     imports = ["../.."],

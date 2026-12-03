@@ -18,12 +18,13 @@ const props = withDefaults(
 );
 const model = defineModel<string>();
 const input = ref<HTMLTextAreaElement | null>(null);
-async function resize() {
+const resize = async () => {
   await nextTick();
   if (!props.autosize || !input.value) return;
   input.value.style.height = "auto";
   input.value.style.height = `${Math.min(input.value.scrollHeight, 220)}px`;
-}
+};
+
 watch(model, resize);
 onMounted(resize);
 defineExpose({

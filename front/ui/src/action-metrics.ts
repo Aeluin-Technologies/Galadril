@@ -6,9 +6,10 @@ const overlayFailures = meter.createCounter("ui.overlay.failure.count", {
 });
 
 /** Lets the host observe positioning failures without exposing tooltip content. */
-export function recordOverlayFailure(): void {
+export const recordOverlayFailure = (): void => {
   overlayFailures.add(1, { overlay: "tooltip" });
-}
+};
+
 const actions = meter.createCounter("ui.action.count", {
   description: "Completed UI actions by bounded outcome",
 });
@@ -18,11 +19,11 @@ const duration = meter.createHistogram("ui.action.duration", {
 });
 
 /** Records bounded outcomes through the host's OTLP provider without user data. */
-export function recordAction(
+export const recordAction = (
   start: number,
   outcome: "success" | "failure",
-): void {
+): void => {
   const attributes = { outcome };
   actions.add(1, attributes);
   duration.record(performance.now() - start, attributes);
-}
+};

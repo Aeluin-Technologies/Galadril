@@ -15,8 +15,10 @@
     unsafe_code,
     dead_code,
     clippy::extra_unused_lifetimes,
+    clippy::undocumented_unsafe_blocks,
+    clippy::unwrap_used,
     clippy::missing_safety_doc,
-    reason = "flatc 25.12.19 emits these bindings verbatim"
+    reason = "flatc 25.12.19 generates these bindings; archive readers verify the buffer before access"
 )]
 mod block_generated;
 

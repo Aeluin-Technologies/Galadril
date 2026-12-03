@@ -38,6 +38,8 @@ The checked-in Rust bindings are regenerated using official `flatc` 25.12.19:
 
 ```sh
 flatc --rust -o platform/ontology/rust/wire/src platform/ontology/rust/wire/block.fbs
+rustup run nightly-2026-06-30 rustfmt --edition 2024 --config-path rustfmt.toml \
+  platform/ontology/rust/wire/src/block_generated.rs
 ```
 
 ## Local reader boundary

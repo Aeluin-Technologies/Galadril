@@ -9,6 +9,31 @@ from galadril_scribe.mcp_transport import tool_request
 
 
 class MCPTransportTest(unittest.IsolatedAsyncioTestCase):
+    async def test_rejects_malformed_grants_before_calling_mcp(self) -> None:
+        """Requires the Gateway wire contract before opening provider transport."""
+        for grant in (
+            {"token": "a" * 64, "expires_in": "60"},
+            {"token": "z" * 64, "expires_in": 60},
+        ):
+            transport = httpx.MockTransport(
+                Mock(return_value=httpx.Response(200, json=grant))
+            )
+            with self.subTest(grant=grant):
+                async with httpx.AsyncClient(transport=transport) as client:
+                    with patch("galadril_mcp_core.client._call") as provider:
+                        with self.assertRaises(MCPUnavailable):
+                            await delegated_call(
+                                client,
+                                "http://gateway/tools",
+                                "parent",
+                                capability_id="core.mcp.workspace",
+                                endpoint="http://mcp/workspace/mcp",
+                                resource="https://mcp.example/workspace/mcp",
+                                tool="invoke_tool",
+                                arguments={},
+                            )
+                        provider.assert_not_called()
+
     async def test_delegated_call_traces_the_failing_boundary(self) -> None:
         for reason, status, failure in (
             ("delegation_rejected", 403, None),

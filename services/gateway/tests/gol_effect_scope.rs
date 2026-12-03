@@ -34,6 +34,14 @@ async fn a_live_effect_excludes_other_calculation_inputs() -> TestResult {
         Instant::now()
     )?);
     assert!(gate.try_lock().is_err());
+    assert!(!permits.complete(
+        &token,
+        "tenant_a",
+        "calculation_b",
+        true,
+        Instant::now(),
+    )?);
+    assert!(gate.try_lock().is_err());
     assert!(permits.complete(
         &token,
         "tenant_a",

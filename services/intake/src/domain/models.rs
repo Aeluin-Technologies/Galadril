@@ -3,58 +3,6 @@
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-/// Configuration credentials for Kafka clusters.
-#[derive(Debug, Clone, Deserialize)]
-pub struct KafkaConnectorConfig {
-    /// List of seed brokers.
-    pub brokers: Vec<String>,
-    /// Schema registry endpoint.
-    pub schema_registry: String,
-    /// Unique consumer group id.
-    pub consumer_group: String,
-}
-
-/// Connectivity block for S3 compliant storage.
-#[derive(Debug, Clone, Deserialize)]
-pub struct S3ConnectorConfig {
-    /// Endpoint target URL.
-    pub endpoint: String,
-    /// IAM access key.
-    pub access_key: String,
-    /// IAM secret key.
-    pub secret_key: String,
-    /// S3 regional constraints.
-    pub region: String,
-    /// Source object bucket.
-    pub bucket: String,
-    /// Optional notification bridge.
-    pub bucket_notifications: Option<String>,
-}
-
-/// Individual source criteria used for fast runtime checking.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub struct SourceConfig {
-    pub id: String,
-    /// Event destination.
-    pub topic: String,
-    /// Local or remote location of target Avro layout.
-    pub schema_path: Option<String>,
-    /// Route regex matching rule.
-    pub match_pattern: Option<String>,
-    /// Payload extraction mechanism.
-    #[serde(default = "default_parser")]
-    pub parser: String,
-    /// Stable source class such as camera, microphone, or telemetry gateway.
-    #[serde(default = "default_source_kind")]
-    pub source_kind: String,
-    /// Optional physical sensor identifier.
-    pub sensor_id: Option<String>,
-    /// Optional physical sensor type.
-    pub sensor_type: Option<String>,
-    /// Optional capture device identifier.
-    pub device_id: Option<String>,
-}
-
 /// Notification wrapper received from object store records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileEvent {
@@ -81,7 +29,7 @@ pub struct PipelineConfig {
     pub sources: Vec<Source>,
 }
 
-/// Validated dynamic source description.
+/// Published source definition before Intake compiles its routing filters.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Source {
     /// Target id.
@@ -104,8 +52,10 @@ pub struct Source {
     pub sensor_type: Option<String>,
     /// Optional capture device identifier.
     pub device_id: Option<String>,
+    /// Optional raw upload group restriction.
     #[serde(default)]
     pub group_id: Option<String>,
+    /// Allowed media types. An empty list accepts every media type.
     #[serde(default)]
     pub content_types: Vec<String>,
 }

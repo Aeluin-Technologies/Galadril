@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,57 @@ from galadril_plugins import PluginRegistry
 
 
 class PackagedTemplatesTest(unittest.TestCase):
+    @unittest.skipUnless(
+        shutil.which("tectonic") and shutil.which("pdftotext"),
+        "Requires Tectonic and pdftotext",
+    )
+    def test_piece_citations_accept_page_details_in_quote_attributions(
+        self,
+    ) -> None:
+        source = Path(galadril_plugins.__file__).parent / "law" / "latex"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(
+                source / "recoursadmin.cls", root / "recoursadmin.cls"
+            )
+            (root / "citation.tex").write_text(
+                r"""
+\documentclass{recoursadmin}
+\begin{document}
+\DeclarerPiece{17}{Lettre du maire}
+\begin{citationjuridique}[\CitationPiece[p.~4]{17}]
+Extrait de la lettre.
+\end{citationjuridique}
+\begin{quote}[\pieceint[pp.~5--6]{\DernierePiece}]
+Autre extrait.
+\end{quote}
+\CitationPiece{17}
+\CitationPiece[p.~7]{17}
+\end{document}
+""",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                ["tectonic", "--only-cached", "--untrusted", "citation.tex"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            pdf_text = subprocess.check_output(
+                ["pdftotext", "-layout", root / "citation.pdf", "-"],
+                text=True,
+                timeout=30,
+            )
+            for suffix in (" (p. 4)", " (pp. 5–6)", "", " (p. 7)"):
+                self.assertRegex(
+                    pdf_text,
+                    r"(?m)^\s*Pièce\s+n[ᵒº°o]\s*17\s*:\s*Lettre du maire"
+                    + re.escape(suffix)
+                    + r"[ \t]*$",
+                )
+
     @unittest.skipUnless(
         shutil.which("tectonic") and shutil.which("qpdf"),
         "Requires Tectonic and qpdf",

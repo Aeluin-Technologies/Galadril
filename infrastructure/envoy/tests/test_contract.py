@@ -6,75 +6,134 @@ import json
 import re
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
-from typing import cast
 
 import yaml
 from cryptography import x509
+from pydantic import TypeAdapter
 
 from infrastructure.dev.galadril_dev.identity import certificates
 
 ROOT = Path(__file__).absolute().parents[1]
+_MAPPING = TypeAdapter(dict[str, object])
+_MAPPINGS = TypeAdapter(list[dict[str, object]])
+_SEQUENCE = TypeAdapter(list[object])
+_STRINGS = TypeAdapter(list[str])
 
 
 def mapping(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise TypeError("Expected a configuration mapping")
-    return cast(dict[str, object], value)
+    """Require a configuration mapping with string keys."""
+    return _MAPPING.validate_python(value, strict=True)
+
+
+def mappings(value: object) -> list[dict[str, object]]:
+    """Require a YAML sequence of configuration mappings."""
+    return _MAPPINGS.validate_python(value, strict=True)
+
+
+def load_yaml(path: Path) -> dict[str, object]:
+    """Decode and validate the root of a single YAML document."""
+    (document,) = load_yaml_documents(path)
+    return document
+
+
+def load_yaml_documents(path: Path) -> list[dict[str, object]]:
+    """Decode and validate the roots of a multi-document YAML file."""
+    documents: object = list[object](yaml.safe_load_all(path.read_text()))
+    return mappings(documents)
+
+
+def configuration_at(value: object, *path: str | int) -> object:
+    """Read a required field, validating each container along its YAML path."""
+    for key in path:
+        if isinstance(key, int):
+            value = _SEQUENCE.validate_python(value, strict=True)[key]
+        else:
+            value = mapping(value)[key]
+
+    return value
+
+
+def listener_rbac_policies(
+    configuration: dict[str, object],
+) -> Iterator[tuple[dict[str, object], dict[str, object]]]:
+    """Yield policies with their listeners so callers can verify network scope."""
+    resources = mapping(configuration["static_resources"])
+    for listener in mappings(resources["listeners"]):
+        for chain in mappings(listener.get("filter_chains", [])):
+            for network_filter in mappings(chain["filters"]):
+                manager = mapping(network_filter.get("typed_config", {}))
+                for http_filter in mappings(manager.get("http_filters", [])):
+                    config = mapping(http_filter.get("typed_config", {}))
+                    rules = config.get("rules", {})
+                    if not isinstance(rules, dict):
+                        continue
+
+                    # JWT filters also have rules, but store them as a sequence.
+                    rule_mapping = _MAPPING.validate_python(rules, strict=True)
+                    for policy in mapping(
+                        rule_mapping.get("policies", {})
+                    ).values():
+                        yield listener, mapping(policy)
 
 
 class TrustBoundaryTest(unittest.TestCase):
+    def test_configuration_mapping_rejects_non_string_keys(self) -> None:
+        with self.assertRaises(ValueError):
+            mapping({1: "invalid key"})
+
     def test_local_gol_runtime_routes_are_exact_post_only(self) -> None:
-        configuration = yaml.safe_load((ROOT / "local.yaml").read_text())
+        configuration = load_yaml(ROOT / "local.yaml")
         listener = next(
             item
-            for item in configuration["static_resources"]["listeners"]
+            for item in mappings(
+                configuration_at(configuration, "static_resources", "listeners")
+            )
             if item["name"] == "egress_tools"
         )
-        manager = listener["filter_chains"][0]["filters"][0]["typed_config"]
-        routes = manager["route_config"]["virtual_hosts"][0]["routes"]
+        manager = configuration_at(
+            listener["filter_chains"], 0, "filters", 0, "typed_config"
+        )
+        routes = configuration_at(
+            manager, "route_config", "virtual_hosts", 0, "routes"
+        )
         for path in ("/internal/gol/runtime", "/internal/gol/effect"):
             route = next(
-                item for item in routes if item["match"].get("path") == path
+                item
+                for item in mappings(routes)
+                if mapping(item["match"]).get("path") == path
             )
             self.assertEqual(
-                route["match"]["headers"],
+                configuration_at(route, "match", "headers"),
                 [{"name": ":method", "string_match": {"exact": "POST"}}],
             )
-            self.assertEqual(route["route"]["cluster"], "gateway_tools")
+            self.assertEqual(
+                configuration_at(route, "route", "cluster"), "gateway_tools"
+            )
 
     def test_only_gateway_can_resolve_gol_bindings(self) -> None:
         method = "/galadril.registry.v1.Registry/GetGolBinding"
         for filename in ("registry.yaml", "local.yaml"):
-            config = yaml.safe_load((ROOT / filename).read_text())
-            grants = []
-            for listener in config["static_resources"]["listeners"]:
-                for chain in listener.get("filter_chains", []):
-                    for item in chain["filters"]:
-                        for http_filter in item.get("typed_config", {}).get(
-                            "http_filters", []
-                        ):
-                            rules = http_filter.get("typed_config", {}).get(
-                                "rules", {}
-                            )
-                            if isinstance(rules, dict):
-                                for policy in rules.get(
-                                    "policies", {}
-                                ).values():
-                                    if method not in json.dumps(policy):
-                                        continue
-                                    if policy["principals"] == [{"any": True}]:
-                                        # Local workloads share a proxy namespace; Registry
-                                        # separately requires the Gateway-only credential.
-                                        self.assertEqual(filename, "local.yaml")
-                                        self.assertEqual(
-                                            listener["address"][
-                                                "socket_address"
-                                            ]["address"],
-                                            "127.0.0.1",
-                                        )
-                                    else:
-                                        grants.append(policy)
+            config = load_yaml(ROOT / filename)
+            grants: list[dict[str, object]] = []
+            for listener, policy in listener_rbac_policies(config):
+                if method not in json.dumps(policy):
+                    continue
+
+                if policy["principals"] == [{"any": True}]:
+                    # Local workloads share a proxy namespace; Registry
+                    # separately requires the Gateway-only credential.
+                    self.assertEqual(filename, "local.yaml")
+                    self.assertEqual(
+                        configuration_at(
+                            listener, "address", "socket_address", "address"
+                        ),
+                        "127.0.0.1",
+                    )
+                else:
+                    grants.append(policy)
+
             self.assertTrue(grants, filename)
             self.assertTrue(
                 all(
@@ -95,26 +154,37 @@ class TrustBoundaryTest(unittest.TestCase):
     def test_workspace_oauth_cannot_authenticate_graphql_or_the_native_grant_route(
         self,
     ) -> None:
-        configuration = yaml.safe_load((ROOT / "local.yaml").read_text())
-        listeners = configuration["static_resources"]["listeners"]
-        manager = next(
-            item for item in listeners if item["name"] == "egress_tools"
-        )["filter_chains"][0]["filters"][0]["typed_config"]
-        filters = manager["http_filters"]
+        configuration = load_yaml(ROOT / "local.yaml")
+        listeners = configuration_at(
+            configuration, "static_resources", "listeners"
+        )
+        manager = configuration_at(
+            next(
+                item
+                for item in mappings(listeners)
+                if item["name"] == "egress_tools"
+            ),
+            "filter_chains",
+            0,
+            "filters",
+            0,
+            "typed_config",
+        )
+        filters = configuration_at(manager, "http_filters")
         auth = next(
             item["typed_config"]
-            for item in filters
+            for item in mappings(filters)
             if item["name"] == "envoy.filters.http.jwt_authn"
         )
         self.assertEqual(
-            auth["providers"]["workspace"]["audiences"],
+            configuration_at(auth, "providers", "workspace", "audiences"),
             [
                 "https://mcp.gravitalia.com/",
                 "https://mcp.gravitalia.com/workspace/mcp",
             ],
         )
         self.assertEqual(
-            auth["rules"],
+            configuration_at(auth, "rules"),
             [
                 {
                     "match": {"path": "/internal/mcp/tools"},
@@ -122,36 +192,33 @@ class TrustBoundaryTest(unittest.TestCase):
                 }
             ],
         )
-        mutations = filters[0]["typed_config"]["mutations"]["request_mutations"]
+        mutations = mappings(
+            configuration_at(
+                filters, 0, "typed_config", "mutations", "request_mutations"
+            )
+        )
         self.assertIn({"remove": "x-galadril-mcp-scopes"}, mutations)
         self.assertIn({"remove": "x-galadril-mcp-client"}, mutations)
-        routes = manager["route_config"]["virtual_hosts"][0]["routes"]
+        routes = configuration_at(
+            manager, "route_config", "virtual_hosts", 0, "routes"
+        )
         for path in ("/internal/mcp/tools", "/internal/mcp/delegated"):
             self.assertTrue(
-                any(item["match"].get("path") == path for item in routes)
+                any(
+                    mapping(item["match"]).get("path") == path
+                    for item in mappings(routes)
+                )
             )
 
     def test_tenant_discovery_is_reserved_to_pipeline_workloads(self) -> None:
         method = "/galadril.registry.v1.Registry/ListTenants"
         for filename in ("registry.yaml", "local.yaml"):
-            config = yaml.safe_load((ROOT / filename).read_text())
-            grants: list[dict[str, object]] = []
-            for listener in config["static_resources"]["listeners"]:
-                for chain in listener.get("filter_chains", []):
-                    for item in chain["filters"]:
-                        for http_filter in item.get("typed_config", {}).get(
-                            "http_filters", []
-                        ):
-                            rules = http_filter.get("typed_config", {}).get(
-                                "rules", {}
-                            )
-                            if not isinstance(rules, dict):
-                                continue
-                            grants.extend(
-                                policy
-                                for policy in rules.get("policies", {}).values()
-                                if method in json.dumps(policy)
-                            )
+            config = load_yaml(ROOT / filename)
+            grants = [
+                policy
+                for _, policy in listener_rbac_policies(config)
+                if method in json.dumps(policy)
+            ]
             self.assertEqual(len(grants), 1, filename)
             self.assertEqual(
                 grants[0]["principals"],
@@ -167,13 +234,13 @@ class TrustBoundaryTest(unittest.TestCase):
                 ],
             )
         root = ROOT.parent / "kubernetes"
-        policies = list(
-            yaml.safe_load_all((root / "security.yaml").read_text())
-        )
+        policies = load_yaml_documents(root / "security.yaml")
         grants = [
             rule
             for policy in policies
-            for rule in policy.get("spec", {}).get("rules", [])
+            for rule in mappings(
+                mapping(policy.get("spec", {})).get("rules", [])
+            )
             if method in json.dumps(rule)
         ]
         self.assertEqual(len(grants), 1)
@@ -193,44 +260,55 @@ class TrustBoundaryTest(unittest.TestCase):
 
     def test_tool_proxy_outlives_the_library_tool_budget(self) -> None:
         for filename in ("local.yaml", "scribe.yaml", "gateway.yaml"):
-            config = yaml.safe_load((ROOT / filename).read_text())
+            config = load_yaml(ROOT / filename)
             matches = 0
-            for listener in config["static_resources"]["listeners"]:
-                for chain in listener["filter_chains"]:
-                    for item in chain["filters"]:
+            for listener in mappings(
+                configuration_at(config, "static_resources", "listeners")
+            ):
+                for chain in mappings(listener["filter_chains"]):
+                    for item in mappings(chain["filters"]):
                         manager = item.get("typed_config", {})
-                        for host in manager.get("route_config", {}).get(
-                            "virtual_hosts", []
+                        for host in mappings(
+                            mapping(
+                                mapping(manager).get("route_config", {})
+                            ).get("virtual_hosts", [])
                         ):
-                            for route in host["routes"]:
+                            for route in mappings(host["routes"]):
                                 if (
-                                    route["match"].get("path")
+                                    mapping(route["match"]).get("path")
                                     == "/internal/chat/tools"
                                 ):
                                     self.assertEqual(
-                                        route["route"]["timeout"], "120s"
+                                        configuration_at(
+                                            route, "route", "timeout"
+                                        ),
+                                        "120s",
                                     )
                                     matches += 1
             self.assertEqual(matches, 1, filename)
 
     def test_structured_generation_is_restricted_to_vision(self) -> None:
-        config = yaml.safe_load((ROOT / "scribe.yaml").read_text())
+        config = load_yaml(ROOT / "scribe.yaml")
         listener = next(
             item
-            for item in config["static_resources"]["listeners"]
+            for item in mappings(
+                configuration_at(config, "static_resources", "listeners")
+            )
             if item["name"] == "internal"
         )
-        manager = listener["filter_chains"][0]["filters"][0]["typed_config"]
+        manager = configuration_at(
+            listener["filter_chains"], 0, "filters", 0, "typed_config"
+        )
         rbac = next(
             item
-            for item in manager["http_filters"]
+            for item in mappings(configuration_at(manager, "http_filters"))
             if item["name"] == "envoy.filters.http.rbac"
         )
-        policy = rbac["typed_config"]["rules"]["policies"][
-            "pipeline_generation"
-        ]
+        policy = configuration_at(
+            rbac, "typed_config", "rules", "policies", "pipeline_generation"
+        )
         self.assertEqual(
-            policy["principals"],
+            configuration_at(policy, "principals"),
             [
                 {
                     "authenticated": {
@@ -240,7 +318,7 @@ class TrustBoundaryTest(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            policy["permissions"],
+            configuration_at(policy, "permissions"),
             [
                 {
                     "and_rules": {
@@ -265,26 +343,32 @@ class TrustBoundaryTest(unittest.TestCase):
     def test_utils_email_routes_remain_private_and_identity_scoped(
         self,
     ) -> None:
-        config = yaml.safe_load((ROOT / "scribe.yaml").read_text())
+        config = load_yaml(ROOT / "scribe.yaml")
         listener = next(
             item
-            for item in config["static_resources"]["listeners"]
+            for item in mappings(
+                configuration_at(config, "static_resources", "listeners")
+            )
             if item["name"] == "internal"
         )
-        manager = listener["filter_chains"][0]["filters"][0]["typed_config"]
+        manager = configuration_at(
+            listener["filter_chains"], 0, "filters", 0, "typed_config"
+        )
         rbac = next(
             item
-            for item in manager["http_filters"]
+            for item in mappings(configuration_at(manager, "http_filters"))
             if item["name"] == "envoy.filters.http.rbac"
         )
         matches = [
             policy
-            for policy in rbac["typed_config"]["rules"]["policies"].values()
+            for policy in mapping(
+                configuration_at(rbac, "typed_config", "rules", "policies")
+            ).values()
             if "/utils/draft" in json.dumps(policy)
         ]
         self.assertEqual(len(matches), 1)
         self.assertEqual(
-            matches[0]["principals"],
+            configuration_at(matches, 0, "principals"),
             [
                 {
                     "authenticated": {
@@ -293,10 +377,12 @@ class TrustBoundaryTest(unittest.TestCase):
                 }
             ],
         )
-        local = yaml.safe_load((ROOT / "local.yaml").read_text())
+        local = load_yaml(ROOT / "local.yaml")
         public = next(
             item
-            for item in local["static_resources"]["listeners"]
+            for item in mappings(
+                configuration_at(local, "static_resources", "listeners")
+            )
             if item["name"] == "public"
         )
         self.assertNotIn("/internal/utils/authorize", json.dumps(public))
@@ -311,26 +397,32 @@ class TrustBoundaryTest(unittest.TestCase):
     ) -> None:
         for name in ("gateway.yaml", "local.yaml", "scribe.yaml"):
             self.assertIn("/pipeline/validate", (ROOT / name).read_text())
-        config = yaml.safe_load((ROOT / "scribe.yaml").read_text())
+        config = load_yaml(ROOT / "scribe.yaml")
         internal = next(
             item
-            for item in config["static_resources"]["listeners"]
+            for item in mappings(
+                configuration_at(config, "static_resources", "listeners")
+            )
             if item["name"] == "internal"
         )
-        manager = internal["filter_chains"][0]["filters"][0]["typed_config"]
+        manager = configuration_at(
+            internal["filter_chains"], 0, "filters", 0, "typed_config"
+        )
         rbac = next(
             item
-            for item in manager["http_filters"]
+            for item in mappings(configuration_at(manager, "http_filters"))
             if item["name"] == "envoy.filters.http.rbac"
         )
         matching = [
             policy
-            for policy in rbac["typed_config"]["rules"]["policies"].values()
+            for policy in mapping(
+                configuration_at(rbac, "typed_config", "rules", "policies")
+            ).values()
             if "/pipeline/validate" in json.dumps(policy)
         ]
         self.assertEqual(len(matching), 1)
         self.assertEqual(
-            matching[0]["principals"],
+            configuration_at(matching, 0, "principals"),
             [
                 {
                     "authenticated": {
@@ -341,21 +433,27 @@ class TrustBoundaryTest(unittest.TestCase):
         )
 
     def test_native_routing_is_a_vision_only_private_operation(self) -> None:
-        config = yaml.safe_load((ROOT / "scribe.yaml").read_text())
+        config = load_yaml(ROOT / "scribe.yaml")
         internal = next(
             item
-            for item in config["static_resources"]["listeners"]
+            for item in mappings(
+                configuration_at(config, "static_resources", "listeners")
+            )
             if item["name"] == "internal"
         )
-        manager = internal["filter_chains"][0]["filters"][0]["typed_config"]
+        manager = configuration_at(
+            internal["filter_chains"], 0, "filters", 0, "typed_config"
+        )
         rbac = next(
             item
-            for item in manager["http_filters"]
+            for item in mappings(configuration_at(manager, "http_filters"))
             if item["name"] == "envoy.filters.http.rbac"
         )
-        policy = rbac["typed_config"]["rules"]["policies"]["pipeline_routing"]
+        policy = configuration_at(
+            rbac, "typed_config", "rules", "policies", "pipeline_routing"
+        )
         self.assertEqual(
-            policy["principals"],
+            configuration_at(policy, "principals"),
             [
                 {
                     "authenticated": {
@@ -365,7 +463,7 @@ class TrustBoundaryTest(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            policy["permissions"],
+            configuration_at(policy, "permissions"),
             [
                 {
                     "and_rules": {
@@ -386,33 +484,36 @@ class TrustBoundaryTest(unittest.TestCase):
                 }
             ],
         )
-        worker = yaml.safe_load((ROOT / "egress.yaml").read_text())
+        worker = load_yaml(ROOT / "egress.yaml")
         listener = next(
             item
-            for item in worker["static_resources"]["listeners"]
+            for item in mappings(
+                configuration_at(worker, "static_resources", "listeners")
+            )
             if item["name"] == "egress_scribe"
         )
         self.assertEqual(
-            listener["address"]["socket_address"],
+            configuration_at(listener, "address", "socket_address"),
             {"address": "127.0.0.1", "port_value": 8092},
         )
-        policies = yaml.safe_load_all(
-            (ROOT.parent / "kubernetes/security.yaml").read_text()
-        )
+        policies = load_yaml_documents(ROOT.parent / "kubernetes/security.yaml")
         rules = [
             rule
             for item in policies
             if item["kind"] == "AuthorizationPolicy"
-            for rule in item["spec"].get("rules", [])
+            for rule in mappings(mapping(item["spec"]).get("rules", []))
             if any(
                 "/pipeline/route"
-                in target.get("operation", {}).get("paths", [])
-                for target in rule.get("to", [])
+                in _STRINGS.validate_python(
+                    mapping(target.get("operation", {})).get("paths", []),
+                    strict=True,
+                )
+                for target in mappings(rule.get("to", []))
             )
         ]
         self.assertEqual(len(rules), 1)
         self.assertEqual(
-            rules[0]["from"],
+            configuration_at(rules, 0, "from"),
             [
                 {
                     "source": {
@@ -422,7 +523,7 @@ class TrustBoundaryTest(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            rules[0]["to"],
+            configuration_at(rules, 0, "to"),
             [
                 {
                     "operation": {
@@ -440,7 +541,9 @@ class TrustBoundaryTest(unittest.TestCase):
         answer = "/generations/" + "a" * 32 + "/answers"
         for name in ("local", "gateway", "scribe"):
             content = (ROOT / f"{name}.yaml").read_text()
-            expressions = re.findall(r"regex: '([^']+)'", content)
+            expressions = [
+                match[1] for match in re.finditer(r"regex: '([^']+)'", content)
+            ]
             self.assertTrue(
                 any(re.fullmatch(pattern, answer) for pattern in expressions),
                 name,
@@ -490,21 +593,26 @@ class TrustBoundaryTest(unittest.TestCase):
         self,
     ) -> None:
         for name in ("local", "gateway"):
-            config = mapping(
-                yaml.safe_load((ROOT / f"{name}.yaml").read_text())
-            )
+            config = load_yaml(ROOT / f"{name}.yaml")
             public = next(
                 item
-                for item in config["static_resources"]["listeners"]
+                for item in mappings(
+                    configuration_at(config, "static_resources", "listeners")
+                )
                 if item["name"] == "public"
             )
-            manager = public["filter_chains"][0]["filters"][0]["typed_config"]
-            routes = manager["route_config"]["virtual_hosts"][0]["routes"]
+            manager = configuration_at(
+                public, "filter_chains", 0, "filters", 0, "typed_config"
+            )
+            routes = configuration_at(
+                manager, "route_config", "virtual_hosts", 0, "routes"
+            )
             self.assertTrue(
                 any(
-                    route["match"].get("prefix") == "/pengolo/files/"
-                    and route["route"]["cluster"] == "application"
-                    for route in routes
+                    mapping(route["match"]).get("prefix") == "/pengolo/files/"
+                    and configuration_at(route, "route", "cluster")
+                    == "application"
+                    for route in mappings(routes)
                 )
             )
             self.assertIn("envoy.filters.http.jwt_authn", json.dumps(manager))
@@ -529,19 +637,20 @@ class TrustBoundaryTest(unittest.TestCase):
     def test_ambient_catalog_keeps_gateway_identity_and_exact_method(
         self,
     ) -> None:
-        policies = [
-            mapping(item)
-            for item in yaml.safe_load_all(
-                (ROOT.parent / "kubernetes/security.yaml").read_text()
-            )
-        ]
+        policies = load_yaml_documents(ROOT.parent / "kubernetes/security.yaml")
         operations = [
             (rule["from"], target["operation"])
             for policy in policies
-            if policy["kind"] == "AuthorizationPolicy"
-            for rule in policy["spec"].get("rules", [])
-            for target in rule.get("to", [])
-            if "/models" in target.get("operation", {}).get("paths", [])
+            if configuration_at(policy, "kind") == "AuthorizationPolicy"
+            for rule in mappings(
+                mapping(configuration_at(policy, "spec")).get("rules", [])
+            )
+            for target in mappings(rule.get("to", []))
+            if "/models"
+            in _STRINGS.validate_python(
+                mapping(target.get("operation", {})).get("paths", []),
+                strict=True,
+            )
         ]
         self.assertEqual(len(operations), 1)
         sources, operation = operations[0]
@@ -579,35 +688,49 @@ class TrustBoundaryTest(unittest.TestCase):
             ("gateway", "egress_scribe"),
             ("scribe", "internal"),
         ):
-            config = mapping(
-                yaml.safe_load((ROOT / f"{name}.yaml").read_text())
-            )
+            config = load_yaml(ROOT / f"{name}.yaml")
             listeners = mapping(config["static_resources"])["listeners"]
             listener = next(
-                item for item in listeners if item["name"] == listener_name
+                item
+                for item in mappings(listeners)
+                if item["name"] == listener_name
             )
-            manager = listener["filter_chains"][0]["filters"][0]["typed_config"]
-            routes = manager["route_config"]["virtual_hosts"][0]["routes"]
+            manager = configuration_at(
+                listener["filter_chains"], 0, "filters", 0, "typed_config"
+            )
+            routes = configuration_at(
+                manager, "route_config", "virtual_hosts", 0, "routes"
+            )
             self.assertIn(
-                "/models", [route["match"].get("path") for route in routes]
+                "/models",
+                [
+                    mapping(route["match"]).get("path")
+                    for route in mappings(routes)
+                ],
             )
             if name == "scribe":
                 rbac = next(
                     item
-                    for item in manager["http_filters"]
+                    for item in mappings(
+                        configuration_at(manager, "http_filters")
+                    )
                     if item["name"] == "envoy.filters.http.rbac"
                 )
-                policies = rbac["typed_config"]["rules"]["policies"]
-                catalog = policies["models"]
+                policies = configuration_at(
+                    rbac, "typed_config", "rules", "policies"
+                )
+                catalog = configuration_at(policies, "models")
                 self.assertIn(
                     "spiffe://galadril/gateway",
-                    json.dumps(catalog["principals"]),
+                    json.dumps(configuration_at(catalog, "principals")),
                 )
                 self.assertIn(
-                    '"exact": "GET"', json.dumps(catalog["permissions"])
+                    '"exact": "GET"',
+                    json.dumps(configuration_at(catalog, "permissions")),
                 )
                 self.assertIn(
-                    '"exact": "/models"', json.dumps(catalog["permissions"])
+                    '"exact": "/models"',
+                    json.dumps(configuration_at(catalog, "permissions")),
                 )
 
     def test_development_certificates_can_be_renewed_without_replacing_identity_keys(
@@ -645,8 +768,12 @@ class TrustBoundaryTest(unittest.TestCase):
                     (directory / workload / "cert.pem").read_bytes()
                 )
                 leaf.verify_directly_issued_by(ca)
-                self.assertEqual(leaf.signature_hash_algorithm.name, "sha256")
-            self.assertEqual(ca.signature_hash_algorithm.name, "sha256")
+                algorithm = leaf.signature_hash_algorithm
+                assert algorithm is not None
+                self.assertEqual(algorithm.name, "sha256")
+            algorithm = ca.signature_hash_algorithm
+            assert algorithm is not None
+            self.assertEqual(algorithm.name, "sha256")
 
     def test_mfa_claim_headers_cannot_be_supplied_by_callers(self) -> None:
         for name in (
@@ -662,25 +789,33 @@ class TrustBoundaryTest(unittest.TestCase):
     def test_kubernetes_sso_telemetry_does_not_retain_login_payloads(
         self,
     ) -> None:
-        documents = yaml.safe_load_all(
-            (ROOT.parent / "kubernetes/auth.yaml").read_text()
-        )
+        documents = load_yaml_documents(ROOT.parent / "kubernetes/auth.yaml")
         deployment = next(
             item for item in documents if item["kind"] == "Deployment"
         )
-        containers = deployment["spec"]["template"]["spec"]["containers"]
-        hydra = next(item for item in containers if item["name"] == "hydra")
-        environment = {item["name"]: item["value"] for item in hydra["env"]}
+        containers = configuration_at(
+            deployment, "spec", "template", "spec", "containers"
+        )
+        hydra = next(
+            item for item in mappings(containers) if item["name"] == "hydra"
+        )
+        environment = {
+            item["name"]: item["value"] for item in mappings(hydra["env"])
+        }
         self.assertEqual(
-            environment.get("TRACING_PROVIDERS_OTLP_SERVER_URL"),
+            mapping(environment).get("TRACING_PROVIDERS_OTLP_SERVER_URL"),
             "otel-collector.observability.svc.cluster.local:4318",
         )
         self.assertEqual(
-            environment.get("TRACING_PROVIDERS_OTLP_INSECURE"), "true"
+            mapping(environment).get("TRACING_PROVIDERS_OTLP_INSECURE"), "true"
         )
-        polis = next(item for item in containers if item["name"] == "polis")
-        environment = {item["name"]: item["value"] for item in polis["env"]}
-        self.assertEqual(environment.get("SSO_TRACES_DISABLE"), "true")
+        polis = next(
+            item for item in mappings(containers) if item["name"] == "polis"
+        )
+        environment = {
+            item["name"]: item["value"] for item in mappings(polis["env"])
+        }
+        self.assertEqual(mapping(environment).get("SSO_TRACES_DISABLE"), "true")
 
     def test_browser_graphql_stays_on_the_cookie_origin(self) -> None:
         config = (
@@ -691,15 +826,13 @@ class TrustBoundaryTest(unittest.TestCase):
         self.assertNotIn('tokenName: "token"', config)
 
     def test_sso_jwks_are_fetched_from_a_pinned_tls_upstream(self) -> None:
-        config = mapping(yaml.safe_load((ROOT / "local.yaml").read_text()))
+        config = load_yaml(ROOT / "local.yaml")
         resources = mapping(config["static_resources"])
-        listeners = cast(list[dict[str, object]], resources["listeners"])
-        public = mapping(
-            mapping(
-                cast(list[dict[str, object]], listeners[0]["filter_chains"])[0]
-            )["filters"][0]
-        )["typed_config"]
-        filters = cast(list[dict[str, object]], mapping(public)["http_filters"])
+        listeners = mappings(resources["listeners"])
+        public = configuration_at(
+            listeners, 0, "filter_chains", 0, "filters", 0, "typed_config"
+        )
+        filters = mappings(mapping(public)["http_filters"])
         jwt = next(
             item
             for item in filters
@@ -713,12 +846,15 @@ class TrustBoundaryTest(unittest.TestCase):
         self.assertNotIn("async_fetch", remote)
         self.assertEqual(mapping(remote["http_uri"])["cluster"], "hydra")
         self.assertEqual(identity["from_cookies"], ["__Host-galadril-token"])
-        clusters = cast(list[dict[str, object]], resources["clusters"])
+        clusters = mappings(resources["clusters"])
         application = next(
             item for item in clusters if item["name"] == "application"
         )
         self.assertEqual(
-            application["health_checks"][0]["no_traffic_interval"], "3s"
+            configuration_at(
+                application, "health_checks", 0, "no_traffic_interval"
+            ),
+            "3s",
         )
         hydra = next(item for item in clusters if item["name"] == "hydra")
         tls = mapping(mapping(hydra["transport_socket"])["typed_config"])
@@ -732,10 +868,7 @@ class TrustBoundaryTest(unittest.TestCase):
         self,
     ) -> None:
         root = ROOT.parent / "kubernetes/vault"
-        documents = [
-            mapping(item)
-            for item in yaml.safe_load_all((root / "secrets.yaml").read_text())
-        ]
+        documents = load_yaml_documents(root / "secrets.yaml")
         secrets = {
             mapping(mapping(item["spec"])["destination"])["name"]: mapping(
                 item["spec"]
@@ -771,10 +904,7 @@ class TrustBoundaryTest(unittest.TestCase):
         self,
     ) -> None:
         root = ROOT.parent / "kubernetes/vault"
-        documents = [
-            mapping(item)
-            for item in yaml.safe_load_all((root / "secrets.yaml").read_text())
-        ]
+        documents = load_yaml_documents(root / "secrets.yaml")
         authentication = next(
             item for item in documents if item["kind"] == "VaultAuth"
         )
@@ -804,11 +934,8 @@ class TrustBoundaryTest(unittest.TestCase):
     def test_local_proxy_keeps_internal_listeners_on_shared_loopback(
         self,
     ) -> None:
-        config = mapping(yaml.safe_load((ROOT / "local.yaml").read_text()))
-        listeners = cast(
-            list[dict[str, object]],
-            mapping(config["static_resources"])["listeners"],
-        )
+        config = load_yaml(ROOT / "local.yaml")
+        listeners = mappings(mapping(config["static_resources"])["listeners"])
         ports = {
             str(item["name"]): mapping(
                 mapping(item["address"])["socket_address"]
@@ -824,19 +951,14 @@ class TrustBoundaryTest(unittest.TestCase):
             self.assertEqual(
                 ports[name], {"address": "127.0.0.1", "port_value": port}
             )
-        clusters = cast(
-            list[dict[str, object]],
-            mapping(config["static_resources"])["clusters"],
-        )
+        clusters = mappings(mapping(config["static_resources"])["clusters"])
         for cluster in clusters:
             if cluster["name"] != "hydra":
                 self.assertNotIn("transport_socket", cluster)
 
     def test_kubernetes_uses_ambient_and_shared_waypoint(self) -> None:
         root = ROOT.parent / "kubernetes"
-        namespace = mapping(
-            yaml.safe_load((root / "namespace.yaml").read_text())
-        )
+        namespace = load_yaml(root / "namespace.yaml")
         self.assertEqual(
             mapping(mapping(namespace["metadata"])["labels"])[
                 "istio.io/dataplane-mode"
@@ -844,12 +966,7 @@ class TrustBoundaryTest(unittest.TestCase):
             "ambient",
         )
         for name in ("gateway", "registry", "intake", "vision", "scribe"):
-            documents = [
-                mapping(item)
-                for item in yaml.safe_load_all(
-                    (root / f"{name}.yaml").read_text()
-                )
-            ]
+            documents = load_yaml_documents(root / f"{name}.yaml")
             deployment = next(
                 item for item in documents if item["kind"] == "Deployment"
             )
@@ -857,7 +974,7 @@ class TrustBoundaryTest(unittest.TestCase):
                 mapping(mapping(deployment["spec"])["template"])["spec"]
             )
             self.assertEqual(pod["serviceAccountName"], name)
-            self.assertEqual(len(cast(list[object], pod["containers"])), 1)
+            self.assertEqual(len(mappings(pod["containers"])), 1)
         security = (root / "security.yaml").read_text()
         self.assertIn("mode: STRICT", security)
         self.assertIn("api-waypoint", security)
@@ -873,23 +990,16 @@ class TrustBoundaryTest(unittest.TestCase):
 
     def test_ambient_preserves_native_jwt_and_rpc_contracts(self) -> None:
         root = ROOT.parent / "kubernetes"
-        ingress = [
-            mapping(item)
-            for item in yaml.safe_load_all((root / "ingress.yaml").read_text())
-        ]
+        ingress = load_yaml_documents(root / "ingress.yaml")
         authentication = next(
             item for item in ingress if item["kind"] == "RequestAuthentication"
         )
-        rule = cast(
-            list[dict[str, object]], mapping(authentication["spec"])["jwtRules"]
-        )[0]
+        rule = mappings(mapping(authentication["spec"])["jwtRules"])[0]
         self.assertEqual(
             rule["jwksUri"],
             "http://auth.galadril.svc.cluster.local:4444/.well-known/jwks.json",
         )
-        istiod = mapping(
-            yaml.safe_load((root / "istio/istiod.yaml").read_text())
-        )
+        istiod = load_yaml(root / "istio/istiod.yaml")
         self.assertEqual(
             mapping(mapping(istiod["pilot"])["env"])[
                 "PILOT_JWT_ENABLE_REMOTE_JWKS"
@@ -899,9 +1009,7 @@ class TrustBoundaryTest(unittest.TestCase):
         extension = next(
             item for item in ingress if item["kind"] == "EnvoyFilter"
         )
-        patches = cast(
-            list[dict[str, object]], mapping(extension["spec"])["configPatches"]
-        )
+        patches = mappings(mapping(extension["spec"])["configPatches"])
         typed = mapping(
             mapping(
                 mapping(
@@ -938,7 +1046,7 @@ class TrustBoundaryTest(unittest.TestCase):
             )["subFilter"],
             {"name": "envoy.filters.http.jwt_authn"},
         )
-        headers = cast(list[dict[str, str]], rule["outputClaimToHeaders"])
+        headers = mappings(rule["outputClaimToHeaders"])
         self.assertEqual(
             provider["claim_to_headers"],
             [
@@ -946,16 +1054,13 @@ class TrustBoundaryTest(unittest.TestCase):
                 for item in headers
             ],
         )
-        security = [
-            mapping(item)
-            for item in yaml.safe_load_all((root / "security.yaml").read_text())
-        ]
+        security = load_yaml_documents(root / "security.yaml")
         policy = next(
             item
             for item in security
             if mapping(item["metadata"])["name"] == "api-requests"
         )
-        rules = cast(list[dict[str, object]], mapping(policy["spec"])["rules"])
+        rules = mappings(mapping(policy["spec"])["rules"])
         native = (
             (ROOT / "registry.yaml")
             .read_text()
@@ -967,7 +1072,7 @@ class TrustBoundaryTest(unittest.TestCase):
             for item in rules
             if any(
                 mapping(operation["operation"]).get("ports") == ["50053"]
-                for operation in cast(list[dict[str, object]], item["to"])
+                for operation in mappings(item["to"])
             )
         ]
         self.assertEqual(len(registry_rules), 2)
@@ -982,24 +1087,26 @@ class TrustBoundaryTest(unittest.TestCase):
                 item
                 for item in registry_rules
                 if any(
-                    principal in mapping(origin["source"]).get("principals", [])
-                    for origin in cast(list[dict[str, object]], item["from"])
+                    principal
+                    in _STRINGS.validate_python(
+                        mapping(origin["source"]).get("principals", []),
+                        strict=True,
+                    )
+                    for origin in mappings(item["from"])
                 )
             )
             expected = set(re.findall(r"exact: (/galadril[^\n]+)", source))
-            operations = cast(list[dict[str, object]], mesh_rule["to"])
+            operations = mappings(mesh_rule["to"])
             operation = mapping(operations[0]["operation"])
             self.assertEqual(
-                set(operation["paths"]) - {"/grpc.health.v1.Health/Check"},
+                set(_STRINGS.validate_python(operation["paths"], strict=True))
+                - {"/grpc.health.v1.Health/Check"},
                 expected,
             )
             self.assertEqual(operation["ports"], ["50053"])
-        values = mapping(
-            yaml.safe_load((root / "istio/istiod.yaml").read_text())
-        )
-        providers = cast(
-            list[dict[str, object]],
-            mapping(values["meshConfig"])["extensionProviders"],
+        values = load_yaml(root / "istio/istiod.yaml")
+        providers = mappings(
+            mapping(values["meshConfig"])["extensionProviders"]
         )
         logging = mapping(
             next(item for item in providers if item["name"] == "otlp-logs")[
@@ -1013,9 +1120,7 @@ class TrustBoundaryTest(unittest.TestCase):
 
     def test_each_proxy_exports_metrics_over_otlp(self) -> None:
         for name in ("gateway", "registry", "egress", "scribe"):
-            config = mapping(
-                yaml.safe_load((ROOT / f"{name}.yaml").read_text())
-            )
+            config = load_yaml(ROOT / f"{name}.yaml")
             self.assertIn(
                 "envoy.stat_sinks.open_telemetry",
                 json.dumps(config["stats_sinks"]),
@@ -1024,18 +1129,15 @@ class TrustBoundaryTest(unittest.TestCase):
     def test_public_listener_removes_identity_before_verifying_jwt(
         self,
     ) -> None:
-        gateway = mapping(yaml.safe_load((ROOT / "gateway.yaml").read_text()))
-        listeners = cast(
-            list[dict[str, object]],
-            mapping(gateway["static_resources"])["listeners"],
-        )
+        gateway = load_yaml(ROOT / "gateway.yaml")
+        listeners = mappings(mapping(gateway["static_resources"])["listeners"])
         public = next(item for item in listeners if item["name"] == "public")
-        chains = cast(list[dict[str, object]], public["filter_chains"])
+        chains = mappings(public["filter_chains"])
         chain = next(iter(chains))
         self.assertIn("transport_socket", chain)
-        filters = cast(list[dict[str, object]], chain["filters"])
+        filters = mappings(chain["filters"])
         manager = mapping(next(iter(filters))["typed_config"])
-        http_filters = cast(list[dict[str, object]], manager["http_filters"])
+        http_filters = mappings(manager["http_filters"])
         names = [item["name"] for item in http_filters]
         self.assertLess(
             names.index("envoy.filters.http.header_mutation"),
@@ -1065,11 +1167,9 @@ class TrustBoundaryTest(unittest.TestCase):
         self,
     ) -> None:
         for name in ("gateway", "registry", "egress", "scribe"):
-            config = mapping(
-                yaml.safe_load((ROOT / f"{name}.yaml").read_text())
-            )
+            config = load_yaml(ROOT / f"{name}.yaml")
             resources = mapping(config["static_resources"])
-            clusters = cast(list[dict[str, object]], resources["clusters"])
+            clusters = mappings(resources["clusters"])
             for cluster in clusters:
                 if cluster["name"] not in {
                     "registry",
@@ -1084,10 +1184,7 @@ class TrustBoundaryTest(unittest.TestCase):
                 self.assertIn("tls_certificates", tls)
                 validation = mapping(tls["validation_context"])
                 self.assertIn("trusted_ca", validation)
-                matchers = cast(
-                    list[dict[str, object]],
-                    validation["match_typed_subject_alt_names"],
-                )
+                matchers = mappings(validation["match_typed_subject_alt_names"])
                 self.assertEqual(len(matchers), 1)
                 self.assertTrue(
                     str(
@@ -1100,17 +1197,14 @@ class TrustBoundaryTest(unittest.TestCase):
         self,
     ) -> None:
         for name in ("gateway", "registry", "scribe"):
-            config = mapping(
-                yaml.safe_load((ROOT / f"{name}.yaml").read_text())
-            )
-            listeners = cast(
-                list[dict[str, object]],
-                mapping(config["static_resources"])["listeners"],
+            config = load_yaml(ROOT / f"{name}.yaml")
+            listeners = mappings(
+                mapping(config["static_resources"])["listeners"]
             )
             internal = next(
                 item for item in listeners if item["name"] == "internal"
             )
-            chains = cast(list[dict[str, object]], internal["filter_chains"])
+            chains = mappings(internal["filter_chains"])
             chain = next(iter(chains))
             context = mapping(
                 mapping(chain["transport_socket"])["typed_config"]
@@ -1126,9 +1220,7 @@ class TrustBoundaryTest(unittest.TestCase):
 
     def test_admin_and_egress_listeners_are_loopback_only(self) -> None:
         for name in ("gateway", "registry", "egress", "scribe"):
-            config = mapping(
-                yaml.safe_load((ROOT / f"{name}.yaml").read_text())
-            )
+            config = load_yaml(ROOT / f"{name}.yaml")
             self.assertEqual(
                 mapping(
                     mapping(mapping(config["admin"])["address"])[
@@ -1137,9 +1229,8 @@ class TrustBoundaryTest(unittest.TestCase):
                 )["address"],
                 "127.0.0.1",
             )
-            listeners = cast(
-                list[dict[str, object]],
-                mapping(config["static_resources"])["listeners"],
+            listeners = mappings(
+                mapping(config["static_resources"])["listeners"]
             )
             for listener in listeners:
                 if str(listener["name"]).startswith("egress"):

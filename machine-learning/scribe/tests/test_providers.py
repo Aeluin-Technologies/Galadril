@@ -10,7 +10,7 @@ import pytest
 from galadril_scribe.contracts import Settings
 from galadril_scribe.runtime import Runtime, create_app
 from galadril_scribe.sandbox import Sandbox
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 
 def configuration(*aliases: str) -> Settings:
@@ -292,7 +292,7 @@ async def test_openai_models_default_to_delegated_search_without_paid_fallback()
             async for chunk in runtime.stream(
                 RunRequest(
                     prompt="Research",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     web_query="public decision",
                 )
             )
@@ -1274,7 +1274,7 @@ async def test_agent_selected_native_research_is_isolated_and_can_visit_multiple
                 async for chunk in runtime.stream(
                     RunRequest(
                         prompt="private question",
-                        capability="a" * 64,
+                        capability=SecretStr("a" * 64),
                         web_search=True,
                         web_query="public initial" if legacy else None,
                         history=[
@@ -1411,7 +1411,7 @@ async def test_public_research_requires_approval_after_an_internal_search() -> (
                 async for chunk in runtime.stream(
                     RunRequest(
                         prompt="Find this public researcher",
-                        capability="a" * 64,
+                        capability=SecretStr("a" * 64),
                         web_search=True,
                     )
                 )

@@ -5,12 +5,12 @@ from __future__ import annotations
 from os import PathLike
 from typing import Any
 
-import structlog
+from structlog.stdlib import get_logger
 
 from eru.common.exceptions import ExtractionError, ModelResolutionError
 from eru.common.types import EntityMention, ExtractedCandidate
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class GlinerExtractor:

@@ -50,6 +50,12 @@ impl PluginGolPackage {
     }
 }
 
+/// Reads immutable semantic packages from the deployed plugin inventory.
+#[async_trait::async_trait]
+pub trait PluginOntologyCatalog: Send + Sync {
+    async fn plugin_ontologies(&self) -> Result<Vec<PluginGolPackage>>;
+}
+
 /// The shared security adapter must admit metadata before it reaches clients.
 #[async_trait::async_trait]
 pub trait GolDisclosure: Send + Sync {

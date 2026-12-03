@@ -28,7 +28,7 @@ def test_dowhy_estimates_direct_effect_with_statistics(
     scalar_frame: pd.DataFrame,
 ) -> None:
     """Maps DoWhy statistics and refutation results into the stable result API."""
-    dag = nx.DiGraph()
+    dag: nx.DiGraph[str] = nx.DiGraph()
     dag.add_edge("treatment", "outcome", status="confirmed", weight=0.8)
     get_confidence_intervals = MagicMock(return_value=(2.1, 2.9))
     estimate = SimpleNamespace(
@@ -165,7 +165,7 @@ def test_dowhy_returns_none_without_path_or_identification(
     scalar_frame: pd.DataFrame,
 ) -> None:
     """Short-circuits absent causal paths and unidentifiable estimands."""
-    disconnected = nx.DiGraph()
+    disconnected: nx.DiGraph[str] = nx.DiGraph()
     disconnected.add_nodes_from(["treatment", "outcome"])
     assert (
         DowhyEstimator().estimate_effect(
@@ -188,7 +188,7 @@ def test_dowhy_returns_none_without_path_or_identification(
 
 def test_dowhy_sanitizes_conflicts_and_weakest_cycle_edge() -> None:
     """Produces a DAG by pruning conflicts and the weakest cyclic edge."""
-    dag = nx.DiGraph()
+    dag: nx.DiGraph[str] = nx.DiGraph()
     dag.add_edge(
         "conflict",
         "other",
@@ -418,3 +418,7 @@ def test_heterogeneous_estimator_rejects_unbounded_configuration(
     """Rejects resource settings that cannot produce bounded execution."""
     with pytest.raises(ValueError, match=message):
         EmbeddingConfounderEstimator(**kwargs)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

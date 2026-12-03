@@ -191,6 +191,15 @@ pub trait ConversationStore: Send + Sync {
         content: &str,
     ) -> Result<()>;
 
+    /// Loads provenance only for a live user generation owned by the actor.
+    async fn generation_evidence(
+        &self,
+        tenant_id: &str,
+        conversation_id: &str,
+        generation_id: &str,
+        actor_id: &str,
+    ) -> Result<Option<Vec<EvidenceSource>>>;
+
     /// Reads an ordered, bounded page strictly after the supplied cursor.
     async fn generation_events(
         &self,
