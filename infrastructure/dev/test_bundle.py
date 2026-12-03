@@ -97,6 +97,68 @@ class BundleTest(unittest.TestCase):
             self.assertTrue((root / "one/bundle.sha256").is_file())
             self.assertFalse((root / "one/bundle.ttb.part").exists())
 
+    def test_archive_directories_are_not_published_as_resources(self) -> None:
+        source = io.BytesIO()
+        with tarfile.open(fileobj=source, mode="w") as archive_stream:
+            directory = tarfile.TarInfo("fonts")
+            directory.type = tarfile.DIRTYPE
+            archive_stream.addfile(directory)
+            resource = tarfile.TarInfo("fonts/fixture.otf")
+            content = b"public font"
+            resource.size = len(content)
+            archive_stream.addfile(resource, io.BytesIO(content))
+
+        payload = source.getvalue()
+        with tempfile.TemporaryDirectory() as temporary:
+            result = pack(
+                io.BytesIO(payload),
+                Path(temporary),
+                hashlib.sha256(payload).hexdigest(),
+            )
+            self.assertEqual(result.files, 1)
+
+    def test_resource_count_limit_cleans_up_without_publishing(self) -> None:
+        payload = archive([("first.cls", b"first"), ("second.cls", b"second")])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with (
+                patch(
+                    "infrastructure.dev.galadril_dev.tex_bundle.MAX_FILES", 1
+                ),
+                self.assertRaisesRegex(
+                    BundleError, "Public resource limits exceeded"
+                ),
+            ):
+                pack(
+                    io.BytesIO(payload),
+                    root,
+                    hashlib.sha256(payload).hexdigest(),
+                )
+
+            self.assertFalse((root / "bundle.ttb").exists())
+            self.assertFalse((root / "bundle.ttb.part").exists())
+
+    def test_source_digest_includes_bytes_after_the_tar_end_marker(
+        self,
+    ) -> None:
+        tar_bytes = archive([("article.cls", b"public class")])
+        padded = tar_bytes + bytes(64 * 1024)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(
+                BundleError, "source checksum mismatch"
+            ):
+                pack(
+                    io.BytesIO(padded),
+                    root,
+                    hashlib.sha256(tar_bytes).hexdigest(),
+                )
+            self.assertFalse((root / "bundle.ttb").exists())
+
+            expected = hashlib.sha256(padded).hexdigest()
+            result = pack(io.BytesIO(padded), root, expected)
+            self.assertEqual(result.source_sha256, expected)
+
     def test_wrong_source_digest_never_publishes_bundle(self) -> None:
         source = archive([("article.cls", b"public class")])
         with tempfile.TemporaryDirectory() as temporary:
