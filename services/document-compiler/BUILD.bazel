@@ -6,7 +6,7 @@ load("@rules_python//python:defs.bzl", "py_test", "py_library")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
 load(":images.bzl", "document_compiler_images")
-load(":isolated_artifacts.bzl", "isolated_artifacts")
+load(":isolated_artifacts.bzl", "isolated_artifacts", "worker_test_runtime_env")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_deps")
 load(
     "@rules_rust//rust:defs.bzl",
@@ -202,6 +202,10 @@ rust_test(
 rust_test(
     name = "worker_logic_test",
     crate = ":worker_lib",
+    data = ["//build/document_compiler:runtime_files"],
+    # Bazel starts the test in the main repository's runfiles directory.
+    # The worker process instead receives these libraries in its sandbox rootfs.
+    env = worker_test_runtime_env(),
     deps = crate_deps(["tempfile"]),
 )
 
