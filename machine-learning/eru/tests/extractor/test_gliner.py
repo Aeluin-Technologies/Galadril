@@ -29,7 +29,7 @@ class MockGlinerModel:
                     "score": 0.95,
                     "label": "ORG",
                 },
-                {"score": 0.10},
+                {"score": 0.10, "start": "unused below the score floor"},
             ]
         ]
 

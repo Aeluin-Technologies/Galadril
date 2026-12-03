@@ -5,9 +5,9 @@ from __future__ import annotations
 from importlib import import_module
 from os import PathLike
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Protocol, TypedDict, runtime_checkable
 
-from pydantic import BaseModel, FiniteFloat, TypeAdapter
+from pydantic import FiniteFloat, TypeAdapter
 from structlog.stdlib import get_logger
 
 from eru.common.exceptions import ExtractionError, ModelResolutionError
@@ -37,18 +37,23 @@ class _GlinerModel(Protocol):
     ) -> object: ...
 
 
-class _PredictionScore(BaseModel):
-    score: FiniteFloat = 0.0
+class _ScoredPrediction(TypedDict, total=False):
+    score: FiniteFloat
+    text: object
+    start: object
+    end: object
+    label: object
 
 
-class _PredictionSpan(BaseModel):
+class _PredictionSpan(TypedDict):
     text: str
     start: int
     end: int
     label: str
 
 
-_SINGLE_DOCUMENT_PREDICTIONS = TypeAdapter(tuple[list[dict[str, object]]])
+_SINGLE_DOCUMENT_PREDICTIONS = TypeAdapter(tuple[list[_ScoredPrediction]])
+_PREDICTION_SPAN = TypeAdapter(_PredictionSpan)
 
 
 def _load_local_model(model_path: str | PathLike[str] | None) -> object:
@@ -140,15 +145,15 @@ class GlinerExtractor:
 
             entities: list[ExtractedCandidate] = []
             for prediction in predictions:
-                score = _PredictionScore.model_validate(prediction).score
+                score = prediction.get("score", 0.0)
                 if score < self.threshold:
                     continue
 
-                span = _PredictionSpan.model_validate(prediction)
+                span = _PREDICTION_SPAN.validate_python(prediction)
                 mention = EntityMention(
-                    text=span.text,
-                    start_char=span.start,
-                    end_char=span.end,
+                    text=span["text"],
+                    start_char=span["start"],
+                    end_char=span["end"],
                     score=score,
                 )
                 if not mention.matches_source(text):
@@ -159,7 +164,7 @@ class GlinerExtractor:
                 entities.append(
                     ExtractedCandidate(
                         text=mention.text,
-                        labels=[span.label],
+                        labels=[span["label"]],
                         mentions=[mention],
                         confidence=score,
                     )
