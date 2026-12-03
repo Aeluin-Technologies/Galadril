@@ -95,11 +95,32 @@ for (const scenario of ["ready", "stale", "forbidden"] as const) {
         ? route.fulfill({ response: shell })
         : route.continue(),
     );
-    const [session] = await Promise.all([
+    const waitForDraft = () =>
+      page.waitForResponse((response) => {
+        const request = response.request();
+        if (
+          request.method() !== "POST" ||
+          new URL(response.url()).pathname !== "/graphql"
+        )
+          return false;
+        const payload = graphQL(request.postDataJSON());
+        if (!payload.query.includes("emailOperation")) return false;
+        const operation = parseObject(payload.variables.request);
+        return (
+          operation.operation === "draft" &&
+          operation.account === accountId &&
+          operation.draft === draftId
+        );
+      });
+
+    // The session check can finish before the cold route mounts and reads the draft.
+    const [session, firstDraft] = await Promise.all([
       page.waitForResponse("**/auth/session"),
+      scenario === "forbidden" ? undefined : waitForDraft(),
       page.goto(`/mcp/email/${accountId}/${draftId}/1`),
     ]);
     expect(session.ok()).toBe(true);
+    if (firstDraft) expect(firstDraft.ok()).toBe(true);
     await expect(
       page.getByRole("heading", {
         name: "Review email prepared through MCP",
@@ -146,26 +167,7 @@ for (const scenario of ["ready", "stale", "forbidden"] as const) {
       page.getByRole("status").filter({ hasText: "Email sent" }),
     ).toBeVisible();
     expect(actions).toEqual(["approve", "send"]);
-    // Reloading starts a new session check and draft read before the receipt renders.
-    const [draftResponse] = await Promise.all([
-      page.waitForResponse((response) => {
-        const request = response.request();
-        if (
-          request.method() !== "POST" ||
-          new URL(response.url()).pathname !== "/graphql"
-        )
-          return false;
-        const payload = graphQL(request.postDataJSON());
-        if (!payload?.query?.includes("emailOperation")) return false;
-        const operation = parseObject(payload.variables.request);
-        return (
-          operation.operation === "draft" &&
-          operation.account === accountId &&
-          operation.draft === draftId
-        );
-      }),
-      page.reload(),
-    ]);
+    const [draftResponse] = await Promise.all([waitForDraft(), page.reload()]);
     expect(draftResponse.ok()).toBe(true);
     await expect(
       page.getByRole("status").filter({ hasText: "Email sent" }),
