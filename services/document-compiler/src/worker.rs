@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use galadril_document_compiler::domain::{
-    MAX_PDF_BYTES, MAX_PROJECT_BYTES, Rendered, validate_path,
+    MAX_FRAME, MAX_PDF_BYTES, MAX_PROJECT_BYTES, Rendered, validate_path,
 };
 use tectonic::driver::{OutputFormat, ProcessingSessionBuilder};
 use tectonic::status::NoopStatusBackend;
@@ -17,6 +17,8 @@ use tectonic_io_base::{
     InputFeatures, InputHandle, InputOrigin, IoProvider, OpenResult,
 };
 use tectonic_status_base::StatusBackend;
+
+use crate::sandbox_policy::WorkerPaths;
 
 struct SharedInput(Cursor<Arc<[u8]>>);
 impl Read for SharedInput {
@@ -92,66 +94,93 @@ pub fn run() -> Result<()> {
 /// Reports sandbox setup, frame decoding, project validation, compilation,
 /// and output failures.
 pub fn run_with_status(status: &mut dyn StatusBackend) -> Result<()> {
-    let paths = crate::sandbox_policy::WorkerPaths::from_environment()?;
+    let paths = WorkerPaths::from_environment()?;
     crate::kernel::restrict_engine(&paths)?;
-    let mut bytes = Vec::new();
-    std::io::stdin()
-        .take((galadril_document_compiler::domain::MAX_FRAME + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() <= galadril_document_compiler::domain::MAX_FRAME,
-        "Worker input exceeds limit"
-    );
-    let project: Rendered = serde_json::from_slice(&bytes)?;
-    ensure!(
-        project.assets.len() <= 63 &&
-            project.entrypoint.len() <= MAX_PROJECT_BYTES,
-        "Invalid worker project"
-    );
-    let mut total = project.entrypoint.len();
-    let mut files = BTreeMap::new();
-    for asset in project.assets {
-        validate_path(&asset.path)?;
-        total = total.saturating_add(asset.data.len());
+
+    let project = WorkerProject::read(std::io::stdin().lock())?;
+    let pdf = project.render_pdf(&paths, status)?;
+    std::io::stdout().write_all(&pdf).map_err(Into::into)
+}
+
+struct WorkerProject {
+    entrypoint: Vec<u8>,
+    assets: BTreeMap<String, Arc<[u8]>>,
+}
+
+impl WorkerProject {
+    fn read(input: impl Read) -> Result<Self> {
+        let project: Rendered = {
+            let mut frame = Vec::new();
+            input.take((MAX_FRAME + 1) as u64).read_to_end(&mut frame)?;
+            ensure!(frame.len() <= MAX_FRAME, "Worker input exceeds limit");
+            serde_json::from_slice(&frame)?
+        };
+
         ensure!(
-            total <= MAX_PROJECT_BYTES &&
-                files.insert(asset.path, Arc::from(asset.data)).is_none(),
-            "Invalid worker assets"
+            project.assets.len() <= 63 &&
+                project.entrypoint.len() <= MAX_PROJECT_BYTES,
+            "Invalid worker project"
         );
+        let mut total = project.entrypoint.len();
+        let mut assets = BTreeMap::new();
+        for asset in project.assets {
+            validate_path(&asset.path)?;
+            total = total.saturating_add(asset.data.len());
+            ensure!(
+                total <= MAX_PROJECT_BYTES &&
+                    assets
+                        .insert(asset.path, Arc::from(asset.data))
+                        .is_none(),
+                "Invalid worker assets"
+            );
+        }
+        Ok(Self {
+            entrypoint: project.entrypoint,
+            assets,
+        })
     }
-    let bundle = ProjectBundle {
-        files,
-        bundle: Box::new(TTBFsBundle::new(std::fs::File::open(
-            &paths.bundle,
-        )?)?),
-    };
-    let mut builder = ProcessingSessionBuilder::default();
-    builder
-        .bundle(Box::new(bundle))
-        .primary_input_buffer(&project.entrypoint)
-        .tex_input_name("main.tex")
-        .format_name("latex")
-        .filesystem_root(&paths.workspace)
-        .format_cache_path(&paths.formats)
-        .output_format(OutputFormat::Pdf)
-        .do_not_write_output_files()
-        .shell_escape_disabled()
-        .print_stdout(false)
-        .reruns(2)
-        .build_date(std::time::UNIX_EPOCH);
-    builder
-        .hide(&paths.bundle)
-        .hide(paths.runtime.join("compiler-worker"));
-    let mut session = builder.create(status)?;
-    session.run(status)?;
-    let outputs = session.into_file_data();
-    let pdf = outputs.get("main.pdf").context("Missing PDF output")?;
-    ensure!(
-        pdf.data.len() <= MAX_PDF_BYTES && pdf.data.starts_with(b"%PDF-"),
-        "Invalid PDF output"
-    );
-    std::io::stdout().write_all(&pdf.data)?;
-    Ok(())
+
+    fn render_pdf(
+        self,
+        paths: &WorkerPaths,
+        status: &mut dyn StatusBackend,
+    ) -> Result<Vec<u8>> {
+        let bundle = ProjectBundle {
+            files: self.assets,
+            bundle: Box::new(TTBFsBundle::new(std::fs::File::open(
+                &paths.bundle,
+            )?)?),
+        };
+        let mut builder = ProcessingSessionBuilder::default();
+        builder
+            .bundle(Box::new(bundle))
+            .primary_input_buffer(&self.entrypoint)
+            .tex_input_name("main.tex")
+            .format_name("latex")
+            .filesystem_root(&paths.workspace)
+            .format_cache_path(&paths.formats)
+            .output_format(OutputFormat::Pdf)
+            .do_not_write_output_files()
+            .shell_escape_disabled()
+            .print_stdout(false)
+            .reruns(2)
+            .build_date(std::time::UNIX_EPOCH);
+        builder
+            .hide(&paths.bundle)
+            .hide(paths.runtime.join("compiler-worker"));
+        let mut session = builder.create(status)?;
+        session.run(status)?;
+
+        let pdf = session
+            .into_file_data()
+            .remove("main.pdf")
+            .context("Missing PDF output")?;
+        ensure!(
+            pdf.data.len() <= MAX_PDF_BYTES && pdf.data.starts_with(b"%PDF-"),
+            "Invalid PDF output"
+        );
+        Ok(pdf.data)
+    }
 }
 
 /// Installs only public runtime files; the init container mounts no service
@@ -282,9 +311,67 @@ pub fn probe() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use galadril_document_compiler::domain::Asset;
     use tectonic_bundles::dir::DirBundle;
 
     use super::*;
+
+    #[test]
+    fn oversized_frame_is_rejected_before_decoding() -> Result<()> {
+        let oversized = std::io::repeat(b'x').take((MAX_FRAME + 1) as u64);
+
+        let error = WorkerProject::read(oversized)
+            .err()
+            .context("Oversized worker frame was accepted")?;
+        assert_eq!(error.to_string(), "Worker input exceeds limit");
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_assets_are_rejected_before_starting_the_engine() -> Result<()>
+    {
+        let frame = serde_json::to_vec(&Rendered {
+            entrypoint: b"fixture".to_vec(),
+            assets: vec![
+                Asset {
+                    path: "letter.cls".into(),
+                    data: b"first".to_vec(),
+                },
+                Asset {
+                    path: "letter.cls".into(),
+                    data: b"second".to_vec(),
+                },
+            ],
+        })?;
+
+        let error = WorkerProject::read(frame.as_slice())
+            .err()
+            .context("Repeated asset was accepted")?;
+        assert_eq!(error.to_string(), "Invalid worker assets");
+        Ok(())
+    }
+
+    #[test]
+    fn renders_a_pdf_from_the_pinned_offline_bundle() -> Result<()> {
+        let runtime = tempfile::tempdir()?;
+        let workspace = tempfile::tempdir()?;
+        let bundle = std::env::var_os("DOCUMENT_COMPILER_TEST_BUNDLE")
+            .context("Missing offline test bundle")?;
+        std::fs::copy(bundle, runtime.path().join("bundle.ttb"))?;
+        std::fs::write(runtime.path().join("compiler-worker"), b"fixture")?;
+        let paths = WorkerPaths::new(runtime.path(), workspace.path())?;
+        let frame = serde_json::to_vec(&Rendered {
+            entrypoint: br"\documentclass{article}\begin{document}Offline fixture\end{document}".to_vec(),
+            assets: Vec::new(),
+        })?;
+
+        let project = WorkerProject::read(frame.as_slice())?;
+        let pdf = project.render_pdf(&paths, &mut NoopStatusBackend {})?;
+
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(!paths.workspace.join("main.pdf").exists());
+        Ok(())
+    }
 
     #[test]
     fn project_assets_take_precedence_and_support_seeking() -> Result<()> {

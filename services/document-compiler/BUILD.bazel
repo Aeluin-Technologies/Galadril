@@ -2,7 +2,7 @@
 # gazelle:exclude tests
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 load("@rules_oci//oci:defs.bzl", "oci_load")
-load("@rules_python//python:defs.bzl", "py_test", "py_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test", "py_library")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
 load(":images.bzl", "document_compiler_images")
@@ -202,10 +202,13 @@ rust_test(
 rust_test(
     name = "worker_logic_test",
     crate = ":worker_lib",
-    data = ["//build/document_compiler:runtime_files"],
+    data = [
+        ":worker_logic_bundle",
+        "//build/document_compiler:runtime_files",
+    ],
     # Bazel starts the test in the main repository's runfiles directory.
     # The worker process instead receives these libraries in its sandbox rootfs.
-    env = worker_test_runtime_env(),
+    env = worker_test_runtime_env("$(rootpath :worker_logic_bundle)"),
     deps = crate_deps(["tempfile"]),
 )
 
@@ -314,6 +317,26 @@ py_library(
     srcs = ["tests/worker_fixture.py"],
     imports = ["tests"],
     deps = ["@pip//pydantic"],
+)
+
+py_binary(
+    name = "pack_worker_fixture",
+    testonly = True,
+    srcs = ["tests/worker_fixture.py"],
+    main = "tests/worker_fixture.py",
+    deps = ["@pip//pydantic"],
+)
+
+genrule(
+    name = "worker_logic_bundle",
+    testonly = True,
+    srcs = [
+        "@document_latex_fixture//:files",
+        "@document_latex_fixture//:manifest.json",
+    ],
+    outs = ["worker-logic-bundle.ttb"],
+    cmd = "$(execpath :pack_worker_fixture) $(execpath @document_latex_fixture//:manifest.json) $@",
+    tools = [":pack_worker_fixture"],
 )
 
 py_test(

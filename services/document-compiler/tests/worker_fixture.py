@@ -3,6 +3,7 @@
 import gzip
 import hashlib
 import struct
+import sys
 from pathlib import Path
 
 from pydantic import BaseModel, Field, RootModel
@@ -59,3 +60,8 @@ def offline_bundle(manifest_path: Path, destination: Path) -> None:
     payload[:70] = header
     payload.extend(compressed)
     destination.write_bytes(payload)
+
+
+if __name__ == "__main__":
+    _, manifest, output = sys.argv
+    offline_bundle(Path(manifest), Path(output))
