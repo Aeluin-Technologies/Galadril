@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 import unittest
+from collections.abc import AsyncIterator
 
 import httpx
 import jwt
@@ -139,6 +140,60 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
             calls[0].headers["authorization"], "Bearer " + "a" * 64
         )
         self.assertIn(b'"capability_id":"fixture.mcp"', calls[0].content)
+
+    async def test_native_decision_stops_reading_at_the_response_budget(
+        self,
+    ) -> None:
+        """Decline an oversized decision and release its transport promptly."""
+        received = 0
+        closed = False
+
+        class DecisionStream(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                nonlocal received
+                chunk = b" " * 1024
+                for _ in range(8):
+                    received += len(chunk)
+                    yield chunk
+
+            async def aclose(self) -> None:
+                nonlocal closed
+                closed = True
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(request.headers["accept-encoding"], "identity")
+            return httpx.Response(
+                200,
+                headers={"content-encoding": encoding},
+                stream=DecisionStream(),
+            )
+
+        settings = MCPAuth(
+            issuer="https://auth.example",
+            resource="https://mcp.example/law/mcp",
+            jwks_url="https://auth.example/jwks",
+            scopes=("legal:read",),
+        )
+        for encoding, expected_received in (
+            ("identity", 5 * 1024),
+            ("gzip", 0),
+        ):
+            received = 0
+            closed = False
+            with self.subTest(encoding=encoding):
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(handler)
+                ) as http:
+                    verifier = GatewayVerifier(
+                        settings,
+                        http,
+                        "https://gateway.example/tools",
+                        "fixture.mcp",
+                    )
+                    self.assertIsNone(await verifier.verify_token("a" * 64))
+
+                self.assertTrue(closed)
+                self.assertEqual(received, expected_received)
 
     async def test_cancelled_key_refresh_allows_a_waiting_request_to_retry(
         self,

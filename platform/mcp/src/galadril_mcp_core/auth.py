@@ -258,20 +258,34 @@ class GatewayVerifier:
             return None
 
     async def _native(self, token: str) -> AccessToken | None:
-        """Bind a live Gateway decision to this namespace, without caching identity."""
-        response = await self.http.post(
+        """Bind a bounded live Gateway decision to this namespace."""
+        body = bytearray()
+        async with self.http.stream(
+            "POST",
             self.gateway,
-            headers={"authorization": "Bearer " + token},
+            headers={
+                "authorization": "Bearer " + token,
+                "accept-encoding": "identity",
+            },
             json={
                 "operation": "mcp_authorize",
                 "capability_id": self.capability_id,
                 "resource": self.settings.resource,
             },
             timeout=10,
-        )
-        if response.status_code != 200 or len(response.content) > 4096:
-            return None
-        identity = _DelegationIdentity.model_validate_json(response.content)
+            follow_redirects=False,
+        ) as response:
+            if response.status_code != 200 or any(
+                encoding.lower() != "identity"
+                for encoding in response.headers.get_list("content-encoding")
+            ):
+                return None
+            async for chunk in response.aiter_bytes():
+                if len(body) + len(chunk) > 4096:
+                    return None
+                body.extend(chunk)
+
+        identity = _DelegationIdentity.model_validate_json(body)
         if (
             not identity.active
             or identity.resource != self.settings.resource

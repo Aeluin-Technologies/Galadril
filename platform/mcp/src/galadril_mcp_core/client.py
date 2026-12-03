@@ -158,26 +158,42 @@ async def delegated_call(
             "provider_result",
         ] = "gateway_transport"
         try:
-            response = await http.post(
+            body = bytearray()
+            async with http.stream(
+                "POST",
                 gateway,
-                headers={"authorization": "Bearer " + generation_capability},
+                headers={
+                    "authorization": "Bearer " + generation_capability,
+                    "accept-encoding": "identity",
+                },
                 json={
                     "operation": "mcp_delegate",
                     "capability_id": capability_id,
                     "resource": resource,
                 },
                 timeout=15,
-            )
-
-            if response.status_code != 200 or len(response.content) > 4096:
-                reason = "delegation_rejected"
-                span.set_attribute(
-                    "mcp.failure.http_status", response.status_code
-                )
-                raise MCPUnavailable("MCP delegation unavailable")
+                follow_redirects=False,
+            ) as response:
+                if response.status_code != 200:
+                    reason = "delegation_rejected"
+                    span.set_attribute(
+                        "mcp.failure.http_status", response.status_code
+                    )
+                    raise MCPUnavailable("MCP delegation unavailable")
+                if any(
+                    encoding.lower() != "identity"
+                    for encoding in response.headers.get_list("content-encoding")
+                ):
+                    reason = "delegation_rejected"
+                    raise MCPUnavailable("MCP delegation unavailable")
+                async for chunk in response.aiter_bytes():
+                    if len(body) + len(chunk) > 4096:
+                        reason = "delegation_rejected"
+                        raise MCPUnavailable("MCP delegation unavailable")
+                    body.extend(chunk)
 
             reason = "delegation_response"
-            grant = _Grant.model_validate_json(response.content)
+            grant = _Grant.model_validate_json(body)
 
             reason = "provider_transport"
             return await _call(grant, resource, endpoint, tool, arguments)

@@ -1,6 +1,7 @@
 """A configured MCP transport must never fall back to native tool execution."""
 
 import unittest
+from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -9,6 +10,60 @@ from galadril_scribe.mcp_transport import tool_request
 
 
 class MCPTransportTest(unittest.IsolatedAsyncioTestCase):
+    async def test_delegation_stops_reading_at_the_response_budget(
+        self,
+    ) -> None:
+        """Close an oversized Gateway response before opening the provider."""
+        received = 0
+        closed = False
+
+        class GrantStream(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                nonlocal received
+                chunk = b" " * 1024
+                for _ in range(8):
+                    received += len(chunk)
+                    yield chunk
+
+            async def aclose(self) -> None:
+                nonlocal closed
+                closed = True
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(request.headers["accept-encoding"], "identity")
+            return httpx.Response(
+                200,
+                headers={"content-encoding": encoding},
+                stream=GrantStream(),
+            )
+
+        for encoding, expected_received in (
+            ("identity", 5 * 1024),
+            ("gzip", 0),
+        ):
+            received = 0
+            closed = False
+            with self.subTest(encoding=encoding):
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(handler)
+                ) as http:
+                    with patch("galadril_mcp_core.client._call") as provider:
+                        with self.assertRaises(MCPUnavailable):
+                            await delegated_call(
+                                http,
+                                "http://gateway/tools",
+                                "parent",
+                                capability_id="core.mcp.workspace",
+                                endpoint="http://mcp/workspace/mcp",
+                                resource="https://mcp.example/workspace/mcp",
+                                tool="invoke_tool",
+                                arguments={},
+                            )
+                        provider.assert_not_called()
+
+                self.assertTrue(closed)
+                self.assertEqual(received, expected_received)
+
     async def test_rejects_malformed_grants_before_calling_mcp(self) -> None:
         """Requires the Gateway wire contract before opening provider transport."""
         for grant in (
