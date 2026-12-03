@@ -9,10 +9,11 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from typing import cast
 
 import yaml
 
-from infrastructure.dev.galadril_dev.bootstrap import Bootstrap
+from infrastructure.dev.galadril_dev.bootstrap import Bootstrap, mapping
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -45,9 +46,15 @@ class EnvoyBootstrapTest(unittest.TestCase):
                 ROOT / "infrastructure/envoy/error-page.lua",
                 bundle / "error-page.lua",
             )
-            image = yaml.safe_load(
-                (ROOT / "infrastructure/docker/proxy.yaml").read_text()
-            )["services"]["api-proxy"]["image"]
+            raw_config = cast(
+                object,
+                yaml.safe_load(
+                    (ROOT / "infrastructure/docker/proxy.yaml").read_text()
+                ),
+            )
+            services = mapping(mapping(raw_config)["services"])
+            image = mapping(services["api-proxy"])["image"]
+            assert isinstance(image, str)
             name = "galadril-proxy-bootstrap-" + uuid.uuid4().hex
             subprocess.run(
                 [
