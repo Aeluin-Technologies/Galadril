@@ -106,11 +106,27 @@ async def _deserializer_factory(
     return _Deserializer()
 
 
-def _config() -> VisionConfig:
+def _config(*, name: str = "vision", scheduled: bool = False) -> VisionConfig:
     """Creates a minimal application configuration with real schema paths."""
+    pipeline = (
+        {
+            "step": "causal",
+            "type": "causal",
+            "input_from": ["image_source"],
+            "params": {"trigger": "cron", "cron": "0 * * * *"},
+        }
+        if scheduled
+        else {
+            "step": "infer",
+            "type": "inference",
+            "model": "models.Face",
+            "input_from": ["image_source"],
+        }
+    )
     return VisionConfig.model_validate(
         {
-            "name": "vision",
+            "name": name,
+            "runtime_tenant_id": "tenant_a" if scheduled else None,
             "connectors": {
                 "kafka": {
                     "brokers": ["localhost:9092"],
@@ -143,14 +159,7 @@ def _config() -> VisionConfig:
                     "schema_path": "schemas/avro/image.avsc",
                 }
             ],
-            "pipeline": [
-                {
-                    "step": "infer",
-                    "type": "inference",
-                    "model": "models.Face",
-                    "input_from": ["image_source"],
-                }
-            ],
+            "pipeline": [pipeline],
         }
     )
 
@@ -317,6 +326,116 @@ async def test_app_lifespan_owns_authz_worker_lifecycle(
         "broker stopped",
         "runtime closed",
     ]
+
+
+@pytest.mark.anyio
+async def test_failing_timer_does_not_skip_peer_drain_or_broker_shutdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reports the timer error after its healthy peer and Kafka stop."""
+    phases: list[str] = []
+    starts = 0
+    both_started = asyncio.Event()
+
+    async def run_timer(_timer: object, stop: asyncio.Event) -> None:
+        nonlocal starts
+        starts += 1
+        first = starts == 1
+        if not first:
+            both_started.set()
+        await stop.wait()
+        if first:
+            raise RuntimeError("fixture timer failed")
+        await asyncio.sleep(0)
+        phases.append("peer drained")
+
+    async def start_broker(_broker: KafkaBroker) -> None:
+        return None
+
+    async def stop_broker(_broker: KafkaBroker) -> None:
+        phases.append("broker stopped")
+
+    monkeypatch.setattr(
+        "galadril_vision.streaming.app.CronCommandPublisher.run", run_timer
+    )
+    monkeypatch.setattr(KafkaBroker, "start", start_broker)
+    monkeypatch.setattr(KafkaBroker, "stop", stop_broker)
+    first = _config(name="first", scheduled=True)
+    second = _config(name="second", scheduled=True)
+    app = build_stream_app(
+        first, role=ServiceRole.INGRESS, pipelines=(first, second)
+    )
+
+    with pytest.raises(RuntimeError, match="fixture timer failed"):
+        async with _app_lifespan(app):
+            await app.start()
+            await asyncio.wait_for(both_started.wait(), timeout=1)
+            await app.stop()
+
+    assert phases == ["peer drained", "broker stopped"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("exceptional_exit", [False, True])
+async def test_lifespan_drains_inflight_timer_before_releasing_resources(
+    monkeypatch: pytest.MonkeyPatch,
+    exceptional_exit: bool,
+) -> None:
+    """Cancels and joins a stuck publication on normal and exceptional exit."""
+    phases: list[str] = []
+    timer_started = asyncio.Event()
+    release_timer = asyncio.Event()
+
+    async def run_timer(_timer: object, stop: asyncio.Event) -> None:
+        timer_started.set()
+        try:
+            await stop.wait()
+            await release_timer.wait()
+        finally:
+            phases.append("timer drained")
+
+    async def start_broker(_broker: KafkaBroker) -> None:
+        return None
+
+    async def stop_broker(_broker: KafkaBroker) -> None:
+        phases.append("broker stopped")
+
+    async def close_decoder(_decoder: AvroMessageDecoder) -> None:
+        phases.append("decoder closed")
+
+    monkeypatch.setattr(
+        "galadril_vision.streaming.app.CronCommandPublisher.run", run_timer
+    )
+    monkeypatch.setattr(KafkaBroker, "start", start_broker)
+    monkeypatch.setattr(KafkaBroker, "stop", stop_broker)
+    monkeypatch.setattr(AvroMessageDecoder, "close", close_decoder)
+    monkeypatch.setattr(
+        "galadril_vision.streaming.app._BACKGROUND_DRAIN_TIMEOUT_SECONDS",
+        0.01,
+        raising=False,
+    )
+    app = build_stream_app(_config(scheduled=True), role=ServiceRole.INGRESS)
+
+    async def run_lifespan() -> None:
+        async with _app_lifespan(app):
+            await app.start()
+            await timer_started.wait()
+            if exceptional_exit:
+                raise RuntimeError("fixture lifespan failed")
+            await app.stop()
+
+    try:
+        if exceptional_exit:
+            with pytest.raises(RuntimeError, match="fixture lifespan failed"):
+                await asyncio.wait_for(run_lifespan(), timeout=1)
+        else:
+            await asyncio.wait_for(run_lifespan(), timeout=1)
+        expected = ["timer drained", "decoder closed"]
+        if not exceptional_exit:
+            expected.insert(1, "broker stopped")
+        assert phases == expected
+    finally:
+        release_timer.set()
 
 
 @pytest.mark.anyio
