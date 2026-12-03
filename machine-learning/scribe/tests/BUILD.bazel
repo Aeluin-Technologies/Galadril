@@ -273,7 +273,14 @@ py_test(
     srcs = ["test_document_tools.py"],
     main = "test_document_tools.py",
     legacy_create_init = False,
-    deps = ["//machine-learning/scribe/python/galadril_scribe", "//plugins:galadril_plugins", "@pip//pydantic", "@pip//pydantic_ai_slim"],
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//plugins:galadril_plugins",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pydantic_ai_harness",
+        "@pip//pydantic_ai_slim",
+    ],
 )
 
 py_test(
