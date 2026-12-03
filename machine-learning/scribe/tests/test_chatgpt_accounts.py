@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import hashlib
-import json
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -13,6 +12,21 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from galadril_scribe.chatgpt_accounts import AccountFailure, ChatGPTAccounts
+
+
+def _base64_uint(value: int) -> str:
+    data = value.to_bytes((value.bit_length() + 7) // 8, "big")
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _public_jwk(signing: rsa.RSAPrivateKey) -> dict[str, str]:
+    public = signing.public_key().public_numbers()
+    return {
+        "kty": "RSA",
+        "kid": "fixture",
+        "n": _base64_uint(public.n),
+        "e": _base64_uint(public.e),
+    }
 
 
 @pytest.fixture
@@ -25,10 +39,7 @@ async def test_registration_uses_pkce_and_consumes_callback_once(
     tmp_path: Path,
 ) -> None:
     signing = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    public = json.loads(
-        jwt.algorithms.RSAAlgorithm.to_jwk(signing.public_key())
-    )
-    public["kid"] = "fixture"
+    public = _public_jwk(signing)
     nonce = ""
     exchanges = 0
     verifier = ""
@@ -198,10 +209,7 @@ class OAuthProvider:
         self.signing = rsa.generate_private_key(
             public_exponent=65537, key_size=2048
         )
-        self.public = json.loads(
-            jwt.algorithms.RSAAlgorithm.to_jwk(self.signing.public_key())
-        )
-        self.public["kid"] = "fixture"
+        self.public = _public_jwk(self.signing)
         self.nonce = ""
         self.subject = "user"
         self.scope = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
@@ -209,7 +217,7 @@ class OAuthProvider:
         self.refreshes = 0
         self.revocations = 0
         self.invalid_refresh = False
-        self.invalid_nonce = False
+        self.nonce_override: str | None = None
 
     async def transport(self, request: httpx.Request) -> httpx.Response:
         if request.url.host == "api.openai.com":
@@ -277,7 +285,11 @@ class OAuthProvider:
                         "iss": "https://auth.openai.com",
                         "aud": "oaiapp_fixture",
                         "sub": self.subject,
-                        "nonce": "wrong" if self.invalid_nonce else self.nonce,
+                        "nonce": (
+                            self.nonce_override
+                            if self.nonce_override is not None
+                            else self.nonce
+                        ),
                         "iat": int(time.time()),
                         "exp": int(time.time()) + 3600,
                     },
@@ -341,11 +353,11 @@ async def test_declined_plan_permission_and_invalid_nonce_never_enable_inference
         broker = ChatGPTAccounts(
             tmp_path / "accounts.sqlite", b"k" * 32, client
         )
-        provider.invalid_nonce = True
+        provider.nonce_override = "wrong"
         with pytest.raises(AccountFailure):
             await provider.connect(broker)
         assert not (await broker.status("a" * 64)).accounts
-        provider.invalid_nonce = False
+        provider.nonce_override = None
         provider.scope = "openid profile email"
         await provider.connect(broker)
         assert not (await broker.status("a" * 64)).connected
@@ -434,8 +446,62 @@ async def test_account_catalog_and_quota_pause_remain_private_to_selected_owner(
         await broker.close()
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__]))
+@pytest.mark.anyio
+async def test_malformed_provider_nonce_leaves_the_account_disconnected(
+    tmp_path: Path,
+) -> None:
+    provider = OAuthProvider()
+    provider.nonce_override = "non conforme é"
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(provider.transport)
+    ) as client:
+        broker = ChatGPTAccounts(
+            tmp_path / "accounts.sqlite", b"k" * 32, client
+        )
+        with pytest.raises(AccountFailure, match="Invalid account identity"):
+            await provider.connect(broker)
+        assert not (await broker.status("a" * 64)).connected
+        assert await broker.access("a" * 64) is None
+
+
+@pytest.mark.anyio
+async def test_disconnect_prevents_an_in_flight_catalog_from_publishing(
+    tmp_path: Path,
+) -> None:
+    owner = "a" * 64
+    provider = OAuthProvider()
+    requested = asyncio.Event()
+    release = asyncio.Event()
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            requested.set()
+            await release.wait()
+        return await provider.transport(request)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(transport)
+    ) as client:
+        broker = ChatGPTAccounts(
+            tmp_path / "accounts.sqlite", b"k" * 32, client
+        )
+        await provider.connect(broker, owner)
+        registration = (await broker.status(owner)).selected
+        assert registration is not None
+
+        catalog = asyncio.create_task(broker.models(owner))
+        try:
+            await asyncio.wait_for(requested.wait(), timeout=5)
+            assert await broker.disconnect(owner, registration)
+            release.set()
+            with pytest.raises(AccountFailure, match="Account changed"):
+                await catalog
+        finally:
+            if not catalog.done():
+                catalog.cancel()
+                await asyncio.gather(catalog, return_exceptions=True)
+
+        assert await broker.models(owner) == ()
 
 
 @pytest.mark.anyio
@@ -469,3 +535,7 @@ async def test_token_renewal_preserves_a_concurrent_quota_pause(
         await task
         assert (await broker.status("a" * 64)).quota_exhausted
         assert await broker.access("a" * 64) is None
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))

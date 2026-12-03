@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 from urllib.parse import urlencode, urlsplit
 
 import httpx
@@ -24,12 +24,28 @@ import jwt
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from opentelemetry import metrics
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    SecretStr,
+    TypeAdapter,
+    ValidationError,
+)
 
 ISSUER = "https://auth.openai.com"
 RESOURCE = "https://api.openai.com/v1"
 SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 _DIRECT_SCOPE = "chatgpt.tokens.use.direct"
+
+_PROVIDER_OBJECT = TypeAdapter(dict[str, JsonValue])
+_ACCOUNT_ROWS = TypeAdapter(list[tuple[Literal[0, 1], bytes]])
+_COUNT_ROW = TypeAdapter(tuple[int])
+_HOST_ROW = TypeAdapter(tuple[str])
+_PENDING_ROW = TypeAdapter(tuple[str, bytes])
+_RENEWAL_ROW = TypeAdapter(tuple[bytes, int])
+_CREDENTIAL_ROW = TypeAdapter(tuple[bytes])
 
 
 class AccountFailure(RuntimeError):
@@ -108,6 +124,44 @@ class _Identity(BaseModel):
     email: str | None = Field(default=None, max_length=256)
 
 
+class _RowCursor(Protocol):
+    """Keep the untyped SQLite result at the storage boundary."""
+
+    def fetchone(self) -> object: ...
+
+
+def _require_catalog_grant(
+    registration: _Registration, credential: AccessCredential
+) -> None:
+    tokens = registration.tokens
+    if (
+        tokens is None
+        or registration.quota_exhausted
+        or tokens.access_token != credential.token
+        or _DIRECT_SCOPE not in tokens.scope.split()
+    ):
+        raise AccountFailure("Account changed during model catalogue request")
+
+
+def _read_storage[T](payload: object, adapter: TypeAdapter[T]) -> T:
+    try:
+        return adapter.validate_python(payload, strict=True)
+    except ValidationError:
+        raise AccountFailure("Credential record unavailable") from None
+
+
+def _optional_row[T](cursor: _RowCursor, adapter: TypeAdapter[T]) -> T | None:
+    row = cursor.fetchone()
+    return None if row is None else _read_storage(row, adapter)
+
+
+def _required_row[T](cursor: sqlite3.Cursor, adapter: TypeAdapter[T]) -> T:
+    row = _optional_row(cursor, adapter)
+    if row is None:
+        raise AccountFailure("Credential record unavailable")
+    return row
+
+
 def _secret_json(value: object) -> str:
     if isinstance(value, SecretStr):
         return value.get_secret_value()
@@ -166,7 +220,7 @@ class ChatGPTAccounts:
         self.client = client
         self.ready = False
         self.initializing = asyncio.Lock()
-        self.jwks: dict[str, object] = {}
+        self.jwks: dict[str, JsonValue] = {}
         self.jwks_until = 0.0
         self.outcomes = metrics.get_meter("galadril.scribe").create_counter(
             "scribe.chatgpt.accounts"
@@ -245,32 +299,33 @@ class ChatGPTAccounts:
         except (InvalidTag, ValueError) as error:
             raise AccountFailure("Credential record unavailable") from error
 
-    async def _registrations(self, owner: str) -> list[_Registration]:
-        rows = await self._database(
-            lambda database: database.execute(
+    async def _registrations(
+        self, owner: str
+    ) -> list[tuple[Literal[0, 1], _Registration]]:
+        def find(
+            database: sqlite3.Connection,
+        ) -> list[tuple[Literal[0, 1], bytes]]:
+            rows: object = database.execute(
                 "SELECT selected,payload FROM accounts WHERE owner=? ORDER BY selected DESC,id",
                 (_owner(owner),),
             ).fetchall()
-        )
+            return _read_storage(rows, _ACCOUNT_ROWS)
+
+        rows = await self._database(find)
         return [
-            _Registration.model_validate_json(self._decrypt(owner, payload))
-            for _, payload in rows
+            (
+                selected,
+                _Registration.model_validate_json(
+                    self._decrypt(owner, payload)
+                ),
+            )
+            for selected, payload in rows
         ]
 
     async def status(self, owner: str) -> AccountStatus:
         registrations = await self._registrations(owner)
-        selected = await self._database(
-            lambda database: database.execute(
-                "SELECT id FROM accounts WHERE owner=? AND selected=1", (owner,)
-            ).fetchone()
-        )
         current = next(
-            (
-                item
-                for item in registrations
-                if selected and item.id == selected[0]
-            ),
-            None,
+            (item for selected, item in registrations if selected), None
         )
         return AccountStatus(
             quota_exhausted=current.quota_exhausted if current else False,
@@ -285,7 +340,7 @@ class ChatGPTAccounts:
                     connected=item.tokens is not None
                     and _DIRECT_SCOPE in item.tokens.scope.split(),
                 )
-                for item in registrations
+                for _, item in registrations
             ),
         )
 
@@ -299,7 +354,7 @@ class ChatGPTAccounts:
             saved = next(
                 (
                     item
-                    for item in await self._registrations(owner)
+                    for _, item in await self._registrations(owner)
                     if item.id == registration
                 ),
                 None,
@@ -322,16 +377,19 @@ class ChatGPTAccounts:
                 "DELETE FROM pending WHERE expires<=? OR owner=?",
                 (int(time.time()), owner),
             )
-            if (
-                database.execute("SELECT count(*) FROM pending").fetchone()[0]
-                >= 128
-            ):
+            (pending_count,) = _required_row(
+                database.execute("SELECT count(*) FROM pending"), _COUNT_ROW
+            )
+            if pending_count >= 128:
                 raise AccountFailure("Too many pending sign-ins")
             if (
                 saved is None
-                and database.execute(
-                    "SELECT count(*) FROM accounts WHERE owner=?", (owner,)
-                ).fetchone()[0]
+                and _required_row(
+                    database.execute(
+                        "SELECT count(*) FROM accounts WHERE owner=?", (owner,)
+                    ),
+                    _COUNT_ROW,
+                )[0]
                 >= 4
             ):
                 raise AccountFailure("Account registration limit reached")
@@ -344,11 +402,13 @@ class ChatGPTAccounts:
                     encrypted,
                 ),
             )
-            return str(
+            (host,) = _required_row(
                 database.execute(
                     "SELECT value FROM metadata WHERE name='host'"
-                ).fetchone()[0]
+                ),
+                _HOST_ROW,
             )
+            return host
 
         host = await self._database(reserve)
         parameters = {
@@ -386,7 +446,7 @@ class ChatGPTAccounts:
         *,
         data: dict[str, str] | None = None,
         token: str | None = None,
-    ) -> dict[str, object]:
+    ) -> dict[str, JsonValue]:
         try:
             async with self.client.stream(
                 method,
@@ -401,9 +461,14 @@ class ChatGPTAccounts:
                     if len(payload) + len(part) > 65536:
                         raise AccountFailure("Provider response exceeds limit")
                     payload.extend(part)
-                decoded: object = json.loads(payload) if payload else {}
-                if not isinstance(decoded, dict):
-                    raise AccountFailure("Invalid provider response")
+                try:
+                    decoded = (
+                        _PROVIDER_OBJECT.validate_json(payload)
+                        if payload
+                        else {}
+                    )
+                except ValidationError:
+                    raise AccountFailure("Invalid provider response") from None
                 if not response.is_success:
                     if (
                         response.status_code == 400
@@ -427,13 +492,17 @@ class ChatGPTAccounts:
             raise AccountFailure("Invalid authorization callback")
 
         def consume(database: sqlite3.Connection) -> tuple[str, bytes] | None:
-            row = database.execute(
-                "SELECT owner,payload FROM pending WHERE state=? AND expires>?",
-                (hashlib.sha256(state.encode()).hexdigest(), int(time.time())),
-            ).fetchone()
+            state_hash = hashlib.sha256(state.encode()).hexdigest()
+            row = _optional_row(
+                database.execute(
+                    "SELECT owner,payload FROM pending WHERE state=? AND expires>?",
+                    (state_hash, int(time.time())),
+                ),
+                _PENDING_ROW,
+            )
             database.execute(
                 "DELETE FROM pending WHERE state=?",
-                (hashlib.sha256(state.encode()).hexdigest(),),
+                (state_hash,),
             )
             return row
 
@@ -471,9 +540,10 @@ class ChatGPTAccounts:
                     "GET", ISSUER + "/.well-known/jwks.json"
                 )
                 self.jwks_until = time.monotonic() + 300
-            header = jwt.get_unverified_header(
+            raw_header: object = jwt.get_unverified_header(
                 tokens.id_token.get_secret_value()
             )
+            header = _PROVIDER_OBJECT.validate_python(raw_header, strict=True)
             raw_keys = self.jwks.get("keys")
             if not isinstance(raw_keys, list) or len(raw_keys) > 16:
                 raise AccountFailure("Invalid provider signing keys")
@@ -490,7 +560,7 @@ class ChatGPTAccounts:
             claims = _Identity.model_validate(
                 jwt.decode(
                     tokens.id_token.get_secret_value(),
-                    key.key,
+                    key,
                     algorithms=["RS256"],
                     issuer=ISSUER,
                     audience=issued,
@@ -499,6 +569,8 @@ class ChatGPTAccounts:
                     },
                 )
             )
+            if not claims.nonce.isascii() or not pending.nonce.isascii():
+                raise AccountFailure("Invalid account identity")
             if not hmac.compare_digest(claims.nonce, pending.nonce) or (
                 saved and claims.sub != saved.subject
             ):
@@ -524,9 +596,12 @@ class ChatGPTAccounts:
         def publish(database: sqlite3.Connection) -> None:
             if (
                 saved is None
-                and database.execute(
-                    "SELECT count(*) FROM accounts WHERE owner=?", (owner,)
-                ).fetchone()[0]
+                and _required_row(
+                    database.execute(
+                        "SELECT count(*) FROM accounts WHERE owner=?", (owner,)
+                    ),
+                    _COUNT_ROW,
+                )[0]
                 >= 4
             ):
                 raise AccountFailure("Account registration limit reached")
@@ -558,14 +633,18 @@ class ChatGPTAccounts:
             def claim(
                 database: sqlite3.Connection,
             ) -> tuple[_Registration | None, bool]:
-                row = database.execute(
-                    "SELECT id,payload,lease_expires FROM accounts WHERE owner=? AND selected=1",
-                    (owner,),
-                ).fetchone()
+                row = _optional_row(
+                    database.execute(
+                        "SELECT payload,lease_expires FROM accounts WHERE owner=? AND selected=1",
+                        (owner,),
+                    ),
+                    _RENEWAL_ROW,
+                )
                 if row is None:
                     return None, False
+                payload, lease_expiry = row
                 saved = _Registration.model_validate_json(
-                    self._decrypt(owner, row[1])
+                    self._decrypt(owner, payload)
                 )
                 if (
                     saved.tokens is None
@@ -583,7 +662,7 @@ class ChatGPTAccounts:
                     raise AccountFailure(
                         "Credential renewal is not available yet"
                     )
-                if row[2] > now:
+                if lease_expiry > now:
                     return None, True
                 database.execute(
                     "UPDATE accounts SET lease=?,lease_expires=? WHERE owner=? AND id=?",
@@ -661,10 +740,13 @@ class ChatGPTAccounts:
         clear: bool = False,
     ) -> None:
         def finish(database: sqlite3.Connection) -> None:
-            row = database.execute(
-                "SELECT payload FROM accounts WHERE owner=? AND id=? AND lease=?",
-                (owner, registration.id, lease),
-            ).fetchone()
+            row = _optional_row(
+                database.execute(
+                    "SELECT payload FROM accounts WHERE owner=? AND id=? AND lease=?",
+                    (owner, registration.id, lease),
+                ),
+                _CREDENTIAL_ROW,
+            )
             if row is None:
                 raise AccountFailure("Account changed during renewal")
             current = _Registration.model_validate_json(
@@ -687,10 +769,13 @@ class ChatGPTAccounts:
     async def select(self, owner: str, registration: str) -> AccountStatus:
         def choose(database: sqlite3.Connection) -> None:
             if (
-                database.execute(
-                    "SELECT 1 FROM accounts WHERE owner=? AND id=?",
-                    (_owner(owner), registration),
-                ).fetchone()
+                _optional_row(
+                    database.execute(
+                        "SELECT 1 FROM accounts WHERE owner=? AND id=?",
+                        (_owner(owner), registration),
+                    ),
+                    _COUNT_ROW,
+                )
                 is None
             ):
                 raise AccountFailure("Account registration unavailable")
@@ -704,10 +789,13 @@ class ChatGPTAccounts:
 
     async def disconnect(self, owner: str, registration: str) -> bool:
         def remove(database: sqlite3.Connection) -> _Registration:
-            row = database.execute(
-                "SELECT payload FROM accounts WHERE owner=? AND id=?",
-                (_owner(owner), registration),
-            ).fetchone()
+            row = _optional_row(
+                database.execute(
+                    "SELECT payload FROM accounts WHERE owner=? AND id=?",
+                    (_owner(owner), registration),
+                ),
+                _CREDENTIAL_ROW,
+            )
             if row is None:
                 raise AccountFailure("Account registration unavailable")
             saved = _Registration.model_validate_json(
@@ -769,13 +857,22 @@ class ChatGPTAccounts:
         owner: str,
         registration: str,
         change: Callable[[_Registration], _Registration],
+        *,
+        selected_only: bool = False,
     ) -> None:
         def update(database: sqlite3.Connection) -> None:
-            row = database.execute(
-                "SELECT payload FROM accounts WHERE owner=? AND id=?",
-                (_owner(owner), registration),
-            ).fetchone()
+            row = _optional_row(
+                database.execute(
+                    "SELECT payload FROM accounts WHERE owner=? AND id=? AND (selected=1 OR ?=0)",
+                    (_owner(owner), registration, selected_only),
+                ),
+                _CREDENTIAL_ROW,
+            )
             if row is None:
+                if selected_only:
+                    raise AccountFailure(
+                        "Account changed during model catalogue request"
+                    )
                 raise AccountFailure("Account registration unavailable")
             saved = _Registration.model_validate_json(
                 self._decrypt(owner, row[0])
@@ -807,19 +904,23 @@ class ChatGPTAccounts:
         return await self.status(owner)
 
     async def models(self, owner: str) -> tuple[str, ...]:
+        """Return the model catalogue for the still-selected credential."""
         credential = await self.access(owner)
         if credential is None:
             return ()
         saved = next(
             (
                 item
-                for item in await self._registrations(owner)
-                if item.id == credential.registration
+                for selected, item in await self._registrations(owner)
+                if selected and item.id == credential.registration
             ),
             None,
         )
         if saved is None:
-            raise AccountFailure("Account registration unavailable")
+            raise AccountFailure(
+                "Account changed during model catalogue request"
+            )
+        _require_catalog_grant(saved, credential)
         if saved.models_until > int(time.time()):
             return saved.models
         response = await self._json(
@@ -839,16 +940,17 @@ class ChatGPTAccounts:
                 ):
                     available.append(slug)
         selected = tuple(dict.fromkeys(available))
-        await self._update(
-            owner,
-            saved.id,
-            lambda current: current.model_copy(
+
+        def publish(current: _Registration) -> _Registration:
+            _require_catalog_grant(current, credential)
+            return current.model_copy(
                 update={
                     "models": selected,
                     "models_until": int(time.time()) + 60,
                 }
-            ),
-        )
+            )
+
+        await self._update(owner, saved.id, publish, selected_only=True)
         return selected
 
     async def close(self) -> None:
