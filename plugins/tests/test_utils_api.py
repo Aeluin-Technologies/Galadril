@@ -19,7 +19,7 @@ from galadril_plugins.utils.models import (
     ReplyComposition,
     ResponseProfile,
 )
-from galadril_plugins.utils.service import MailService, create_app
+from galadril_plugins.utils.service import MailService, Operation, create_app
 from galadril_plugins.utils.store import MailError, MailStore
 from galadril_plugins.utils.transport import MailTransport
 from pydantic import JsonValue, SecretStr, TypeAdapter
@@ -43,6 +43,103 @@ class FixtureMailService(MailService):
 
 
 class ServiceSecurity(unittest.TestCase):
+    def test_operation_requires_identity_and_enforces_its_stream_limit(
+        self,
+    ) -> None:
+        """Reject unauthorized reads and over-budget bodies before dispatch."""
+        requests: list[tuple[Principal, str, bool]] = []
+
+        class OperationRecorder(MailService):
+            async def operate(
+                self,
+                actor: Principal,
+                value: Operation,
+                *,
+                delegated: bool = False,
+            ) -> JsonValue:
+                requests.append((actor, value.operation, delegated))
+                return []
+
+        async def run() -> None:
+            with tempfile.TemporaryDirectory() as directory:
+                service = OperationRecorder(
+                    MailStore(
+                        Path(directory) / "mail.db", {"one": b"s" * 32}, "one"
+                    ),
+                    MailTransport(),
+                    "k" * 48,
+                    "http://scribe",
+                    {},
+                )
+                max_bytes = 16 * 1024 * 1024
+                prefix = b'{"operation":"accounts"}'
+                padding = b" " * (64 * 1024)
+                started = False
+
+                async def body(size: int) -> AsyncGenerator[bytes, None]:
+                    nonlocal started
+                    started = True
+                    yield prefix
+                    remaining = size - len(prefix)
+                    while remaining:
+                        chunk_size = min(remaining, len(padding))
+                        yield padding[:chunk_size]
+                        remaining -= chunk_size
+
+                headers = {
+                    "x-utils-key": service.key,
+                    "x-utils-tenant": "mail-tenant",
+                    "x-utils-user": "reader",
+                }
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=create_app(service)),
+                    base_url="http://utils",
+                ) as client:
+                    for missing in (
+                        "x-utils-key",
+                        "x-utils-tenant",
+                        "x-utils-user",
+                    ):
+                        with self.subTest(missing=missing):
+                            response = await client.post(
+                                "/operation",
+                                headers={
+                                    key: value
+                                    for key, value in headers.items()
+                                    if key != missing
+                                },
+                                content=body(len(prefix)),
+                            )
+                            self.assertEqual(response.status_code, 403)
+                            self.assertFalse(started)
+                            self.assertEqual(requests, [])
+
+                    accepted = await client.post(
+                        "/operation", headers=headers, content=body(max_bytes)
+                    )
+                    self.assertEqual(accepted.status_code, 200)
+                    self.assertEqual(
+                        requests,
+                        [
+                            (
+                                Principal(tenant="mail-tenant", user="reader"),
+                                "accounts",
+                                False,
+                            )
+                        ],
+                    )
+
+                    requests.clear()
+                    rejected = await client.post(
+                        "/operation",
+                        headers=headers,
+                        content=body(max_bytes + 1),
+                    )
+                    self.assertEqual(rejected.status_code, 413)
+                    self.assertEqual(requests, [])
+
+        asyncio.run(run())
+
     def test_directory_lookup_requires_read_access_and_hides_sender_accounts(
         self,
     ) -> None:
@@ -193,7 +290,6 @@ class ServiceSecurity(unittest.TestCase):
         asyncio.run(run())
 
     def test_proposal_status_accepts_only_a_proposal_id(self) -> None:
-        from galadril_plugins.utils.service import Operation
         from pydantic import ValidationError
 
         self.assertEqual(
@@ -210,7 +306,6 @@ class ServiceSecurity(unittest.TestCase):
     def test_correspondence_views_accept_only_their_bounded_query_fields(
         self,
     ) -> None:
-        from galadril_plugins.utils.service import Operation
         from pydantic import ValidationError
 
         self.assertEqual(
