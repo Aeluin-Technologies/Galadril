@@ -81,6 +81,11 @@ rust_binary(
 )
 
 rust_test(
+    name = "main_lifecycle_test",
+    crate = ":document-compiler",
+)
+
+rust_test(
     name = "queue_test",
     srcs = [
         "tests/queue.rs",
