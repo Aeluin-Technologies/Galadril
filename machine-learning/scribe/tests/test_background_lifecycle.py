@@ -108,11 +108,10 @@ def test_cancel_joins_the_stream_owner_when_a_callback_is_blocked(
             async with httpx.AsyncClient(
                 base_url="http://scribe", transport=httpx.ASGITransport(app=app)
             ) as api:
-                admitted = await api.post(
-                    "/generations",
-                    json=request.model_dump(mode="json")
-                    | {"capability": capability},
-                )
+                payload = request.model_dump(mode="json") | {
+                    "capability": capability
+                }
+                admitted = await api.post("/generations", json=payload)
                 assert admitted.status_code == 202
 
                 async def cancel() -> httpx.Response:
@@ -128,6 +127,22 @@ def test_cancel_joins_the_stream_owner_when_a_callback_is_blocked(
                         await closing_started.wait()
                         job_was_retained = request.id in runtime.jobs
                         capacity_was_retained = runtime.active == 1
+                        if interruption == "single":
+                            replay = await api.post(
+                                "/generations", json=payload
+                            )
+                            assert replay.status_code == 202
+                            assert replay.content == admitted.content
+                            conflicting = await api.post(
+                                "/generations",
+                                json=payload | {"capability": "c" * 64},
+                            )
+                            assert conflicting.status_code == 409
+                            waiting = await api.post(
+                                "/generations",
+                                json=payload | {"id": "d" * 32},
+                            )
+                            assert waiting.status_code == 429
                         if interruption == "disconnect":
                             first = cancellations.pop()
                             first.cancel()
