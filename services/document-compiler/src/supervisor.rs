@@ -17,27 +17,61 @@ use nix::sys::signal::{Signal, killpg};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, getpid, getuid};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinHandle;
 
 use crate::sandbox_policy::WALL_SECONDS;
 
+struct WorkerProcess {
+    pid: Pid,
+    stop_requested: bool,
+}
+
 struct WorkerResources {
-    pid: Option<Pid>,
+    process: Option<WorkerProcess>,
     directory: Option<tempfile::TempDir>,
     _permit: Option<OwnedSemaphorePermit>,
 }
 impl WorkerResources {
-    fn cleanup(&mut self) -> Result<()> {
-        if let Some(pid) = self.pid {
-            match killpg(pid, Signal::SIGKILL) {
-                Ok(()) | Err(Errno::ESRCH) => {},
+    fn request_stop(&mut self) -> Result<()> {
+        if let Some(process) = self.process.as_mut() &&
+            !process.stop_requested
+        {
+            match killpg(process.pid, Signal::SIGKILL) {
+                Ok(()) | Err(Errno::ESRCH) => process.stop_requested = true,
                 Err(error) => return Err(error.into()),
+            };
+        }
+        Ok(())
+    }
+
+    fn queue_cleanup(mut self, runtime: &Handle) -> JoinHandle<Result<()>> {
+        // Signal promptly even if the blocking pool must queue the reap.
+        if self.request_stop().is_err() {
+            tracing::warn!(
+                event.name = "document_compiler.worker.termination_deferred"
+            );
+        }
+        runtime.spawn_blocking(move || {
+            let result = self.cleanup();
+            if result.is_err() {
+                tracing::error!(
+                    event.name = "document_compiler.worker.cleanup_failed"
+                );
             }
+            result
+        })
+    }
+
+    fn cleanup(&mut self) -> Result<()> {
+        self.request_stop()?;
+        if let Some(process) = self.process.as_ref() {
             loop {
-                match waitpid(pid, None) {
+                match waitpid(process.pid, None) {
                     Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) |
                     Err(Errno::ECHILD) => {
-                        self.pid = None;
+                        self.process = None;
                         break;
                     },
                     Ok(_) | Err(Errno::EINTR) => {},
@@ -52,19 +86,20 @@ impl WorkerResources {
     }
 
     async fn completed(&mut self) -> Result<()> {
-        let pid = self.pid.context("Worker already reaped")?;
+        let process =
+            self.process.as_ref().context("Worker already reaped")?;
         loop {
-            match waitpid(pid, Some(WaitPidFlag::WNOHANG)) {
+            match waitpid(process.pid, Some(WaitPidFlag::WNOHANG)) {
                 Ok(WaitStatus::StillAlive) => {
                     tokio::time::sleep(Duration::from_millis(10)).await
                 },
                 Ok(WaitStatus::Exited(_, code)) => {
-                    self.pid = None;
+                    self.process = None;
                     ensure!(code == 0, "Worker failed");
                     return Ok(());
                 },
                 Ok(WaitStatus::Signaled(_, _, _)) => {
-                    self.pid = None;
+                    self.process = None;
                     anyhow::bail!("Worker terminated");
                 },
                 Ok(_) | Err(Errno::EINTR) => {},
@@ -97,34 +132,35 @@ impl Running {
     }
 
     async fn finish<T>(mut self, result: Result<T>) -> Result<T> {
-        let mut resources = self
+        let resources = self
             .resources
             .take()
             .context("Worker resources already transferred")?;
-        let cleanup = tokio::task::spawn_blocking(move || resources.cleanup())
+        let runtime = Handle::try_current()
+            .context("Worker cleanup executor unavailable")?;
+        let cleanup = resources
+            .queue_cleanup(&runtime)
             .await
+            .inspect_err(|_| {
+                tracing::error!(
+                    event.name =
+                        "document_compiler.worker.cleanup_task_failed"
+                );
+            })
             .context("Worker cleanup task failed")
             .and_then(std::convert::identity);
 
-        match (result, cleanup) {
-            (Err(primary), Err(_)) => {
-                tracing::error!(
-                    event.name = "document_compiler.worker.cleanup_failed"
-                );
-                Err(primary)
-            },
-            (result, cleanup) => cleanup.and(result),
-        }
+        result.and_then(|value| cleanup.map(|()| value))
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         if let Some(resources) = self.resources.take() &&
-            let Ok(runtime) = tokio::runtime::Handle::try_current()
+            let Ok(runtime) = Handle::try_current()
         {
             // The finalizer retains its worker permit even after cancellation.
-            drop(runtime.spawn_blocking(move || drop(resources)));
+            drop(resources.queue_cleanup(&runtime));
         }
     }
 }
@@ -204,7 +240,10 @@ fn start(
     )?;
     Ok(Running {
         resources: Some(WorkerResources {
-            pid: Some(pid),
+            process: Some(WorkerProcess {
+                pid,
+                stop_requested: false,
+            }),
             directory: Some(directory),
             _permit: permit,
         }),
@@ -323,9 +362,9 @@ impl Supervisor {
         })
     }
 
-    /// Dropping this future schedules process-group termination and workspace
-    /// removal on the blocking pool. The worker retains its capacity slot
-    /// until cleanup finishes.
+    /// Dropping this future requests process-group termination and schedules
+    /// reaping and workspace removal on the blocking pool. The worker retains
+    /// its capacity slot until cleanup finishes.
     ///
     /// # Errors
     ///
@@ -364,7 +403,7 @@ mod tests {
 
             drop(Running {
                 resources: Some(WorkerResources {
-                    pid: None,
+                    process: None,
                     directory: Some(directory),
                     _permit: Some(permit),
                 }),
