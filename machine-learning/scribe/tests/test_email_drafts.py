@@ -299,10 +299,14 @@ class EmailDrafting(unittest.TestCase):
                         "content": base64.b64encode(b"%PDF-test").decode(),
                         "checksum": hashlib.sha256(b"%PDF-test").hexdigest(),
                     }
-                    denied_headers: tuple[list[tuple[str, str]], ...] = (
+                    denied_headers: tuple[list[tuple[bytes, bytes]], ...] = (
                         [],
-                        [("x-utils-key", "q" * 48)],
-                        [("x-utils-key", "k" * 48), ("x-utils-key", "k" * 48)],
+                        [(b"x-utils-key", b"q" * 48)],
+                        [
+                            (b"x-utils-key", b"k" * 48),
+                            (b"x-utils-key", b"k" * 48),
+                        ],
+                        [(b"x-utils-key", "clé invalide".encode("latin-1"))],
                     )
                     for headers in denied_headers:
                         with self.subTest(header_count=len(headers)):

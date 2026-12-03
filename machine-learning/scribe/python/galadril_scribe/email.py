@@ -429,11 +429,16 @@ async def generate_draft(
 
 
 def _authorize_email_request(incoming: Request, key: str) -> None:
-    """Both private email operations require the same workload credential."""
+    """Require one ASCII workload credential for either private operation.
+
+    The constant-time comparison accepts only ASCII strings.
+    """
     supplied = incoming.headers.getlist("x-utils-key")
     if (
         len(key) < 32
+        or not key.isascii()
         or len(supplied) != 1
+        or not supplied[0].isascii()
         or not hmac.compare_digest(key, supplied[0])
     ):
         raise HTTPException(403, "Email inference unavailable")
