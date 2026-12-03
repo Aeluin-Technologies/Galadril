@@ -1312,6 +1312,34 @@ def test_private_worker_projects_only_provenanced_spans(
         assert not completed.stdout
 
 
+def test_private_worker_reads_admitted_pdf_text_within_the_batch_budget() -> (
+    None
+):
+    from galadril_scribe.private_worker import read_private_sources
+
+    encoded = base64.b64encode(_text_pdf()).decode()
+    assert read_private_sources(
+        (("text", "Cover sheet"), ("pdf", encoded))
+    ) == [
+        "Cover sheet",
+        "Evidence about Lorraine",
+    ]
+
+    with pytest.raises(ValueError, match="Private PDF text limit"):
+        read_private_sources(
+            (("text", "a" * 65536),) * 2
+            + (("text", "b" * (65536 - 8)), ("pdf", encoded))
+        )
+    with pytest.raises(ValueError, match="Private PDF exceeds limits"):
+        read_private_sources(
+            (("pdf", base64.b64encode(b"Not a PDF").decode()),)
+        )
+    with pytest.raises(ValueError, match="requires a readable text layer"):
+        read_private_sources(
+            (("pdf", base64.b64encode(_text_pdf("")).decode()),)
+        )
+
+
 def test_private_projection_masks_contact_and_abbreviated_names() -> None:
     from galadril_scribe.private_names import pseudonymize
 

@@ -131,8 +131,18 @@ def _extract(value: str, remaining: int) -> str:
     return "\f".join(pages)
 
 
-def _sources(batch: PrivateBatch) -> list[str]:
-    """Apply the remaining batch allowance before materializing each PDF."""
+def read_private_sources(batch: PrivateBatch) -> list[str]:
+    """Decode admitted PDF sources and preserve original batch ordering.
+
+    Args:
+        batch: Validated text and encoded PDF entries in request order.
+
+    Returns:
+        Source texts with PDF pages separated by form feeds.
+
+    Raises:
+        ValueError: A source exceeds its PDF, text, or remaining batch budget.
+    """
     remaining = _MAX_CHARS
     sources: list[str] = []
     for kind, value in batch:
@@ -179,7 +189,7 @@ def main() -> None:
                 raise ValueError("Private input exceeds limit")
             batch = PRIVATE_BATCH.validate_json(payload)
             del payload
-            sources = _sources(batch)
+            sources = read_private_sources(batch)
             del batch
 
             def detect(text: str) -> list[tuple[int, int]]:
