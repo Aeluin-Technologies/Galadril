@@ -119,25 +119,36 @@ produce a forbidden-lint error. The compiler's
 [supervisor and sandbox policy tests](https://app.buildbuddy.io/invocation/8aa22c11-b0b2-484b-84e6-070329b769ae)
 passed after documenting their five error contracts.
 
-| Scope | Owner | Current state |
-| --- | --- | --- |
-| Gateway | Gateway agent | Assigned. Reuse the PostgreSQL and earlier production reviews below. |
-| Registry and ontologies | In review | Rustdoc remediates audited Clippy diagnostics. Reuse the Registry Python client and pipeline lifecycle evidence below. |
-| Vision streaming, actors, Kafka and runtime telemetry | Vision orchestration agent | Assigned. Owns the corresponding production files and tests, including startup and shutdown. |
-| Vision compute and inference | Queued | Owns production compute and inference adapters. |
-| Vision PostgreSQL and GOL persistence | Queued | Owns production persistence and corresponding contracts. |
-| Vision test typing | Queued | Owns tests outside the active Vision worktrees. Transfer overlapping files after their owner finishes. |
-| MCP service and core | MCP agent | Assigned. Core paths previously verified stay in scope for changes since verification. |
-| Scribe and Pengolo | Queued | Coordinate affected Gateway contracts with the Gateway owner. |
-| Frontend TypeScript and Vue | Frontend agent | Pipeline workspace characterization and component boundaries are in review. Reuse verified coverage tooling and follow the frontend guidance. |
-| Machine learning and inference libraries | Queued | Separate production packages from the Vision compute adapter. |
-| Plugins and remaining first-party packages | Queued | Resolve ownership using tracked paths and Bazel package boundaries. |
-| Workspace gates, lockfiles, shared contracts and this inventory | Integration owner | Owns CI restoration, baseline evidence and consumer verification. |
+The next CI-scope Rustfmt, Clippy, and Rustc run identified 34 distinct
+missing `# Errors` sections, 21 in Gateway and 13 in Intake. The follow-up
+documents only those contracts, including sources compiled through
+standalone Gateway tests. Intake remains at workspace `deny`. The exact
+CI selection of 85 Rust targets passes with the strict lockfile, as does
+workspace Rustdoc.
+[Failing diagnostic run](https://app.buildbuddy.io/invocation/69c63b0e-c1e1-47c7-a924-9740cf656d75),
+[passing engineering run](https://app.buildbuddy.io/invocation/72ed71db-45bc-4c00-a6c0-57336dcff9f7),
+[Rustdoc](https://app.buildbuddy.io/invocation/93da11ba-1d8e-4720-b23c-60153a5055d7).
 
-Each active owner works in a separate checkout rooted at the merged revision.
-Record exact examined paths, changes, targeted validation and integration
-independently. Reconcile cross-component contracts in the integration checkout
-and verify the consolidated changes before marking a workspace gate complete.
+### Implementation assignments
+
+This session has three concurrent implementation slots. Each slot owns a
+bounded set of files in an isolated worktree. The integration owner manages
+the queue, shared contracts, lockfiles, workspace CI and this inventory.
+
+| Scope | Implementation lot | State |
+| --- | --- | --- |
+| Frontend | `front/dashboard` paginated search and its administration tests, with the active palette as a browser consumer. | Active |
+| Inference | Grounded SAM processor and ONNX tensor contracts, model regression tests, and their direct Bazel declarations. | Active |
+| Cross-cutting Python typing | Amarth graph node types and cascades in the router, estimators and simulator. Vision is a consumer for validation. | Active |
+| Vision | Remaining streaming and actor typing, then compute contracts and PostgreSQL/GOL integration. Allocate test typing independently where file ownership permits. | Ready |
+| Gateway | Continue production CRAP remediation and domain contract review beyond the documented Rustdoc and callback lots. | Ready |
+| Registry and GOL | Continue production contracts and coverage after the Registry Rustdoc and Cedar archive fixes. | Ready |
+| MCP and plugins | Extend strict boundary coverage to remaining first-party plugins. Reuse verified MCP core and service evidence. | Ready |
+| Scribe and Pengolo | Continue runtime and tool contract remediation after the document tools and sandbox transport lots. | Ready |
+
+Every handoff identifies the reviewed files, patch, before-and-after
+diagnostics, and targeted BuildBuddy evidence. Consumers and consolidated
+gates are verified from the integration checkout.
 
 ### First integrated fixes
 
