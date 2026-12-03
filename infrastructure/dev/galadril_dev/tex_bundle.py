@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import fcntl
 import gzip
 import hashlib
+import io
 import json
 import os
 import struct
 import tarfile
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
+from http.client import HTTPResponse
 from pathlib import Path, PurePosixPath
 from threading import Event
-from typing import BinaryIO, Protocol, cast
+from typing import Protocol, cast
 
 SOURCE_URL = "https://data1b.fullyjustified.net/tlextras-2022.0r0.tar"
 SOURCE_SHA256 = (
@@ -32,7 +33,7 @@ class BundleError(RuntimeError):
 
 
 class Readable(Protocol):
-    def read(self, size: int = -1) -> bytes: ...
+    def read(self, size: int, /) -> bytes: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,19 +43,27 @@ class BundleResult:
     source_sha256: str
 
 
-class HashingReader:
+class HashingReader(io.RawIOBase):
+    """Hashes a bounded source stream without taking ownership of it."""
+
     __slots__ = ("source", "digest", "count", "stop")
 
     def __init__(self, source: Readable, stop: Event | None) -> None:
+        super().__init__()
         self.source = source
         self.digest = hashlib.sha256()
         self.count = 0
         self.stop = stop
 
-    def read(self, size: int = -1) -> bytes:
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        if self.closed:
+            raise ValueError("Bundle source reader is closed")
         if self.stop is not None and self.stop.is_set():
             raise BundleError("Bundle preparation cancelled")
-        if size < 0:
+        if size is None or size < 0:
             raise BundleError("Unbounded source read refused")
         data = self.source.read(size)
         self.count += len(data)
@@ -72,7 +81,22 @@ def pack(
     progress: Callable[[int, int], None] | None = None,
     stop: Event | None = None,
 ) -> BundleResult:
-    """Stream files into TTB v1 and retain any existing verified bundle on failure."""
+    """Package the distribution as TTB v1 without extracting archive paths.
+
+    Args:
+        source: Caller-owned stream of the official tar distribution.
+        destination: Directory locked against concurrent writers.
+        expected_sha256: Digest of the entire source stream, including padding.
+        progress: Optional callback receiving file count and output bytes.
+        stop: Optional event checked before each source read.
+
+    Returns:
+        Provenance for the bundle after the source digest is verified.
+
+    Raises:
+        BundleError: Validation or cancellation prevented publication.
+        OSError: The destination could not be opened or updated.
+    """
     if destination.is_symlink():
         raise BundleError("Bundle directory must not be a symlink")
     destination.mkdir(parents=True, exist_ok=True)
@@ -105,9 +129,7 @@ def _pack(
     try:
         with partial.open("w+b") as output:
             output.write(bytes(70))
-            with tarfile.open(
-                fileobj=cast(BinaryIO, reader), mode="r|"
-            ) as archive:
+            with tarfile.open(fileobj=reader, mode="r|") as archive:
                 for member in archive:
                     if member.isdir():
                         continue
@@ -208,25 +230,46 @@ def _publish(path: Path, content: str) -> None:
 
 
 def cached(destination: Path) -> BundleResult | None:
+    """Returns the cached bundle after checking its digest and source identity.
+
+    Returns:
+        Verified metadata, or None when either required cache file is absent.
+
+    Raises:
+        BundleError: A cache file is unsafe or its provenance is invalid.
+        OSError: Cache files could not be read.
+    """
+
     bundle = destination / "bundle.ttb"
     metadata = destination / "provenance.json"
     if not bundle.is_file() or not metadata.is_file():
         return None
     if bundle.is_symlink() or metadata.is_symlink():
         raise BundleError("Bundle cache must not contain symlinks")
-    value: object = json.loads(metadata.read_text())
+    try:
+        value = cast(object, json.loads(metadata.read_text(encoding="utf-8")))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise BundleError("Invalid bundle provenance") from error
     if not isinstance(value, dict):
         raise BundleError("Invalid bundle provenance")
-    result = BundleResult(
-        str(value.get("sha256", "")),
-        int(value.get("files", 0)),
-        str(value.get("source_sha256", "")),
-    )
+
+    fields = cast(Mapping[object, object], value)
+    sha256 = fields.get("sha256")
+    files = fields.get("files")
+    source_sha256 = fields.get("source_sha256")
+    if (
+        not isinstance(sha256, str)
+        or type(files) is not int
+        or not 1 <= files <= MAX_FILES
+        or not isinstance(source_sha256, str)
+    ):
+        raise BundleError("Invalid bundle provenance")
+
     with bundle.open("rb") as handle:
         digest = hashlib.file_digest(handle, "sha256").hexdigest()
-    if result.sha256 != digest or result.source_sha256 != SOURCE_SHA256:
+    if sha256 != digest or source_sha256 != SOURCE_SHA256:
         raise BundleError("Bundle cache does not match its verified provenance")
-    return result
+    return BundleResult(sha256, files, source_sha256)
 
 
 def download(
@@ -235,7 +278,14 @@ def download(
     progress: Callable[[int, int], None] | None = None,
     stop: Event | None = None,
 ) -> BundleResult:
-    """The downloader runs outside the compiler's secret-free networkless workers."""
+    """Reuse a verified cache or stream the pinned TeX distribution over HTTPS.
+
+    The downloader runs outside the networkless compiler workers.
+
+    Raises:
+        BundleError: The response or cache cannot be verified or work is cancelled.
+        OSError: The download or destination I/O failed.
+    """
     existing = cached(destination)
     if existing is not None:
         return existing
@@ -243,8 +293,11 @@ def download(
         SOURCE_URL, headers={"User-Agent": "Galadril-Tectonic-Bootstrap/1"}
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with contextlib.closing(opener.open(request, timeout=60)) as response:
-        if response.status != 200 or not response.geturl().startswith(
+    response = cast(object, opener.open(request, timeout=60))
+    if not isinstance(response, HTTPResponse):
+        raise BundleError("Unexpected official distribution response")
+    with response:
+        if response.status != 200 or not response.url.startswith(
             "https://data1b.fullyjustified.net/"
         ):
             raise BundleError("Unexpected official distribution response")
@@ -253,10 +306,15 @@ def download(
         )
 
 
+class _Arguments(argparse.Namespace):
+    destination: Path
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    args = parser.parse_args()
+    args = _Arguments()
+    parser.parse_args(namespace=args)
     result = download(
         args.destination,
         progress=lambda files, size: print(

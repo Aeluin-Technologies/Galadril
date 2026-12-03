@@ -5,13 +5,20 @@ from __future__ import annotations
 import gzip
 import hashlib
 import io
+import json
 import struct
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
-from infrastructure.dev.galadril_dev.tex_bundle import BundleError, pack
+from infrastructure.dev.galadril_dev.tex_bundle import (
+    SOURCE_SHA256,
+    BundleError,
+    BundleResult,
+    cached,
+    pack,
+)
 
 
 def archive(entries: list[tuple[str, bytes]]) -> bytes:
@@ -25,6 +32,32 @@ def archive(entries: list[tuple[str, bytes]]) -> bytes:
 
 
 class BundleTest(unittest.TestCase):
+    def test_cache_requires_typed_provenance(self) -> None:
+        content = b"existing verified bundle"
+        digest = hashlib.sha256(content).hexdigest()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "bundle.ttb").write_bytes(content)
+            metadata = root / "provenance.json"
+            provenance: dict[str, object] = {
+                "sha256": digest,
+                "files": 1,
+                "source_sha256": SOURCE_SHA256,
+            }
+            metadata.write_text(json.dumps(provenance), encoding="utf-8")
+            self.assertEqual(
+                cached(root), BundleResult(digest, 1, SOURCE_SHA256)
+            )
+
+            for invalid_count in ("1", True, 0, -1):
+                with self.subTest(files=invalid_count):
+                    metadata.write_text(
+                        json.dumps({**provenance, "files": invalid_count}),
+                        encoding="utf-8",
+                    )
+                    with self.assertRaisesRegex(BundleError, "provenance"):
+                        cached(root)
+
     def test_complete_resources_are_packed_deterministically_with_valid_hashes(
         self,
     ) -> None:
