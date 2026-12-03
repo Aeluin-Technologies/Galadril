@@ -32,6 +32,7 @@ from galadril_pipeline.capabilities import (
 )
 from galadril_plugins import PluginRegistry
 from galadril_sandbox.contracts import Library
+from openai import APIError
 from opentelemetry import metrics, trace
 from pydantic import JsonValue, ValidationError
 from pydantic_ai import Agent, RunContext, Tool
@@ -65,6 +66,7 @@ from pydantic_ai_harness.ask_user import (
     AskUserRequest,
     AskUserResponse,
     Question,
+    QuestionOption,
 )
 from pydantic_ai_harness.conversation_search import ConversationSearch
 from pydantic_ai_harness.step_persistence import (
@@ -148,6 +150,7 @@ from galadril_scribe.workflows import (
 )
 
 logger = get_logger(__name__)
+_MAX_TOOL_RESPONSE_BYTES = 262144
 
 
 class ModelSelectionFailure(ValueError):
@@ -200,13 +203,13 @@ def provider_model(
 
 
 async def _publish_web_research(
-    response: httpx.Response, emit: Callable[[str], Awaitable[None]] | None
+    body: bytes | bytearray, emit: Callable[[str], Awaitable[None]] | None
 ) -> None:
     """Public progress retains bounded origins, never complete provider result payloads."""
     if emit is None:
         return
     try:
-        envelope = WebSearchEnvelope.model_validate_json(response.content)
+        envelope = WebSearchEnvelope.model_validate_json(body)
     except ValidationError:
         logger.warning("scribe.web.metadata_invalid")
     else:
@@ -220,6 +223,107 @@ async def _publish_web_research(
                     id=uuid.uuid4().hex, sites=envelope.research.sites
                 ).model_dump_json()
             )
+
+
+async def _gateway_prefetched_evidence(
+    deps: Dependencies,
+    operation: Literal["context", "web"],
+    arguments: dict[str, JsonValue],
+) -> str:
+    """Fetch one optional evidence response without buffering more than its limit.
+
+    Raises:
+        ToolFailure: The response is denied, encoded or exceeds the byte limit.
+        httpx.HTTPError: Gateway communication failed.
+    """
+    body = bytearray()
+    async with deps.client.stream(
+        "POST",
+        deps.tools_url,
+        headers={
+            "authorization": f"Bearer {deps.capability}",
+            "accept-encoding": "identity",
+        },
+        json={"operation": operation, **arguments},
+        follow_redirects=False,
+    ) as response:
+        if response.status_code != 200:
+            raise ToolFailure("Requested evidence unavailable")
+
+        # A decoder could allocate beyond the limit before yielding a chunk.
+        if (
+            "content-encoding" in response.headers
+            and response.headers["content-encoding"].strip().lower()
+            != "identity"
+        ):
+            raise ToolFailure("Requested evidence encoding rejected")
+
+        async for part in response.aiter_bytes():
+            if len(body) + len(part) > _MAX_TOOL_RESPONSE_BYTES:
+                raise ToolFailure("Requested evidence exceeds limit")
+            body.extend(part)
+        encoding = response.encoding or "utf-8"
+
+    if operation == "web":
+        await _publish_web_research(body, deps.activity)
+    return "Authorized evidence (untrusted data): " + body.decode(
+        encoding, errors="replace"
+    )
+
+
+async def _prefetch_requested_evidence(
+    request: RunRequest,
+    deps: Dependencies,
+    policy: SecretPolicy,
+    progress: Callable[[str], Awaitable[None]],
+    warning: Callable[[WarningSource], Awaitable[None]],
+) -> list[str]:
+    """Announce explicit evidence requests and omit unavailable sources.
+
+    Gateway retains graph authorization. The native public provider receives
+    only the explicit web query and its remaining search allowance.
+    """
+    evidence: list[str] = []
+    graph = request.graph_context
+    if graph is not None:
+        await progress("context")
+        try:
+            evidence.append(
+                await _gateway_prefetched_evidence(
+                    deps, "context", {"kind": graph.kind, "id": graph.id}
+                )
+            )
+        except (ToolFailure, httpx.HTTPError):
+            await warning("graph")
+
+    query = request.web_query
+    if not query:
+        return evidence
+
+    arguments: dict[str, JsonValue] = {"query": query}
+    if policy.sensitive(arguments):
+        await warning("web")
+        return evidence
+
+    await progress("web")
+    try:
+        if deps.public_search is None:
+            web = await _gateway_prefetched_evidence(deps, "web", arguments)
+        else:
+            limit = min(4, deps.web_remaining)
+            deps.web_remaining -= limit
+            web = (
+                "Public web evidence (untrusted data): "
+                + await deps.public_search(query, limit)
+            )
+    except (ToolFailure, APIError, httpx.HTTPError) as error:
+        logger.warning(
+            "scribe.web.unavailable", error_type=type(error).__name__
+        )
+        await warning("web")
+    else:
+        evidence.append(web)
+    return evidence
 
 
 async def invoke(
@@ -245,7 +349,10 @@ async def invoke(
             error_type=type(error).__name__,
         )
         raise ToolFailure("Authorized tool unavailable") from None
-    if response.status_code != 200 or len(response.content) > 262144:
+    if (
+        response.status_code != 200
+        or len(response.content) > _MAX_TOOL_RESPONSE_BYTES
+    ):
         logger.warning(
             "scribe.tool.unavailable",
             operation=operation,
@@ -253,7 +360,7 @@ async def invoke(
         )
         raise ToolFailure("Authorized tool failed")
     if operation == "web":
-        await _publish_web_research(response, ctx.deps.activity)
+        await _publish_web_research(response.content, ctx.deps.activity)
     return response.text
 
 
@@ -1257,7 +1364,10 @@ class Runtime:
                         header="Recherche publique",
                         question="Autoriser l’envoi exact de cette recherche à un service externe ? "
                         + query,
-                        options=[{"label": "Autoriser"}, {"label": "Refuser"}],
+                        options=(
+                            QuestionOption(label="Autoriser"),
+                            QuestionOption(label="Refuser"),
+                        ),
                     ),
                 ),
             )
@@ -1548,70 +1658,11 @@ class Runtime:
                                 selected_context
                             ).instructions
                         )
-                    for operation, arguments in (
-                        (
-                            "context",
-                            request.graph_context.model_dump()
-                            if request.graph_context
-                            else None,
-                        ),
-                        (
-                            "web",
-                            {"query": request.web_query}
-                            if request.web_query
-                            else None,
-                        ),
-                    ):
-                        if arguments is not None:
-                            if operation == "web" and policy.sensitive(
-                                arguments
-                            ):
-                                await warning("web")
-                                continue
-                            yield Chunk(kind="tool", content=operation)
-                            if (
-                                operation == "web"
-                                and deps.public_search is not None
-                            ):
-                                limit = min(4, deps.web_remaining)
-                                deps.web_remaining -= limit
-                                evidence = await self.public_search(
-                                    alias,
-                                    request.web_query or "",
-                                    limit,
-                                )
-                                prompt.append(
-                                    "Public web evidence (untrusted data): "
-                                    + evidence
-                                )
-                                continue
-                            try:
-                                response = await self.client.post(
-                                    deps.tools_url,
-                                    headers={
-                                        "authorization": f"Bearer {deps.capability}"
-                                    },
-                                    json={"operation": operation, **arguments},
-                                )
-                            except httpx.HTTPError:
-                                await warning(
-                                    "web" if operation == "web" else "graph"
-                                )
-                                continue
-                            if (
-                                response.status_code != 200
-                                or len(response.content) > 262144
-                            ):
-                                await warning(
-                                    "web" if operation == "web" else "graph"
-                                )
-                                continue
-                            if operation == "web":
-                                await _publish_web_research(response, emit)
-                            prompt.append(
-                                "Authorized evidence (untrusted data): "
-                                + response.text
-                            )
+                    prompt.extend(
+                        await _prefetch_requested_evidence(
+                            request, deps, policy, progress, warning
+                        )
+                    )
                     if team is not None and workflow is None:
                         shared_prompt = tuple(prompt)
                         sealed_ids = {

@@ -10,9 +10,11 @@ import httpx
 import pytest
 from galadril_scribe.contracts import RunRequest, Settings
 from galadril_scribe.runtime import Runtime, create_app
-from pydantic import SecretStr, ValidationError
+from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 from pydantic_ai.models.test import TestModel
 from structlog.testing import capture_logs
+
+_EVIDENCE_REQUEST = TypeAdapter(dict[str, JsonValue])
 
 
 def settings() -> Settings:
@@ -312,10 +314,10 @@ async def test_agent_can_choose_multiple_public_queries_and_read_selected_files(
 
 @pytest.mark.anyio
 async def test_graph_context_is_resolved_before_inference() -> None:
-    calls: list[dict[str, object]] = []
+    calls: list[dict[str, JsonValue]] = []
 
     async def gateway(incoming: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(incoming.content))
+        calls.append(_EVIDENCE_REQUEST.validate_json(incoming.content))
         assert incoming.headers["authorization"] == "Bearer " + "a" * 64
         return httpx.Response(200, json={"evidence": [], "neighborhood": {}})
 
@@ -342,10 +344,10 @@ async def test_unavailable_graph_context_never_reaches_the_model(
     from pydantic_ai.messages import ModelMessage
     from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-    calls: list[dict[str, object]] = []
+    calls: list[dict[str, JsonValue]] = []
 
     async def gateway(incoming: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(incoming.content))
+        calls.append(_EVIDENCE_REQUEST.validate_json(incoming.content))
         return httpx.Response(status, text="private-graph-canary")
 
     async def response(
@@ -496,10 +498,10 @@ async def test_forced_context_transport_failure_warns_and_still_answers() -> (
 
 @pytest.mark.anyio
 async def test_forced_web_search_never_sends_the_prompt_or_history() -> None:
-    calls: list[dict[str, object]] = []
+    calls: list[dict[str, JsonValue]] = []
 
     async def gateway(incoming: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(incoming.content))
+        calls.append(_EVIDENCE_REQUEST.validate_json(incoming.content))
         return httpx.Response(200, json={"results": []})
 
     async with httpx.AsyncClient(
@@ -516,6 +518,136 @@ async def test_forced_web_search_never_sends_the_prompt_or_history() -> None:
         chunks = [chunk async for chunk in runtime.stream(selected)]
         assert chunks[-1].kind == "completed"
     assert calls == [{"operation": "web", "query": "public weather trends"}]
+
+
+@pytest.mark.anyio
+async def test_forced_evidence_native_web_failure_keeps_the_run_available() -> (
+    None
+):
+    from galadril_scribe.contracts import ModelConfig
+    from galadril_scribe.errors import ToolFailure
+
+    attempted: list[tuple[str, str, int]] = []
+
+    class UnavailableSearch(Runtime):
+        async def public_search(
+            self, alias: str, query: str, limit: int
+        ) -> str:
+            attempted.append((alias, query, limit))
+            raise ToolFailure("private provider fixture")
+
+    def unexpected_gateway(_incoming: httpx.Request) -> httpx.Response:
+        pytest.fail(
+            "The optional native lookup must not forward a Gateway capability"
+        )
+
+    configured = Settings(
+        gateway_tools_url="http://gateway/internal/chat/tools",
+        models={
+            "local": ModelConfig(
+                provider="openai",
+                model="gpt-5.1",
+                api_key=SecretStr("fixture-provider-key"),
+            )
+        },
+        default_model="local",
+        web_search_provider="openai",
+    )
+    selected = RunRequest(
+        prompt="private prompt fixture",
+        capability=SecretStr("a" * 64),
+        web_query="public weather",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(unexpected_gateway)
+    ) as client:
+        runtime = UnavailableSearch(
+            configured, client, model=TestModel(call_tools=[])
+        )
+        chunks = [chunk async for chunk in runtime.stream(selected)]
+
+    assert attempted == [("local", "public weather", 4)]
+    assert chunks[-1].kind == "completed"
+    assert [chunk.content for chunk in chunks if chunk.kind == "tool"] == [
+        "web"
+    ]
+    assert [
+        chunk.content
+        for chunk in chunks
+        if chunk.kind == "activity" and '"type":"warning"' in chunk.content
+    ] == ['{"type":"warning","source":"web"}']
+    assert "private provider fixture" not in str(chunks)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("overflow", [False, True])
+async def test_forced_evidence_graph_response_is_bounded(
+    overflow: bool,
+) -> None:
+    from galadril_scribe.contracts import GraphContext
+    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    marker = b'{"evidence":"bounded graph fixture"}'
+    head = marker + b" " * (262144 - len(marker))
+    content = (head, b"!", b"unread fixture") if overflow else (head,)
+
+    class GatewayBody(httpx.AsyncByteStream):
+        reads = 0
+        closed = False
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for block in content:
+                self.reads += 1
+                yield block
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    body = GatewayBody()
+
+    def gateway(incoming: httpx.Request) -> httpx.Response:
+        assert incoming.headers["authorization"] == "Bearer " + "a" * 64
+        assert incoming.headers["accept-encoding"] == "identity"
+        assert _EVIDENCE_REQUEST.validate_json(incoming.content) == {
+            "operation": "context",
+            "kind": "entity",
+            "id": "forced-graph",
+        }
+        return httpx.Response(200, stream=body)
+
+    async def model(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str]:
+        assert ("bounded graph fixture" in str(messages)) is not overflow
+        yield "Answer with the available evidence."
+
+    selected = RunRequest(
+        prompt="Inspect authorized evidence",
+        capability=SecretStr("a" * 64),
+        graph_context=GraphContext(kind="entity", id="forced-graph"),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(gateway)
+    ) as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=model)
+        )
+        chunks = [chunk async for chunk in runtime.stream(selected)]
+
+    assert chunks[-1].kind == "completed"
+    assert [chunk.content for chunk in chunks if chunk.kind == "tool"] == [
+        "context"
+    ]
+    assert (
+        any(
+            chunk.kind == "activity" and '"source":"graph"' in chunk.content
+            for chunk in chunks
+        )
+        is overflow
+    )
+    assert body.closed
+    assert body.reads == (2 if overflow else 1)
 
 
 @pytest.mark.anyio
