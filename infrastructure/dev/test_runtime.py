@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import ssl
 import unittest
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
 from pydantic import SecretStr
+from rich.console import Console
 
+from infrastructure.dev.galadril_dev import cli
 from infrastructure.dev.galadril_dev.bootstrap import Bootstrap, State
 from infrastructure.dev.galadril_dev.files import BootstrapError
 from infrastructure.dev.galadril_dev.runtime import (
@@ -56,10 +60,6 @@ class _RuntimeBootstrap(Bootstrap):
 
 class RuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_cli_output_is_english_even_with_french_locale(self) -> None:
-        from rich.console import Console
-
-        from infrastructure.dev.galadril_dev import cli
-
         output = StringIO()
         bootstrap = _RuntimeBootstrap()
         args = cli.parser().parse_args(
@@ -72,6 +72,146 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
             await cli.execute(args, Console(file=output, width=160))
         self.assertIn("Private configuration ready", output.getvalue())
         self.assertIn("Next command: up", output.getvalue())
+
+    async def test_interactive_init_keeps_the_key_private_and_respects_trust_choice(
+        self,
+    ) -> None:
+        bootstrap = _RuntimeBootstrap()
+        args = cli.parser().parse_args([], namespace=cli.Arguments())
+        output = StringIO()
+        with (
+            patch.object(cli, "Bootstrap", return_value=bootstrap),
+            patch.object(
+                _RuntimeBootstrap, "initialize", wraps=bootstrap.initialize
+            ) as initialize,
+            patch("sys.stdin.isatty", return_value=True),
+            patch.object(cli.Prompt, "ask", return_value="init"),
+            patch.object(cli.Confirm, "ask", side_effect=[True, False]),
+            patch.object(
+                cli.getpass, "getpass", return_value="synthetic-wizard-key"
+            ),
+            patch.object(cli.runtime, "trust", new_callable=AsyncMock) as trust,
+        ):
+            await cli.execute(args, Console(file=output))
+
+        initialize.assert_awaited_once_with(
+            import_env=None, openai_key=SecretStr("synthetic-wizard-key")
+        )
+        trust.assert_not_awaited()
+        self.assertNotIn("synthetic-wizard-key", output.getvalue())
+
+    async def test_up_prepares_bundle_before_starting_with_selected_pull_policy(
+        self,
+    ) -> None:
+        bootstrap = _RuntimeBootstrap(
+            {"AUTH_PUBLIC_ORIGIN": "https://galadril.test"}
+        )
+        actions: list[tuple[str, Bootstrap, Console | bool]] = []
+
+        async def prepare(config: Bootstrap, output: Console) -> None:
+            actions.append(("prepare", config, output))
+
+        async def start(config: Bootstrap, *, pull: bool) -> None:
+            actions.append(("start", config, pull))
+
+        args = cli.parser().parse_args(
+            ["up", "--no-pull", "--no-input"], namespace=cli.Arguments()
+        )
+        console = Console(file=StringIO())
+        with (
+            patch.object(cli, "Bootstrap", return_value=bootstrap),
+            patch.object(cli, "prepare_bundle", new=prepare),
+            patch.object(cli.runtime, "start", new=start),
+        ):
+            await cli.execute(args, console)
+
+        self.assertEqual(
+            actions,
+            [("prepare", bootstrap, console), ("start", bootstrap, False)],
+        )
+
+    async def test_trust_installs_the_ca_once_after_initializing(self) -> None:
+        bootstrap = _RuntimeBootstrap()
+        args = cli.parser().parse_args(
+            ["trust", "--trust", "--no-input"], namespace=cli.Arguments()
+        )
+        output = StringIO()
+        with (
+            patch.object(cli, "Bootstrap", return_value=bootstrap),
+            patch.object(cli.runtime, "trust", new_callable=AsyncMock) as trust,
+        ):
+            await cli.execute(args, Console(file=output))
+
+        trust.assert_awaited_once_with(bootstrap)
+        self.assertIn("Local CA installed", output.getvalue())
+
+    async def test_headless_tenant_needs_a_password_file_before_enrollment(
+        self,
+    ) -> None:
+        args = cli.parser().parse_args(
+            ["tenant", "--email", "example@test.invalid", "--no-input"],
+            namespace=cli.Arguments(),
+        )
+        with patch.object(
+            cli.accounts, "enroll", new_callable=AsyncMock
+        ) as enroll:
+            with self.assertRaisesRegex(BootstrapError, "--password-file"):
+                await cli.execute(args, Console(file=StringIO()))
+
+        enroll.assert_not_awaited()
+
+    async def test_doctor_checks_login_without_following_redirects_or_env_proxies(
+        self,
+    ) -> None:
+        bootstrap = _RuntimeBootstrap(
+            {"AUTH_PUBLIC_ORIGIN": "https://galadril.test"}
+        )
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        requests: list[httpx.Request] = []
+
+        def unavailable(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(503)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(unavailable))
+        args = cli.parser().parse_args(
+            ["doctor", "--no-input"], namespace=cli.Arguments()
+        )
+        with (
+            patch.object(cli, "Bootstrap", return_value=bootstrap),
+            patch.object(cli.runtime, "validate_host", new_callable=AsyncMock),
+            patch.object(
+                cli.runtime,
+                "containers",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
+            patch.object(
+                cli.runtime, "wait_for_compiler", new_callable=AsyncMock
+            ) as ready,
+            patch.object(
+                ssl, "create_default_context", return_value=context
+            ) as default_context,
+            patch.object(
+                httpx, "AsyncClient", return_value=client
+            ) as configured_client,
+        ):
+            with self.assertRaisesRegex(
+                BootstrapError, "HTTPS application is unavailable"
+            ):
+                await cli.execute(args, Console(file=StringIO()))
+
+        ready.assert_awaited_once_with(bootstrap)
+        default_context.assert_called_once_with(
+            cafile=str(bootstrap.state / "identity/ca.pem")
+        )
+        configured_client.assert_called_once_with(
+            verify=context, trust_env=False, timeout=10, follow_redirects=False
+        )
+        self.assertEqual(
+            [str(request.url) for request in requests],
+            ["https://galadril.test/login"],
+        )
 
     async def test_readiness_uses_health_rpc_instead_of_otlp_log_output(
         self,
