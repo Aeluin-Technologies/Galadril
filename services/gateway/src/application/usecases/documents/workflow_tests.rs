@@ -381,11 +381,18 @@ impl PengoloObjects for Journal {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ExtractionIssue {
+    Missing,
+    Unavailable,
+    Warning(&'static str),
+}
+
 struct Agent {
     journal: Arc<Journal>,
     parse_revision: &'static str,
     parse_warnings: Vec<String>,
-    extraction_warning: Option<&'static str>,
+    extraction_issue: Option<ExtractionIssue>,
     embedding_profile: Option<&'static str>,
 }
 
@@ -429,17 +436,24 @@ impl ConversationAgent for Agent {
                     .and_then(Value::as_str)
                     .context("Indexing must identify evidence to extract")?;
                 self.journal.record(Call::Extract(id.to_owned()))?;
-                if self.extraction_warning == Some("extraction_unavailable") {
-                    anyhow::bail!("Extraction temporarily unavailable");
-                }
-                let facts = if self.extraction_warning.is_none() {
-                    json!([{"subject": "Alice", "predicate": "submitted", "object": "an appeal"}])
-                } else {
-                    json!([])
+                let (facts, warnings) = match self.extraction_issue {
+                    Some(ExtractionIssue::Missing) => {
+                        return Ok(json!({"passages": [], "warnings": []}));
+                    },
+                    Some(ExtractionIssue::Unavailable) => {
+                        anyhow::bail!("Extraction temporarily unavailable");
+                    },
+                    Some(ExtractionIssue::Warning(warning)) => {
+                        (json!([]), vec![warning])
+                    },
+                    None => (
+                        json!([{"subject": "Alice", "predicate": "submitted", "object": "an appeal"}]),
+                        Vec::new(),
+                    ),
                 };
                 Ok(json!({
                     "passages": [{"id": id, "facts": facts}],
-                    "warnings": self.extraction_warning.into_iter().collect::<Vec<_>>(),
+                    "warnings": warnings,
                 }))
             },
             DocumentOperation::Embed => {
@@ -589,7 +603,7 @@ async fn search_fixture(scope: SearchScope) -> Result<SearchPage> {
         journal: journal.clone(),
         parse_revision: "",
         parse_warnings: Vec::new(),
-        extraction_warning: None,
+        extraction_issue: None,
         embedding_profile: Some(PROFILE),
     });
     let retrieval = DocumentRetrieval::new(
@@ -743,7 +757,7 @@ fn unit(id: &str, ordinal: i32) -> Unit {
 fn fixture(
     parse_revision: &'static str,
     parse_warnings: Vec<String>,
-    extraction_warning: Option<&'static str>,
+    extraction_issue: Option<ExtractionIssue>,
     embedding_profile: Option<&'static str>,
 ) -> (DocumentRetrieval, Arc<Journal>) {
     let journal = Arc::new(Journal::default());
@@ -751,7 +765,7 @@ fn fixture(
         journal: Arc::clone(&journal),
         parse_revision,
         parse_warnings,
-        extraction_warning,
+        extraction_issue,
         embedding_profile,
     });
     let index = Box::new(Arc::clone(&journal));
@@ -771,13 +785,13 @@ fn fixture(
 async fn warning_budget_preserves_retry_and_denial_signals() -> Result<()> {
     for (extraction, embedding, expected) in [
         (
-            Some("extraction_unavailable"),
+            Some(ExtractionIssue::Unavailable),
             Some(PROFILE),
             vec!["extraction_unavailable"],
         ),
         (None, None, vec!["embeddings_unavailable"]),
         (
-            Some("graph_extraction_unauthorized"),
+            Some(ExtractionIssue::Warning("graph_extraction_unauthorized")),
             None,
             vec!["graph_extraction_unauthorized", "embeddings_unavailable"],
         ),
@@ -813,6 +827,75 @@ async fn warning_budget_preserves_retry_and_denial_signals() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+async fn run_extraction_issue(issue: ExtractionIssue) -> Result<Vec<Call>> {
+    let (retrieval, journal) =
+        fixture("parser-v1", Vec::new(), Some(issue), Some(PROFILE));
+    journal.schedule([Ok(Some(job(false, "text/plain"))), Ok(None)])?;
+
+    retrieval.tick().await?;
+
+    let calls = journal.drain()?;
+    assert!(calls.iter().any(|call| matches!(
+        call,
+        Call::Checkpoint(warnings) if warnings == &["enrichment_pending"]
+    )));
+    Ok(calls)
+}
+
+#[tokio::test]
+async fn indexing_extraction_response_missing_passage_retains_retry()
+-> Result<()> {
+    let calls = run_extraction_issue(ExtractionIssue::Missing).await?;
+
+    assert!(!calls.iter().any(|call| matches!(call, Call::Complete(_))));
+    assert_eq!(
+        calls.last(),
+        Some(&Call::Publish(
+            Some(PROFILE.into()),
+            vec!["extraction_unavailable".into()]
+        ))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn indexing_extraction_response_refusal_is_not_completed() -> Result<()>
+{
+    let calls = run_extraction_issue(ExtractionIssue::Warning(
+        "graph_extraction_unauthorized",
+    ))
+    .await?;
+
+    assert!(!calls.iter().any(|call| matches!(call, Call::Complete(_))));
+    assert_eq!(
+        calls.last(),
+        Some(&Call::Publish(
+            Some(PROFILE.into()),
+            vec!["graph_extraction_unauthorized".into()]
+        ))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn indexing_extraction_response_with_no_accepted_facts_can_complete()
+-> Result<()> {
+    let calls = run_extraction_issue(ExtractionIssue::Warning(
+        "graph_relations_rejected",
+    ))
+    .await?;
+
+    assert!(calls.iter().any(|call| matches!(call, Call::Complete(_))));
+    assert_eq!(
+        calls.last(),
+        Some(&Call::Publish(
+            Some(PROFILE.into()),
+            vec!["graph_relations_rejected".into()]
+        ))
+    );
     Ok(())
 }
 

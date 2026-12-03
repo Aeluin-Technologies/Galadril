@@ -28,6 +28,8 @@ use crate::domain::document_retrieval::{
 
 const MAX_INDEX_WARNINGS: usize = 8;
 const MAX_RANK_PASSAGES: usize = 256;
+const EXTRACTION_UNAVAILABLE: &str = "extraction_unavailable";
+const GRAPH_EXTRACTION_UNAUTHORIZED: &str = "graph_extraction_unauthorized";
 
 /// Keeps the persistence signals for retry or denial within the warning
 /// budget.
@@ -41,9 +43,9 @@ fn bound_index_warnings(warnings: &mut Vec<String>) {
         matches!(
             warning.as_str(),
             "embeddings_unavailable" |
-                "extraction_unavailable" |
+                EXTRACTION_UNAVAILABLE |
                 "graph_extraction_unavailable" |
-                "graph_extraction_unauthorized"
+                GRAPH_EXTRACTION_UNAUTHORIZED
         )
     }) {
         if !transitions.contains(&warning) {
@@ -53,6 +55,16 @@ fn bound_index_warnings(warnings: &mut Vec<String>) {
 
     warnings.truncate(MAX_INDEX_WARNINGS - transitions.len());
     warnings.extend(transitions);
+}
+
+/// Carries extraction failure into the index publication's retry decision.
+fn record_extraction_unavailable(warnings: &mut Vec<String>) {
+    if !warnings
+        .iter()
+        .any(|warning| warning == EXTRACTION_UNAVAILABLE)
+    {
+        warnings.push(EXTRACTION_UNAVAILABLE.into());
+    }
 }
 
 /// An image enriches its passage, while the following slots embed text facts.
@@ -146,7 +158,8 @@ struct Extracted {
 
 impl Extracted {
     /// Applies evidence only to the passage that was submitted for extraction.
-    /// An incomplete result can still supply facts for the current projection.
+    /// An incomplete response can supply facts. A missing passage needs a
+    /// retry even when the response has no warning.
     fn apply_to(
         self,
         unit: &mut Unit,
@@ -157,12 +170,16 @@ impl Extracted {
             self.warnings.len() <= MAX_INDEX_WARNINGS,
             "Extraction warnings exceed limit"
         );
-        let complete = self.passages.len() == 1 &&
+        let extracted = self.passages.into_iter().next();
+        let has_passage = extracted.is_some();
+        let complete = has_passage &&
             !self.warnings.iter().any(|warning| {
-                warning.ends_with("_unavailable") ||
+                warning == GRAPH_EXTRACTION_UNAUTHORIZED ||
+                    warning.ends_with("_unavailable") ||
                     warning.ends_with("_unconfigured")
             });
-        if let Some(extracted) = self.passages.into_iter().next() {
+
+        if let Some(extracted) = extracted {
             ensure!(unit.id == extracted.id, "Unknown extraction evidence");
             validate_extracted_facts(&extracted.facts)?;
             unit.facts = extracted.facts;
@@ -171,6 +188,9 @@ impl Extracted {
             if !warnings.contains(&warning) {
                 warnings.push(warning);
             }
+        }
+        if !has_passage {
+            record_extraction_unavailable(warnings);
         }
         Ok(complete)
     }
@@ -1096,6 +1116,30 @@ impl DocumentRetrieval {
         })
     }
 
+    /// Extracts facts for one standard passage. Transport or decoding errors
+    /// retain lexical availability and schedule another extraction attempt.
+    async fn extract_passage(
+        &self,
+        unit: &mut Unit,
+        warnings: &mut Vec<String>,
+    ) -> Result<bool> {
+        let response = self
+            .agent
+            .document_operation(
+                DocumentOperation::Extract,
+                json!({"passages": [{"id": unit.id, "text": unit.text}]}),
+            )
+            .await
+            .and_then(|value| Ok(serde_json::from_value::<Extracted>(value)?));
+        match response {
+            Ok(extracted) => extracted.apply_to(unit, warnings),
+            Err(_) => {
+                record_extraction_unavailable(warnings);
+                Ok(false)
+            },
+        }
+    }
+
     #[tracing::instrument(skip_all)]
     async fn index_job(
         &self,
@@ -1151,27 +1195,8 @@ impl DocumentRetrieval {
                     .await?;
                 reported = percent;
             }
-            let extraction_complete = match self
-                .agent
-                .document_operation(
-                    DocumentOperation::Extract,
-                    json!({"passages":[{"id":unit.id,"text":unit.text}]}),
-                )
-                .await
-                .and_then(|value| {
-                    Ok(serde_json::from_value::<Extracted>(value)?)
-                }) {
-                Ok(extracted) => extracted.apply_to(unit, &mut warnings)?,
-                Err(_) => {
-                    if !warnings
-                        .iter()
-                        .any(|warning| warning == "extraction_unavailable")
-                    {
-                        warnings.push("extraction_unavailable".into());
-                    }
-                    false
-                },
-            };
+            let extraction_complete =
+                self.extract_passage(unit, &mut warnings).await?;
             let units = std::slice::from_ref(unit);
             let mut features = Vec::new();
             if !lexical_only {
@@ -1243,6 +1268,14 @@ impl DocumentRetrieval {
             .await
     }
 
+    /// Polls each tenant's eligible sources in bounded slots and renews the
+    /// active leases. A failed operation is recorded against its own lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if tenant discovery, claiming a source, or persisting
+    /// its failure fails. Claimed work handles its own outcome before the
+    /// sibling slots' errors are returned.
     pub async fn tick(&self) -> Result<()> {
         use super::document_scheduling::{BATCH_SIZE, run};
 
