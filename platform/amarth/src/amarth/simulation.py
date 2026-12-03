@@ -14,7 +14,7 @@ from dowhy import gcm
 class WhatIfSimulator:
     """Runs interventions and counterfactuals against a fitted continuous SCM."""
 
-    _model: gcm.StructuralCausalModel
+    _model: gcm.InvertibleStructuralCausalModel
 
     @classmethod
     def fit[Node: Hashable](
@@ -23,6 +23,7 @@ class WhatIfSimulator:
         """Fits additive-noise mechanisms for a discovered causal DAG.
 
         The graph's node keys identify columns in the frame and are preserved.
+        Non-root mechanisms allow recovering noise from factual observations.
 
         Raises:
             ValueError: The graph is cyclic or has nodes absent from the frame.
@@ -35,7 +36,7 @@ class WhatIfSimulator:
                 f"causal graph variables are absent from data: {sorted(missing, key=str)}"
             )
 
-        model = gcm.StructuralCausalModel(dag.copy())
+        model = gcm.InvertibleStructuralCausalModel(dag.copy())
         for node in nx.topological_sort(dag):
             if dag.in_degree(node) == 0:
                 model.set_causal_mechanism(node, gcm.EmpiricalDistribution())
@@ -72,7 +73,7 @@ class WhatIfSimulator:
         observation: pd.DataFrame,
         interventions: dict[str, float],
     ) -> pd.DataFrame:
-        """Replays an observed state after changing or removing an antecedent."""
+        """Replays an observed state after changing antecedent values."""
         intervention_functions = {
             node: (lambda _current, value=value: value)
             for node, value in interventions.items()

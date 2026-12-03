@@ -26,6 +26,20 @@ def test_intervention_changes_downstream_state() -> None:
     assert "outcome" in removed.columns
 
 
+def test_counterfactual_preserves_observed_noise() -> None:
+    """Reconstructs a factual observation before changing its antecedent."""
+    frame = pd.DataFrame(
+        {"cause": [0.0, 1.0, 2.0, 3.0], "outcome": [1.0, 3.0, 5.0, 7.0]}
+    )
+    simulator = WhatIfSimulator.fit(frame, nx.DiGraph([("cause", "outcome")]))
+    observed = pd.DataFrame({"cause": [1.0], "outcome": [3.5]})
+
+    changed = simulator.counterfactual(observed, {"cause": 3.0})
+
+    assert changed.loc[0, "cause"] == pytest.approx(3.0)
+    assert changed.loc[0, "outcome"] == pytest.approx(7.5)
+
+
 def test_fit_rejects_cycles_and_missing_variables() -> None:
     """Rejects graph structures that cannot define a valid SCM."""
     cyclic = nx.DiGraph([("a", "b"), ("b", "a")])
@@ -54,7 +68,8 @@ def test_fit_assigns_root_and_child_mechanisms() -> None:
     child_mechanism = object()
     with (
         patch(
-            "amarth.simulation.gcm.StructuralCausalModel", return_value=model
+            "amarth.simulation.gcm.InvertibleStructuralCausalModel",
+            return_value=model,
         ),
         patch(
             "amarth.simulation.gcm.EmpiricalDistribution",
