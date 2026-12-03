@@ -56,8 +56,8 @@ async def test_connect_waits_until_schema_initialization_finishes(
     release = asyncio.Event()
 
     class Pool:
-        async def open(self) -> None:
-            return None
+        async def open(self, *, wait: bool) -> None:
+            assert wait
 
         async def close(self) -> None:
             return None
@@ -98,7 +98,8 @@ async def test_cancelled_schema_initialization_closes_unpublished_pool(
     calls: list[str] = []
 
     class Pool:
-        async def open(self) -> None:
+        async def open(self, *, wait: bool) -> None:
+            assert wait
             calls.append("opened")
 
         async def close(self) -> None:
@@ -142,8 +143,8 @@ async def test_failed_provisioning_disposes_its_engine_and_pool(
     cleanup: list[str] = []
 
     class Pool:
-        async def open(self) -> None:
-            return None
+        async def open(self, *, wait: bool) -> None:
+            assert wait
 
         async def close(self) -> None:
             cleanup.append("pool")
@@ -206,7 +207,7 @@ async def test_postgres_client_lifecycle_and_context(
         open=False,
         configure=ANY,
     )
-    pool.open.assert_awaited_once()
+    pool.open.assert_awaited_once_with(wait=True)
 
     await client.connect()
     assert mock_pool_cls.call_count == 1
@@ -231,7 +232,7 @@ async def test_postgres_client_async_context_manager(
         new_callable=AsyncMock,
     ):
         async with PostgresClient(config=postgres_config):
-            pool.open.assert_awaited_once()
+            pool.open.assert_awaited_once_with(wait=True)
             pool.close.assert_not_awaited()
 
     pool.close.assert_awaited_once()
@@ -243,9 +244,14 @@ async def test_configure_pooled_connection_routines(
 ) -> None:
     """Ensures sessions use preloaded AGE without privileged dynamic loading."""
     execute = AsyncMock()
+    fetchone = AsyncMock(return_value=(False, False, "search_path"))
     commit = AsyncMock()
     connection = MagicMock(
-        cursor=MagicMock(return_value=nullcontext(MagicMock(execute=execute))),
+        cursor=MagicMock(
+            return_value=nullcontext(
+                MagicMock(execute=execute, fetchone=fetchone)
+            )
+        ),
         commit=commit,
     )
 
@@ -254,7 +260,8 @@ async def test_configure_pooled_connection_routines(
         configure: Callable[[MagicMock], Awaitable[None]],
         **_options: object,
     ) -> MagicMock:
-        async def open_pool() -> None:
+        async def open_pool(*, wait: bool) -> None:
+            assert wait
             await configure(connection)
 
         return MagicMock(open=open_pool, close=AsyncMock())
@@ -267,10 +274,142 @@ async def test_configure_pooled_connection_routines(
     await client.connect()
     await client.close()
 
-    execute.assert_awaited_once_with(
-        "SET search_path = public, ag_catalog, '$user';"
-    )
+    execute.assert_awaited_once()
+    fetchone.assert_awaited_once()
     commit.assert_awaited_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "role",
+    [(True, False, ""), (False, True, ""), None],
+    ids=["superuser", "bypass_rls", "missing"],
+)
+async def test_application_pool_rejects_an_unverified_role(
+    postgres_config: PostgresConnectorConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    role: tuple[bool, bool, str] | None,
+) -> None:
+    """Reject role configurations that PostgreSQL cannot use to enforce RLS."""
+    fetchone = AsyncMock(return_value=role)
+    commit = AsyncMock()
+    execute = AsyncMock()
+    connection = MagicMock(
+        cursor=MagicMock(
+            return_value=nullcontext(
+                MagicMock(execute=execute, fetchone=fetchone)
+            )
+        ),
+        commit=commit,
+    )
+    close = AsyncMock()
+
+    def create_pool(
+        *,
+        configure: Callable[[MagicMock], Awaitable[None]],
+        **_options: object,
+    ) -> MagicMock:
+        async def open_pool(*, wait: bool = False) -> None:
+            if wait:
+                await configure(connection)
+
+        return MagicMock(open=open_pool, close=close)
+
+    monkeypatch.setattr(
+        "galadril_vision.connectors.postgres.client.AsyncConnectionPool",
+        create_pool,
+    )
+    client = PostgresClient(config=postgres_config)
+    provision = AsyncMock()
+    monkeypatch.setattr(client, "_init_database_infrastructure", provision)
+
+    with pytest.raises(RuntimeError, match="cannot enforce tenant RLS"):
+        await client.connect(initialize_database_infrastructure=True)
+
+    execute.assert_awaited_once()
+    fetchone.assert_awaited_once()
+    commit.assert_not_awaited()
+    provision.assert_not_awaited()
+    close.assert_awaited_once()
+    await _assert_no_published_pool(client)
+
+
+@pytest.mark.anyio
+@patch("galadril_vision.connectors.postgres.client.AsyncConnectionPool")
+async def test_empty_pool_validates_its_first_physical_connection(
+    mock_pool_cls: MagicMock, postgres_config: PostgresConnectorConfig
+) -> None:
+    postgres_config.min_connections = 0
+    pool = _PoolDouble()
+    pool.connection.return_value = nullcontext()
+    mock_pool_cls.return_value = pool.pool
+    client = PostgresClient(config=postgres_config)
+
+    await client.connect()
+
+    pool.open.assert_awaited_once_with(wait=True)
+    pool.connection.assert_called_once_with()
+    await client.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("separate_identity", [False, True])
+async def test_maintenance_configures_only_its_declared_role(
+    postgres_config: PostgresConnectorConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    separate_identity: bool,
+) -> None:
+    """Keep the outbox role separate from the tenant application guard."""
+    if separate_identity:
+        postgres_config.maintenance_user = "maintenance_fixture"
+        postgres_config.maintenance_password = "fixture_password"
+
+    execute = AsyncMock()
+    fetchone = AsyncMock(return_value=(False, False, "search_path"))
+    commit = AsyncMock()
+    connection = MagicMock(
+        cursor=MagicMock(
+            return_value=nullcontext(
+                MagicMock(execute=execute, fetchone=fetchone)
+            )
+        ),
+        commit=commit,
+    )
+    dsn_values: list[str] = []
+
+    def create_pool(
+        *,
+        conninfo: str,
+        configure: Callable[[MagicMock], Awaitable[None]],
+        **_options: object,
+    ) -> MagicMock:
+        dsn_values.append(conninfo)
+
+        async def open_pool(**_options: object) -> None:
+            await configure(connection)
+
+        return MagicMock(
+            open=open_pool,
+            close=AsyncMock(),
+            connection=MagicMock(return_value=nullcontext(connection)),
+        )
+
+    monkeypatch.setattr(
+        "galadril_vision.connectors.postgres.client.AsyncConnectionPool",
+        create_pool,
+    )
+    async with PostgresClient(config=postgres_config) as client:
+        async with client.maintenance_connection():
+            pass
+
+    expected_maintenance_dsn = (
+        postgres_config.maintenance_dsn
+        if separate_identity
+        else postgres_config.dsn
+    )
+    assert dsn_values == [postgres_config.dsn, expected_maintenance_dsn]
+    assert execute.await_count == commit.await_count == 2
+    assert fetchone.await_count == (1 if separate_identity else 2)
 
 
 @pytest.mark.anyio

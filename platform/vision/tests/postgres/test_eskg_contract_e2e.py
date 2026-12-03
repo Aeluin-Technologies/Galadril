@@ -44,22 +44,26 @@ async def test_eskg_structural_contract_on_age(
             f"galadril_vision.connectors.postgres.graph.{scope}",
             admitted_effect,
         )
-    container = PostgresContainer(
-        "ghcr.io/aeluin-technologies/galadril-database:latest",
-        username="postgres",
-        password="postgres",
-        dbname="postgres",
-        driver=None,
-    ).with_command(
-        "postgres -c listen_addresses=* "
-        "-c shared_preload_libraries=timescaledb,age,pg_cron,pg_stat_statements,pg_wait_sampling,pg_textsearch"
+    container = (
+        PostgresContainer(
+            "ghcr.io/aeluin-technologies/galadril-database:latest",
+            username="postgres",
+            password="postgres",
+            dbname="postgres",
+            driver=None,
+        )
+        .with_env("GALADRIL_APP_PASSWORD", "vision_contract")
+        .with_command(
+            "postgres -c listen_addresses=* "
+            "-c shared_preload_libraries=timescaledb,age,pg_cron,pg_stat_statements,pg_wait_sampling,pg_textsearch"
+        )
     )
     await asyncio.to_thread(container.start)
     config = PostgresConnectorConfig(
         database="postgres",
         host=f"{container.get_container_host_ip()}:{container.get_exposed_port(5432)}",
-        user="postgres",
-        password="postgres",
+        user="galadril_app",
+        password="vision_contract",
         graph_name="eskg_contract",
         min_connections=1,
         max_connections=2,
