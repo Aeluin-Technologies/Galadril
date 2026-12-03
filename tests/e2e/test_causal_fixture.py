@@ -16,6 +16,11 @@ from amarth.router import AmarthRouter
 from empirical_data import load_retail_rows, load_trial_rows, trial_estimate
 from fixtures.e2e_inference_model import E2EDeterministicModel
 from galadril_inference.common.types import PredictionRequest
+from pydantic import ConfigDict, FiniteFloat, TypeAdapter
+
+_PREDICTION = TypeAdapter(dict[str, object], config=ConfigDict(strict=True))
+_COORDINATES = TypeAdapter(list[FiniteFloat], config=ConfigDict(strict=True))
+_SCALARS = TypeAdapter(dict[str, FiniteFloat], config=ConfigDict(strict=True))
 
 
 def _predict(
@@ -39,9 +44,9 @@ def _predict(
             features={"data": payload},
         )
     )
-    assert isinstance(result.prediction, dict)
+    prediction = _PREDICTION.validate_python(result.prediction)
     assert result.confidence == outcome
-    return result.prediction
+    return prediction
 
 
 def _dot(left: Sequence[float], right: Sequence[float]) -> float:
@@ -51,9 +56,15 @@ def _dot(left: Sequence[float], right: Sequence[float]) -> float:
 
 def _vector(value: object) -> tuple[float, ...]:
     """Narrows a model embedding to finite scalar fixture coordinates."""
-    assert isinstance(value, list)
-    assert all(isinstance(component, (int, float)) for component in value)
-    return tuple(float(component) for component in value)
+    return tuple(_COORDINATES.validate_python(value))
+
+
+@pytest.mark.parametrize("invalid", [float("inf"), float("nan"), True])
+def test_fixture_embedding_rejects_non_finite_or_boolean_coordinates(
+    invalid: object,
+) -> None:
+    with pytest.raises(ValueError):
+        _vector([0.0, invalid])
 
 
 def test_causal_fixture_separates_decoys_without_changing_the_label(
@@ -122,8 +133,7 @@ def test_retail_identity_model_keeps_source_customer_evidence_distinct(
                 },
             )
         )
-        assert isinstance(result.prediction, dict)
-        return result.prediction
+        return _PREDICTION.validate_python(result.prediction)
 
     first = predict(17850)
     same = predict(17850)
@@ -142,7 +152,7 @@ def test_all_empirical_customer_vectors_are_separated(tmp_path: Path) -> None:
     model = E2EDeterministicModel()
     model.download(str(tmp_path))
     model.load(str(tmp_path))
-    vectors = []
+    vectors: list[tuple[float, ...]] = []
     for customer_id in sorted({row.customer_id for row in load_retail_rows()}):
         prediction = model.predict(
             PredictionRequest(
@@ -234,9 +244,8 @@ def test_causal_fixture_produces_discoverable_lag(
         outcome = ((((index - 1) * 7) % 13) + 1) / 14.0
         prediction = _predict(model, "alpha", signal, outcome)
         observed_at = start + timedelta(seconds=elapsed)
-        scalars = prediction.get("scalar_evidence")
-        assert isinstance(scalars, dict)
-        assert scalars.get("signal") == signal
+        scalars = _SCALARS.validate_python(prediction["scalar_evidence"])
+        assert scalars["signal"] == signal
         observations.append(
             Observation(
                 observation_id=f"state:{index}",
