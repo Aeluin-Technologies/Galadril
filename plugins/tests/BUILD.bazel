@@ -68,7 +68,7 @@ py_test(
     srcs = ["test_utils_history.py"],
     main = "test_utils_history.py",
     legacy_create_init = False,
-    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
+    deps = [":json_assertions", "//platform/pipeline/src/galadril_pipeline", "//platform/pipeline/src/galadril_pipeline/config", "//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
 )
 
 py_test(
