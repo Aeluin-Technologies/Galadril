@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Generator
 from contextlib import ExitStack
+from io import StringIO
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -28,17 +29,20 @@ from galadril_vision.telemetry.metrics import PipelineMetrics
 from galadril_vision.telemetry.tracing import (
     InstrumentRegistry,
     TelemetryManager,
-    _sampler_from_environment,
     instrument,
     shutdown_telemetry,
 )
 from opentelemetry import metrics, trace
+from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics._internal.point import (
     HistogramDataPoint,
     NumberDataPoint,
 )
-from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from opentelemetry.sdk.metrics.export import (
+    ConsoleMetricExporter,
+    InMemoryMetricReader,
+)
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -49,37 +53,50 @@ from opentelemetry.sdk.trace.sampling import Decision
 from structlog.stdlib import get_logger
 
 
-def test_sampler_honors_always_on_environment() -> None:
-    """Ensures deterministic E2E tracing is not reduced by the ratio default."""
-    sampler = _sampler_from_environment(
-        {"OTEL_TRACES_SAMPLER": "always_on"}.get
-    )
-
-    result = sampler.should_sample(
-        parent_context=None,
-        trace_id=1,
-        name="pipeline",
-    )
-
-    assert result.decision is Decision.RECORD_AND_SAMPLE
-
-
-def test_sampler_honors_parent_based_ratio_environment() -> None:
-    """Keeps the production parent-based ratio configuration explicit."""
-    sampler = _sampler_from_environment(
-        {
-            "OTEL_TRACES_SAMPLER": "parentbased_traceidratio",
-            "OTEL_TRACES_SAMPLER_ARG": "0",
-        }.get
-    )
-
-    result = sampler.should_sample(
-        parent_context=None,
-        trace_id=1,
-        name="pipeline",
-    )
-
-    assert result.decision is Decision.DROP
+@pytest.mark.parametrize(
+    ("sampler_name", "ratio", "expected"),
+    [
+        ("always_on", "0", Decision.RECORD_AND_SAMPLE),
+        ("parentbased_traceidratio", "0", Decision.DROP),
+    ],
+)
+def test_configure_installs_the_environment_sampler(
+    monkeypatch: pytest.MonkeyPatch,
+    sampler_name: str,
+    ratio: str,
+    expected: Decision,
+) -> None:
+    """Checks the decision of the tracer configured for a production process."""
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER", sampler_name)
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER_ARG", ratio)
+    manager = TelemetryManager()
+    with (
+        patch("opentelemetry.trace.set_tracer_provider"),
+        patch("opentelemetry.metrics.set_meter_provider"),
+        patch("opentelemetry._logs.set_logger_provider"),
+        patch("galadril_vision.telemetry.tracing.SystemMetricsInstrumentor"),
+        patch(
+            "opentelemetry.exporter.otlp.proto.grpc.trace_exporter.OTLPSpanExporter",
+            return_value=InMemorySpanExporter(),
+        ),
+        patch(
+            "opentelemetry.exporter.otlp.proto.grpc.metric_exporter.OTLPMetricExporter",
+            return_value=ConsoleMetricExporter(out=StringIO()),
+        ),
+        patch(
+            "opentelemetry.exporter.otlp.proto.grpc._log_exporter.OTLPLogExporter",
+            return_value=InMemoryLogRecordExporter(),
+        ),
+    ):
+        try:
+            tracer_provider, _, _ = manager.configure("vision")
+            assert tracer_provider is not None
+            result = tracer_provider.sampler.should_sample(
+                parent_context=None, trace_id=1, name="pipeline"
+            )
+            assert result.decision is expected
+        finally:
+            manager.shutdown()
 
 
 @pytest.fixture(autouse=True)
