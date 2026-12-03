@@ -2232,6 +2232,10 @@ fn parse_worker_key(encoded: &str) -> Option<[u8; 32]> {
 }
 
 #[cfg(test)]
+#[path = "../../../../tests/support/gol_effect_runtime.rs"]
+mod live_effect_tests;
+
+#[cfg(test)]
 mod tests {
     use std::task::Poll;
 

@@ -18,6 +18,11 @@ rust_test(
     ),
 )
 
+exports_files(
+    ["tests/support/memory.rs"],
+    visibility = ["//services/gateway:__pkg__"],
+)
+
 rust_library(
     name = "registry",
     srcs = glob(["src/**/*.rs"]),
