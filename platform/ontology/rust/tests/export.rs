@@ -31,6 +31,7 @@ use galadril_ontology::export::{
     ExportError, ExportRequest, ExternalMappings, IntegerEncoding,
     ProjectExporter, Projection, SchemaPart, Selection,
 };
+use galadril_ontology::{Primitive, SymbolKind, TypeRef};
 use serde_json::json;
 
 struct Rebac(AtomicBool);
@@ -83,6 +84,210 @@ async fn archived_descriptions_hide_denied_property_names()
             .properties
             .len(),
         1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn archived_descriptions_keep_owning_type_and_exact_field_selection()
+-> fixture::base::TestResult {
+    let project = fixture::project()?;
+    let environment = fixture::environment(&project)?;
+    let archive = compile_archive(&project, &environment)?;
+    let reader = ArchiveReader::open(archive.bytes(), archive.pin())?;
+    let exporter = ProjectExporter::new(&project, &environment)?;
+    let runtime = fixture::base::runtime(exporter.contract());
+    let authority = Rebac(AtomicBool::new(true));
+    let mut projection = fixture::projection(&project, &["title"])?;
+    projection.root.access = fixture::base::access(
+        &project,
+        "Profile",
+        Some("details"),
+        "schema",
+        Operation::Describe,
+    )?;
+    let details = fixture::base::symbol(&project, "Details")?;
+    let description = reader
+        .describe_checked(&projection, &runtime, &authority)
+        .await?;
+    assert_eq!(description.kind, SymbolKind::Entity);
+    assert_eq!(description.target, projection.root.access.route.target);
+    assert_eq!(
+        description.value_type,
+        Some(TypeRef::Named(details.clone()))
+    );
+    assert_eq!(
+        description
+            .properties
+            .iter()
+            .map(|member| member.name.as_str())
+            .collect::<Vec<_>>(),
+        ["details"]
+    );
+
+    projection.definitions.remove(&details);
+    let hidden = reader
+        .describe_checked(&projection, &runtime, &authority)
+        .await?;
+    assert_eq!(hidden.value_type, None);
+    assert!(hidden.properties.is_empty());
+    assert!(hidden.roles.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn archived_descriptions_keep_scalar_and_action_metadata_distinct()
+-> fixture::base::TestResult {
+    let project = fixture::project()?;
+    let environment = fixture::environment(&project)?;
+    let archive = compile_archive(&project, &environment)?;
+    let reader = ArchiveReader::open(archive.bytes(), archive.pin())?;
+    let exporter = ProjectExporter::new(&project, &environment)?;
+    let runtime = fixture::base::runtime(exporter.contract());
+    let authority = Rebac(AtomicBool::new(true));
+    let mut projection = fixture::projection(&project, &[])?;
+
+    for (name, kind, expected) in [
+        ("Details", SymbolKind::Struct, &["city", "private_note"][..]),
+        ("Identifier", SymbolKind::TypeAlias, &[]),
+        ("Status", SymbolKind::Enum, &[]),
+        ("Validate", SymbolKind::Action, &["again", "state", "title"]),
+    ] {
+        projection.root.access = fixture::base::access(
+            &project,
+            name,
+            None,
+            "schema",
+            Operation::Describe,
+        )?;
+        let declaration = reader
+            .describe_checked(&projection, &runtime, &authority)
+            .await?;
+        assert_eq!(declaration.kind, kind);
+        assert_eq!(
+            declaration
+                .properties
+                .iter()
+                .map(|member| member.name.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        match kind {
+            SymbolKind::TypeAlias => {
+                assert_eq!(
+                    declaration.value_type,
+                    Some(TypeRef::Primitive(Primitive::U64))
+                );
+            },
+            SymbolKind::Action => {
+                assert_eq!(
+                    declaration.value_type,
+                    Some(TypeRef::Primitive(Primitive::Bool))
+                );
+            },
+            SymbolKind::Enum => {
+                assert_eq!(
+                    declaration
+                        .variants
+                        .iter()
+                        .map(|name| name.as_str())
+                        .collect::<Vec<_>>(),
+                    ["Active", "Paused"]
+                );
+            },
+            _ => {},
+        }
+    }
+
+    projection
+        .definitions
+        .remove(&fixture::base::symbol(&project, "Status")?);
+    let without_status = reader
+        .describe_checked(&projection, &runtime, &authority)
+        .await?;
+    assert_eq!(
+        without_status
+            .properties
+            .iter()
+            .map(|member| member.name.as_str())
+            .collect::<Vec<_>>(),
+        ["again", "title"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn archived_descriptions_only_release_roles_with_named_type_approval()
+-> fixture::base::TestResult {
+    let project = base::project(0, false)?;
+    let mut environment = base::environment(&project)?;
+    fixture::describe_routes(&mut environment);
+    let archive = compile_archive(&project, &environment)?;
+    let reader = ArchiveReader::open(archive.bytes(), archive.pin())?;
+    let exporter = ProjectExporter::new(&project, &environment)?;
+    let runtime = base::runtime(exporter.contract());
+    let authority = Rebac(AtomicBool::new(true));
+    let selection = |name| -> Result<_, base::TestError> {
+        Ok(Selection::new(
+            base::access(&project, name, None, "schema", Operation::Describe)?,
+            [],
+        )?)
+    };
+    let mut projection = Projection::new(selection("Attached")?);
+    let message = base::symbol(&project, "Message")?;
+    projection
+        .definitions
+        .insert(message, selection("Message")?);
+
+    let description = reader
+        .describe_checked(&projection, &runtime, &authority)
+        .await?;
+    assert_eq!(description.kind, SymbolKind::Relation);
+    assert_eq!(
+        description
+            .roles
+            .iter()
+            .map(|member| member.name.as_str())
+            .collect::<Vec<_>>(),
+        ["message"]
+    );
+
+    projection
+        .definitions
+        .insert(base::symbol(&project, "Document")?, selection("Document")?);
+    let description = reader
+        .describe_checked(&projection, &runtime, &authority)
+        .await?;
+    assert_eq!(
+        description
+            .roles
+            .iter()
+            .map(|member| member.name.as_str())
+            .collect::<Vec<_>>(),
+        ["attachment", "message"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn archived_descriptions_bound_explicit_member_selection()
+-> fixture::base::TestResult {
+    let project = fixture::project()?;
+    let environment = fixture::environment(&project)?;
+    let archive = compile_archive(&project, &environment)?;
+    let reader = ArchiveReader::open(archive.bytes(), archive.pin())?;
+    let exporter = ProjectExporter::new(&project, &environment)?;
+    let runtime = fixture::base::runtime(exporter.contract());
+    let authority = Rebac(AtomicBool::new(false));
+    let mut projection = fixture::projection(&project, &[])?;
+    projection.root.fields = (0..1025)
+        .map(|index| format!("candidate_{index}").parse())
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        reader
+            .describe_checked(&projection, &runtime, &authority)
+            .await,
+        Err(ExportError::Unavailable)
     );
     Ok(())
 }
