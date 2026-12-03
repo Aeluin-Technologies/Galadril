@@ -62,8 +62,10 @@ from galadril_plugins.utils.transport import (
 )
 from opentelemetry import metrics, trace
 from pydantic import (
+    BaseModel,
     Field,
     JsonValue,
+    TypeAdapter,
     ValidationError,
     field_validator,
     model_validator,
@@ -154,7 +156,7 @@ class Operation(Contract):
 
     @model_validator(mode="after")
     def exact_fields(self) -> Operation:
-        allowed = {
+        allowed_by_operation: dict[str, set[str]] = {
             "accounts": set(),
             "contacts": {"account", "query"},
             "providers": set(),
@@ -181,7 +183,8 @@ class Operation(Contract):
             "label": {"account", "message", "label"},
             "oauth_start": {"provider", "address"},
             "oauth_finish": {"state", "code"},
-        }.get(self.operation, {"account"})
+        }
+        allowed = allowed_by_operation.get(self.operation, {"account"})
         if self.model_fields_set - {"operation"} - allowed:
             raise ValueError("Unexpected operation fields")
         if (
@@ -423,6 +426,25 @@ class MailService:
                 timeout=130, trust_env=False, follow_redirects=False
             ) as http:
                 yield http
+
+    @asynccontextmanager
+    async def shared_http_session(self) -> AsyncGenerator[None, None]:
+        """Share one HTTP client across concurrent worker tasks for this scope."""
+        previous = self._http
+        async with self.http() as http:
+            self._http = http
+            try:
+                yield
+            finally:
+                self._http = previous
+
+    @asynccontextmanager
+    async def pipeline_budget(
+        self, seconds: float
+    ) -> AsyncGenerator[None, None]:
+        """Apply the request deadline to admission and execution together."""
+        async with asyncio.timeout(seconds), self._semaphore:
+            yield
 
     async def credentials(
         self, actor: Principal, identifier: str, right: Right
@@ -928,7 +950,7 @@ class MailService:
         draft = await asyncio.to_thread(
             self.store.draft, actor, identifier, draft_id, "send"
         )
-        if draft is None or not isinstance(draft["delivery_id"], str):
+        if not isinstance(draft["delivery_id"], str):
             raise MailError("Draft unavailable")
         profile = await asyncio.to_thread(self.store.profile, actor, identifier)
         if (
@@ -1687,7 +1709,7 @@ def create_app(service: MailService) -> FastAPI:
         ):
             raise HTTPException(403, "Email pipeline unavailable")
         try:
-            async with asyncio.timeout(150), service._semaphore:
+            async with service.pipeline_budget(150):
                 body = bytearray()
                 async for chunk in request.stream():
                     if len(body) + len(chunk) > 8192:
@@ -1718,7 +1740,7 @@ def create_app(service: MailService) -> FastAPI:
         ):
             raise HTTPException(403, "Email pipeline unavailable")
         try:
-            async with asyncio.timeout(120), service._semaphore:
+            async with service.pipeline_budget(120):
                 body = bytearray()
                 async for chunk in request.stream():
                     if len(body) + len(chunk) > 4096:
@@ -1881,47 +1903,73 @@ def create_app(service: MailService) -> FastAPI:
     return app
 
 
+class _WorkerKeyring(BaseModel):
+    active: str
+    keys: dict[str, str] = Field(repr=False)
+
+
+class _IngestionDeployment(BaseModel):
+    settings: IngestionSettings
+    token_file: Path
+
+
+def _read_private_config[T](
+    path: str, schema: TypeAdapter[T], rejection: str
+) -> T:
+    try:
+        return schema.validate_json(Path(path).read_bytes())
+    except ValidationError:
+        raise MailError(rejection) from None
+
+
 class Worker:
     __slots__ = ("service", "host", "port", "_lock")
 
     def __init__(self, environment: Mapping[str, str]) -> None:
         path = Path(environment["UTILS_DATABASE_PATH"])
-        keyring = json.loads(
-            Path(environment["UTILS_KEYRING_FILE"]).read_text()
+        keyring = _read_private_config(
+            environment["UTILS_KEYRING_FILE"],
+            TypeAdapter(_WorkerKeyring),
+            "Invalid encryption keyring",
         )
-        store = MailStore(
-            path,
-            {
+        try:
+            keys = {
                 name: base64.b64decode(value, validate=True)
-                for name, value in keyring["keys"].items()
-            },
-            keyring["active"],
+                for name, value in keyring.keys.items()
+            }
+        except ValueError:
+            raise MailError("Invalid encryption keyring") from None
+
+        oauth_path = environment.get("UTILS_OAUTH_CLIENTS_FILE")
+        oauth = (
+            _read_private_config(
+                oauth_path,
+                TypeAdapter(dict[str, OAuthClient]),
+                "Invalid OAuth client configuration",
+            )
+            if oauth_path
+            else {}
         )
+
+        ingestion: dict[str, tuple[IngestionSettings, Path]] = {}
+        if ingestion_path := environment.get("UTILS_INGESTION_FILE"):
+            deployments = _read_private_config(
+                ingestion_path,
+                TypeAdapter(dict[str, _IngestionDeployment]),
+                "Invalid ingestion configuration",
+            )
+            for tenant, deployment in deployments.items():
+                if deployment.settings.tenant_id != tenant:
+                    raise MailError("Ingestion tenant mismatch")
+                ingestion[tenant] = (deployment.settings, deployment.token_file)
+
+        store = MailStore(path, keys, keyring.active)
         self._lock = path.with_suffix(".lock").open("a")
         try:
             fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             self._lock.close()
             raise MailError("Another mail service owns this database") from None
-        oauth = (
-            {
-                name: OAuthClient.model_validate(value)
-                for name, value in json.loads(
-                    Path(environment["UTILS_OAUTH_CLIENTS_FILE"]).read_text()
-                ).items()
-            }
-            if environment.get("UTILS_OAUTH_CLIENTS_FILE")
-            else {}
-        )
-        ingestion: dict[str, tuple[IngestionSettings, Path]] = {}
-        if environment.get("UTILS_INGESTION_FILE"):
-            for tenant, value in json.loads(
-                Path(environment["UTILS_INGESTION_FILE"]).read_text()
-            ).items():
-                settings = IngestionSettings.model_validate(value["settings"])
-                if settings.tenant_id != tenant:
-                    raise MailError("Ingestion tenant mismatch")
-                ingestion[tenant] = (settings, Path(value["token_file"]))
         self.service = MailService(
             store,
             MailTransport(
@@ -1970,15 +2018,11 @@ class Worker:
         )
         server = uvicorn.Server(config)
         try:
-            async with httpx.AsyncClient(
-                timeout=130, trust_env=False, follow_redirects=False
-            ) as http:
-                self.service._http = http
+            async with self.service.shared_http_session():
                 async with asyncio.TaskGroup() as tasks:
                     tasks.create_task(server.serve())
                     tasks.create_task(self.service.poll(stop))
                     await stop.wait()
                     server.should_exit = True
         finally:
-            self.service._http = None
             self._lock.close()
