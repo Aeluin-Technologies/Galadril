@@ -7,10 +7,10 @@ embeddings (e.g., pgvector) as confounders while avoiding statistical bias.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Hashable, Sequence
+from collections.abc import Buffer, Hashable, Sequence
 from dataclasses import dataclass
 from time import perf_counter
-from typing import TypedDict
+from typing import Protocol, TypedDict
 
 import lightgbm as lgb
 import networkx as nx
@@ -30,6 +30,17 @@ warnings.filterwarnings(
 warnings.filterwarnings(
     "ignore", message="Co-variance matrix is underdetermined.*"
 )
+
+type _EmbeddingMatrix = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
+
+
+class _EmbeddingProjector(Protocol):
+    """Narrow sklearn PCA to the operation needed by the estimator."""
+
+    def fit_transform(self, vectors: _EmbeddingMatrix, /) -> object:
+        """Fits and projects numeric vectors."""
+        ...
+
 
 logger = get_logger(__name__)
 
@@ -316,12 +327,15 @@ class EmbeddingConfounderEstimator:
             raise ValueError("embedding features overlap existing columns")
 
         if retained_dimensions < dimension:
-            emb_matrix = PCA(
+            projector = PCA(
                 n_components=retained_dimensions,
                 svd_solver="randomized",
                 random_state=0,
                 copy=False,
-            ).fit_transform(emb_matrix)
+            )
+            emb_matrix = _project_embeddings(
+                projector, emb_matrix, retained_dimensions
+            )
 
         features = pd.DataFrame(
             emb_matrix, columns=feature_names, index=df.index
@@ -332,7 +346,7 @@ class EmbeddingConfounderEstimator:
 
 def _embedding_matrix(
     values: Sequence[object],
-) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
+) -> _EmbeddingMatrix:
     """Parses a non-empty matrix of finite, equally sized embedding vectors."""
     problem = "embeddings must be non-empty, finite vectors of equal width"
     try:
@@ -342,3 +356,16 @@ def _embedding_matrix(
     if matrix.ndim != 2 or matrix.size == 0 or not np.isfinite(matrix).all():
         raise ValueError(problem)
     return matrix
+
+
+def _project_embeddings(
+    projector: _EmbeddingProjector, matrix: _EmbeddingMatrix, width: int
+) -> _EmbeddingMatrix:
+    """Checks the third-party projection's shape at the numeric boundary."""
+    projected = projector.fit_transform(matrix)
+    if not isinstance(projected, Buffer):
+        raise TypeError("PCA returned an invalid embedding projection")
+    result = np.asarray(memoryview(projected), dtype=np.float64)
+    if result.shape != (len(matrix), width):
+        raise ValueError("PCA returned an invalid embedding projection shape")
+    return result

@@ -437,6 +437,33 @@ def test_embedding_boundary_rejects_an_existing_feature_column(
     model.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("projection", "error", "message"),
+    [
+        ([[0.0], [1.0], [2.0]], TypeError, "invalid embedding projection"),
+        (np.zeros((3, 2)), ValueError, "invalid embedding projection shape"),
+    ],
+)
+def test_embedding_boundary_rejects_invalid_projection(
+    embedding_frame: pd.DataFrame,
+    projection: object,
+    error: type[Exception],
+    message: str,
+) -> None:
+    """Checks the type and shape returned by the optional PCA reducer."""
+    projector = Mock(fit_transform=Mock(return_value=projection))
+    with (
+        patch("amarth.estimation.heterogeneous.PCA", return_value=projector),
+        patch("amarth.estimation.heterogeneous.CausalModel") as model,
+        pytest.raises(error, match=message),
+    ):
+        EmbeddingConfounderEstimator(
+            max_embedding_components=1
+        ).estimate_effect(embedding_frame, "treatment", "outcome", "embedding")
+
+    model.assert_not_called()
+
+
 def test_unpack_embeddings_preserves_index_and_removes_vector_column(
     embedding_frame: pd.DataFrame,
 ) -> None:
