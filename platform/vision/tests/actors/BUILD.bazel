@@ -27,6 +27,7 @@ py_test(
         "//platform/vision/src/galadril_vision/adapters",
         "//platform/vision/src/galadril_vision/application",
         "//platform/vision/src/galadril_vision/common",
+        "//platform/vision/src/galadril_vision/identity",
         "//plugins:galadril_plugins",
         "@pip//pydantic",
         "@pip//pytest",

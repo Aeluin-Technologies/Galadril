@@ -37,6 +37,7 @@ from galadril_vision.common.config import (
     PostgresConnectorConfig,
     VisionConfig,
 )
+from galadril_vision.identity.licorne import LicorneActorRuntime
 from pydantic import JsonValue
 
 
@@ -166,20 +167,24 @@ def test_cancelled_inference_drains_native_failure(
 
 
 @pytest.mark.parametrize(
-    "key",
+    ("key", "admitted"),
     [
-        "tenant_b/raw/fixture",
-        "raw/tenant_a/camera/frame.jpg",
-        "tenant_b/raw/camera/frame.jpg",
-        "raw/TENANT_A/camera/frame.jpg",
+        ("tenant_a/raw/camera/frame.jpg", True),
+        ("tenant_b/raw/camera/frame.jpg", False),
+        ("tenant_b/raw/fixture", False),
+        ("raw/tenant_a/camera/frame.jpg", False),
+        ("raw/TENANT_A/camera/frame.jpg", False),
+        ("TENANT_A/raw/camera/frame.jpg", False),
     ],
 )
-def test_foreign_raw_object_is_rejected_before_connecting(
-    monkeypatch: pytest.MonkeyPatch,
-    key: str,
+def test_raw_object_partition_is_checked_before_connecting(
+    monkeypatch: pytest.MonkeyPatch, key: str, admitted: bool
 ) -> None:
-    def connect(**_options: object) -> None:
-        pytest.fail("Rejected object must not allocate a storage client")
+    class StorageAdmitted(Exception):
+        pass
+
+    def connect(**_options: object) -> Never:
+        raise StorageAdmitted
 
     monkeypatch.setattr(builtin, "S3Client", connect)
     config = _config()
@@ -200,8 +205,12 @@ def test_foreign_raw_object_is_rejected_before_connecting(
         },
     )
 
-    with pytest.raises(CommandProcessingError, match="tenant partition"):
-        asyncio.run(adapter.execute(command, step))
+    if admitted:
+        with pytest.raises(StorageAdmitted):
+            asyncio.run(adapter.execute(command, step))
+    else:
+        with pytest.raises(CommandProcessingError, match="tenant partition"):
+            asyncio.run(adapter.execute(command, step))
 
 
 def test_inference_projects_the_event_in_output_without_mutating_the_command(
@@ -643,12 +652,23 @@ def test_processor_sanitizes_failed_gpu_command_without_closing_licorne() -> (
     None
 ):
     """Vision cleanup preserves LI-ESKG's isolated multi-tenant runtime."""
-    close_identity_runtime = AsyncMock()
-    identity_runtime = MagicMock(close=close_identity_runtime)
+    config = _config()
+    unused_native_module = MagicMock(
+        Candidate=object(),
+        Observation=object(),
+        GeoPoint=object(),
+        H3CandidateIndex=object(),
+        AsyncResolver=object(),
+        ScoreContribution=object(),
+        FactorTable=object(),
+    )
+    identity_runtime = LicorneActorRuntime(
+        config.identity_resolution, licorne_module=unused_native_module
+    )
     identity_state = IdentityRuntimeState(runtime=identity_runtime)
-    adapter = BuiltinStepAdapter(_config(), identity_state=identity_state)
+    adapter = BuiltinStepAdapter(config, identity_state=identity_state)
     processor = VisionCommandProcessor(
-        _config(),
+        config,
         handler_factory=lambda config: {"transform": adapter},
         ontology_runtime=_admitted_runtime(),
     )
@@ -677,6 +697,7 @@ def test_processor_sanitizes_failed_gpu_command_without_closing_licorne() -> (
         assert structlog.contextvars.get_contextvars() == {}
 
     with (
+        patch.object(LicorneActorRuntime, "close") as close_identity_runtime,
         patch("galadril_vision.actors.processor.gc.collect") as collect,
         patch.dict(sys.modules, {"torch": torch}),
     ):
@@ -730,6 +751,117 @@ def test_processor_sanitizes_successful_cpu_command() -> None:
     assert result == completed
     collect.assert_called_once_with()
     empty_gpu_cache.assert_not_called()
+
+
+@pytest.mark.parametrize("cleanup", ["cuda", "gc"])
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancelled"])
+def test_cleanup_failure_preserves_the_handler_outcome(
+    outcome: str, cleanup: str
+) -> None:
+    config = _config()
+    handler_failure = CommandProcessingError("handler rejected the command")
+    cancellation = asyncio.CancelledError("actor command cancelled")
+
+    async def execute(
+        _command: PipelineCommand, _step: PipelineStep
+    ) -> dict[str, JsonValue]:
+        if outcome == "failure":
+            raise handler_failure
+        if outcome == "cancelled":
+            raise cancellation
+        return {"status": "complete"}
+
+    handler = MagicMock(execute=execute)
+    processor = VisionCommandProcessor(
+        config,
+        handler_factory=lambda _config: {"transform": handler},
+        ontology_runtime=_admitted_runtime(),
+    )
+    command = PipelineCommand(
+        admission="test-admission",
+        correlation_id=uuid4(),
+        pipeline="vision",
+        step="transform",
+        step_type=StepType.DBT,
+        resource_class=ResourceClass.GPU,
+        payload={"record": {"storage_path": "s3://lake/default/source/object"}},
+    )
+    cleanup_error = RuntimeError("protected cleanup failure")
+    empty_gpu_cache = MagicMock(
+        side_effect=cleanup_error if cleanup == "cuda" else None
+    )
+    collect = MagicMock(
+        return_value=0, side_effect=cleanup_error if cleanup == "gc" else None
+    )
+    torch = MagicMock(cuda=MagicMock(empty_cache=empty_gpu_cache))
+
+    async def scenario() -> None:
+        structlog.contextvars.bind_contextvars(tenant_id="default")
+        if outcome == "failure":
+            with pytest.raises(CommandProcessingError) as fault:
+                await processor.process(command)
+            assert fault.value is handler_failure
+        elif outcome == "cancelled":
+            with pytest.raises(asyncio.CancelledError) as fault:
+                await processor.process(command)
+            assert fault.value is cancellation
+        else:
+            assert await processor.process(command) == {"status": "complete"}
+        assert structlog.contextvars.get_contextvars() == {}
+
+    with (
+        patch("galadril_vision.actors.processor.gc.collect", new=collect),
+        patch.dict(sys.modules, {"torch": torch}),
+        structlog.testing.capture_logs() as events,
+    ):
+        asyncio.run(scenario())
+
+    collect.assert_called_once_with()
+    empty_gpu_cache.assert_called_once_with()
+    warning_name = (
+        "ray_actor_gpu_cache_cleanup_failed"
+        if cleanup == "cuda"
+        else "ray_actor_gc_cleanup_failed"
+    )
+    assert {
+        "event": warning_name,
+        "error_type": "RuntimeError",
+        "log_level": "warning",
+    } in events
+
+
+def test_duplicate_execution_identity_is_rejected_before_factory_calls() -> (
+    None
+):
+    first = _config()
+    conflict = first.model_copy(deep=True)
+    conflict.runtime_tenant_id = "another_tenant"
+    factory = MagicMock(return_value={"transform": MagicMock()})
+
+    with pytest.raises(ValueError, match="execution identities must be unique"):
+        VisionCommandProcessor((first, conflict), handler_factory=factory)
+
+    factory.assert_not_called()
+
+
+def test_invalid_input_capability_prevents_all_route_factory_calls() -> None:
+    config = _config()
+    invalid = _config()
+    invalid.name = "invalid"
+    invalid.sources[0].capability_id = "fixture.input.invalid"
+    validate_input = MagicMock(
+        side_effect=ValueError("Unknown input capability")
+    )
+    registry = MagicMock(validate_input=validate_input)
+    factory = MagicMock(return_value={"transform": MagicMock()})
+
+    with pytest.raises(ValueError, match="Unknown input capability"):
+        VisionCommandProcessor(
+            (config, invalid), handler_factory=factory, plugins=registry
+        )
+
+    validate_input.assert_called_once()
+    factory.assert_not_called()
 
 
 def test_processor_injects_route_handlers_after_admission() -> None:
@@ -1018,11 +1150,15 @@ def test_processor_rejects_a_plugin_without_a_trusted_tenant() -> None:
     config = VisionConfig.model_validate(data)
     build_handler = MagicMock()
     registry = MagicMock(handler=build_handler)
+    factory = MagicMock(return_value={"count": MagicMock()})
 
     with pytest.raises(ValueError, match="require a trusted tenant identity"):
-        VisionCommandProcessor(config, plugins=registry)
+        VisionCommandProcessor(
+            config, plugins=registry, handler_factory=factory
+        )
 
     build_handler.assert_not_called()
+    factory.assert_not_called()
 
 
 if __name__ == "__main__":
