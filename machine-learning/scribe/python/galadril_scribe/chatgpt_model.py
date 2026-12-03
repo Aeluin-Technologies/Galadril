@@ -20,7 +20,7 @@ from pydantic_ai.models import (
     StreamedResponse,
 )
 from pydantic_ai.models.openai import OpenAIResponsesModel
-from pydantic_ai.profiles import merge_profile
+from pydantic_ai.profiles import ModelProfile, merge_profile
 from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
@@ -155,7 +155,7 @@ class ChatGPTModel(Model):
         api_key: SecretStr | None,
         client: httpx.AsyncClient,
         emit: Callable[[str], Awaitable[None]],
-        profile: OpenAIModelProfile,
+        profile: ModelProfile,
         protect: Callable[[str], None] | None = None,
     ) -> None:
         compatible = merge_profile(

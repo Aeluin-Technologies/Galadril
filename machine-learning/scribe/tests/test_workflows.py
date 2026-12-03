@@ -4,13 +4,38 @@ import asyncio
 import unittest
 from decimal import Decimal
 
+from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.workflow_execution import ArtifactReader
-from galadril_scribe.workflows import TaskGraph, TaskResult, TaskSpec
+from galadril_scribe.workflows import (
+    TaskGraph,
+    TaskResult,
+    TaskSpec,
+    WorkflowToolset,
+)
 from pydantic import JsonValue
+from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 
 class WorkflowTest(unittest.IsolatedAsyncioTestCase):
+    def test_workflow_policy_preserves_framework_instruction_registration(
+        self,
+    ) -> None:
+        workflow = WorkflowToolset(
+            instructions="Review only the selected evidence.",
+            skill_ids=(),
+            research_factory=FunctionToolset[Dependencies],
+        )
+
+        @workflow.instructions
+        def instruction() -> str:
+            return "Use the scoped test context."
+
+        self.assertEqual(instruction(), "Use the scoped test context.")
+        self.assertEqual(
+            workflow.workflow_instructions, "Review only the selected evidence."
+        )
+
     async def test_parallel_source_reviews_are_not_starved_by_a_large_request_ceiling(
         self,
     ) -> None:

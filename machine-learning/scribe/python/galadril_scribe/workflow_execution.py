@@ -102,7 +102,7 @@ class WorkflowExecutor:
             )
         return "\n".join(
             (
-                self.workflow.instructions,
+                self.workflow.workflow_instructions,
                 "Task role: " + spec.role,
                 self.workflow.role_instructions.get(spec.role, ""),
                 mission,

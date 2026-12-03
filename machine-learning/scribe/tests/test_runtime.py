@@ -1967,6 +1967,97 @@ async def test_resumed_team_only_fetches_evidence_for_open_consultations(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("report_agent", ["reviewer", "observer"])
+async def test_resumed_team_checks_archived_report_identity(
+    report_agent: str,
+) -> None:
+    from galadril_scribe.contracts import GenerationRequest
+    from galadril_scribe.execution import ExecutionState, pack_text
+    from galadril_scribe.teams import (
+        AgentDefinition,
+        AgentReport,
+        TeamDefinition,
+    )
+    from pydantic_ai.messages import (
+        ModelMessage,
+        ModelMessagesTypeAdapter,
+        ModelRequest,
+        UserPromptPart,
+    )
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    report = AgentReport(agent_id=report_agent, content="Archived finding")
+    state = ExecutionState(
+        messages=pack_text(
+            ModelMessagesTypeAdapter.dump_json(
+                [
+                    ModelRequest(
+                        parts=[UserPromptPart("Continue from the checkpoint")]
+                    )
+                ]
+            ).decode()
+        ),
+        requests=1,
+        tool_calls=0,
+        input_tokens=8,
+        output_tokens=2,
+        elapsed_seconds=1,
+        web_closed=True,
+        team_report_ids=("reviewer",),
+        safe=True,
+        mission="Complete the synthesis",
+    )
+    published: list[str] = []
+    model_requests = 0
+
+    def gateway(incoming: httpx.Request) -> httpx.Response:
+        payload = _EVIDENCE_REQUEST.validate_json(incoming.content)
+        assert payload["operation"] == "agent_state"
+        key = payload["key"]
+        assert isinstance(key, str)
+        if key == "team_report:reviewer" and payload["value"] is None:
+            return httpx.Response(200, json=pack_text(report.model_dump_json()))
+        if key.startswith("public_report:"):
+            published.append(key)
+        return httpx.Response(200, content="null")
+
+    async def synthesize(
+        _messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str]:
+        nonlocal model_requests
+        model_requests += 1
+        yield "Synthesis complete."
+
+    selected = GenerationRequest(
+        id="d" * 32,
+        prompt="Continue the research",
+        capability=SecretStr("a" * 64),
+        resume_state=state.model_dump_json(),
+        resume_source="b" * 32,
+        team=TeamDefinition(
+            id="user.team.research",
+            name="Research",
+            agents=(AgentDefinition(id="reviewer", mission="Verify evidence"),),
+        ),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(gateway)
+    ) as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=synthesize)
+        )
+        chunks = [chunk async for chunk in runtime.stream(selected)]
+
+    if report_agent == "reviewer":
+        assert chunks[-1].kind == "completed"
+        assert model_requests == len(published) == 1
+    else:
+        assert chunks[-1].kind == "failed"
+        assert model_requests == 0
+        assert published == []
+
+
+@pytest.mark.anyio
 async def test_conversation_source_accepts_only_published_message_shapes() -> (
     None
 ):

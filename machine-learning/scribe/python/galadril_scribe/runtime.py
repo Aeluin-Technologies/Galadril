@@ -149,6 +149,7 @@ from galadril_scribe.teams import (
 from galadril_scribe.workflow_execution import WorkflowExecutor
 from galadril_scribe.workflows import (
     Consumption,
+    StateAccess,
     TaskGraph,
 )
 
@@ -240,6 +241,31 @@ async def _initial_message_history(
         else:
             history.append(ModelResponse(parts=[TextPart(message.content)]))
     return history
+
+
+async def _restore_team_reports(
+    checkpoint: ExecutionState, state_access: StateAccess
+) -> tuple[AgentReport, ...]:
+    """Restore specialist reports in checkpoint order and verify archive identity.
+
+    Raises:
+        ValueError: A referenced report is unavailable or has a different identity.
+        ValidationError: The stored report or legacy report collection is invalid.
+    """
+    if not checkpoint.team_report_ids:
+        return TeamReports.model_validate_json(checkpoint.team_reports).reports
+
+    reports: list[AgentReport] = []
+    for identifier in checkpoint.team_report_ids:
+        value = await state_access("team_report:" + identifier, None)
+        if not isinstance(value, str):
+            raise ValueError("Specialist report unavailable")
+
+        report = AgentReport.model_validate_json(value)
+        if report.agent_id != identifier:
+            raise ValueError("Archived specialist report identity mismatch")
+        reports.append(report)
+    return TeamReports(reports=tuple(reports)).reports
 
 
 async def _gateway_prefetched_evidence(
@@ -1595,7 +1621,7 @@ class Runtime:
                     replayable_tools = self.extensions.replayable(
                         self.chat_tool_ids(request), toolsets=orchestrator_tools
                     )
-                    if workflow is not None:
+                    if team is not None and workflow is not None:
 
                         async def task_state(
                             key: str, value: JsonValue | None
@@ -1875,26 +1901,9 @@ class Runtime:
                                 worker.result() for worker in workers
                             )
                         else:
-                            if saved_report_ids:
-                                restored_reports: list[AgentReport] = []
-                                for identifier in saved_report_ids:
-                                    value = await state_access(
-                                        "team_report:" + identifier, None
-                                    )
-                                    if not isinstance(value, str):
-                                        raise ValueError(
-                                            "Specialist report unavailable"
-                                        )
-                                    restored_reports.append(
-                                        AgentReport.model_validate_json(value)
-                                    )
-                                reports = TeamReports(
-                                    reports=tuple(restored_reports)
-                                ).reports
-                            else:
-                                reports = TeamReports.model_validate_json(
-                                    resumed.team_reports
-                                ).reports
+                            reports = await _restore_team_reports(
+                                resumed, state_access
+                            )
                         if durable:
                             if resumed is not None and not saved_report_ids:
                                 for report in reports:
@@ -2075,7 +2084,7 @@ class Runtime:
                             )
                         )
                     if workflow is not None:
-                        writing_mission += "\n" + workflow.instructions
+                        writing_mission += "\n" + workflow.workflow_instructions
                     if resumed is not None:
                         writing_mission = resumed.mission
                     orchestrator_tools.append(
