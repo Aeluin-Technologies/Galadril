@@ -1,4 +1,6 @@
-load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+# gazelle:resolve py model_runtime :benchmarks
 
 py_binary(
     name = "model_runtime",
@@ -14,7 +16,8 @@ py_binary(
         "//machine-learning/galadril-inference/src/galadril_inference/models/temporal",
         "@pip//numpy",
         "@pip//pillow",
-        "@pip//soundfile",
+        "@pip//pydantic",
+        "@pip//soundfile",  # keep: optional audio decoder loaded at runtime
     ],
 )
 
@@ -36,6 +39,7 @@ py_library(
         "model_runtime.py",
         "whisper_segmentation_runtime.py",
     ],
+    imports = ["."],
     visibility = ["//:__subpackages__"],
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/benchmarks",
@@ -48,6 +52,18 @@ py_library(
         "@pip//numpy",
         "@pip//onnxruntime",
         "@pip//pillow",
-        "@pip//soundfile",
+        "@pip//pydantic",
+        "@pip//soundfile",  # keep: optional audio decoder loaded at runtime
+    ],
+)
+
+py_test(
+    name = "test_model_runtime",
+    srcs = ["test_model_runtime.py"],
+    deps = [
+        ":benchmarks",
+        "@pip//pillow",
+        "@pip//pydantic",
+        "@pip//pytest",
     ],
 )
