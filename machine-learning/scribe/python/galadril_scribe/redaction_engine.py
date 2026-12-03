@@ -78,7 +78,10 @@ def _find_spans(text: str, rules: tuple[RedactionRule, ...]) -> list[_Span]:
         options.case_sensitive = rule.case_sensitive
         options.max_mem = 8 * 1024 * 1024
         options.log_errors = False
-        compiled = re2.compile(pattern, options=options)
+        try:
+            compiled = re2.compile(pattern, options=options)
+        except re2.error:
+            raise ValueError("Invalid redaction pattern") from None
         for match in compiled.finditer(text):
             start, end = match.span()
             whole_name = alias is not None and match.group(1) is not None

@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from galadril_scribe.redaction import RedactionFailure, RedactionRuntime
 from galadril_scribe.redaction_contracts import RedactionInput, RedactionRule
 from galadril_scribe.redaction_engine import project_document
+from galadril_scribe.redaction_names import initials
 from pdf_oxide import DocumentBuilder, Pdf, PdfDocument
 
 
@@ -171,6 +172,36 @@ def test_invalid_utf8_has_a_private_source_independent_error() -> None:
 
     with pytest.raises(ValueError, match=r"^Invalid UTF-8 document$"):
         project_document(payload)
+
+
+def test_invalid_regex_has_a_private_source_independent_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    marker = "ORDINARY_FIXTURE_RULE"
+    payload = request(
+        b"Ordinary source document",
+        "text/plain",
+        [{"kind": "regex", "pattern": "(" + marker}],
+    )
+
+    with pytest.raises(ValueError, match=r"^Invalid redaction pattern$"):
+        project_document(payload)
+    assert marker not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Mme\t  Éléonore D’Orsay", "Mme É. D."),
+        ("M.\tÉléonore Ève", "M. É. È."),
+        ("Monsieur\u00a0Jean Évrard", "M. J. É."),
+        ("Élodie Évrard", "É. É."),
+    ],
+)
+def test_initials_preserve_only_titles_with_an_admitted_separator(
+    name: str, expected: str
+) -> None:
+    assert initials(name) == expected
 
 
 def test_pdf_page_budget_is_checked_before_editing(
