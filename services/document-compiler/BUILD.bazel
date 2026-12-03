@@ -135,6 +135,7 @@ rust_library(
             "seccompiler",
             "nix",
             "serde_json",
+            "tempfile",
             "tectonic",
             "tectonic_bundles",
             "tectonic_io_base",

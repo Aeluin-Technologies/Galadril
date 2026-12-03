@@ -1,7 +1,10 @@
 //! One engine per process prevents native engine globals crossing
 //! compilations.
 use std::collections::BTreeMap;
+use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -17,6 +20,7 @@ use tectonic_io_base::{
     InputFeatures, InputHandle, InputOrigin, IoProvider, OpenResult,
 };
 use tectonic_status_base::StatusBackend;
+use tempfile::{TempDir, TempPath};
 
 use crate::sandbox_policy::WorkerPaths;
 
@@ -183,52 +187,177 @@ impl WorkerProject {
     }
 }
 
-/// Installs only public runtime files; the init container mounts no service
-/// secrets.
+/// Installs the immutable public runtime under an exclusive volume lock.
+///
+/// Complete files are published atomically. The next initialization removes
+/// staged data left by an interrupted process before resuming the install.
 ///
 /// # Errors
 ///
-/// Rejects malformed or mismatched bundle digests and conflicting runtime
-/// files. Propagates read and installation failures.
-pub fn install_rootfs(target: &std::path::Path) -> Result<()> {
-    let expected = match std::env::var("DOCUMENT_COMPILER_BUNDLE_SHA256") {
-        Ok(value) => value,
+/// Rejects a malformed bundle digest, conflicting files or modes, and I/O or
+/// locking failures. A partially staged file is never published.
+pub fn install_rootfs(target: &Path) -> Result<()> {
+    let bundle_source = Path::new("/bundle-source");
+    let expected = resolve_bundle_digest(
+        std::env::var("DOCUMENT_COMPILER_BUNDLE_SHA256"),
+        &bundle_source.join("bundle.sha256"),
+    )?;
+    RuntimeSource {
+        system_root: Path::new("/"),
+        worker: &std::env::current_exe()?,
+        bundle: &bundle_source.join("bundle.ttb"),
+    }
+    .install(target, expected)
+}
+
+fn resolve_bundle_digest(
+    declaration: std::result::Result<String, std::env::VarError>,
+    manifest: &Path,
+) -> Result<DigestData> {
+    let supplied;
+    let expected = match declaration {
+        Ok(value) => {
+            supplied = value;
+            supplied.as_str()
+        },
         Err(std::env::VarError::NotPresent) => {
-            std::fs::read_to_string("/bundle-source/bundle.sha256")?
-                .trim()
-                .to_owned()
+            supplied = std::fs::read_to_string(manifest)?;
+            supplied.trim()
         },
         Err(error) => return Err(error.into()),
     };
-    galadril_document_compiler::domain::validate_id(&expected, 64)?;
+    galadril_document_compiler::domain::validate_id(expected, 64)?;
+    expected.parse()
+}
+
+const INSTALL_STAGE: &str = ".worker-install-staging";
+const INSTALL_LOCK: &str = ".worker-install.lock";
+const RUNTIME_FILE_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+
+struct RuntimeInstall {
+    // Drop the staging files before other processes may acquire the lock.
+    staging: TempDir,
+    _lock: File,
+}
+
+impl RuntimeInstall {
+    fn begin(target: &Path) -> Result<Self> {
+        std::fs::create_dir_all(target)?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(target.join(INSTALL_LOCK))?;
+        lock.lock()?;
+
+        match std::fs::remove_dir_all(target.join(INSTALL_STAGE)) {
+            Ok(()) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error.into()),
+        }
+        let staging = tempfile::Builder::new()
+            .prefix(INSTALL_STAGE)
+            .rand_bytes(0)
+            .tempdir_in(target)?;
+        Ok(Self {
+            staging,
+            _lock: lock,
+        })
+    }
+}
+
+struct RuntimeSource<'a> {
+    system_root: &'a Path,
+    worker: &'a Path,
+    bundle: &'a Path,
+}
+
+impl RuntimeSource<'_> {
+    fn install(&self, target: &Path, expected: DigestData) -> Result<()> {
+        let install = RuntimeInstall::begin(target)?;
+        let stage = install.staging.path();
+        let bundle_path = target.join("bundle.ttb");
+        let bundle = stage_bundle(self.bundle, &bundle_path, stage, expected)?;
+
+        for directory in ["lib", "lib64", "usr/lib"] {
+            let source = self.system_root.join(directory);
+            if source.try_exists()? {
+                copy_runtime(&source, &target.join(directory), stage)?;
+            }
+        }
+        copy_runtime(self.worker, &target.join("compiler-worker"), stage)?;
+        if let Some(bundle) = bundle {
+            bundle.persist_noclobber(bundle_path)?;
+        }
+        install.staging.close().map_err(Into::into)
+    }
+}
+
+fn stage_bundle(
+    source: &Path,
+    destination: &Path,
+    stage: &Path,
+    expected: DigestData,
+) -> Result<Option<TempPath>> {
+    let metadata = std::fs::metadata(source)?;
     ensure!(
-        runtime_digest(std::path::Path::new("/bundle-source/bundle.ttb"))?
-            .to_string() ==
-            expected,
+        metadata.len() <= RUNTIME_FILE_LIMIT,
+        "Offline bundle exceeds limit"
+    );
+    if let Some(existing) = runtime_metadata(destination)? {
+        validate_runtime_mode(&metadata.permissions(), &existing)?;
+        ensure!(
+            runtime_digest(source)? == expected,
+            "Offline bundle digest mismatch"
+        );
+        ensure!(
+            runtime_digest(destination)? == expected,
+            "Installed offline bundle digest mismatch; recreate its volume"
+        );
+        return Ok(None);
+    }
+
+    let bundle = TempPath::try_from_path(stage.join("bundle"))?;
+    std::fs::copy(source, &bundle)?;
+    ensure!(
+        runtime_digest(&bundle)? == expected,
         "Offline bundle digest mismatch"
     );
-    std::fs::create_dir_all(target)?;
-    for directory in ["lib", "lib64", "usr/lib"] {
-        let source = std::path::Path::new("/").join(directory);
-        if source.try_exists()? {
-            copy_runtime(&source, &target.join(directory))?;
-        }
+    Ok(Some(bundle))
+}
+
+fn runtime_metadata(path: &Path) -> Result<Option<Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
-    copy_runtime(&std::env::current_exe()?, &target.join("compiler-worker"))?;
-    copy_runtime(
-        std::path::Path::new("/bundle-source/bundle.ttb"),
-        &target.join("bundle.ttb"),
-    )?;
+}
+
+fn validate_runtime_mode(
+    source: &Permissions,
+    existing: &Metadata,
+) -> Result<()> {
+    const FILE_MODE: u32 = 0o7777;
+    ensure!(
+        existing.is_file() &&
+            existing.permissions().mode() & FILE_MODE ==
+                source.mode() & FILE_MODE,
+        "Public runtime file mode changed; recreate its volume"
+    );
     Ok(())
 }
 
 fn copy_runtime(
-    source: &std::path::Path,
-    destination: &std::path::Path,
+    source: &Path,
+    destination: &Path,
+    stage: &Path,
 ) -> Result<()> {
     let metadata = std::fs::symlink_metadata(source)?;
-    match std::fs::symlink_metadata(destination) {
-        Ok(existing) if metadata.file_type().is_symlink() => {
+    match runtime_metadata(destination)? {
+        Some(existing) if metadata.file_type().is_symlink() => {
             ensure!(
                 existing.file_type().is_symlink() &&
                     std::fs::read_link(source)? ==
@@ -237,21 +366,19 @@ fn copy_runtime(
             );
             return Ok(());
         },
-        Ok(existing) if metadata.is_file() => {
+        Some(existing) if metadata.is_file() => {
+            validate_runtime_mode(&metadata.permissions(), &existing)?;
             ensure!(
-                existing.is_file() &&
-                    !existing.file_type().is_symlink() &&
-                    runtime_digest(source)? == runtime_digest(destination)?,
+                runtime_digest(source)? == runtime_digest(destination)?,
                 "Public runtime file changed; recreate its volume"
             );
             return Ok(());
         },
-        Ok(existing) => ensure!(
+        Some(existing) => ensure!(
             existing.is_dir() && !existing.file_type().is_symlink(),
             "Public runtime directory changed"
         ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-        Err(error) => return Err(error.into()),
+        None => {},
     }
     if metadata.file_type().is_symlink() {
         let target = std::fs::read_link(source)?;
@@ -263,13 +390,19 @@ fn copy_runtime(
         std::fs::create_dir_all(destination)?;
         for entry in std::fs::read_dir(source)? {
             let entry = entry?;
-            copy_runtime(&entry.path(), &destination.join(entry.file_name()))?;
+            copy_runtime(
+                &entry.path(),
+                &destination.join(entry.file_name()),
+                stage,
+            )?;
         }
     } else if metadata.is_file() {
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::copy(source, destination)?;
+        let pending = TempPath::try_from_path(stage.join("runtime-file"))?;
+        std::fs::copy(source, &pending)?;
+        pending.persist_noclobber(destination)?;
     } else {
         anyhow::bail!("Unsupported runtime file type");
     }
@@ -277,20 +410,22 @@ fn copy_runtime(
 }
 
 /// Existing public volumes must match instead of overwriting read-only files.
-fn runtime_digest(path: &std::path::Path) -> Result<DigestData> {
+fn runtime_digest(path: &Path) -> Result<DigestData> {
     use tectonic_io_base::digest::{Digest, DigestComputer};
-    let mut file = std::fs::File::open(path)?;
+    let file = File::open(path)?;
     ensure!(
-        file.metadata()?.len() <= 2 * 1024 * 1024 * 1024,
+        file.metadata()?.len() <= RUNTIME_FILE_LIMIT,
         "Public runtime file exceeds limit"
     );
+    let mut input = file.take(RUNTIME_FILE_LIMIT + 1);
     let mut digest = DigestComputer::new();
     let mut buffer = [0_u8; 65536];
     loop {
-        let count = file.read(&mut buffer)?;
+        let count = input.read(&mut buffer)?;
         if count == 0 {
             break;
         }
+        ensure!(input.limit() > 0, "Public runtime file exceeds limit");
         digest.update(buffer.get(..count).context("Invalid runtime read")?);
     }
     Ok(DigestData::from(digest))
@@ -442,8 +577,8 @@ mod tests {
         std::fs::write(source.join("support.dat"), b"fixture data")?;
         std::os::unix::fs::symlink("support.dat", source.join("alias.dat"))?;
 
-        copy_runtime(&source, &destination)?;
-        copy_runtime(&source, &destination)?;
+        copy_runtime(&source, &destination, fixture.path())?;
+        copy_runtime(&source, &destination, fixture.path())?;
 
         assert_eq!(
             std::fs::read(destination.join("support.dat"))?,
@@ -454,11 +589,172 @@ mod tests {
             std::path::Path::new("support.dat")
         );
         std::fs::write(source.join("support.dat"), b"new fixture data")?;
-        assert!(copy_runtime(&source, &destination).is_err());
+        assert!(copy_runtime(&source, &destination, fixture.path()).is_err());
         assert_eq!(
             std::fs::read(destination.join("support.dat"))?,
             b"fixture data"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn existing_runtime_file_must_keep_its_executable_mode() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let source = fixture.path().join("source");
+        let destination = fixture.path().join("worker");
+        std::fs::write(&source, b"fixture worker")?;
+        std::fs::set_permissions(
+            &source,
+            std::fs::Permissions::from_mode(0o755),
+        )?;
+        copy_runtime(&source, &destination, fixture.path())?;
+        assert_eq!(
+            std::fs::metadata(&destination)?.permissions().mode() & 0o777,
+            0o755
+        );
+        std::fs::set_permissions(
+            &destination,
+            std::fs::Permissions::from_mode(0o644),
+        )?;
+
+        assert!(
+            copy_runtime(&source, &destination, fixture.path()).is_err(),
+            "The installer accepted a worker with invalid executable permissions"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_explicit_bundle_pin_takes_precedence_over_the_manifest()
+    -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let manifest = fixture.path().join("bundle.sha256");
+        let manifest_pin = DigestData::zeros();
+        let explicit_pin = DigestData::of_nothing();
+        std::fs::write(&manifest, format!("{manifest_pin}\n"))?;
+
+        assert_eq!(
+            resolve_bundle_digest(Ok(explicit_pin.to_string()), &manifest)?,
+            explicit_pin
+        );
+        assert_eq!(
+            resolve_bundle_digest(
+                Err(std::env::VarError::NotPresent),
+                &manifest
+            )?,
+            manifest_pin
+        );
+        assert!(
+            resolve_bundle_digest(Ok(format!("{explicit_pin}\n")), &manifest)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn installer_discards_unpublished_bytes_after_an_interruption()
+    -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let target = fixture.path().join("installed");
+        let stale_stage = target.join(INSTALL_STAGE);
+        std::fs::create_dir_all(&stale_stage)?;
+        std::fs::write(stale_stage.join("partial"), b"incomplete fixture")?;
+        let libraries = fixture.path().join("usr/lib");
+        std::fs::create_dir_all(&libraries)?;
+        std::fs::write(libraries.join("support.dat"), b"fixture library")?;
+        let worker = fixture.path().join("worker");
+        let bundle = fixture.path().join("bundle");
+        std::fs::write(&worker, b"fixture worker")?;
+        std::fs::write(&bundle, b"fixture bundle")?;
+        let source = RuntimeSource {
+            system_root: fixture.path(),
+            worker: &worker,
+            bundle: &bundle,
+        };
+        let expected = runtime_digest(&bundle)?;
+
+        source.install(&target, expected)?;
+        source.install(&target, expected)?;
+
+        assert!(!stale_stage.exists());
+        assert_eq!(
+            std::fs::read(target.join("compiler-worker"))?,
+            b"fixture worker"
+        );
+        assert_eq!(
+            std::fs::read(target.join("bundle.ttb"))?,
+            b"fixture bundle"
+        );
+        assert_eq!(
+            std::fs::read(target.join("usr/lib/support.dat"))?,
+            b"fixture library"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bundle_digest_failure_leaves_no_published_files() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let target = fixture.path().join("installed");
+        let worker = fixture.path().join("worker");
+        let bundle = fixture.path().join("bundle");
+        std::fs::write(&worker, b"fixture worker")?;
+        std::fs::write(&bundle, b"fixture bundle")?;
+        let source = RuntimeSource {
+            system_root: fixture.path(),
+            worker: &worker,
+            bundle: &bundle,
+        };
+
+        assert!(source.install(&target, DigestData::zeros()).is_err());
+        assert!(!target.join("compiler-worker").exists());
+        assert!(!target.join("bundle.ttb").exists());
+        assert!(!target.join(INSTALL_STAGE).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_conflicting_installed_bundle_is_preserved() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let target = fixture.path().join("installed");
+        let worker = fixture.path().join("worker");
+        let bundle = fixture.path().join("bundle");
+        std::fs::create_dir(&target)?;
+        std::fs::write(&worker, b"fixture worker")?;
+        std::fs::write(&bundle, b"fixture bundle")?;
+        std::fs::copy(&bundle, target.join("bundle.ttb"))?;
+        std::fs::write(target.join("bundle.ttb"), b"different fixture")?;
+        let source = RuntimeSource {
+            system_root: fixture.path(),
+            worker: &worker,
+            bundle: &bundle,
+        };
+
+        assert!(source.install(&target, runtime_digest(&bundle)?).is_err());
+        assert_eq!(
+            std::fs::read(target.join("bundle.ttb"))?,
+            b"different fixture"
+        );
+        assert!(!target.join("compiler-worker").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn staging_holds_exclusive_volume_ownership_until_cleanup() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let install = RuntimeInstall::begin(fixture.path())?;
+        let stage = install.staging.path().to_path_buf();
+        let contestant = File::options()
+            .write(true)
+            .open(fixture.path().join(INSTALL_LOCK))?;
+
+        assert!(matches!(
+            contestant.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(install);
+        assert!(!stage.exists());
+        contestant.try_lock()?;
         Ok(())
     }
 }
