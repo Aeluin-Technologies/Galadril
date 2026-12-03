@@ -3,3 +3,6 @@ let candidates = tests(//...) in
 union //platform/registry:gol_remote_test
 union //services/gateway:gateway_test
 union //services/document-compiler:transport_test
+union //database/tests:extensions_test
+union //infrastructure/envoy/tests:proxy_test
+union //platform/vision/tests/security:spicedb_contract_test

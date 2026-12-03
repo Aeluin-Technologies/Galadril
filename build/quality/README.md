@@ -132,10 +132,11 @@ Bazel's combined report with a receipt containing the invocation ID, Bazel
 version, exit code and source and report digests. Crapper verifies both
 digests. A report produced with failing tests is partial and keeps the gate
 red. Retrieve the LCOV and receipt together when auditing a BuildBuddy run.
-The coverage query includes the fast suite and the Gateway and document
-compiler transport integration tests on Docker-capable executors. The
-transport test exercises the compiler's gRPC and application paths against
-the real queue and object store. Bazel writes one combined report.
+The coverage query includes the fast suite and selected integration tests
+on Docker-capable executors. These exercise Registry dependency publication,
+Gateway, the document compiler's gRPC transport against the real queue and
+object store, PostgreSQL extensions, the Envoy proxy, and the Vision
+SpiceDB contract. Bazel writes one combined report.
 
 Playwright collects the Chromium V8 profile for locally built test servers.
 The [AST mapper used by Vitest](https://vitest.dev/guide/coverage.html) remaps

@@ -598,9 +598,13 @@ receipt. The report measures 7,860 functions, including 484 above 30 and
 The largest missing groups include E2E, inference and ontology. The
 coverage query omits several Docker tests that own missing paths, including
 the database extensions, Envoy proxy and Vision SpiceDB contract tests.
-Their instrumented execution is being checked before any change in scope.
+All three tests pass when instrumented in a separate collection at the same
+source fingerprint. That collection measures 49 previously missing functions
+in the three test files. The query now selects the three tests explicitly.
+The next combined LCOV run must verify the effect on the workspace report.
 [Coverage and report](https://app.buildbuddy.io/invocation/49038ce6-c44c-43b9-bc71-52fa8e881b09)
-· [Bazel test run](https://app.buildbuddy.io/invocation/691ded06-6e63-4be8-a67c-aaeb959c6030).
+· [Bazel test run](https://app.buildbuddy.io/invocation/691ded06-6e63-4be8-a67c-aaeb959c6030)
+· [Docker coverage](https://app.buildbuddy.io/invocation/711bb611-ffcd-40d5-8e18-89c964e3d269).
 
 | Scope | Current local checkpoint | Verification and open work |
 | --- | --- | --- |
