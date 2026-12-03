@@ -204,7 +204,7 @@ py_test(
     srcs = ["test_utils_lifecycle.py"],
     main = "test_utils_lifecycle.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins"],
+    deps = ["//plugins:galadril_plugins", "@pip//httpx"],
 )
 
 py_test(

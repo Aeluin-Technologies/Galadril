@@ -76,6 +76,7 @@ logger = get_logger(__name__)
 _OPERATIONS = metrics.get_meter("galadril.plugins.utils").create_counter(
     "utils.email.operations"
 )
+_GATEWAY_AUTHORIZATION_SCHEMA = TypeAdapter(dict[str, JsonValue])
 
 
 class ServerSettings(Contract):
@@ -391,31 +392,63 @@ class MailService:
     async def authorize(
         self, actor: Principal, pipeline: PipelineBinding | None = None
     ) -> None:
-        if self.gateway is None:
+        """Recheck the actor and any pinned pipeline with the live Gateway."""
+        gateway = self.gateway
+        if gateway is None:
             raise MailError("Live identity verification is unavailable")
-        async with self.http() as http:
-            response = await http.post(
-                self.gateway.rstrip("/") + "/internal/utils/authorize",
-                headers={"x-utils-key": self.key},
-                json={
-                    **actor.model_dump(),
-                    **(
-                        {
-                            "pipeline_id": pipeline.pipeline_id,
-                            "revision_id": pipeline.revision_id,
-                        }
-                        if pipeline
-                        else {}
-                    ),
-                },
-                timeout=15,
-            )
-        if (
-            response.status_code != 200
-            or len(response.content) > 1024
-            or response.json() != {"active": True}
-        ):
+
+        payload = await self._gateway_authorization(
+            gateway,
+            actor,
+            pipeline,
+            limit=1024,
+            unavailable="Mail identity is no longer active",
+        )
+        if len(payload) != 1 or payload.get("active") is not True:
             raise MailError("Mail identity is no longer active")
+
+    async def _gateway_authorization(
+        self,
+        gateway: str,
+        actor: Principal,
+        pipeline: PipelineBinding | None,
+        *,
+        limit: int,
+        unavailable: str,
+        account: str | None = None,
+    ) -> dict[str, JsonValue]:
+        request = {"tenant": actor.tenant, "user": actor.user}
+        if pipeline is not None:
+            request["pipeline_id"] = pipeline.pipeline_id
+            request["revision_id"] = pipeline.revision_id
+        if account is not None:
+            request["account_id"] = account
+
+        body = bytearray()
+        async with self.http() as http:
+            async with http.stream(
+                "POST",
+                gateway.rstrip("/") + "/internal/utils/authorize",
+                headers={
+                    "x-utils-key": self.key,
+                    "accept-encoding": "identity",
+                },
+                json=request,
+                timeout=15,
+                follow_redirects=False,
+            ) as response:
+                # Decompression can allocate beyond the limit before yielding.
+                coding = response.headers.get("content-encoding", "identity")
+                if (
+                    response.status_code != 200
+                    or coding.strip().lower() != "identity"
+                ):
+                    raise MailError(unavailable)
+                async for chunk in response.aiter_bytes():
+                    if len(body) + len(chunk) > limit:
+                        raise MailError(unavailable)
+                    body.extend(chunk)
+        return _GATEWAY_AUTHORIZATION_SCHEMA.validate_json(body)
 
     @asynccontextmanager
     async def http(self) -> AsyncGenerator[httpx.AsyncClient, None]:
@@ -553,25 +586,18 @@ class MailService:
         account: str,
         binding: PipelineBinding | None = None,
     ) -> tuple[DeployedMailPipeline, ...]:
-        if self.gateway is None:
+        """Read the bounded Gateway policy list for the authorized mailbox."""
+        gateway = self.gateway
+        if gateway is None:
             return ()
-        async with self.http() as http:
-            response = await http.post(
-                self.gateway.rstrip("/") + "/internal/utils/authorize",
-                headers={"x-utils-key": self.key},
-                json={
-                    **actor.model_dump(),
-                    "account_id": account,
-                    **(binding.model_dump() if binding else {}),
-                },
-                timeout=15,
-            )
-        if response.status_code != 200 or len(response.content) > 32768:
-            raise MailError("Deployed email configuration unavailable")
-        from pydantic import TypeAdapter
 
-        payload = TypeAdapter(dict[str, JsonValue]).validate_json(
-            response.content
+        payload = await self._gateway_authorization(
+            gateway,
+            actor,
+            binding,
+            account=account,
+            limit=32768,
+            unavailable="Deployed email configuration unavailable",
         )
         if payload.get("active") is not True:
             raise MailError("Mail identity is no longer active")

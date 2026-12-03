@@ -11,14 +11,18 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import closing
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager, closing
 from http.client import HTTPConnection
 from pathlib import Path
 from socketserver import BaseRequestHandler, TCPServer
 from unittest.mock import patch
 
-from galadril_plugins.utils.service import Worker
-from galadril_plugins.utils.store import MailError
+import httpx
+from galadril_plugins.utils.models import Principal
+from galadril_plugins.utils.service import MailService, Worker
+from galadril_plugins.utils.store import MailError, MailStore
+from galadril_plugins.utils.transport import MailTransport
 
 
 def _worker_environment(directory: Path) -> dict[str, str]:
@@ -117,6 +121,128 @@ class WorkerResources(unittest.IsolatedAsyncioTestCase):
 
             self.assertTrue(server.should_exit)
             self.assertTrue(first.is_closed)
+
+
+class _GatewayResponseStream(httpx.AsyncByteStream):
+    def __init__(
+        self,
+        chunks: tuple[bytes, ...],
+        *,
+        status: int = 200,
+        encoding: str = "identity",
+    ) -> None:
+        self.chunks = chunks
+        self.status = status
+        self.encoding = encoding
+        self.bytes_read = 0
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for block in self.chunks:
+            self.bytes_read += len(block)
+            yield block
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+    def respond(self, _request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            self.status,
+            headers={"content-encoding": self.encoding},
+            stream=self,
+        )
+
+
+@asynccontextmanager
+async def _gateway_service(
+    stream: _GatewayResponseStream,
+) -> AsyncGenerator[MailService, None]:
+    with tempfile.TemporaryDirectory() as temporary:
+        service = MailService(
+            MailStore(Path(temporary) / "mail.db", {"one": b"x" * 32}, "one"),
+            MailTransport(),
+            "k" * 48,
+            "http://scribe",
+            {},
+        )
+        service.gateway = "http://gateway"
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(stream.respond)
+        )
+        with patch(
+            "galadril_plugins.utils.service.httpx.AsyncClient",
+            return_value=client,
+        ):
+            yield service
+
+
+class GatewayResponseLimits(unittest.IsolatedAsyncioTestCase):
+    async def test_authorization_closes_over_budget_gateway_streams(
+        self,
+    ) -> None:
+        cases = (
+            (None, 1024, "Mail identity is no longer active"),
+            ("a" * 32, 32768, "Deployed email configuration unavailable"),
+        )
+        for account, limit, error in cases:
+            stream = _GatewayResponseStream((b" " * 1024,) * 64)
+            actor = Principal(tenant="tenant", user="owner")
+            with self.subTest(account=account):
+                async with _gateway_service(stream) as service:
+                    with self.assertRaisesRegex(MailError, f"^{error}$"):
+                        if account is None:
+                            await service.authorize(actor)
+                        else:
+                            _ = await service.pipeline_policies(actor, account)
+
+                self.assertEqual(stream.bytes_read, limit + 1024)
+                self.assertTrue(stream.closed)
+
+    async def test_authorization_accepts_complete_body_at_limit(self) -> None:
+        for account, limit in ((None, 1024), ("a" * 32, 32768)):
+            body = b'{"active":true}'.ljust(limit)
+            stream = _GatewayResponseStream((body[:512], body[512:]))
+            actor = Principal(tenant="tenant", user="owner")
+            with self.subTest(account=account):
+                async with _gateway_service(stream) as service:
+                    if account is None:
+                        await service.authorize(actor)
+                    else:
+                        self.assertEqual(
+                            await service.pipeline_policies(actor, account), ()
+                        )
+
+                self.assertEqual(stream.bytes_read, limit)
+                self.assertTrue(stream.closed)
+
+    async def test_authorization_rejects_status_and_content_encoding_before_read(
+        self,
+    ) -> None:
+        for status, encoding in ((403, "identity"), (200, "gzip")):
+            stream = _GatewayResponseStream(
+                (b'{"active":true}',), status=status, encoding=encoding
+            )
+            actor = Principal(tenant="tenant", user="owner")
+            with self.subTest(status=status, encoding=encoding):
+                async with _gateway_service(stream) as service:
+                    with self.assertRaisesRegex(
+                        MailError, "^Mail identity is no longer active$"
+                    ):
+                        await service.authorize(actor)
+
+                self.assertEqual(stream.bytes_read, 0)
+                self.assertTrue(stream.closed)
+
+    async def test_authorization_requires_a_boolean_identity_decision(
+        self,
+    ) -> None:
+        stream = _GatewayResponseStream((b'{"active":1}',))
+        actor = Principal(tenant="tenant", user="owner")
+        async with _gateway_service(stream) as service:
+            with self.assertRaisesRegex(
+                MailError, "^Mail identity is no longer active$"
+            ):
+                await service.authorize(actor)
 
 
 class Lifecycle(unittest.TestCase):
