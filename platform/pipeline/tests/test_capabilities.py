@@ -81,7 +81,9 @@ def test_catalog_rejects_duplicates_and_unknown_versions() -> None:
     with pytest.raises(ValidationError):
         CapabilityCatalog(capabilities=(item, item))
     with pytest.raises(ValidationError):
-        CapabilityCatalog(schema_version=2, capabilities=(item,))
+        CapabilityCatalog.model_validate(
+            {"schema_version": 2, "capabilities": (item,)}
+        )
 
 
 def schema_descriptor(serialized_bytes: int) -> dict[str, object]:
@@ -340,4 +342,6 @@ def test_native_steps_expose_explicit_gol_effect_routes() -> None:
             "gol_state_symbol_key",
             "gol_derived_symbol_key",
         } <= properties.keys()
-        assert "gol_transfer_symbol_key" in schema.get("required", [])
+        required = schema.get("required")
+        assert isinstance(required, list)
+        assert "gol_transfer_symbol_key" in required

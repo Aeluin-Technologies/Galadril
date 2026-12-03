@@ -208,10 +208,6 @@ def test_route_table_rejects_implicit_streaming_join() -> None:
         PipelineRouteTable(config)
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
-
-
 def test_explicit_union_forwards_each_input_without_an_implicit_join() -> None:
     config = PipelineConfig.model_validate(
         {
@@ -240,7 +236,10 @@ def test_explicit_union_rejects_repeated_edges(repeated_input: str) -> None:
         PipelineConfig.model_validate(
             {
                 "name": "Union",
-                "sources": [_source("a").model_dump(), _source("b").model_dump()],
+                "sources": [
+                    _source("a").model_dump(),
+                    _source("b").model_dump(),
+                ],
                 "pipeline": [
                     {
                         "step": "union",
@@ -309,3 +308,31 @@ def test_business_conditions_match_body_without_metadata_and_missing_fields_fail
         }
     )
     assert not negative.matches({"record": {"raw_payload": {"metadata": {}}}})
+
+
+@pytest.mark.parametrize("operator", ["equals", "not_equals"])
+def test_business_conditions_validate_all_candidates_before_accepting(
+    operator: str,
+) -> None:
+    from galadril_pipeline.config.conditions import ConditionParams
+
+    rule = {
+        "field": "recipient",
+        "operator": operator,
+        "value": "alice@example.org",
+    }
+    conditions = ConditionParams.model_validate({"conditions": [rule]})
+
+    assert not conditions.matches(
+        {
+            "record": {
+                "raw_payload": {
+                    "metadata": {"recipients": ["alice@example.org", 42]}
+                }
+            }
+        }
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
