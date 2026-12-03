@@ -230,6 +230,35 @@ reports zero diagnostics at the reviewed sites. The
 pass 21 cases, and [Gateway Rustdoc](https://app.buildbuddy.io/invocation/534574f7-5ba9-4c4e-a45c-195e38060f0d)
 passes.
 
+### Compiler contracts, upload validation, and Vision state receipts
+
+The document compiler's application, queue, storage, authority, supervisor
+adapter, and worker contracts now describe their error boundaries.
+Clippy and Rustdoc pass for the document compiler and worker targets.
+BuildBuddy passed the queue, transport, supervisor and sandbox policy tests.
+[BuildBuddy](https://app.buildbuddy.io/invocation/9474a047-93c2-41b0-973f-12d7e4409337).
+
+Gateway documents the remaining four upload-related contracts in
+`application/ports/audit_store.rs`, `application/usecases/identity.rs`, and
+`domain/storage/key.rs`. The upload key validator enforces the existing
+255-byte component limit explicitly and uses the existing allowlist for
+the platform-independent checks. Windows retains its OS-specific check.
+On arm64 macOS with Rust 1.99.0, seven paired release samples on four valid
+names measured a median of 2.023 µs to 0.214 µs for the full validator.
+The 19 upload tests, including the 255/256-byte boundary, and Clippy passed
+under Linux. [Rustdoc contracts](https://app.buildbuddy.io/invocation/0b651d28-fcb3-40b3-87e8-e4e1cd68344b),
+[validator tests](https://app.buildbuddy.io/invocation/f220449c-5791-4251-8c6c-b3ff4dc98f5e).
+
+Vision `connectors/postgres/graph.py` preserves derived state proposals and
+their GOL receipts when appending state batches, and rejects mixed tenants
+before authorization. Its graph and compute consumers passed on BuildBuddy.
+The scoped report measures the on-connection insertion at CRAP 22.93
+with 64.29% branch coverage. The workspace reference used a different
+target set, so its score remains separate. Four graph-test typing
+diagnostics were resolved in the local check. Live PostgreSQL/GOL and the
+workspace coverage gate remain open.
+[Vision coverage](https://app.buildbuddy.io/invocation/248a4560-c6cd-4b94-824a-66dbd379ec56).
+
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |
