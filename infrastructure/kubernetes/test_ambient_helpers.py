@@ -20,6 +20,16 @@ class KubectlCommandTest(unittest.TestCase):
         )
         self.assertIsNone(test_ambient.forwarded_port("Waiting for ingress"))
 
+    def test_port_forward_requires_a_valid_loopback_listener(self) -> None:
+        for line in (
+            "Forwarding from 127.0.0.1:0 -> 443",
+            "Forwarding from 127.0.0.1:65536 -> 443",
+            "error: Forwarding from 127.0.0.1:51234 -> 443",
+            "Forwarding from 127.0.0.1:51234 -> 4430",
+        ):
+            with self.subTest(line=line):
+                self.assertIsNone(test_ambient.forwarded_port(line))
+
     def test_environment_cannot_replace_the_kubectl_executable(self) -> None:
         """Prevents environment values from becoming executable commands."""
         with (
@@ -43,6 +53,24 @@ class KubectlCommandTest(unittest.TestCase):
             timeout=210,
             check=False,
         )
+
+    def test_curl_status_is_read_from_the_write_out_record(self) -> None:
+        self.assertEqual(
+            test_ambient.probe_status(
+                "body ending in 200\nGALADRIL_HTTP_STATUS=403\n"
+            ),
+            403,
+        )
+        self.assertEqual(
+            test_ambient.probe_status(
+                "curl: no HTTP response\nGALADRIL_HTTP_STATUS=000\n"
+                "command terminated with exit code 28\n"
+            ),
+            0,
+        )
+        for output in ("kubectl failed: 000", "GALADRIL_HTTP_STATUS=999", ""):
+            with self.subTest(output=output), self.assertRaises(AssertionError):
+                test_ambient.probe_status(output)
 
     def test_failed_command_preserves_the_primary_diagnostic(self) -> None:
         """Keeps cluster failures actionable after restricting the executable."""

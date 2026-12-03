@@ -6,7 +6,7 @@ import json
 import subprocess
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -29,10 +29,11 @@ def run(args: list[str], *, check: bool = True, timeout: int = 300) -> str:
 
 
 @contextmanager
-def isolated_cluster(tools: Path, state: Path) -> Iterator[None]:
+def isolated_cluster(tools: Path, state: Path) -> Generator[None]:
     """Deletes only the uniquely named cluster created for this invocation."""
     name = "galadril-test-" + uuid.uuid4().hex[:12]
     k3d = str(tools / "k3d")
+    completed = False
     try:
         run(
             [
@@ -60,6 +61,7 @@ def isolated_cluster(tools: Path, state: Path) -> Iterator[None]:
         config = run([k3d, "kubeconfig", "get", name])
         (state / "kubeconfig").write_text(config, encoding="utf-8")
         yield
+        completed = True
     except (OSError, subprocess.SubprocessError):
         try:
             diagnostics = run(
@@ -78,7 +80,7 @@ def isolated_cluster(tools: Path, state: Path) -> Iterator[None]:
         raise
     finally:
         try:
-            result = run([k3d, "cluster", "delete", name], check=False)
+            result = run([k3d, "cluster", "delete", name])
             print(result[-10000:], flush=True)
         except (OSError, subprocess.SubprocessError) as error:
             print(
@@ -87,6 +89,8 @@ def isolated_cluster(tools: Path, state: Path) -> Iterator[None]:
                 ),
                 file=sys.stderr,
             )
+            if completed:
+                raise
 
 
 def install_ambient(root: Path) -> None:
