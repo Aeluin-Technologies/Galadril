@@ -46,7 +46,10 @@ def test_units_are_bounded_stable_and_tenant_qualified() -> None:
     "scenario",
     [
         "valid",
+        "published-origin",
         "forged",
+        "duplicate",
+        "duplicate-later-batch",
         "missing-target",
         "missing-receipt",
         "missing-revision",
@@ -60,7 +63,7 @@ def test_memory_persists_only_after_complete_bound_extraction(
 ) -> None:
     async def run() -> None:
         held = False
-        requests = 0
+        requests: list[str] = []
         saved_rows: list[tuple[object, ...]] = []
         facts = [
             {"subject": "Alice", "predicate": "attended", "object": "Meeting"}
@@ -79,31 +82,31 @@ def test_memory_persists_only_after_complete_bound_extraction(
                 ):
                     yield ("",)
                 else:
-                    yield ("signed-receipt",)
+                    yield tuple("signed-receipt" for _ in effects)
             finally:
                 held = False
 
         def respond(request: httpx.Request) -> httpx.Response:
-            nonlocal requests
-            requests += 1
+            operation = request.url.path.rsplit("/", 1)[-1]
+            requests.append(operation)
             assert held, "LLM I/O escaped its effect boundary"
             data = cast("dict[str, JsonValue]", json.loads(request.content))
-            if request.url.path.endswith("extract"):
+            if operation == "extract":
                 passages = cast("list[dict[str, JsonValue]]", data["passages"])
-                return httpx.Response(
-                    200,
-                    json={
-                        "passages": [
-                            {
-                                "id": "f" * 64
-                                if scenario == "forged"
-                                else passage["id"],
-                                "facts": facts,
-                            }
-                            for passage in passages
-                        ]
-                    },
-                )
+                response_passages = [
+                    {
+                        "id": "f" * 64
+                        if scenario == "forged"
+                        else passage["id"],
+                        "facts": facts,
+                    }
+                    for passage in passages
+                ]
+                if scenario == "duplicate" or (
+                    scenario == "duplicate-later-batch" and len(passages) == 1
+                ):
+                    response_passages.extend(response_passages[:1])
+                return httpx.Response(200, json={"passages": response_passages})
             texts = data["texts"]
             assert isinstance(texts, list)
             return httpx.Response(
@@ -142,6 +145,13 @@ def test_memory_persists_only_after_complete_bound_extraction(
                 "type": "sink",
                 "input_from": ["source"],
                 "capability_id": "core.output.hipporag2",
+                "origin": {
+                    "pipeline_id": "published-mail",
+                    "revision_id": "b" * 32,
+                    "block_id": "memory",
+                }
+                if scenario == "published-origin"
+                else None,
                 "params": {}
                 if scenario == "missing-target"
                 else {"gol_derived_symbol_key": "communication.mail::Message"},
@@ -161,7 +171,9 @@ def test_memory_persists_only_after_complete_bound_extraction(
                     if scenario == "unscoped-time"
                     else "2026-10-26T00:00:00Z",
                     "raw_payload": {
-                        "content": "Hello",
+                        "content": "x" * (2048 * 8)
+                        if scenario == "duplicate-later-batch"
+                        else "Hello",
                         "metadata": {
                             "sender": "alice@example.org",
                             "subject": "Meeting",
@@ -218,23 +230,32 @@ def test_memory_persists_only_after_complete_bound_extraction(
                     return_value=(client, None, None),
                 ),
             ):
-                if scenario != "valid":
+                if scenario not in {"valid", "published-origin"}:
                     with pytest.raises(CommandProcessingError):
                         await sink.execute(command, step)
                     assert saved_rows == []
                     if scenario in {
                         "missing-target",
                         "missing-admission",
+                        "missing-revision",
                         "foreign-admission",
                         "unscoped-time",
                     }:
-                        assert requests == 0
+                        assert requests == []
+                    if scenario in {"forged", "duplicate"}:
+                        assert requests == ["extract"]
+                    if scenario == "duplicate-later-batch":
+                        assert requests == ["extract", "embed", "extract"]
                 else:
                     result = await sink.execute(command, step)
                     assert result["indexed_units"] == 1
                     (saved,) = saved_rows
                     assert saved[0] == "tenant_a"
                     assert saved[3] == "scoped-evt_record"
+                    if scenario == "published-origin":
+                        assert saved[-2:] == ("published-mail", "b" * 32)
+                    else:
+                        assert saved[-2:] == ("mail", "a" * 32)
                     metadata, facts_json = saved[7], saved[8]
                     assert isinstance(metadata, str)
                     assert isinstance(facts_json, str)

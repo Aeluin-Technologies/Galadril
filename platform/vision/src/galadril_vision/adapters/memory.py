@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, cast
 
@@ -76,6 +77,34 @@ class Embedded(Contract):
 
 
 type _PassageFeatures = tuple[str, tuple[Fact, ...], str, tuple[float, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class _EvidenceSource:
+    record_id: str
+    event_time: datetime
+    raw: dict[str, JsonValue]
+
+    @classmethod
+    def parse(cls, record_input: object) -> _EvidenceSource:
+        record = _OBJECT.validate_python(record_input)
+        raw = _OBJECT.validate_python(record.get("raw_payload"))
+        record_id = record.get("record_id")
+        if (
+            not isinstance(record_id, str)
+            or not record_id
+            or len(record_id) > 252
+        ):
+            raise ValueError("Invalid evidence record identity")
+
+        timestamp = record.get("timestamp")
+        if not isinstance(timestamp, str):
+            raise ValueError("Missing evidence timestamp")
+        event_time = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if event_time.tzinfo is None:
+            raise ValueError("Evidence timestamp must include its timezone")
+
+        return cls(record_id=record_id, event_time=event_time, raw=raw)
 
 
 def evidence_units(
@@ -188,20 +217,22 @@ class MemorySink:
                         },
                     )
                 )
+                facts = {
+                    passage.id: passage.facts for passage in extracted.passages
+                }
+                if len(extracted.passages) != len(batch) or set(facts) != {
+                    unit["id"] for unit in batch
+                }:
+                    raise ValueError("Evidence inference source mismatch")
+
                 embedded = Embedded.model_validate_json(
                     await self._operation(
                         "embed", {"texts": [unit["text"] for unit in batch]}
                     )
                 )
-                facts = {
-                    passage.id: passage.facts for passage in extracted.passages
-                }
-                if (
-                    len(facts) != len(batch)
-                    or set(facts) != {unit["id"] for unit in batch}
-                    or len(embedded.vectors) != len(batch)
-                ):
+                if len(embedded.vectors) != len(batch):
                     raise ValueError("Evidence inference source mismatch")
+
                 features.extend(
                     (unit["id"], facts[unit["id"]], embedded.profile_id, vector)
                     for unit, vector in zip(
@@ -214,24 +245,7 @@ class MemorySink:
         self, command: PipelineCommand, step: PipelineStep
     ) -> dict[str, JsonValue]:
         """Index a complete source under one admitted write scope."""
-        record = _OBJECT.validate_python(command.payload.get("record"))
-        raw = _OBJECT.validate_python(record.get("raw_payload"))
-        record_id = record.get("record_id")
-        if (
-            not isinstance(record_id, str)
-            or not record_id
-            or len(record_id) > 252
-        ):
-            raise ValueError("Invalid evidence record identity")
-        timestamp = record.get("timestamp")
-        if not isinstance(timestamp, str):
-            raise ValueError("Missing evidence timestamp")
-        event_time = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-        if event_time.tzinfo is None:
-            raise ValueError("Evidence timestamp must include its timezone")
-        units = evidence_units(command.tenant_id, record_id, raw)
-        metadata = source_metadata(raw)
-        checksum = hashlib.sha256(orjson.dumps(raw)).hexdigest()
+        source = _EvidenceSource.parse(command.payload.get("record"))
         ontology = active_gol_lease()
         if ontology is not None and ontology.tenant_id != command.tenant_id:
             raise ValueError("Evidence ontology tenant mismatch")
@@ -252,6 +266,16 @@ class MemorySink:
             )
         derived_target = derived_symbol.key
 
+        if step.origin is None:
+            pipeline = self._config.ontology_pipeline_id
+            revision = self._config.runtime_revision_id
+        else:
+            pipeline = step.origin.pipeline_id
+            revision = step.origin.revision_id
+        if not pipeline or not revision:
+            raise ValueError("Evidence requires a published pipeline revision")
+
+        units = evidence_units(command.tenant_id, source.record_id, source.raw)
         features = await self._extract_features(
             ontology, command.tenant_id, units
         )
@@ -262,7 +286,7 @@ class MemorySink:
         }
         values: tuple[dict[str, JsonValue], ...] = tuple(
             {
-                "source_id": record_id,
+                "source_id": source.record_id,
                 "facts": [
                     {
                         "subject": fact.subject,
@@ -285,8 +309,6 @@ class MemorySink:
             )
             for (unit_id, _, _, _), value in zip(features, values, strict=True)
         )
-        if not writes:
-            return {**command.payload, "indexed_units": 0}
         async with protected_gol_effects(
             writes, tenant_id=command.tenant_id
         ) as receipts:
@@ -301,6 +323,7 @@ class MemorySink:
                     "gol_receipt": receipt,
                     "gol_instance_id": unit_ids[unit_id],
                 }
+            metadata = source_metadata(source.raw)
             metadata["gol_provenance"] = {
                 "ontology_id": derived_symbol.key.partition("::")[0],
                 "ontology_version": derived_symbol.version,
@@ -309,32 +332,18 @@ class MemorySink:
                 "symbol_key": derived_target,
                 "context_id": ontology.context_id,
             }
-            client, _, _ = await get_pg_stores(
-                self._config.postgres, self._state
-            )
-            pipeline = (
-                step.origin.pipeline_id
-                if step.origin
-                else self._config.ontology_pipeline_id
-            )
-            revision = (
-                step.origin.revision_id
-                if step.origin
-                else self._config.runtime_revision_id
-            )
-            if not pipeline or not revision:
-                raise ValueError(
-                    "Evidence requires a published pipeline revision"
-                )
+            checksum = hashlib.sha256(orjson.dumps(source.raw)).hexdigest()
+            event_id = scoped_instance_id(f"evt_{source.record_id}")
+
             # PostgreSQL requires a hex digest. Preserve the original GOL
             # instance separately so its receipt can be verified on reads.
             rows = [
                 (
                     command.tenant_id,
-                    record_id,
+                    source.record_id,
                     hashlib.sha256(unit_ids[unit["id"]].encode()).hexdigest(),
-                    scoped_instance_id(f"evt_{record_id}"),
-                    event_time,
+                    event_id,
+                    source.event_time,
                     checksum,
                     unit["text"],
                     orjson.dumps(
@@ -350,6 +359,9 @@ class MemorySink:
                     units, features, values, strict=True
                 )
             ]
+            client, _, _ = await get_pg_stores(
+                self._config.postgres, self._state
+            )
             async with client.tenant_connection(
                 command.tenant_id
             ) as connection:
