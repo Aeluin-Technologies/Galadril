@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 use axum::body::Bytes;
@@ -32,14 +32,28 @@ enum Call {
     Checkpoint(Vec<String>),
     Complete(Vec<String>),
     Publish(Option<String>, Vec<String>),
+    Failed(String),
 }
 
+type Claim = Result<Option<IndexJob>>;
+
 #[derive(Default)]
-struct Journal(Mutex<Vec<Call>>);
+struct Journal {
+    calls: Mutex<Vec<Call>>,
+    claims: Mutex<Option<VecDeque<Claim>>>,
+}
 
 impl Journal {
+    fn schedule(&self, claims: [Claim; 2]) -> Result<()> {
+        let mut scheduled = self.claims.lock().map_err(|error| {
+            anyhow::anyhow!("Index scheduler fixture poisoned: {error}")
+        })?;
+        *scheduled = Some(claims.into());
+        Ok(())
+    }
+
     fn record(&self, call: Call) -> Result<()> {
-        self.0
+        self.calls
             .lock()
             .map_err(|error| {
                 anyhow::anyhow!("Index journal poisoned: {error}")
@@ -49,7 +63,7 @@ impl Journal {
     }
 
     fn drain(&self) -> Result<Vec<Call>> {
-        self.0
+        self.calls
             .lock()
             .map(|mut calls| std::mem::take(&mut *calls))
             .map_err(|error| {
@@ -166,15 +180,31 @@ impl DocumentIndex for Journal {
     }
 
     async fn tenants_with_work(&self) -> Result<Vec<String>> {
-        anyhow::bail!("This fixture already owns a claimed job")
+        let claims = self.claims.lock().map_err(|error| {
+            anyhow::anyhow!("Index scheduler fixture poisoned: {error}")
+        })?;
+        ensure!(claims.is_some(), "This fixture already owns a claimed job");
+        Ok(vec![TENANT.to_owned()])
     }
 
-    async fn claim(&self, _: &str) -> Result<Option<IndexJob>> {
-        anyhow::bail!("This fixture already owns a claimed job")
+    async fn claim(&self, tenant: &str) -> Result<Option<IndexJob>> {
+        ensure!(tenant == TENANT, "Claim escaped the active tenant");
+        self.claims
+            .lock()
+            .map_err(|error| {
+                anyhow::anyhow!("Index scheduler fixture poisoned: {error}")
+            })?
+            .as_mut()
+            .and_then(VecDeque::pop_front)
+            .context("No scheduled claim for this indexing slot")?
     }
 
-    async fn renew(&self, _: &str, _: &IndexJob) -> Result<()> {
-        anyhow::bail!("The renewal loop is outside this claimed job")
+    async fn renew(&self, tenant: &str, job: &IndexJob) -> Result<()> {
+        ensure!(
+            tenant == TENANT && job.lease == "fixture-lease",
+            "Renewal escaped its work lease"
+        );
+        Ok(())
     }
 
     async fn expand(
@@ -185,10 +215,13 @@ impl DocumentIndex for Journal {
         anyhow::bail!("Indexing must not expand search hits")
     }
 
-    async fn fail(&self, _: &str, _: &IndexJob, _: &str) -> Result<()> {
-        anyhow::bail!(
-            "The worker records failed attempts outside this claimed job"
-        )
+    async fn fail(
+        &self,
+        tenant: &str,
+        job: &IndexJob,
+        code: &str,
+    ) -> Result<()> {
+        self.index_write(tenant, job, Call::Failed(code.to_owned()))
     }
 
     async fn candidates(
@@ -292,8 +325,13 @@ impl ConversationAgent for Agent {
                 if self.extraction_warning == Some("extraction_unavailable") {
                     anyhow::bail!("Extraction temporarily unavailable");
                 }
+                let facts = if self.extraction_warning.is_none() {
+                    json!([{"subject": "Alice", "predicate": "submitted", "object": "an appeal"}])
+                } else {
+                    json!([])
+                };
                 Ok(json!({
-                    "passages": [{"id": id, "facts": []}],
+                    "passages": [{"id": id, "facts": facts}],
                     "warnings": self.extraction_warning.into_iter().collect::<Vec<_>>(),
                 }))
             },
@@ -460,10 +498,13 @@ async fn resumed_indexing_only_enriches_incomplete_passages() -> Result<()> {
             Call::Progress(json!("extracting"), 55),
             Call::Extract("pending".into()),
             Call::Progress(json!("embedding"), 75),
-            Call::Embed(vec!["pending".into()], Vec::new()),
+            Call::Embed(
+                vec!["pending".into(), "Alice submitted an appeal".into()],
+                Vec::new(),
+            ),
             Call::Stage(
                 vec!["pending".into()],
-                vec![-1],
+                vec![-1, 0],
                 Some(PROFILE.into())
             ),
             Call::Complete(vec!["pending".into()]),
@@ -542,8 +583,8 @@ async fn resumed_image_enrichment_reads_the_pinned_source_without_reparsing()
     assert_eq!(calls.first(), Some(&Call::Read));
     assert!(!calls.iter().any(|call| matches!(call, Call::Parse { .. })));
     assert!(calls.contains(&Call::Embed(
-        vec!["image-passage".into()],
-        vec![Some("c291cmNlIHBhc3NhZ2U=".into())],
+        vec!["image-passage".into(), "Alice submitted an appeal".into()],
+        vec![Some("c291cmNlIHBhc3NhZ2U=".into()), None],
     )));
     assert_eq!(
         calls.last(),
@@ -595,6 +636,114 @@ async fn stale_source_content_never_reaches_parser_or_checkpoint() -> Result<()>
     assert_eq!(
         journal.drain()?,
         [Call::Progress(json!("reading"), 2), Call::Read]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_privacy_flags_stop_indexing_before_source_access()
+-> Result<()> {
+    for value in [Value::Null, json!("true"), json!(1)] {
+        let (retrieval, journal) =
+            fixture("parser-v1", Vec::new(), None, None);
+        let mut job = job(false, "text/plain");
+        job.file
+            .data
+            .as_object_mut()
+            .context("File fixture needs metadata")?
+            .insert("privateContext".to_owned(), value);
+
+        let result = retrieval.index_job(TENANT, &job, None).await;
+        assert_eq!(
+            result.err().map(|error| error.to_string()).as_deref(),
+            Some("Invalid source privacy flag")
+        );
+        assert!(journal.drain()?.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_privacy_flag_preserves_indexing_for_legacy_public_sources()
+-> Result<()> {
+    let (retrieval, journal) =
+        fixture("parser-v1", Vec::new(), None, Some(PROFILE));
+    let mut job = job(false, "text/plain");
+    job.file
+        .data
+        .as_object_mut()
+        .context("File fixture needs metadata")?
+        .remove("privateContext");
+
+    retrieval.index_job(TENANT, &job, None).await?;
+    let calls = journal.drain()?;
+    assert!(calls.contains(&Call::Parse { private: false }));
+    assert_eq!(
+        calls.last(),
+        Some(&Call::Publish(Some(PROFILE.to_owned()), Vec::new()))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_checksum_length_never_reads_objects() -> Result<()> {
+    let (retrieval, journal) = fixture("parser-v1", Vec::new(), None, None);
+    let mut job = job(false, "text/plain");
+    job.checksum = base64::engine::general_purpose::STANDARD.encode(b"short");
+
+    let result = retrieval.index_job(TENANT, &job, None).await;
+    assert_eq!(
+        result.err().map(|error| error.to_string()).as_deref(),
+        Some("Invalid source checksum length")
+    );
+    assert_eq!(journal.drain()?, [Call::Progress(json!("reading"), 2)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_claim_does_not_strand_the_other_indexing_slot() -> Result<()> {
+    let (retrieval, journal) = fixture("parser-v1", Vec::new(), None, None);
+    let mut stale = job(false, "text/plain");
+    stale.checksum = base64::engine::general_purpose::STANDARD
+        .encode(Sha256::digest(b"previous source"));
+    journal.schedule([
+        Err(anyhow::anyhow!("Claim unavailable")),
+        Ok(Some(stale)),
+    ])?;
+
+    let result = retrieval.tick().await;
+    assert_eq!(
+        result.err().map(|error| error.to_string()).as_deref(),
+        Some("Claim unavailable")
+    );
+    assert_eq!(
+        journal.drain()?,
+        [
+            Call::Progress(json!("reading"), 2),
+            Call::Read,
+            Call::Failed("unavailable".into())
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_claim_slot_does_not_prevent_a_resumed_job_from_publishing()
+-> Result<()> {
+    let (retrieval, journal) = fixture("parser-v1", Vec::new(), None, None);
+    let mut resumed = job(false, "text/plain");
+    resumed.units = Some(vec![unit("completed", 0)]);
+    resumed.completed.insert("completed".into());
+    resumed.profile = Some(PROFILE.into());
+    journal.schedule([Ok(None), Ok(Some(resumed))])?;
+
+    retrieval.tick().await?;
+    assert_eq!(
+        journal.drain()?,
+        [
+            Call::Progress(json!("publishing"), 95),
+            Call::Publish(Some(PROFILE.into()), Vec::new())
+        ]
     );
     Ok(())
 }

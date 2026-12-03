@@ -97,6 +97,18 @@ where
     }
 }
 
+struct PreparedEvidence {
+    units: Vec<Unit>,
+    warnings: Vec<String>,
+    mode: EvidenceMode,
+}
+
+/// Private projections are lexical evidence and cannot carry raw image inputs.
+enum EvidenceMode {
+    Private,
+    Standard { image: Option<String> },
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Parsed {
@@ -128,6 +140,38 @@ struct Extracted {
     passages: Vec<ExtractedUnit>,
     #[serde(default)]
     warnings: Vec<String>,
+}
+
+impl Extracted {
+    /// Applies evidence only to the passage that was submitted for extraction.
+    /// An incomplete result can still supply facts for the current projection.
+    fn apply_to(
+        self,
+        unit: &mut Unit,
+        warnings: &mut Vec<String>,
+    ) -> Result<bool> {
+        ensure!(self.passages.len() <= 1, "Invalid extraction count");
+        ensure!(
+            self.warnings.len() <= MAX_INDEX_WARNINGS,
+            "Extraction warnings exceed limit"
+        );
+        let complete = self.passages.len() == 1 &&
+            !self.warnings.iter().any(|warning| {
+                warning.ends_with("_unavailable") ||
+                    warning.ends_with("_unconfigured")
+            });
+        if let Some(extracted) = self.passages.into_iter().next() {
+            ensure!(unit.id == extracted.id, "Unknown extraction evidence");
+            validate_extracted_facts(&extracted.facts)?;
+            unit.facts = extracted.facts;
+        }
+        for warning in self.warnings {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+        Ok(complete)
+    }
 }
 
 #[derive(Deserialize)]
@@ -749,6 +793,13 @@ impl DocumentRetrieval {
             .get("key")
             .and_then(Value::as_str)
             .context("Missing source key")?;
+        let stored =
+            base64::engine::general_purpose::STANDARD.decode(&job.checksum)?;
+        ensure!(
+            stored.len() == Sha256::output_size(),
+            "Invalid source checksum length"
+        );
+
         let mut stream = self.objects.read(key).await?;
         let mut content = Vec::new();
         let mut digest = Sha256::new();
@@ -761,14 +812,124 @@ impl DocumentRetrieval {
             digest.update(&chunk);
             content.extend_from_slice(&chunk);
         }
-        let stored =
-            base64::engine::general_purpose::STANDARD.decode(&job.checksum)?;
         let digest = digest.finalize();
         ensure!(
             stored.as_slice() == digest.as_slice(),
             "Source checksum mismatch"
         );
         Ok((content, digest))
+    }
+
+    /// Prepares evidence for the claimed source and decides which indexing
+    /// operations its privacy stamp permits.
+    async fn prepare_index_evidence(
+        &self,
+        tenant: &str,
+        job: &IndexJob,
+        resumed: Option<Vec<Unit>>,
+    ) -> Result<PreparedEvidence> {
+        let mime = job
+            .file
+            .data
+            .get("mime")
+            .and_then(Value::as_str)
+            .context("Missing source MIME")?;
+        let private = match job.file.data.get("privateContext") {
+            Some(Value::Bool(private)) => *private,
+            None => false,
+            Some(_) => anyhow::bail!("Invalid source privacy flag"),
+        };
+        let needs_image = !private && mime.starts_with("image/");
+
+        // The adapter stamps private legacy files before the claim. Private
+        // evidence is regenerated from the projection even on a retry.
+        if !private && let Some(units) = resumed {
+            let image = if needs_image {
+                let (content, _) = self.source_content(job).await?;
+                Some(base64::engine::general_purpose::STANDARD.encode(content))
+            } else {
+                None
+            };
+            return Ok(PreparedEvidence {
+                units,
+                warnings: Vec::new(),
+                mode: EvidenceMode::Standard { image },
+            });
+        }
+
+        self.index
+            .progress(tenant, job, IndexStage::Reading, 2)
+            .await?;
+        let (content, digest) = self.source_content(job).await?;
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(content);
+        let mode = if private {
+            EvidenceMode::Private
+        } else {
+            EvidenceMode::Standard {
+                image: needs_image.then(|| encoded.clone()),
+            }
+        };
+
+        self.index
+            .progress(tenant, job, IndexStage::Parsing, 10)
+            .await?;
+        let mut request = serde_json::Map::new();
+        request.insert("mime".into(), json!(mime));
+        request.insert("content".into(), Value::String(encoded));
+        request
+            .insert("checksum".into(), Value::String(format!("{digest:x}")));
+        if private {
+            request.insert("pseudonymized".into(), Value::Bool(true));
+        }
+        let parsed: Parsed = serde_json::from_value(
+            self.agent
+                .document_operation(
+                    DocumentOperation::Parse,
+                    Value::Object(request),
+                )
+                .await?,
+        )?;
+        ensure!(
+            parsed.units.len() <= 2048 &&
+                parsed.parser_revision.len() <= 128 &&
+                parsed.warnings.len() <= MAX_INDEX_WARNINGS,
+            "Invalid parsed evidence"
+        );
+        ensure!(
+            !private ||
+                (parsed.parser_revision == "private-v1" &&
+                    parsed
+                        .warnings
+                        .iter()
+                        .any(|warning| warning == "pseudonymized_text")),
+            "Private indexing requires a projected document"
+        );
+
+        let units = parsed
+            .units
+            .into_iter()
+            .map(|unit| Unit {
+                id: unit_id(
+                    &job.source_id,
+                    &job.checksum,
+                    unit.page.unwrap_or(0),
+                    unit.start,
+                    &unit.text,
+                ),
+                ordinal: unit.ordinal,
+                text: unit.text,
+                start: unit.start,
+                end: unit.end,
+                page: unit.page,
+                facts: Vec::new(),
+            })
+            .collect();
+        Ok(PreparedEvidence {
+            units,
+            warnings: parsed.warnings,
+            mode,
+        })
     }
 
     #[tracing::instrument(skip_all)]
@@ -778,94 +939,12 @@ impl DocumentRetrieval {
         job: &IndexJob,
         resumed: Option<Vec<Unit>>,
     ) -> Result<()> {
-        let mime = job
-            .file
-            .data
-            .get("mime")
-            .and_then(Value::as_str)
-            .context("Missing source MIME")?;
-        let private =
-            job.file.data.get("privateContext").and_then(Value::as_bool) ==
-                Some(true);
-        let resumed = if private { None } else { resumed };
-        let needs_image = !private && mime.starts_with("image/");
-        let (mut indexed_units, mut warnings, image) = if let Some(units) =
-            resumed
-        {
-            let image = if needs_image {
-                let (content, _) = self.source_content(job).await?;
-                Some(base64::engine::general_purpose::STANDARD.encode(content))
-            } else {
-                None
-            };
-            (units, Vec::new(), image)
-        } else {
-            self.index
-                .progress(tenant, job, IndexStage::Reading, 2)
-                .await?;
-            let (content, digest) = self.source_content(job).await?;
-            let encoded =
-                base64::engine::general_purpose::STANDARD.encode(content);
-            let image = needs_image.then(|| encoded.clone());
-
-            self.index
-                .progress(tenant, job, IndexStage::Parsing, 10)
-                .await?;
-            let mut request = serde_json::Map::new();
-            request.insert("mime".into(), json!(mime));
-            request.insert("content".into(), Value::String(encoded));
-            request.insert(
-                "checksum".into(),
-                Value::String(format!("{digest:x}")),
-            );
-            if private {
-                request.insert("pseudonymized".into(), Value::Bool(true));
-            }
-            let parsed: Parsed = serde_json::from_value(
-                self.agent
-                    .document_operation(
-                        DocumentOperation::Parse,
-                        Value::Object(request),
-                    )
-                    .await?,
-            )?;
-            ensure!(
-                parsed.units.len() <= 2048 &&
-                    parsed.parser_revision.len() <= 128 &&
-                    parsed.warnings.len() <= MAX_INDEX_WARNINGS,
-                "Invalid parsed evidence"
-            );
-            ensure!(
-                !private ||
-                    (parsed.parser_revision == "private-v1" &&
-                        parsed.warnings.iter().any(
-                            |warning| warning == "pseudonymized_text"
-                        )),
-                "Private indexing requires a projected document"
-            );
-            let warnings = parsed.warnings;
-            let indexed_units: Vec<Unit> = parsed
-                .units
-                .into_iter()
-                .map(|unit| Unit {
-                    id: unit_id(
-                        &job.source_id,
-                        &job.checksum,
-                        unit.page.unwrap_or(0),
-                        unit.start,
-                        &unit.text,
-                    ),
-                    ordinal: unit.ordinal,
-                    text: unit.text,
-                    start: unit.start,
-                    end: unit.end,
-                    page: unit.page,
-                    facts: Vec::new(),
-                })
-                .collect();
-            (indexed_units, warnings, image)
-        };
-        if private {
+        let PreparedEvidence {
+            units: mut indexed_units,
+            mut warnings,
+            mode,
+        } = self.prepare_index_evidence(tenant, job, resumed).await?;
+        let EvidenceMode::Standard { image } = mode else {
             for batch in indexed_units.chunks(32) {
                 self.index.stage(tenant, job, batch, &[], None).await?;
             }
@@ -873,7 +952,8 @@ impl DocumentRetrieval {
                 .progress(tenant, job, IndexStage::Publishing, 95)
                 .await?;
             return self.index.publish(tenant, job, None, &warnings).await;
-        }
+        };
+
         let mut profile = job.profile.clone();
         let mut lexical_only = false;
         let total_units = indexed_units.len().max(1);
@@ -900,7 +980,6 @@ impl DocumentRetrieval {
         let mut reported = 10;
         for (batch, unit) in indexed_units.iter_mut().enumerate() {
             let ordinal = resumed_units + batch;
-            let mut extraction_complete = false;
             let percent = u8::try_from(15 + 80 * ordinal / total_units)?;
             if percent > reported {
                 self.index
@@ -908,7 +987,7 @@ impl DocumentRetrieval {
                     .await?;
                 reported = percent;
             }
-            match self
+            let extraction_complete = match self
                 .agent
                 .document_operation(
                     DocumentOperation::Extract,
@@ -918,34 +997,7 @@ impl DocumentRetrieval {
                 .and_then(|value| {
                     Ok(serde_json::from_value::<Extracted>(value)?)
                 }) {
-                Ok(extracted) => {
-                    ensure!(
-                        extracted.passages.len() <= 1,
-                        "Invalid extraction count"
-                    );
-                    ensure!(
-                        extracted.warnings.len() <= MAX_INDEX_WARNINGS,
-                        "Extraction warnings exceed limit"
-                    );
-                    extraction_complete = extracted.passages.len() == 1 &&
-                        !extracted.warnings.iter().any(|warning| {
-                            warning.ends_with("_unavailable") ||
-                                warning.ends_with("_unconfigured")
-                        });
-                    for warning in extracted.warnings {
-                        if !warnings.contains(&warning) {
-                            warnings.push(warning);
-                        }
-                    }
-                    if let Some(item) = extracted.passages.into_iter().next() {
-                        ensure!(
-                            unit.id == item.id,
-                            "Unknown extraction evidence"
-                        );
-                        validate_extracted_facts(&item.facts)?;
-                        unit.facts = item.facts;
-                    }
-                },
+                Ok(extracted) => extracted.apply_to(unit, &mut warnings)?,
                 Err(_) => {
                     if !warnings
                         .iter()
@@ -953,8 +1005,9 @@ impl DocumentRetrieval {
                     {
                         warnings.push("extraction_unavailable".into());
                     }
+                    false
                 },
-            }
+            };
             let units = std::slice::from_ref(unit);
             let mut features = Vec::new();
             if !lexical_only {
