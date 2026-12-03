@@ -57,7 +57,7 @@ from galadril_pipeline.events import (
 )
 from galadril_registry_api import registry_pb2
 from google.protobuf.message import Message
-from pydantic import JsonValue, TypeAdapter
+from pydantic import ConfigDict, JsonValue, TypeAdapter
 
 from infrastructure.envoy.testing import identity_files
 
@@ -80,7 +80,7 @@ _VISION_CONSUMER_GROUPS = (
     "galadril-e2e-gpu",
     "galadril-e2e-causal",
 )
-_JSON = TypeAdapter(JsonValue)
+_JSON = TypeAdapter(JsonValue, config=ConfigDict(hide_input_in_errors=True))
 
 
 def gateway_tls_context() -> ssl.SSLContext:

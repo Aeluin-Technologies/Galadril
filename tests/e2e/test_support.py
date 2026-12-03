@@ -211,6 +211,28 @@ def test_s3_probe_distinguishes_absence_from_denial(
     )
 
 
+def test_tempo_decode_error_does_not_log_trace_contents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the decoding error without echoing private span attributes."""
+    client_type = httpx.AsyncClient
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, content=b'{"privateMarker":"unclosed trace content'
+        )
+
+    def client(*, timeout: float) -> httpx.AsyncClient:
+        return client_type(
+            timeout=timeout, transport=httpx.MockTransport(respond)
+        )
+
+    monkeypatch.setattr(e2e_clients.httpx, "AsyncClient", client)
+    with pytest.raises(ValueError) as error:
+        asyncio.run(e2e_clients.read_tempo_trace("fixture-trace"))
+    assert "privateMarker" not in str(error.value)
+
+
 def test_causal_dispatch_continues_the_completed_sink_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
