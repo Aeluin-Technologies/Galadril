@@ -1351,14 +1351,15 @@ def test_causal_result_requires_the_same_command_and_analysis(
         outcome = asyncio.run(e2e_clients.read_causal_state(entity_id))
         assert outcome is not None
         assert outcome["observation_count"] == 30
-        assert (
-            asyncio.run(
+
+        def exact_result(entity: str = entity_id) -> dict[str, object] | None:
+            return asyncio.run(
                 e2e_clients.read_causal_state(
-                    entity_id, correlation_id=str(correlation_id)
+                    entity, correlation_id=str(correlation_id)
                 )
             )
-            == outcome
-        )
+
+        assert exact_result() == outcome
         assert (
             asyncio.run(
                 e2e_clients.read_causal_state(
@@ -1367,6 +1368,41 @@ def test_causal_result_requires_the_same_command_and_analysis(
             )
             is None
         )
+        with pytest.raises(
+            AssertionError, match="does not match the command scope"
+        ):
+            exact_result("unrelated-entity")
+
+        command = str(uuid5(correlation_id, "e2e:causal"))
+        set_status = """
+            UPDATE pipeline_executions SET status = ?
+            WHERE tenant_id = ? AND command_id = ?
+        """
+        database.execute(set_status, ("running", tenant, command))
+        assert exact_result() is None
+        database.execute(set_status, ("completed", tenant, command))
+
+        database.execute(
+            "UPDATE causal_runs SET status = 'failed' WHERE cache_key = ?",
+            ("completed-analysis",),
+        )
+        with pytest.raises(
+            AssertionError, match="Amarth causal run did not succeed"
+        ):
+            exact_result()
+        database.execute(
+            "UPDATE causal_runs SET status = 'success', result_summary = ? WHERE cache_key = ?",
+            (summary("stale-analysis", 15), "completed-analysis"),
+        )
+        with pytest.raises(
+            AssertionError, match="Amarth evidence does not match"
+        ):
+            exact_result()
+        database.execute(
+            "DELETE FROM causal_runs WHERE cache_key = ?",
+            ("completed-analysis",),
+        )
+        assert exact_result() is None
 
 
 @pytest.mark.parametrize(
