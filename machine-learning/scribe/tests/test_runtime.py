@@ -1429,6 +1429,127 @@ async def test_text_stream_is_visible_before_provider_response_finishes() -> (
 
 
 @pytest.mark.anyio
+async def test_generation_output_publishes_tail_blocks_around_tool_only_turns() -> (
+    None
+):
+    from pydantic_ai.messages import ModelMessage, ToolReturnPart
+    from pydantic_ai.models.function import (
+        AgentInfo,
+        DeltaToolCall,
+        FunctionModel,
+    )
+
+    async def response(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        completed = sum(
+            isinstance(part, ToolReturnPart)
+            for message in messages
+            for part in message.parts
+        )
+        if completed == 2:
+            yield "Done"
+            return
+        if completed == 0:
+            yield "Checking"
+        yield {
+            0: DeltaToolCall(
+                name="date_interval",
+                json_args='{"start":"2026-01-01","end":"2026-01-02"}',
+            )
+        }
+
+    async with httpx.AsyncClient() as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=response)
+        )
+        chunks = [chunk async for chunk in runtime.stream(request())]
+
+    assert chunks[-1].kind == "completed"
+    assert [chunk.content for chunk in chunks if chunk.kind == "content"] == [
+        "Checking",
+        "\n\n",
+        "Done",
+    ]
+    writing = [
+        index
+        for index, chunk in enumerate(chunks)
+        if chunk.kind == "activity"
+        and _EVIDENCE_REQUEST.validate_json(chunk.content).get("phase")
+        == "writing"
+    ]
+    assert len(writing) == 2
+    assert [chunks[index + 1].content for index in writing] == [
+        "Checking",
+        "Done",
+    ]
+
+
+@pytest.mark.anyio
+async def test_generation_output_drops_buffered_tail_when_provider_fails() -> (
+    None
+):
+    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    async def response(
+        _messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str]:
+        yield "Published "
+        yield "uncommitted"
+        raise RuntimeError("Provider stream interrupted")
+
+    async with httpx.AsyncClient() as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=response)
+        )
+        chunks = [chunk async for chunk in runtime.stream(request())]
+
+    assert chunks[-1].kind == "failed"
+    assert [chunk.content for chunk in chunks if chunk.kind == "content"] == [
+        "Published "
+    ]
+
+
+@pytest.mark.anyio
+async def test_generation_output_closes_backpressured_provider_before_disconnect_returns() -> (
+    None
+):
+    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    saturated = asyncio.Event()
+    provider_closed = asyncio.Event()
+
+    async def response(
+        _messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str]:
+        try:
+            for index in range(64):
+                if index == 16:
+                    saturated.set()
+                yield "Published "
+        finally:
+            provider_closed.set()
+
+    async with httpx.AsyncClient() as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=response)
+        )
+        stream = runtime.stream(request())
+        try:
+            async with asyncio.timeout(3):
+                while (await anext(stream)).kind != "content":
+                    pass
+                await saturated.wait()
+        finally:
+            async with asyncio.timeout(3):
+                await stream.aclose()
+
+    assert provider_closed.is_set()
+
+
+@pytest.mark.anyio
 async def test_stream_closes_generation_in_its_producer_under_backpressure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

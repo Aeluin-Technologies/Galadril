@@ -9,13 +9,14 @@ import unicodedata
 import uuid
 from collections.abc import (
     AsyncGenerator,
+    AsyncIterable,
     AsyncIterator,
     Awaitable,
     Callable,
     Mapping,
     Sequence,
 )
-from contextlib import aclosing
+from contextlib import AbstractAsyncContextManager, aclosing
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -37,10 +38,11 @@ from galadril_sandbox.contracts import Library
 from openai import APIError
 from opentelemetry import metrics, trace
 from pydantic import JsonValue, ValidationError
-from pydantic_ai import Agent, RunContext, Tool
+from pydantic_ai import Agent, AgentRun, RunContext, Tool
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (
+    AgentStreamEvent,
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelRequest,
@@ -684,6 +686,63 @@ async def causal(ctx: RunContext[Dependencies], entity_id: str) -> str:
         return await invoke(ctx, "causal", {"entity_id": entity_id})
     except ToolFailure:
         return json.dumps(await _unavailable(ctx, "causal"))
+
+
+async def _stream_model_text(
+    source: AbstractAsyncContextManager[AsyncIterable[AgentStreamEvent]],
+    policy: SecretPolicy,
+) -> AsyncGenerator[str]:
+    """Redact model fragments and release buffered text after a successful turn."""
+    buffered = StreamingText(policy)
+    async with source as events:
+        async for event in events:
+            if isinstance(event, PartStartEvent) and isinstance(
+                event.part, TextPart
+            ):
+                delta = event.part.content
+            elif isinstance(event, PartDeltaEvent) and isinstance(
+                event.delta, TextPartDelta
+            ):
+                delta = event.delta.content_delta
+            else:
+                continue
+
+            if delta and (text := buffered.feed(delta)):
+                yield text
+
+    if tail := buffered.feed("", final=True):
+        yield tail
+
+
+async def _publish_agent_text(
+    run: AgentRun[Dependencies, str],
+    policy: SecretPolicy,
+    emit: ActivitySink,
+    publish_usage: Callable[[], Awaitable[None]],
+) -> AsyncGenerator[Chunk]:
+    """Publish bounded text blocks while completing the whole model and tool graph."""
+    wrote_response = False
+    async for node in run:
+        if not Agent.is_model_request_node(node):
+            continue
+
+        await publish_usage()
+        started_block = False
+        async with aclosing(
+            _stream_model_text(node.stream(run.ctx), policy)
+        ) as fragments:
+            async for text in fragments:
+                if not started_block:
+                    if wrote_response:
+                        yield Chunk(kind="content", content="\n\n")
+                    await emit(PhaseActivity(phase="writing").model_dump_json())
+                    started_block = True
+                    wrote_response = True
+
+                for offset in range(0, len(text), 4096):
+                    yield Chunk(
+                        kind="content", content=text[offset : offset + 4096]
+                    )
 
 
 class Runtime:
@@ -2090,7 +2149,6 @@ class Runtime:
                     orchestrator_tools.append(
                         memory_capability.toolset(request_checkpoint)
                     )
-                    wrote_response = False
 
                     async def publish_usage(
                         reason: Literal["budget", "timeout", "error"]
@@ -2214,75 +2272,13 @@ class Runtime:
                             *conversation_capabilities,
                         ],
                     ) as run:
-                        # A text preamble may precede tool calls in the same response.
-                        # Finish the graph rather than treating that preamble as final.
-                        async for node in run:
-                            if Agent.is_model_request_node(node):
-                                await publish_usage()
-                                buffered = StreamingText(policy)
-                                started_block = False
-                                async with node.stream(run.ctx) as events:
-                                    async for event in events:
-                                        delta = (
-                                            event.part.content
-                                            if isinstance(event, PartStartEvent)
-                                            and isinstance(event.part, TextPart)
-                                            else event.delta.content_delta
-                                            if isinstance(event, PartDeltaEvent)
-                                            and isinstance(
-                                                event.delta, TextPartDelta
-                                            )
-                                            else ""
-                                        )
-                                        text = (
-                                            buffered.feed(delta)
-                                            if delta
-                                            else ""
-                                        )
-                                        if text:
-                                            if not started_block:
-                                                if wrote_response:
-                                                    yield Chunk(
-                                                        kind="content",
-                                                        content="\n\n",
-                                                    )
-                                                await emit(
-                                                    PhaseActivity(
-                                                        phase="writing"
-                                                    ).model_dump_json()
-                                                )
-                                                started_block = (
-                                                    wrote_response
-                                                ) = True
-                                            for offset in range(
-                                                0, len(text), 4096
-                                            ):
-                                                yield Chunk(
-                                                    kind="content",
-                                                    content=text[
-                                                        offset : offset + 4096
-                                                    ],
-                                                )
-                                tail = buffered.feed("", final=True)
-                                if tail:
-                                    if not started_block:
-                                        if wrote_response:
-                                            yield Chunk(
-                                                kind="content", content="\n\n"
-                                            )
-                                        await emit(
-                                            PhaseActivity(
-                                                phase="writing"
-                                            ).model_dump_json()
-                                        )
-                                        wrote_response = True
-                                    for offset in range(0, len(tail), 4096):
-                                        yield Chunk(
-                                            kind="content",
-                                            content=tail[
-                                                offset : offset + 4096
-                                            ],
-                                        )
+                        async with aclosing(
+                            _publish_agent_text(
+                                run, policy, emit, publish_usage
+                            )
+                        ) as publication:
+                            async for chunk in publication:
+                                yield chunk
                 await publish_usage()
                 self.runs.add(1, {"status": "completed"})
                 yield Chunk(kind="completed")
