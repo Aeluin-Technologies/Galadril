@@ -606,6 +606,134 @@ test("member permissions isolate pending reads and retry within the open panel",
   }
 });
 
+test("the people directory only paginates results for the current search", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  const searchStarted = Promise.withResolvers<undefined>();
+  const releaseSearch = Promise.withResolvers<undefined>();
+  const requests: Record<string, unknown>[] = [];
+  await page.route("**/graphql", async (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (!query.includes("users(search:")) return route.fallback();
+
+    requests.push(variables);
+    const searched = variables.search === "Blair";
+    if (searched && !variables.after) {
+      searchStarted.resolve(undefined);
+      await releaseSearch.promise;
+    }
+
+    const name = variables.after ? "Blair Miles" : searched ? "Blair" : "Alex";
+    return route.fulfill({
+      json: {
+        data: {
+          administration: {
+            users: {
+              items: [{ userId: name, displayName: name, isActive: true }],
+              after: variables.after
+                ? null
+                : searched
+                  ? "blair-page"
+                  : "all-page",
+            },
+          },
+        },
+      },
+    });
+  });
+
+  await page.goto("/settings/sso#users");
+  const loadMore = page.getByRole("button", { name: "Load more people" });
+  await expect(loadMore).toBeVisible();
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+
+  try {
+    await page.getByRole("searchbox", { name: "Search people" }).fill("Blair");
+    await expect(loadMore).toBeHidden({ timeout: 1_000 });
+    await expect(
+      page.getByRole("button", { name: "Manage Alex" }),
+    ).toBeVisible();
+
+    await page.clock.runFor(250);
+    await searchStarted.promise;
+    await expect(
+      page.getByRole("button", { name: "Manage Alex" }),
+    ).toBeVisible();
+    await expect(loadMore).toBeHidden();
+  } finally {
+    releaseSearch.resolve(undefined);
+    await page.clock.resume();
+  }
+
+  await expect(
+    page.getByRole("button", { name: "Manage Blair", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Manage Alex" })).toBeHidden();
+  await loadMore.click();
+  await expect(
+    page.getByRole("button", { name: "Manage Blair Miles" }),
+  ).toBeVisible();
+  expect(requests).toEqual([
+    { search: null, after: null },
+    { search: "Blair", after: null },
+    { search: "Blair", after: "blair-page" },
+  ]);
+});
+
+test("a failed people page keeps the existing results and can be retried", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  const attemptedCursors: unknown[] = [];
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (!query.includes("users(search:")) return route.fallback();
+
+    if (variables.after) {
+      attemptedCursors.push(variables.after);
+      if (attemptedCursors.length === 1)
+        return route.fulfill({
+          json: { errors: [{ message: "Directory replica unavailable" }] },
+        });
+    }
+
+    const name = variables.after ? "Blair" : "Alex";
+    return route.fulfill({
+      json: {
+        data: {
+          administration: {
+            users: {
+              items: [{ userId: name, displayName: name, isActive: true }],
+              after: variables.after ? null : "next-page",
+            },
+          },
+        },
+      },
+    });
+  });
+
+  await page.goto("/settings/sso#users");
+  const loadMore = page.getByRole("button", { name: "Load more people" });
+  const alex = page.getByRole("button", { name: "Manage Alex" });
+  const feedback = page.getByRole("alert", { name: "Administration feedback" });
+
+  await loadMore.click();
+  await expect(feedback).toHaveText(
+    "More people could not be loaded. Try again.",
+  );
+  await expect(alex).toBeVisible();
+
+  await loadMore.click();
+  await expect(feedback).toBeHidden();
+  await expect(alex).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Manage Blair" }),
+  ).toBeVisible();
+  expect(attemptedCursors).toEqual(["next-page", "next-page"]);
+});
+
 test("access map connections expose names and actions to keyboard users", async ({
   page,
 }) => {

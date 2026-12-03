@@ -160,26 +160,29 @@ export function useAdministration() {
     email?: string | null;
     isActive: boolean;
   }
-  const users = ref<Member[]>([]);
-  const peopleLoaded = ref(false);
-  const peopleRefreshing = ref(false);
-  const roles = ref<{ roleName: string; displayName?: string | null }[]>([]);
-  const assignedRoles = ref<string[]>([]);
-  const peopleAfter = ref<string | null>(null);
-  const rolesAfter = ref<string | null>(null);
-  const roleSearch = ref("");
-  const rolesRefreshing = ref(false);
-  const rolesError = ref("");
-  let peopleEpoch = 0;
-  let roleRequest: AbortController | undefined;
-  let roleSearchTimer: ReturnType<typeof setTimeout> | undefined;
-  const selectedUser = ref<Member>();
-  const { session: account } = useAccount();
-  const visibleUsers = computed(() => users.value);
   interface DirectoryPage<T> {
     items: T[];
     after: string | null;
   }
+  const peoplePage = ref<DirectoryPage<Member> & { search: string }>();
+  const users = computed(() => peoplePage.value?.items ?? []);
+  const peopleLoaded = computed(() => peoplePage.value !== undefined);
+  const peopleAfter = computed(() => {
+    const page = peoplePage.value;
+    return page?.search === userSearch.value ? page.after : null;
+  });
+  const peopleRefreshing = ref(false);
+  const roles = ref<{ roleName: string; displayName?: string | null }[]>([]);
+  const assignedRoles = ref<string[]>([]);
+  const rolesAfter = ref<string | null>(null);
+  const roleSearch = ref("");
+  const rolesRefreshing = ref(false);
+  const rolesError = ref("");
+  let peopleRequest: AbortController | undefined;
+  let roleRequest: AbortController | undefined;
+  let roleSearchTimer: ReturnType<typeof setTimeout> | undefined;
+  const selectedUser = ref<Member>();
+  const { session: account } = useAccount();
   const pending = ref<{
     title: string;
     description: string;
@@ -201,43 +204,74 @@ export function useAdministration() {
     if (!change) return;
     if (await run(change.action, change.success)) pending.value = undefined;
   }
-  async function refreshPeople(append = false) {
-    if (append && (peopleRefreshing.value || !peopleAfter.value)) return;
-    const epoch = ++peopleEpoch;
-    const search = userSearch.value;
+  const cancelPeopleRequest = () => {
+    peopleRequest?.abort();
+    peopleRequest = undefined;
+    peopleRefreshing.value = false;
+  };
+
+  /** Loads a directory page for the current search and retains valid results on retry. */
+  const refreshPeople = async (append = false): Promise<void> => {
     const after = append ? peopleAfter.value : null;
+    if (append && (peopleRefreshing.value || !after)) return;
+
+    refreshPeopleSearch.cancel();
+    cancelPeopleRequest();
+    const request = new AbortController();
+    peopleRequest = request;
+    const search = userSearch.value;
     peopleRefreshing.value = true;
-    if (!append) {
-      users.value = [];
-      peopleAfter.value = null;
-    }
+
     try {
       const data = await graphql<{ users: DirectoryPage<Member> }>(
         "query($search: String, $after: String) { administration { users(search: $search, after: $after, limit: 20) { items { userId displayName email isActive } after } } }",
         { search: search || null, after },
+        request.signal,
       );
-      if (epoch !== peopleEpoch || search !== userSearch.value) return;
-      peopleLoaded.value = true;
-      users.value = append
+      if (peopleRequest !== request) return;
+
+      const items = append
         ? [...users.value, ...data.users.items]
         : data.users.items;
-      peopleAfter.value = data.users.after;
+      peoplePage.value = { search, items, after: data.users.after };
       if (selectedUser.value) {
-        const updated = users.value.find(
+        const updated = items.find(
           (user) => user.userId === selectedUser.value?.userId,
         );
         if (updated) selectedUser.value = updated;
       }
     } catch (error) {
-      if (epoch === peopleEpoch) {
-        users.value = [];
-        peopleAfter.value = null;
-      }
+      if (peopleRequest !== request) return;
+
+      if (peoplePage.value?.search !== search) peoplePage.value = undefined;
       throw error;
     } finally {
-      if (epoch === peopleEpoch) peopleRefreshing.value = false;
+      if (peopleRequest === request) {
+        peopleRequest = undefined;
+        peopleRefreshing.value = false;
+      }
     }
-  }
+  };
+  const refreshPeopleSearch = useDebounceFn(async () => {
+    try {
+      await refreshPeople();
+    } catch (error) {
+      failed.value = true;
+      message.value = formatFailure(
+        error,
+        t("administration.copy.your_team_could_not_be_loaded_use_reload"),
+      );
+    }
+  }, 250);
+  watch(
+    userSearch,
+    () => {
+      cancelPeopleRequest();
+      peopleRefreshing.value = true;
+      void refreshPeopleSearch();
+    },
+    { flush: "sync" },
+  );
   const cancelRoleRequest = () => {
     roleRequest?.abort();
     roleRequest = undefined;
@@ -339,30 +373,30 @@ export function useAdministration() {
     selectedUser.value = user;
     void refreshUserRoles();
   };
+  const cancelDirectoryActivity = () => {
+    closeUser();
+    refreshPeopleSearch.cancel();
+    cancelPeopleRequest();
+  };
+  const discardDirectory = () => {
+    cancelDirectoryActivity();
+    peoplePage.value = undefined;
+    pending.value = undefined;
+  };
   watch(
     [() => account.value?.tenant, () => account.value?.subject],
-    closeUser,
+    discardDirectory,
     {
       flush: "sync",
     },
   );
-  useEventListener("pengolo-access-invalidated", closeUser);
-  onDeactivated(closeUser);
-  onBeforeUnmount(closeUser);
-  watch(
-    userSearch,
-    useDebounceFn(
-      () =>
-        refreshPeople().catch((error) => {
-          failed.value = true;
-          message.value = formatFailure(
-            error,
-            t("administration.copy.your_team_could_not_be_loaded_use_reload"),
-          );
-        }),
-      250,
-    ),
-  );
+  useEventListener("pengolo-access-invalidated", discardDirectory);
+  onDeactivated(cancelDirectoryActivity);
+  onBeforeUnmount(cancelDirectoryActivity);
+  onActivated(() => {
+    if (settings.value && peoplePage.value?.search !== userSearch.value)
+      void refreshPeopleSearch();
+  });
   function label(user: Member) {
     return user.displayName || user.email || user.userId;
   }
@@ -654,10 +688,9 @@ export function useAdministration() {
     roleSearch,
     rolesRefreshing,
     rolesError,
-    peopleEpoch,
     selectedUser,
     account,
-    visibleUsers,
+    visibleUsers: users,
     pending,
     confirm,
     applyConfirmed,
