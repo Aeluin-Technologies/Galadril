@@ -142,9 +142,9 @@ the queue, shared contracts, lockfiles, workspace CI and this inventory.
 | Cross-cutting Python typing | Amarth graph node types and cascades in the router and estimators. The simulation boundary and remaining Python batches are queued. | Amarth lot integrated. |
 | Vision | PostgreSQL test doubles in `tests/postgres/test_client.py` and `test_graph.py`. Streaming and actor tests and other production contracts remain queued. | PostgreSQL test lot integrated. |
 | Gateway | `application/usecases/documents.rs` indexing state and job contracts, with `index_job` coverage and its tests. | Active |
-| Registry and GOL | `platform/registry/src/gol_service.rs` compilation sources and preparation, with their direct integration tests. | Active |
-| MCP and plugins | Type the first-party Python utils boundary and its calling tests. Reuse verified MCP core and service evidence. | Active |
-| Scribe and Pengolo | Continue runtime and tool contract remediation after the document tools and sandbox transport lots. | Ready |
+| Registry and GOL | `platform/registry/src/gol_service.rs` compilation of published dependencies, with an archive fixture and direct integration tests. | Active |
+| MCP and plugins | The IMAP transport lot is integrated. Continue typing the first-party Python utils service boundary and reuse verified MCP core evidence. | Ready |
+| Scribe and Pengolo | `galadril_scribe/runtime.py` evidence prefetch phase and its runtime tests, following the document tools and sandbox transport lots. | Active |
 
 Every handoff identifies the reviewed files, patch, before-and-after
 diagnostics, and targeted BuildBuddy evidence. Consumers and consolidated
@@ -451,11 +451,55 @@ Firecracker with external networking disabled. `test_worker.py` stages
 fixtures on Bazel's test volume. The worker test requests two CPUs and 3 GB
 for its concurrent compilations. The probe and all nine worker cases pass
 under coverage, with the original Landlock, seccomp and worker limits.
-The new full coverage replay is in progress.
+The full replay at `0231ef3c7` passes all 297 coverage targets and emits
+an attested report. Compared with the initial reference, blocking CRAP
+scores fall from 511 to 501 and intermediate scores rise from 1,151 to
+1,158. The 379 missing measurements remain. The CRAP gate still fails.
 [Failing coverage replay](https://app.buildbuddy.io/invocation/16cf0966-b365-46ac-81be-56d55275a25d),
 [executor probe](https://app.buildbuddy.io/invocation/ce881b71-9a45-4613-bc32-c6d6da5e8e0b),
 [passing scoped coverage](https://app.buildbuddy.io/invocation/5184aa1a-2ec1-4ebf-883e-b02ec0a2f463),
 [consolidated replay](https://app.buildbuddy.io/invocation/c74e52db-1767-4dea-8c05-95a6587bc0e5).
+
+### Gateway indexing, Registry dependencies, and plugin mail transport
+
+Gateway's `application/usecases/documents.rs` now preserves the bounded
+warnings that PostgreSQL uses to retry or suspend a document indexing job.
+Seven new scenarios exercise publication, resumed enrichment, input
+validation and private evidence in `documents/index_tests.rs`. The red
+case observed the loss of `extraction_unavailable`. The correction and
+the existing PostgreSQL transition test pass. Comparable coverage moves
+`index_job` from CRAP 2162 to 48.28, and `source_content` from 42 to 6.
+The former remains blocking. The 38 test entries are measured separately
+and have a maximum score of 15.
+[Failing regression](https://app.buildbuddy.io/invocation/a713b28b-a560-4421-a174-0deb9a943289),
+[tests](https://app.buildbuddy.io/invocation/1cf91fbe-5b71-4fd7-9738-1b34ca82b37e),
+[PostgreSQL](https://app.buildbuddy.io/invocation/f9760565-0adf-47c5-b166-7529bc24ec99),
+[coverage](https://app.buildbuddy.io/invocation/028193eb-45c7-4265-ae0a-2d40cca90e32),
+[Rust checks](https://app.buildbuddy.io/invocation/d920681e-ba72-4011-a653-dd9698ac5b2f).
+
+Registry's `gol_service.rs` applies the 31-owner dependency budget
+consistently during preview and approval. The Registry tests cover an
+over-budget preview, owner deduplication, tenant and revision pinning, and
+the authorization floor. The 32 tests and strict Rust checks pass. On the
+same coverage targets, `prepare` falls from 330.31 to 25.79 and
+`compilation_sources` from 341.03 to 267.72. The latter remains blocking.
+A published dependency fixture is the next coverage priority.
+[Failing regression](https://app.buildbuddy.io/invocation/fd1091eb-319c-480a-86a3-0410dfcf46da),
+[tests](https://app.buildbuddy.io/invocation/8e3d018f-0264-426d-a3c2-9ade058bfa3f),
+[Rust checks](https://app.buildbuddy.io/invocation/9c0268fe-c047-4301-ab09-d8ab985832d9),
+[coverage](https://app.buildbuddy.io/invocation/46bb1219-4b78-49d2-8688-80b485b7e4d4).
+
+Plugin `utils/transport.py` validates IMAP payloads before parsing UID
+state, search results or message literals. Malformed input yields a
+bounded domain error. Tests in `test_utils_transport.py` confirm that the
+failure leaves the message consumer and durable cursor untouched. Strict
+typing removes 12 production and 72 test diagnostics. Five Bazel targets
+and scoped Gazelle passed. Recursive Gazelle still reports a pre-existing
+delta in `plugins/utils/tracker/BUILD.bazel`.
+[Failing regression](https://app.buildbuddy.io/invocation/07c7d265-60a1-4026-b301-14f321f623fd),
+[tests](https://app.buildbuddy.io/invocation/3657a7e6-8cac-4010-95fc-ee8fb7edcb0a),
+[typing](https://app.buildbuddy.io/invocation/82a1fec0-199b-4370-b638-3b7863eb9d06),
+[Gazelle](https://app.buildbuddy.io/invocation/50175f38-ddd9-44ca-8e2f-52f120082458).
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
