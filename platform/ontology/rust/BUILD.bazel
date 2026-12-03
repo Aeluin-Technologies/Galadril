@@ -7,7 +7,10 @@ load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES")
 
 exports_files(
     ["tests/support/rustfs.rs"],
-    visibility = ["//platform/registry:__pkg__"],
+    visibility = [
+        "//platform/registry:__pkg__",
+        "//services/document-compiler:__pkg__",
+    ],
 )
 
 rust_library(
