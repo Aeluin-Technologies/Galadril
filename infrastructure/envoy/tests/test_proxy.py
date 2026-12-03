@@ -10,11 +10,12 @@ import tempfile
 import time
 import unittest
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Protocol, TypeGuard, cast
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import docker
 import httpx
@@ -420,29 +421,19 @@ class ProxyIntegrationTest(unittest.TestCase):
         error_body: str | None = None,
         transient_studio: bool = False,
     ) -> Generator[dict[int, str]]:
-        backend = self.client.containers.run(
-            ECHO_IMAGE,
-            command=["--port", "8081"],
-            detach=True,
-            ports={
-                f"{port}/tcp": ("127.0.0.1", 0)
-                for port in (8080, 8443, 50052, 50056, 9902)
-            },
-        )
-        proxy = self.client.containers.create(
-            ENVOY_IMAGE,
-            command=[
-                "-c",
-                "/etc/envoy/config.yaml",
-                "--log-level",
-                "warn",
-                "--concurrency",
-                "2",
-            ],
-            network_mode=f"container:{backend.id}",
-        )
-        keys = None
-        try:
+        """Start isolated fixture containers and release each one if setup fails."""
+        with ExitStack() as cleanup:
+            backend = self.client.containers.run(
+                ECHO_IMAGE,
+                command=["--port", "8081"],
+                detach=True,
+                ports={
+                    f"{port}/tcp": ("127.0.0.1", 0)
+                    for port in (8080, 8443, 50052, 50056, 9902)
+                },
+            )
+            cleanup.callback(backend.remove, force=True)
+            keys = None
             if profile == "local":
                 keys = self.client.containers.create(
                     NODE_IMAGE,
@@ -453,6 +444,7 @@ class ProxyIntegrationTest(unittest.TestCase):
                     ],
                     network_mode=f"container:{backend.id}",
                 )
+                cleanup.callback(keys.remove, force=True)
                 upload_fixture(
                     keys,
                     "/etc",
@@ -473,6 +465,19 @@ class ProxyIntegrationTest(unittest.TestCase):
                 result = keys.exec_run(["node", "-e", script], detach=True)
                 if result.exit_code not in (None, 0):
                     raise RuntimeError("Studio fixture startup failed")
+            proxy = self.client.containers.create(
+                ENVOY_IMAGE,
+                command=[
+                    "-c",
+                    "/etc/envoy/config.yaml",
+                    "--log-level",
+                    "warn",
+                    "--concurrency",
+                    "2",
+                ],
+                network_mode=f"container:{backend.id}",
+            )
+            cleanup.callback(proxy.remove, force=True)
             self.install(proxy, profile, echo=True, error_body=error_body)
             proxy.start()
             backend.reload()
@@ -594,11 +599,6 @@ class ProxyIntegrationTest(unittest.TestCase):
                 self.assertTrue(response.rstrip().endswith("200"), response)
                 self.assertIn("Authorization: Bearer " + "a" * 64, response)
             yield ports
-        finally:
-            proxy.remove(force=True)
-            if keys is not None:
-                keys.remove(force=True)
-            backend.remove(force=True)
 
     def test_oauth_discovery_reaches_the_dashboard_without_authentication(
         self,
@@ -908,18 +908,19 @@ class ProxyIntegrationTest(unittest.TestCase):
         self,
     ) -> None:
         for identity, expected in (("registry", 200), ("unknown", 503)):
-            backend = self.client.containers.run(
-                ECHO_IMAGE,
-                command=["--port", "8081"],
-                detach=True,
-                ports={
-                    "8080/tcp": ("127.0.0.1", 0),
-                    "50052/tcp": ("127.0.0.1", 0),
-                    "9902/tcp": ("127.0.0.1", 0),
-                },
-            )
-            containers: list[Container] = []
-            try:
+            with ExitStack() as cleanup:
+                backend = self.client.containers.run(
+                    ECHO_IMAGE,
+                    command=["--port", "8081"],
+                    detach=True,
+                    ports={
+                        "8080/tcp": ("127.0.0.1", 0),
+                        "50052/tcp": ("127.0.0.1", 0),
+                        "9902/tcp": ("127.0.0.1", 0),
+                    },
+                )
+                cleanup.callback(backend.remove, force=True)
+                containers: list[Container] = []
                 for profile in ("registry", "gateway"):
                     proxy = self.client.containers.create(
                         ENVOY_IMAGE,
@@ -934,6 +935,7 @@ class ProxyIntegrationTest(unittest.TestCase):
                         ],
                         network_mode=f"container:{backend.id}",
                     )
+                    cleanup.callback(proxy.remove, force=True)
                     containers.append(proxy)
                     self.install(
                         proxy,
@@ -990,10 +992,6 @@ class ProxyIntegrationTest(unittest.TestCase):
                         self.assertIn(
                             "remote connection failure", response.text
                         )
-            finally:
-                for proxy in reversed(containers):
-                    proxy.remove(force=True)
-                backend.remove(force=True)
 
 
 @dataclass(slots=True)
@@ -1024,6 +1022,60 @@ class ProxyFixtureTest(unittest.TestCase):
                 loopback_endpoint(
                     _FixtureContainer({"8080/tcp": invalid}), 8080
                 )
+
+    def test_echo_container_is_removed_if_proxy_creation_fails(self) -> None:
+        release_echo = Mock()
+        echo = SimpleNamespace(id="fixture-echo", remove=release_echo)
+        client = SimpleNamespace(
+            containers=SimpleNamespace(
+                run=Mock(return_value=echo),
+                create=Mock(
+                    side_effect=RuntimeError("fixture proxy creation failed")
+                ),
+            )
+        )
+        fixture = ProxyIntegrationTest()
+        with (
+            patch.object(fixture, "client", new=client, create=True),
+            self.assertRaisesRegex(
+                RuntimeError, "fixture proxy creation failed"
+            ),
+            fixture.proxy("gateway"),
+        ):
+            self.fail("An incomplete proxy fixture must not be yielded")
+
+        release_echo.assert_called_once_with(force=True)
+
+    def test_echo_container_is_removed_if_proxy_cleanup_fails(self) -> None:
+        release_echo = Mock()
+        echo = SimpleNamespace(id="fixture-echo", remove=release_echo)
+        proxy = SimpleNamespace(
+            remove=Mock(
+                side_effect=RuntimeError("fixture proxy cleanup failed")
+            ),
+        )
+        client = SimpleNamespace(
+            containers=SimpleNamespace(
+                run=Mock(return_value=echo),
+                create=Mock(return_value=proxy),
+            )
+        )
+        fixture = ProxyIntegrationTest()
+        with (
+            patch.object(fixture, "client", new=client, create=True),
+            patch.object(
+                fixture,
+                "install",
+                side_effect=RuntimeError("fixture staging failed"),
+            ),
+            self.assertRaisesRegex(
+                RuntimeError, "fixture proxy cleanup failed"
+            ),
+            fixture.proxy("gateway"),
+        ):
+            self.fail("An incomplete proxy fixture must not be yielded")
+
+        release_echo.assert_called_once_with(force=True)
 
     def test_error_route_keeps_other_routes_and_public_transport(self) -> None:
         container = _FixtureContainer()
