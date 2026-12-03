@@ -393,10 +393,13 @@ py_test(
     srcs = ["test_retrieval_contracts.py"],
     main = "test_retrieval_contracts.py",
     deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
         ":retrieval_benchmark",
         ":retrieval_support",
         "//machine-learning/scribe/python/galadril_scribe",
         "//tests/e2e/fixtures:retrieval_fixture_builder",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )

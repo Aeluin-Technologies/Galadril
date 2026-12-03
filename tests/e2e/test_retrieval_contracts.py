@@ -4,14 +4,18 @@ import asyncio
 import csv
 import hashlib
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Never
 
 import build_retrieval_fixture as fixture_builder
 import pytest
 import retrieval_lifecycle as lifecycle
+from assertions import require_mapping, require_sequence
+from clients import GatewayClient
 from galadril_scribe.retrieval_contracts import EmbeddedTexts, EmbedTexts
-from retrieval_benchmark import Benchmark
+from pydantic import JsonValue, TypeAdapter
+from retrieval_benchmark import Benchmark, Document, Query, RecognitionCache
 
 _RETAIL_FIELDS = (
     "source_row",
@@ -208,6 +212,274 @@ def test_snapshot_requires_unambiguous_identity_and_integer_counts(
     else:
         snapshot = asyncio.run(lifecycle.read_eskg_snapshot())
         assert snapshot == ({(21, 1): "fixture-entity"}, counts)
+
+
+@pytest.mark.parametrize("wrong_event", [False, True])
+def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    wrong_event: bool,
+) -> None:
+    """Run each search mode and reject a hit grounded in a different observation."""
+    groups = range(1, 7)
+    queries = tuple(
+        Query(
+            id=f"query-{group}",
+            text=f"Find source {group}",
+            relevant=tuple(f"doc-{group}-{position}" for position in range(3)),
+        )
+        for group in groups
+    )
+    documents = tuple(
+        Document(
+            id=identifier,
+            text=f"Evidence for {identifier}",
+            facts=(),
+            customer_id=group + 100,
+            source_row=group,
+            invoice_date="2010-12-03",
+        )
+        for group, query in zip(groups, queries, strict=True)
+        for identifier in query.relevant
+    )
+    data = Benchmark(
+        schema_version=1,
+        source="fixture",
+        license="CC-BY-4.0",
+        source_sha256="0" * 64,
+        embedding_profile="fixture-embedding",
+        reranker_profile="fixture-reranker",
+        documents=documents,
+        queries=queries,
+        vectors={},
+        reranking={},
+        recognition=RecognitionCache(model="fixture", queries={}),
+        rerankers={},
+    )
+    tenant = lifecycle.TENANT_ID
+    source_ids = [f"source-{document.id}" for document in documents]
+    query_groups = {
+        query.text: group for group, query in zip(groups, queries, strict=True)
+    }
+    uploaded: list[str] = []
+    deleted: list[str] = []
+    events: dict[str, list[dict[str, object]]] = {}
+    search_modes: set[tuple[str, bool]] = set()
+    json_value = TypeAdapter(JsonValue)
+
+    class Cursor:
+        def __init__(self, rows: list[tuple[object, ...]]) -> None:
+            self._rows = rows
+
+        async def fetchall(self) -> list[tuple[object, ...]]:
+            return self._rows
+
+        async def fetchone(self) -> tuple[object, ...]:
+            (row,) = self._rows
+            return row
+
+    class Connection:
+        async def __aenter__(self) -> "Connection":
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            pass
+
+        async def execute(
+            self, query: str, parameters: tuple[str, ...]
+        ) -> Cursor:
+            if "COUNT(" in query.upper():
+                assert parameters == (tenant, tenant)
+                return Cursor([(len(groups), len(documents))])
+            if query.startswith("UPDATE eskg_events"):
+                payload, owner, event = parameters
+                assert owner == tenant
+                events[event] = [
+                    require_mapping(value, "source evidence")
+                    for value in require_sequence(
+                        json_value.validate_json(payload), "evidence list"
+                    )
+                ]
+                return Cursor([(event,)])
+
+            assert parameters == (tenant,)
+            if "event_id," in query:
+                return Cursor(
+                    [
+                        (
+                            f"entity-{group}",
+                            f"event-{group}",
+                            group + 100,
+                            group,
+                        )
+                        for group in groups
+                    ]
+                )
+            return Cursor(
+                [(f"entity-{group}", group + 100, group) for group in groups]
+            )
+
+    async def connect(_dsn: str) -> Connection:
+        return Connection()
+
+    class Gateway(GatewayClient):
+        def __init__(self) -> None:
+            pass
+
+        async def execute(
+            self,
+            token: str,
+            query: str,
+            variables: Mapping[str, object] | None = None,
+            *,
+            trace_id: str | None = None,
+        ) -> dict[str, object]:
+            assert trace_id is None
+            if "indexDocument" in query:
+                assert token == "uploader" and variables == {
+                    "id": source_ids[0]
+                }
+                return {"indexDocument": True}
+            if "pengoloLibrary" in query:
+                assert token == "uploader"
+                return {
+                    "pengoloLibrary": {
+                        "items": [
+                            {
+                                "id": source,
+                                "data": {
+                                    "retrieval": {
+                                        "status": "ready",
+                                        "profileId": data.embedding_profile,
+                                    }
+                                },
+                            }
+                            for source in source_ids
+                        ]
+                        + [{"id": "unrelated", "data": {}}]
+                    }
+                }
+
+            assert "documentSearch" in query and variables is not None
+            request = require_mapping(
+                variables.get("input"), "search parameters"
+            )
+            assert request.get("fileIds") == source_ids
+            if token == "outsider":
+                return {"documentSearch": {"hits": []}}
+
+            assert token == "uploader"
+            mode, text = request.get("mode"), request.get("query")
+            assert isinstance(mode, str) and isinstance(text, str)
+            assert request.get("limit") == 5
+            group = query_groups[text]
+            use_eskg = request.get("includeEskg") is True
+            search_modes.add((mode, use_eskg))
+            fallback = group == 1 and mode == "hipporag2"
+            hits = [
+                {
+                    "sourceId": f"source-doc-{group}-{position}",
+                    "graphScore": None if fallback else 0.9,
+                    "eskgRefs": [
+                        {
+                            "entityId": f"entity-{group}",
+                            "eventId": "foreign-event"
+                            if wrong_event
+                            else f"event-{group}",
+                        }
+                    ]
+                    if use_eskg
+                    else [],
+                }
+                for position in range(3)
+            ]
+            return {
+                "documentSearch": {
+                    "lexicalBackend": "bm25",
+                    "engine": "hipporag2-official",
+                    "embeddingProfile": data.embedding_profile,
+                    "warnings": ["graph_dense_fallback"] if fallback else [],
+                    "hits": hits,
+                }
+            }
+
+    async def upload(
+        _gateway: GatewayClient, *, content: bytes, name: str
+    ) -> dict[str, object]:
+        document = documents[len(uploaded)]
+        assert content == document.text.encode()
+        assert name == f"{document.id}.txt"
+        identifier = f"source-{document.id}"
+        uploaded.append(identifier)
+        return {"id": identifier}
+
+    async def mutation(
+        _gateway: GatewayClient, name: str, arguments: Mapping[str, object]
+    ) -> bool:
+        assert name == "deletePengoloFile"
+        identifier = arguments.get("id")
+        assert isinstance(identifier, str)
+        deleted.append(identifier)
+        return True
+
+    async def reports(
+        _benchmark: Benchmark,
+        identities: dict[tuple[int, int], str],
+        bindings: dict[tuple[int, int], tuple[str, str]],
+    ) -> dict[str, object]:
+        assert len(identities) == len(bindings) == len(groups)
+        assert all(
+            entity == identities[key] for key, (entity, _) in bindings.items()
+        )
+        return {"fixture_reference": True}
+
+    def token(user: str) -> str:
+        if user == lifecycle.UPLOADER_ID:
+            return "uploader"
+        assert user == "e2e-sales-reader"
+        return "outsider"
+
+    monkeypatch.setattr(lifecycle.psycopg.AsyncConnection, "connect", connect)
+    monkeypatch.setattr(lifecycle, "authenticated_token", token)
+    monkeypatch.setattr(lifecycle, "upload_pengolo_file", upload)
+    monkeypatch.setattr(lifecycle, "execute_pengolo_mutation", mutation)
+    monkeypatch.setattr(lifecycle, "_reference_reports", reports)
+    monkeypatch.setenv("TEST_UNDECLARED_OUTPUTS_DIR", str(tmp_path))
+
+    if wrong_event:
+        with pytest.raises(
+            AssertionError, match="missing its source observation"
+        ):
+            asyncio.run(lifecycle.exercise_retrieval(Gateway(), data))
+        assert ("hipporag2", True) in search_modes
+        assert not deleted
+        return
+
+    asyncio.run(lifecycle.exercise_retrieval(Gateway(), data))
+    assert uploaded == deleted == source_ids
+    assert search_modes == {
+        ("lexical", False),
+        ("semantic", False),
+        ("hybrid", False),
+        ("hipporag2", False),
+        ("hipporag2", True),
+    }
+    for group in groups:
+        expected = documents[(group - 1) * 3 : group * 3]
+        assert events[f"event-{group}"] == [
+            {
+                "source_id": f"source-{document.id}",
+                "checksum": hashlib.sha256(document.text.encode()).hexdigest(),
+            }
+            for document in expected
+        ]
+    report = require_mapping(
+        json_value.validate_json(
+            (tmp_path / "retrieval-benchmark.json").read_bytes()
+        ),
+        "retrieval report",
+    )
+    assert report.get("fixture_reference") is True
 
 
 if __name__ == "__main__":

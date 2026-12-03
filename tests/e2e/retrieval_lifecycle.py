@@ -292,8 +292,12 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
                         assert isinstance(entity, str) and entity
                         assert isinstance(event, str) and event
                         pairs.add((entity, event))
-                    assert expected in pairs
-                    assert all(event == expected[1] for _, event in pairs)
+                    assert expected in pairs, (
+                        "Search hit is missing its source observation"
+                    )
+                    assert all(event == expected[1] for _, event in pairs), (
+                        "Search hit cites an unrelated observation"
+                    )
             score = recall_at(ranked, relevant, 5)
             totals[mode] += score
             selections.append(
