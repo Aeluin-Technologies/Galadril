@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Hashable
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import networkx as nx
 import numpy as np
@@ -86,6 +88,65 @@ def test_dowhy_returns_no_estimate_for_unobserved_confounding() -> None:
         DowhyEstimator().estimate_effect(frame, graph, "treatment", "outcome")
         is None
     )
+
+
+def test_dowhy_fits_the_strong_direction_without_mutating_its_graph() -> None:
+    """Prunes a weaker feedback edge and keeps the original evidence in place."""
+    treatment = np.linspace(-1.0, 1.0, 30)
+    frame = pd.DataFrame(
+        {"treatment": treatment, "outcome": 1.5 * treatment + treatment**2 / 10}
+    )
+    graph: nx.DiGraph[Hashable] = nx.DiGraph()
+    graph.add_edge("treatment", "outcome", weight=0.9, status="confirmed")
+    graph.add_edge("outcome", "treatment", weight=0.1, status="temporal")
+
+    result = DowhyEstimator(refutation_simulations=0).estimate_effect(
+        frame, graph, "treatment", "outcome"
+    )
+
+    assert result is not None
+    assert result.ate == pytest.approx(1.5)
+    assert result.edge_status == "confirmed"
+    assert graph.has_edge("outcome", "treatment")
+    assert graph.edges["outcome", "treatment"]["weight"] == 0.1
+
+
+@pytest.mark.parametrize(
+    ("interval", "expected"),
+    [
+        (np.array([1.0, 2.0]), (1.0, 2.0)),
+        ([1.0, 2.0], (1.0, 2.0)),
+        ((1.0, 2.0), (1.0, 2.0)),
+        ((2.0, 1.0), (None, None)),
+        (np.array([0.0, np.nan]), (None, None)),
+        (np.array([0.0, 1.0, 2.0]), (None, None)),
+        ({"lower": 0.0, "upper": 1.0}, (None, None)),
+    ],
+)
+def test_dowhy_reads_only_ordered_scalar_inference_bounds(
+    interval: object, expected: tuple[float | None, float | None]
+) -> None:
+    """Normalizes numeric intervals and conservatively reads bootstrap p-value ranges."""
+    frame = pd.DataFrame({"treatment": [1.0], "outcome": [2.0]})
+    graph: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
+    estimate = SimpleNamespace(
+        value=1.5,
+        test_stat_significance=Mock(return_value={"p_value": (0.01, 0.07)}),
+        get_confidence_intervals=Mock(return_value=interval),
+    )
+    model = Mock(
+        identify_effect=Mock(return_value="estimand"),
+        estimate_effect=Mock(return_value=estimate),
+    )
+    with patch("amarth.estimation.dowhy.CausalModel", return_value=model):
+        result = DowhyEstimator(
+            refutation_simulations=0, confidence_interval_simulations=8
+        ).estimate_effect(frame, graph, "treatment", "outcome")
+
+    assert result is not None
+    assert (result.ci_lower, result.ci_upper) == expected
+    assert result.p_value == 0.07
+    assert result.is_significant is False
 
 
 if __name__ == "__main__":
