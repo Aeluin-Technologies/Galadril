@@ -45,6 +45,7 @@ enum SearchScope {
     Stable,
     Changed,
     OversizedCandidates,
+    RankUnavailable,
 }
 
 impl SearchScope {
@@ -513,6 +514,12 @@ impl ConversationAgent for Agent {
                     "Rank input must preserve ordering, graph links and privacy"
                 );
                 self.journal.record(Call::RankSearch)?;
+                if matches!(
+                    self.journal.search,
+                    Some(SearchScope::RankUnavailable)
+                ) {
+                    anyhow::bail!("Fixture ranker unavailable");
+                }
                 Ok(json!({
                     "passages": [
                         {"id": "expanded", "score": 0.8, "graph_score": 0.9},
@@ -655,6 +662,31 @@ async fn document_search_discards_graph_ranking_after_policy_context_changes()
     assert_eq!(seed.unit_id, "seed");
     assert!(seed.graph_score.is_none());
     assert!(seed.eskg_refs.is_empty());
+    assert!(hits.next().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn document_search_retains_authorized_expansion_if_the_ranker_is_unavailable()
+-> Result<()> {
+    let page = search_fixture(SearchScope::RankUnavailable).await?;
+
+    assert_eq!(page.engine, "first-stage");
+    assert_eq!(page.warnings, ["ranking_unavailable"]);
+    let mut hits = page.hits.iter();
+    assert_eq!(hits.next().map(|hit| hit.unit_id.as_str()), Some("seed"));
+    let expanded = hits
+        .next()
+        .context("Search lost authorized graph evidence")?;
+    assert_eq!(expanded.unit_id, "expanded");
+    assert!(expanded.graph_score.is_none());
+    assert_eq!(
+        expanded
+            .eskg_refs
+            .first()
+            .map(|link| link.event_id.as_str()),
+        Some("event-b")
+    );
     assert!(hits.next().is_none());
     Ok(())
 }

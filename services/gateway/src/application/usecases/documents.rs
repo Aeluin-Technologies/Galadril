@@ -639,9 +639,9 @@ impl DocumentRetrieval {
     /// Retrieves and ranks evidence within the caller's validated document
     /// scope.
     ///
-    /// Optional model and graph phases degrade to first-stage evidence on
-    /// failure. Graph-derived ranking is used only while its links remain
-    /// visible to the same caller and policy context.
+    /// Ranking failure preserves unranked candidates, including any graph
+    /// expansion that still passes revalidation. Changed graph scope removes
+    /// the expansion before returning first-stage evidence.
     ///
     /// # Errors
     ///
@@ -815,7 +815,8 @@ impl DocumentRetrieval {
         recognized
     }
 
-    /// Retains first-stage candidates whenever the ranker or its scope fails.
+    /// Retains unranked candidates when ranking fails. A changed graph scope
+    /// additionally discards the expansion and graph references.
     async fn rank_candidates(
         &self,
         scope: IndexScope<'_>,
