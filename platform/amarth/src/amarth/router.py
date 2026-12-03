@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Buffer, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import chain
 from math import isfinite
 from typing import (
     Protocol,
@@ -441,28 +442,26 @@ class AmarthRouter:
         if len(scalar.columns) <= self.max_pcmci_variables:
             return scalar
 
-        selected: list[str] = []
-        if target_outcome in scalar.columns:
-            selected.append(target_outcome)
+        priors: Iterable[Hashable] = ()
         if prior_graph is not None and target_outcome in prior_graph:
-            for predecessor in prior_graph.predecessors(target_outcome):
-                name = str(predecessor)
-                if name in scalar.columns and name not in selected:
-                    selected.append(name)
-        for column in scalar.columns:
-            name = str(column)
-            if name not in selected:
-                selected.append(name)
-            if len(selected) >= self.max_pcmci_variables:
-                break
-        retained = selected[: self.max_pcmci_variables]
+            priors = prior_graph.predecessors(target_outcome)
+
+        candidates = chain(
+            (target_outcome,), map(str, priors), map(str, scalar.columns)
+        )
+        retained: dict[str, None] = {}
+        for name in candidates:
+            if name in scalar.columns:
+                retained[name] = None
+                if len(retained) == self.max_pcmci_variables:
+                    break
         logger.warning(
             "pcmci_feature_budget_applied",
             available=len(scalar.columns),
             retained=len(retained),
             target=target_outcome,
         )
-        return scalar.loc[:, retained]
+        return scalar.loc[:, list(retained)]
 
     def _static_discovery[Node: Hashable](
         self, df: pd.DataFrame, prior_graph: nx.DiGraph[Node] | None

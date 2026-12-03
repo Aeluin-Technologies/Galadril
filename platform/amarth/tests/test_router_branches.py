@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable
+from collections.abc import Hashable, Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -396,6 +396,43 @@ def test_pcmci_budget_prioritizes_target_neighborhood_and_limits_windows() -> (
             "prior_cause",
             "filler_one",
         ]
+
+
+def test_feature_budget_stops_reading_prior_after_enough_candidates() -> None:
+    """Consumes only enough prior identifiers to fill the feature budget."""
+    frame = pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2026-01-01", periods=30, freq="1min"),
+            "target": np.arange(30, dtype=float),
+            "prior": np.arange(30, dtype=float),
+            "filler": np.arange(30, dtype=float),
+        }
+    )
+    prior: nx.DiGraph[Hashable] = nx.DiGraph([("prior", "target")])
+    selected: list[list[Hashable]] = []
+
+    def predecessors(_node: Hashable) -> Iterator[Hashable]:
+        yield "unavailable"
+        yield "prior"
+        raise AssertionError(
+            "query continued after the feature budget was full"
+        )
+
+    def discover(
+        window: pd.DataFrame, **_kwargs: object
+    ) -> nx.DiGraph[Hashable]:
+        selected.append(list(window.columns))
+        return nx.DiGraph()
+
+    with (
+        patch.object(prior, "predecessors", side_effect=predecessors),
+        patch("amarth.router.discover_graph", side_effect=discover),
+    ):
+        AmarthRouter(max_pcmci_variables=2).analyze(
+            frame, "target", time_col="timestamp", prior_graph=prior
+        )
+
+    assert selected == [["target", "prior"]]
 
 
 @pytest.mark.parametrize(
