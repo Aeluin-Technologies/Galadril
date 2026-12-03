@@ -15,15 +15,15 @@ use crate::application::ports::conversation_agent::{
     ConversationAgent, DocumentOperation,
 };
 use crate::application::ports::document_index::{
-    DocumentIndex, GraphLink, IndexJob, IndexScope,
+    Candidates, DocumentIndex, FactHit, GraphLink, IndexJob, IndexScope,
 };
 use crate::application::ports::pengolo_store::PengoloObjects;
 use crate::application::usecases::authorization::{
     Authorization, Permission, QueryContext,
 };
 use crate::domain::document_retrieval::{
-    Feature, IndexStage, SearchInput, SearchMode, SearchPage, Unit,
-    validate_extracted_facts,
+    Feature, GraphReference, IndexStage, SearchHit, SearchInput, SearchMode,
+    SearchPage, Unit, validate_extracted_facts,
 };
 
 const MAX_INDEX_WARNINGS: usize = 8;
@@ -191,6 +191,65 @@ struct Ranked {
     engine: Option<String>,
 }
 
+impl Ranked {
+    /// Applies a validated response in the ranker's order.
+    fn apply_to(
+        self,
+        hits: &mut Vec<SearchHit>,
+        warnings: &mut Vec<String>,
+    ) -> Result<AppliedRanking> {
+        let mut selected = Vec::with_capacity(self.passages.len());
+        let mut available: HashMap<_, _> = std::mem::take(hits)
+            .into_iter()
+            .map(|hit| (hit.unit_id.clone(), hit))
+            .collect();
+        for item in self.passages {
+            let mut hit = available
+                .remove(&item.id)
+                .context("Ranking introduced unknown evidence")?;
+            hit.relevance = self.reranker_profile.as_ref().map(|_| item.score);
+            hit.graph_score = item.graph_score;
+            selected.push(hit);
+        }
+
+        *hits = selected;
+        warnings.extend(self.warnings);
+        Ok(AppliedRanking {
+            profile: self.reranker_profile,
+            engine: self.engine.unwrap_or_else(|| "legacy".into()),
+        })
+    }
+}
+
+/// Public ranker metadata for either an applied result or first-stage
+/// fallback.
+struct AppliedRanking {
+    profile: Option<String>,
+    engine: String,
+}
+
+impl AppliedRanking {
+    fn first_stage() -> Self {
+        Self {
+            profile: None,
+            engine: "first-stage".into(),
+        }
+    }
+}
+
+/// Authorized graph links and the boundary of the first-stage candidates.
+struct SearchGraph {
+    first_stage_count: usize,
+    links: Vec<GraphLink>,
+}
+
+impl SearchGraph {
+    fn invalidate(&mut self, hits: &mut Vec<SearchHit>) {
+        self.links.clear();
+        hits.truncate(self.first_stage_count);
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RankedUnit {
@@ -204,6 +263,36 @@ struct RankedUnit {
 struct Recognized {
     indices: Vec<usize>,
     warnings: Vec<String>,
+}
+
+impl Recognized {
+    /// Resolves bounded and unique indices against the exact submitted facts.
+    fn resolve(
+        self,
+        facts: &[FactHit],
+        warnings: &mut Vec<String>,
+    ) -> Result<(Vec<usize>, Vec<FactHit>)> {
+        ensure!(
+            self.indices.len() <= 5 && self.warnings.len() <= 8,
+            "Recognition response exceeds budget"
+        );
+
+        let mut seen = HashSet::with_capacity(self.indices.len());
+        let mut recognized = Vec::with_capacity(self.indices.len());
+        let mut seeds = Vec::with_capacity(self.indices.len());
+        for index in self.indices {
+            let seed = facts
+                .get(index)
+                .context("Recognition introduced unknown evidence")?;
+            if seen.insert(index) {
+                recognized.push(index);
+                seeds.push(seed.clone());
+            }
+        }
+
+        warnings.extend(self.warnings);
+        Ok((recognized, seeds))
+    }
 }
 
 fn unit_id(
@@ -241,10 +330,7 @@ fn fuse(lexical: &[String], dense: &[String]) -> HashMap<String, f64> {
     scores
 }
 
-fn valid_ranking(
-    ranked: &Ranked,
-    hits: &[crate::domain::document_retrieval::SearchHit],
-) -> bool {
+fn valid_ranking(ranked: &Ranked, hits: &[SearchHit]) -> bool {
     let mut seen = HashSet::with_capacity(ranked.passages.len().min(64));
     ranked.passages.len() <= 64 &&
         ranked.warnings.len() <= 8 &&
@@ -294,7 +380,7 @@ async fn authorized_graph_links(
                     Some(&policy),
                 )
                 .await
-                .context("eskg_entity_authorization")? &&
+                .context(GraphLookupPhase::EntityAuthorization)? &&
                 auth.is_authorized(
                     owner,
                     tenant,
@@ -304,7 +390,7 @@ async fn authorized_graph_links(
                     Some(&policy),
                 )
                 .await
-                .context("eskg_event_authorization")?;
+                .context(GraphLookupPhase::EventAuthorization)?;
             decisions.insert(key, allowed);
             allowed
         };
@@ -315,15 +401,133 @@ async fn authorized_graph_links(
     Ok(visible)
 }
 
+/// Names the graph phases that may be reported without raw error messages.
+#[derive(Debug)]
+enum GraphLookupPhase {
+    Seeds,
+    Expand,
+    ExpandedLinks,
+    EntityAuthorization,
+    EventAuthorization,
+}
+
+impl GraphLookupPhase {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Seeds => "eskg_seed_links",
+            Self::Expand => "eskg_expansion",
+            Self::ExpandedLinks => "eskg_expanded_links",
+            Self::EntityAuthorization => "eskg_entity_authorization",
+            Self::EventAuthorization => "eskg_event_authorization",
+        }
+    }
+}
+
+impl std::fmt::Display for GraphLookupPhase {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter.write_str(self.label())
+    }
+}
+
+fn log_graph_lookup_failure(error: &anyhow::Error) {
+    let phase = error
+        .downcast_ref::<GraphLookupPhase>()
+        .map_or("eskg_scope", GraphLookupPhase::label);
+    let grpc_code = error.chain().find_map(|cause| match cause
+        .downcast_ref::<loth::types::AuthError>(
+    ) {
+        Some(loth::types::AuthError::SpiceDbStatus { status, .. }) => {
+            Some(status.code() as i32)
+        },
+        _ => None,
+    });
+    let sql_state = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<sqlx::Error>())
+        .and_then(|error| error.as_database_error())
+        .and_then(|error| error.code())
+        .filter(|code| {
+            code.len() == 5 &&
+                code.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        });
+    tracing::warn!(
+        event.name = "document.search.eskg_unavailable",
+        phase,
+        grpc_code,
+        sql_state = sql_state.as_deref(),
+        "ESKG evidence lookup failed closed"
+    );
+}
+
 fn graph_scope_matches(original: &[GraphLink], current: &[GraphLink]) -> bool {
-    original.iter().all(|original| {
-        current.iter().any(|link| {
-            link.passage_id == original.passage_id &&
-                link.entity_id == original.entity_id &&
-                link.event_id == original.event_id &&
-                link.state_type == original.state_type
+    fn identity(link: &GraphLink) -> (&str, &str, &str, Option<&str>) {
+        (
+            &link.passage_id,
+            &link.entity_id,
+            &link.event_id,
+            link.state_type.as_deref(),
+        )
+    }
+
+    let current: HashSet<_> = current.iter().map(identity).collect();
+    original
+        .iter()
+        .all(|link| current.contains(&identity(link)))
+}
+
+fn extend_graph_view(
+    hits: &mut Vec<SearchHit>,
+    links: Vec<GraphLink>,
+    expanded: Vec<SearchHit>,
+    extra_links: Vec<GraphLink>,
+) -> Result<Vec<GraphLink>> {
+    let entities: HashSet<_> =
+        links.iter().map(|link| link.entity_id.as_str()).collect();
+    let events: HashSet<_> =
+        links.iter().map(|link| link.event_id.as_str()).collect();
+    let mut linked: HashSet<_> = extra_links
+        .iter()
+        .filter(|link| {
+            entities.contains(link.entity_id.as_str()) ||
+                events.contains(link.event_id.as_str())
         })
-    })
+        .map(|link| link.passage_id.as_str())
+        .collect();
+    for hit in hits.iter() {
+        linked.remove(hit.unit_id.as_str());
+    }
+
+    let added: Vec<_> = expanded
+        .into_iter()
+        .filter(|hit| linked.remove(hit.unit_id.as_str()))
+        .collect();
+    ensure!(
+        hits.len() + added.len() <= 256,
+        "Graph candidate budget exceeded"
+    );
+    let units: HashSet<_> = hits
+        .iter()
+        .chain(added.iter())
+        .map(|hit| hit.unit_id.as_str())
+        .collect();
+    let mut view = links;
+    for link in extra_links {
+        if units.contains(link.passage_id.as_str()) &&
+            !view.iter().any(|existing| {
+                existing.passage_id == link.passage_id &&
+                    existing.entity_id == link.entity_id &&
+                    existing.event_id == link.event_id
+            })
+        {
+            ensure!(view.len() < 1024, "Graph link budget exceeded");
+            view.push(link);
+        }
+    }
+    hits.extend(added);
+    Ok(view)
 }
 
 impl DocumentRetrieval {
@@ -331,7 +535,7 @@ impl DocumentRetrieval {
         &self,
         scope: IndexScope<'_>,
         context: &QueryContext,
-        hits: &mut Vec<crate::domain::document_retrieval::SearchHit>,
+        hits: &mut Vec<SearchHit>,
     ) -> Result<Vec<GraphLink>> {
         let units: Vec<_> = hits
             .iter()
@@ -346,7 +550,7 @@ impl DocumentRetrieval {
             self.index
                 .graph_links(scope, &units)
                 .await
-                .context("eskg_seed_links")?,
+                .context(GraphLookupPhase::Seeds)?,
         )
         .await?;
         if links.is_empty() {
@@ -356,7 +560,7 @@ impl DocumentRetrieval {
             .index
             .graph_expand(scope, &links)
             .await
-            .context("eskg_expansion")?;
+            .context(GraphLookupPhase::Expand)?;
         let extra_units: Vec<_> =
             expanded.iter().map(|hit| hit.unit_id.clone()).collect();
         let extra_links = authorized_graph_links(
@@ -367,52 +571,10 @@ impl DocumentRetrieval {
             self.index
                 .graph_links(scope, &extra_units)
                 .await
-                .context("eskg_expanded_links")?,
+                .context(GraphLookupPhase::ExpandedLinks)?,
         )
         .await?;
-        let linked: HashSet<_> = extra_links
-            .iter()
-            .filter(|link| {
-                links.iter().any(|seed| {
-                    seed.entity_id == link.entity_id ||
-                        seed.event_id == link.event_id
-                })
-            })
-            .map(|link| link.passage_id.as_str())
-            .collect();
-        let added: Vec<_> = expanded
-            .into_iter()
-            .filter(|hit| {
-                linked.contains(hit.unit_id.as_str()) &&
-                    !hits
-                        .iter()
-                        .any(|existing| existing.unit_id == hit.unit_id)
-            })
-            .collect();
-        ensure!(
-            hits.len() + added.len() <= 256,
-            "Graph candidate budget exceeded"
-        );
-        let units: HashSet<_> = hits
-            .iter()
-            .chain(added.iter())
-            .map(|hit| hit.unit_id.as_str())
-            .collect();
-        let mut view = links;
-        for link in extra_links {
-            if units.contains(link.passage_id.as_str()) &&
-                !view.iter().any(|existing| {
-                    existing.passage_id == link.passage_id &&
-                        existing.entity_id == link.entity_id &&
-                        existing.event_id == link.event_id
-                })
-            {
-                ensure!(view.len() < 1024, "Graph link budget exceeded");
-                view.push(link);
-            }
-        }
-        hits.extend(added);
-        Ok(view)
+        extend_graph_view(hits, links, expanded, extra_links)
     }
 
     pub fn new(
@@ -469,6 +631,17 @@ impl DocumentRetrieval {
         Ok(result)
     }
 
+    /// Retrieves and ranks evidence within the caller's validated document
+    /// scope.
+    ///
+    /// Optional model and graph phases degrade to first-stage evidence on
+    /// failure. Graph-derived ranking is used only while its links remain
+    /// visible to the same caller and policy context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the index cannot provide candidates or a ranked
+    /// selection cannot be applied to those candidates.
     #[tracing::instrument(skip_all)]
     pub async fn search(
         &self,
@@ -501,84 +674,23 @@ impl DocumentRetrieval {
             .and_then(|embedding| embedding.vectors.first())
             .map(Vec::as_slice);
         let effective = input.for_index(vector.is_some());
-        let mut candidates = self
-            .index
-            .candidates(
-                IndexScope {
-                    tenant,
-                    owner,
-                    input: &effective,
-                },
-                vector,
-                profile,
-            )
-            .await?;
-        let mut recognized = Vec::new();
-        if parameters.mode == SearchMode::Hipporag2 &&
+        let scope = IndexScope {
+            tenant,
+            owner,
+            input: &effective,
+        };
+        let mut candidates =
+            self.index.candidates(scope, vector, profile).await?;
+
+        let recognized = if parameters.mode == SearchMode::Hipporag2 &&
             !candidates.facts.is_empty()
         {
-            match self
-                .agent
-                .document_operation(
-                    DocumentOperation::Recognize,
-                    json!({"query":parameters.query,"facts":candidates.facts}),
-                )
+            self.expand_recognized(scope, &mut candidates, &mut warnings)
                 .await
-                .and_then(|value| {
-                    Ok(serde_json::from_value::<Recognized>(value)?)
-                }) {
-                Ok(selected)
-                    if selected.indices.len() <= 5 &&
-                        selected.warnings.len() <= 8 &&
-                        selected.indices.iter().all(|index| {
-                            *index < candidates.facts.len()
-                        }) =>
-                {
-                    warnings.extend(selected.warnings);
-                    let mut seen = HashSet::new();
-                    recognized = selected
-                        .indices
-                        .into_iter()
-                        .filter(|index| seen.insert(*index))
-                        .collect();
-                    let seeds: Vec<_> = recognized
-                        .iter()
-                        .filter_map(|index| {
-                            candidates.facts.get(*index).cloned()
-                        })
-                        .collect();
-                    let expanded = match self
-                        .index
-                        .expand(
-                            IndexScope {
-                                tenant,
-                                owner,
-                                input: &effective,
-                            },
-                            &seeds,
-                        )
-                        .await
-                    {
-                        Ok(hits) => hits,
-                        Err(_) => {
-                            warnings
-                                .push("graph_expansion_unavailable".into());
-                            Vec::new()
-                        },
-                    };
-                    for hit in expanded {
-                        if !candidates
-                            .hits
-                            .iter()
-                            .any(|existing| existing.unit_id == hit.unit_id)
-                        {
-                            candidates.hits.push(hit);
-                        }
-                    }
-                },
-                _ => warnings.push("recognition_unavailable".into()),
-            }
-        }
+        } else {
+            Vec::new()
+        };
+
         let fusion = fuse(&candidates.lexical, &candidates.dense);
         for hit in &mut candidates.hits {
             hit.rank_score = fusion.get(&hit.unit_id).copied().unwrap_or(0.);
@@ -589,169 +701,40 @@ impl DocumentRetrieval {
                 .total_cmp(&left.rank_score)
                 .then_with(|| left.unit_id.cmp(&right.unit_id))
         });
-        let mut reranker_profile = None;
-        let mut engine = "first-stage".to_owned();
-        let mut graph_links = Vec::new();
-        let initial_candidates = candidates.hits.len();
+
+        let mut graph = SearchGraph {
+            first_stage_count: candidates.hits.len(),
+            links: Vec::new(),
+        };
         if parameters.mode == SearchMode::Hipporag2 && parameters.include_eskg
         {
-            match self
-                .graph_view(
-                    IndexScope {
-                        tenant,
-                        owner,
-                        input: &effective,
-                    },
-                    context,
-                    &mut candidates.hits,
-                )
-                .await
-            {
-                Ok(links) => graph_links = links,
+            match self.graph_view(scope, context, &mut candidates.hits).await {
+                Ok(links) => graph.links = links,
                 Err(error) => {
-                    let phase = error
-                        .chain()
-                        .map(ToString::to_string)
-                        .find(|item| {
-                            matches!(
-                                item.as_str(),
-                                "eskg_seed_links" |
-                                    "eskg_expansion" |
-                                    "eskg_expanded_links" |
-                                    "eskg_entity_authorization" |
-                                    "eskg_event_authorization"
-                            )
-                        })
-                        .unwrap_or_else(|| "eskg_scope".into());
-                    let grpc_code = error.chain().find_map(|cause| {
-                        match cause.downcast_ref::<loth::types::AuthError>() {
-                            Some(loth::types::AuthError::SpiceDbStatus {
-                                status,
-                                ..
-                            }) => Some(status.code() as i32),
-                            _ => None,
-                        }
-                    });
-                    let sql_state = error
-                        .chain()
-                        .find_map(|cause| cause.downcast_ref::<sqlx::Error>())
-                        .and_then(|error| error.as_database_error())
-                        .and_then(|error| error.code())
-                        .filter(|code| {
-                            code.len() == 5 &&
-                                code.bytes().all(|byte| {
-                                    byte.is_ascii_alphanumeric()
-                                })
-                        });
-                    tracing::warn!(
-                        event.name = "document.search.eskg_unavailable",
-                        phase,
-                        grpc_code,
-                        sql_state = sql_state.as_deref(),
-                        "ESKG evidence lookup failed closed"
-                    );
+                    log_graph_lookup_failure(&error);
                     warnings.push("eskg_links_unavailable".into());
                 },
             }
         }
-        if !candidates.hits.is_empty() &&
+
+        let ranking = if !candidates.hits.is_empty() &&
             matches!(
                 parameters.mode,
                 SearchMode::Hybrid | SearchMode::Hipporag2
+            ) {
+            self.rank_candidates(
+                scope,
+                context,
+                &mut candidates,
+                &recognized,
+                &mut graph,
+                &mut warnings,
             )
-        {
-            let passages: Vec<Value> = candidates.hits.iter().take(256).map(|hit|json!({"id":hit.unit_id,"text":hit.text,"dense_score":hit.similarity.unwrap_or(0.),"visual":hit.mime.starts_with("image/"),"facts":hit.facts})).collect();
-            let mut ranking = self.agent.document_operation(DocumentOperation::Rank, json!({"query":parameters.query,"passages":passages,"facts":candidates.facts,"strategy":if parameters.mode==SearchMode::Hipporag2 {"hipporag2"} else {"hybrid"},"min_relevance":parameters.min_relevance,"recognized":{"indices":recognized},"eskg_links":graph_links})).await;
-            if !graph_links.is_empty() {
-                let units: Vec<_> = candidates
-                    .hits
-                    .iter()
-                    .map(|hit| hit.unit_id.clone())
-                    .collect();
-                let current = match self
-                    .index
-                    .graph_links(
-                        IndexScope {
-                            tenant,
-                            owner,
-                            input: &effective,
-                        },
-                        &units,
-                    )
-                    .await
-                {
-                    Ok(links) => {
-                        let result = authorized_graph_links(
-                            self.authorization.as_ref(),
-                            tenant,
-                            owner,
-                            context,
-                            links,
-                        )
-                        .await;
-                        if result.is_err() {
-                            tracing::warn!(
-                                event.name = "document.graph.revalidation",
-                                failure = "authorization_unavailable"
-                            );
-                        }
-                        result
-                    },
-                    Err(error) => {
-                        tracing::warn!(
-                            event.name = "document.graph.revalidation",
-                            failure = "index_unavailable",
-                            candidates = units.len()
-                        );
-                        Err(error)
-                    },
-                };
-                if !current.as_ref().is_ok_and(|links| {
-                    graph_scope_matches(&graph_links, links)
-                }) {
-                    tracing::warn!(
-                        event.name = "document.graph.scope_changed",
-                        original_links = graph_links.len(),
-                        current_links = current.as_ref().ok().map(Vec::len),
-                        candidates = units.len()
-                    );
-                    ranking =
-                        Err(anyhow::anyhow!("Graph evidence scope changed"));
-                    graph_links.clear();
-                    candidates.hits.truncate(initial_candidates);
-                    warnings.push("eskg_scope_changed".into());
-                }
-            }
-            match ranking
-                .and_then(|value| Ok(serde_json::from_value::<Ranked>(value)?))
-            {
-                Ok(ranked) if valid_ranking(&ranked, &candidates.hits) => {
-                    let mut selected =
-                        Vec::with_capacity(ranked.passages.len());
-                    let mut available: HashMap<_, _> =
-                        std::mem::take(&mut candidates.hits)
-                            .into_iter()
-                            .map(|hit| (hit.unit_id.clone(), hit))
-                            .collect();
-                    for item in ranked.passages {
-                        let mut hit = available
-                            .remove(&item.id)
-                            .context("Ranking introduced unknown evidence")?;
-                        hit.relevance = ranked
-                            .reranker_profile
-                            .as_ref()
-                            .map(|_| item.score);
-                        hit.graph_score = item.graph_score;
-                        selected.push(hit);
-                    }
-                    candidates.hits = selected;
-                    warnings.extend(ranked.warnings);
-                    reranker_profile = ranked.reranker_profile;
-                    engine = ranked.engine.unwrap_or_else(|| "legacy".into());
-                },
-                _ => warnings.push("ranking_unavailable".into()),
-            }
-        }
+            .await?
+        } else {
+            AppliedRanking::first_stage()
+        };
+
         let mut counts = HashMap::<String, usize>::new();
         candidates.hits.retain(|hit| {
             let count = counts.entry(hit.source_id.clone()).or_default();
@@ -760,27 +743,200 @@ impl DocumentRetrieval {
         });
         candidates.hits.truncate(parameters.limit);
         for hit in &mut candidates.hits {
-            hit.eskg_refs = graph_links
+            hit.eskg_refs = graph
+                .links
                 .iter()
                 .filter(|link| link.passage_id == hit.unit_id)
                 .take(16)
-                .map(|link| {
-                    crate::domain::document_retrieval::GraphReference {
-                        entity_id: link.entity_id.clone(),
-                        event_id: link.event_id.clone(),
-                        state_type: link.state_type.clone(),
-                    }
+                .map(|link| GraphReference {
+                    entity_id: link.entity_id.clone(),
+                    event_id: link.event_id.clone(),
+                    state_type: link.state_type.clone(),
                 })
                 .collect();
         }
+
         Ok(SearchPage {
             hits: candidates.hits,
             warnings,
             lexical_backend: candidates.lexical_backend,
             embedding_profile: profile.map(str::to_owned),
-            reranker_profile,
-            engine,
+            reranker_profile: ranking.profile,
+            engine: ranking.engine,
         })
+    }
+
+    /// Converts the ranker's recognition response into bounded expansion
+    /// seeds.
+    async fn expand_recognized(
+        &self,
+        scope: IndexScope<'_>,
+        candidates: &mut Candidates,
+        warnings: &mut Vec<String>,
+    ) -> Vec<usize> {
+        let result = self
+            .agent
+            .document_operation(
+                DocumentOperation::Recognize,
+                json!({
+                    "query": scope.input.parameters().query,
+                    "facts": candidates.facts,
+                }),
+            )
+            .await
+            .and_then(|value| Ok(serde_json::from_value::<Recognized>(value)?))
+            .and_then(|selected| {
+                selected.resolve(&candidates.facts, warnings)
+            });
+        let Ok((recognized, seeds)) = result else {
+            warnings.push("recognition_unavailable".into());
+            return Vec::new();
+        };
+
+        match self.index.expand(scope, &seeds).await {
+            Ok(expanded) => {
+                for hit in expanded {
+                    if !candidates
+                        .hits
+                        .iter()
+                        .any(|existing| existing.unit_id == hit.unit_id)
+                    {
+                        candidates.hits.push(hit);
+                    }
+                }
+            },
+            Err(_) => warnings.push("graph_expansion_unavailable".into()),
+        }
+        recognized
+    }
+
+    /// Retains first-stage candidates whenever the ranker or its scope fails.
+    async fn rank_candidates(
+        &self,
+        scope: IndexScope<'_>,
+        context: &QueryContext,
+        candidates: &mut Candidates,
+        recognized: &[usize],
+        graph: &mut SearchGraph,
+        warnings: &mut Vec<String>,
+    ) -> Result<AppliedRanking> {
+        let parameters = scope.input.parameters();
+        let passages: Vec<_> = candidates
+            .hits
+            .iter()
+            .take(256)
+            .map(|hit| {
+                json!({
+                    "id": hit.unit_id,
+                    "text": hit.text,
+                    "dense_score": hit.similarity.unwrap_or(0.),
+                    "visual": hit.mime.starts_with("image/"),
+                    "facts": hit.facts,
+                })
+            })
+            .collect();
+        let strategy = if parameters.mode == SearchMode::Hipporag2 {
+            "hipporag2"
+        } else {
+            "hybrid"
+        };
+        let ranking = self
+            .agent
+            .document_operation(
+                DocumentOperation::Rank,
+                json!({
+                    "query": parameters.query,
+                    "passages": passages,
+                    "facts": candidates.facts,
+                    "strategy": strategy,
+                    "min_relevance": parameters.min_relevance,
+                    "recognized": { "indices": recognized },
+                    "eskg_links": graph.links,
+                }),
+            )
+            .await;
+
+        if !graph.links.is_empty() &&
+            !self
+                .graph_scope_is_current(
+                    scope,
+                    context,
+                    &candidates.hits,
+                    &graph.links,
+                )
+                .await
+        {
+            graph.invalidate(&mut candidates.hits);
+            warnings.push("eskg_scope_changed".into());
+            warnings.push("ranking_unavailable".into());
+            return Ok(AppliedRanking::first_stage());
+        }
+
+        match ranking
+            .and_then(|value| Ok(serde_json::from_value::<Ranked>(value)?))
+        {
+            Ok(ranked) if valid_ranking(&ranked, &candidates.hits) => {
+                ranked.apply_to(&mut candidates.hits, warnings)
+            },
+            _ => {
+                warnings.push("ranking_unavailable".into());
+                Ok(AppliedRanking::first_stage())
+            },
+        }
+    }
+
+    /// Checks the exact entity, event and state policy inputs used for
+    /// ranking.
+    async fn graph_scope_is_current(
+        &self,
+        scope: IndexScope<'_>,
+        context: &QueryContext,
+        hits: &[SearchHit],
+        original: &[GraphLink],
+    ) -> bool {
+        let units: Vec<_> =
+            hits.iter().map(|hit| hit.unit_id.clone()).collect();
+        let current = match self.index.graph_links(scope, &units).await {
+            Ok(links) => {
+                let result = authorized_graph_links(
+                    self.authorization.as_ref(),
+                    scope.tenant,
+                    scope.owner,
+                    context,
+                    links,
+                )
+                .await;
+                if result.is_err() {
+                    tracing::warn!(
+                        event.name = "document.graph.revalidation",
+                        failure = "authorization_unavailable"
+                    );
+                }
+                result
+            },
+            Err(error) => {
+                tracing::warn!(
+                    event.name = "document.graph.revalidation",
+                    failure = "index_unavailable",
+                    candidates = units.len()
+                );
+                Err(error)
+            },
+        };
+        if current
+            .as_ref()
+            .is_ok_and(|links| graph_scope_matches(original, links))
+        {
+            return true;
+        }
+
+        tracing::warn!(
+            event.name = "document.graph.scope_changed",
+            original_links = original.len(),
+            current_links = current.as_ref().ok().map(Vec::len),
+            candidates = units.len()
+        );
+        false
     }
 
     async fn source_content(
@@ -1315,6 +1471,149 @@ mod tests {
         Ok(())
     }
     use super::*;
+
+    fn graph_hit(id: &str) -> SearchHit {
+        SearchHit {
+            file: crate::domain::pengolo::Record {
+                id: id.into(),
+                owner_id: "reader".into(),
+                project_id: None,
+                expires_at: None,
+                revision: 1,
+                updated_at: 1,
+                data: Value::Null,
+            },
+            source_id: id.into(),
+            source_checksum: "checksum".into(),
+            unit_id: id.into(),
+            filename: "fixture.txt".into(),
+            mime: "text/plain".into(),
+            text: id.into(),
+            page: None,
+            start: 0,
+            end: 1,
+            similarity: None,
+            relevance: None,
+            rank_score: 0.0,
+            graph_score: None,
+            facts: Vec::new(),
+            eskg_refs: Vec::new(),
+        }
+    }
+
+    fn graph_link(passage: &str, entity: &str, event: &str) -> GraphLink {
+        GraphLink {
+            passage_id: passage.into(),
+            entity_id: entity.into(),
+            event_id: event.into(),
+            state_type: Some("legal".into()),
+        }
+    }
+
+    #[test]
+    fn graph_view_appends_linked_passages_once_in_expansion_order()
+    -> Result<()> {
+        let mut hits = vec![graph_hit("seed")];
+        let seed = graph_link("seed", "entity-a", "event-a");
+        let entity_match = graph_link("entity-match", "entity-a", "event-b");
+        let event_match = graph_link("event-match", "entity-b", "event-a");
+        let unrelated = graph_link("unrelated", "entity-b", "event-b");
+
+        let view = extend_graph_view(
+            &mut hits,
+            vec![seed.clone()],
+            vec![
+                graph_hit("event-match"),
+                graph_hit("seed"),
+                graph_hit("unrelated"),
+                graph_hit("entity-match"),
+                graph_hit("entity-match"),
+            ],
+            vec![
+                unrelated,
+                entity_match.clone(),
+                event_match,
+                seed,
+                entity_match,
+            ],
+        )?;
+
+        let ids = hits
+            .iter()
+            .map(|hit| hit.unit_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["seed", "event-match", "entity-match"]);
+        let links = view
+            .iter()
+            .map(|link| link.passage_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(links, ["seed", "entity-match", "event-match"]);
+        Ok(())
+    }
+
+    #[test]
+    fn graph_view_rejects_candidate_overflow_without_adding_passages() {
+        let mut hits = vec![graph_hit("seed"); 256];
+        let result = extend_graph_view(
+            &mut hits,
+            vec![graph_link("seed", "entity-a", "event-a")],
+            vec![graph_hit("expanded")],
+            vec![graph_link("expanded", "entity-a", "event-b")],
+        );
+
+        assert!(result.is_err());
+        assert_eq!(hits.len(), 256);
+        assert!(hits.iter().all(|hit| hit.unit_id == "seed"));
+    }
+
+    #[test]
+    fn graph_invalidation_keeps_only_first_stage_passages() {
+        let mut hits = vec![graph_hit("seed"), graph_hit("expanded")];
+        let mut graph = SearchGraph {
+            first_stage_count: 1,
+            links: vec![graph_link("seed", "entity-a", "event-a")],
+        };
+
+        graph.invalidate(&mut hits);
+
+        assert!(graph.links.is_empty());
+        let ids = hits
+            .iter()
+            .map(|hit| hit.unit_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["seed"]);
+    }
+
+    #[test]
+    fn ranker_preserves_selected_order_and_publishes_scores() -> Result<()> {
+        let mut hits = vec![graph_hit("a"), graph_hit("b"), graph_hit("c")];
+        let ranked: Ranked = serde_json::from_value(json!({
+            "passages": [
+                { "id": "c", "score": 0.75, "graph_score": 0.5 },
+                { "id": "a", "score": 0.25, "graph_score": null },
+            ],
+            "warnings": ["fixture-warning"],
+            "reranker_profile": "fixture-profile",
+            "engine": "fixture-engine",
+        }))?;
+        assert!(valid_ranking(&ranked, &hits));
+        let mut warnings = Vec::new();
+
+        let ranking = ranked.apply_to(&mut hits, &mut warnings)?;
+
+        let scores = hits
+            .iter()
+            .map(|hit| (hit.unit_id.as_str(), hit.relevance, hit.graph_score))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            scores,
+            [("c", Some(0.75), Some(0.5)), ("a", Some(0.25), None)]
+        );
+        assert_eq!(ranking.profile.as_deref(), Some("fixture-profile"));
+        assert_eq!(ranking.engine, "fixture-engine");
+        assert_eq!(warnings, ["fixture-warning"]);
+        Ok(())
+    }
 
     #[test]
     fn graph_scope_revalidation_preserves_policy_context() {
