@@ -284,10 +284,6 @@ def test_native_discovery_finds_new_tenants_and_preserves_runtime_on_outage() ->
     close_client.assert_awaited_once()
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
-
-
 def test_discovery_requires_explicit_tenant_scope() -> None:
     from galadril_vision.main import discovery_tenants
 
@@ -593,3 +589,7 @@ def test_discovery_joins_consumer_and_closes_registry_when_stop_fails(
         close.assert_awaited_once()
 
     asyncio.run(verify_shutdown())
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=prepend"]))
