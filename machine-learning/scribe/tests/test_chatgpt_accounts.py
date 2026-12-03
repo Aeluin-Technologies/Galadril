@@ -468,6 +468,72 @@ async def test_malformed_provider_nonce_leaves_the_account_disconnected(
 
 
 @pytest.mark.anyio
+async def test_declined_consent_consumes_the_attempt_without_calling_the_provider(
+    tmp_path: Path,
+) -> None:
+    def reject_request(request: httpx.Request) -> httpx.Response:
+        pytest.fail("Declined consent reached the provider")
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(reject_request)
+    ) as client:
+        broker = ChatGPTAccounts(
+            tmp_path / "accounts.sqlite", b"k" * 32, client
+        )
+        launch = await broker.begin(
+            "a" * 64, "http://127.0.0.1:1455/auth/callback"
+        )
+        query = parse_qs(urlsplit(launch.url).query)
+        state = query["state"][0]
+
+        with pytest.raises(
+            AccountFailure, match="Authorization was not granted"
+        ):
+            await broker.complete(state, error="access_denied")
+        with pytest.raises(AccountFailure, match="expired or consumed"):
+            await broker.complete(
+                state, code="unused", client_id="oaiapp_fixture"
+            )
+        with pytest.raises(
+            AccountFailure, match="Invalid authorization callback"
+        ):
+            await broker.complete("expired", error="access_denied")
+        assert not (await broker.status("a" * 64)).accounts
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("key_count", "message"),
+    [
+        (0, "Unknown provider signing key"),
+        (2, "Unknown provider signing key"),
+        (17, "Invalid provider signing keys"),
+    ],
+)
+async def test_callback_requires_a_unique_key_in_a_bounded_catalog(
+    tmp_path: Path, key_count: int, message: str
+) -> None:
+    provider = OAuthProvider()
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("jwks.json"):
+            return httpx.Response(
+                200, json={"keys": [provider.public] * key_count}
+            )
+        return await provider.transport(request)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(transport)
+    ) as client:
+        broker = ChatGPTAccounts(
+            tmp_path / "accounts.sqlite", b"k" * 32, client
+        )
+        with pytest.raises(AccountFailure, match=message):
+            await provider.connect(broker)
+        assert not (await broker.status("a" * 64)).accounts
+
+
+@pytest.mark.anyio
 async def test_invalid_key_catalog_is_not_reused_by_the_next_sign_in(
     tmp_path: Path,
 ) -> None:
