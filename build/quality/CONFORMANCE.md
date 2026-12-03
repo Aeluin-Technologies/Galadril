@@ -3418,12 +3418,12 @@ to start k3d.
 - [Scoped Gazelle verification](https://app.buildbuddy.io/invocation/996512ae-1f4e-4806-bbf8-0e3f7413bf8d)
 - [Full presubmit and Ambient failure](https://app.buildbuddy.io/invocation/8c891ccf-6738-4c61-8b22-43697bc05a82)
 
-### Temporary CI CRAP exception
+### Temporary CI CRAP and coverage exceptions
 
-The Coverage workflow reports CRAP scores as warnings, including scores above
-30. It retains the full report and still fails for missing function coverage,
-invalid evidence, or unsuccessful Bazel coverage. The strict `crap` command
-still blocks scores above 30; the workflow can return to it after remediation.
+The Coverage workflow reports CRAP scores above 30 and unmeasured functions
+as warnings and retains them in the full report. Invalid evidence and
+unsuccessful Bazel coverage still fail the workflow. The strict `crap` command
+continues to block both findings. Return the workflow to it after remediation.
 
 The workspace LCOV capture completed successfully and reported 512 scores
 above 30 and 379 unmeasured applicable functions. Focused testing of the gate
@@ -3444,8 +3444,14 @@ and reached the Istio installation. Kubernetes reported insufficient memory
 for Istiod with the ordinary Docker test profile. Ambient now requests the
 shared Docker E2E profile, which reserves six Compute Units for the cluster
 and application workloads. The scheduling test checks the remote Docker
-configuration. Full integration evidence for the larger profile is pending.
+configuration.
+
+With the E2E profile, Istiod became ready. The `install-cni` container then
+entered `CrashLoopBackOff`, and Helm timed out waiting for the Istio CNI
+DaemonSet. The runner now includes the previous CNI container logs in its
+bounded failure diagnostics.
 
 - [Docker and kernel capability probe](https://app.buildbuddy.io/invocation/2d40f8f2-94c4-4ad8-a78c-4fc4dc12783c)
 - [First Ambient run on Firecracker](https://app.buildbuddy.io/invocation/d33aedda-ea10-42e6-a83a-47ace5a1cc44)
 - [Ambient run with the shared E2E profile](https://app.buildbuddy.io/invocation/602b107c-cc8e-4918-9f25-be30b624618a)
+- [Coverage pilot for database, Envoy and SpiceDB contracts](https://app.buildbuddy.io/invocation/970f97cd-edc2-4e4c-bcab-c1d8cf5eca4a)

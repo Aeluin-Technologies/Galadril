@@ -15,13 +15,18 @@ from tools import tool_command
 class EngineeringGateTest(unittest.TestCase):
     """Use actual parsers and LCOV records to exercise rejection paths."""
 
-    def test_advisory_crap_still_requires_coverage(self) -> None:
+    def test_advisory_metrics_preserve_other_errors(self) -> None:
         high_score = Finding("rule.py", 1, "crap-block", "CRAP=31")
         missing = Finding("rule.py", 9, "coverage-missing", "unmeasured")
-        self.assertTrue(print_findings([high_score]))
-        self.assertFalse(print_findings([high_score], advisory_crap=True))
+        invalid = Finding("rule.py", 10, "architecture", "invalid")
+        self.assertTrue(print_findings([high_score, missing]))
+        self.assertFalse(
+            print_findings([high_score, missing], advisory_metrics=True)
+        )
         self.assertTrue(
-            print_findings([high_score, missing], advisory_crap=True)
+            print_findings(
+                [high_score, missing, invalid], advisory_metrics=True
+            )
         )
 
     def test_typing_advisory_requires_a_completed_diagnostic_report(

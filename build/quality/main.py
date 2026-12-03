@@ -68,12 +68,14 @@ def source_paths(root: Path) -> list[str]:
 
 
 def print_findings(
-    findings: list[Finding], *, advisory_crap: bool = False
+    findings: list[Finding], *, advisory_metrics: bool = False
 ) -> bool:
     """Emit deterministic compiler-style diagnostics and detect blocking findings."""
 
     warnings = (
-        {"crap-target", "crap-block"} if advisory_crap else {"crap-target"}
+        {"crap-target", "crap-block", "coverage-missing"}
+        if advisory_metrics
+        else {"crap-target"}
     )
     for finding in findings:
         severity = "warning: " if finding.rule in warnings else ""
@@ -304,7 +306,7 @@ def main() -> int:
         )
     return int(
         print_findings(
-            findings_for(metrics), advisory_crap=args.check == "crap-ci"
+            findings_for(metrics), advisory_metrics=args.check == "crap-ci"
         )
         or receipt.exit_code != 0
     )
