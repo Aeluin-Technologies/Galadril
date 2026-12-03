@@ -7,3 +7,5 @@ union //database/tests:extensions_test
 union //infrastructure/docker/tests:collectors_test
 union //infrastructure/envoy/tests:proxy_test
 union //platform/vision/tests/security:spicedb_contract_test
+union //platform/vision/tests/authz:test_outbox_postgres
+union //services/registry:storage_grpc_test
