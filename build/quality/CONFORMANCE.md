@@ -139,12 +139,12 @@ the queue, shared contracts, lockfiles, workspace CI and this inventory.
 | --- | --- | --- |
 | Frontend | `front/dashboard` paginated search and its administration tests, with the active palette as a browser consumer. | Integrated. Further frontend lots are queued. |
 | Inference | Grounded SAM processor and ONNX tensor contracts, model regression tests, and their direct Bazel declarations. | Integrated. Further model lots are queued. |
-| Cross-cutting Python typing | Amarth graph node types and cascades in the router and estimators. The simulation boundary and remaining Python batches are queued. | Amarth lot integrated. |
-| Vision | PostgreSQL test doubles in `tests/postgres/test_client.py` and `test_graph.py`. Streaming and actor tests and other production contracts remain queued. | PostgreSQL test lot integrated. |
-| Gateway | `application/usecases/documents.rs` indexing state and job contracts, with `index_job` coverage and its tests. | Active |
-| Registry and GOL | `platform/registry/src/gol_service.rs` compilation of published dependencies, with an archive fixture and direct integration tests. | Active |
+| Cross-cutting Python typing | The Amarth lot is integrated. The current lot covers entity reconciliation in Eru `extractor/entity_merger.py` and its tests. | Active |
+| Vision | Storage owns candidate resolution in `connectors/postgres/vector.py` and its tests. Compute independently owns the sink preparation flow in `compute/tasks.py` and its tests. | Active |
+| Gateway | `application/usecases/documents.rs` indexing state, source validation and job transitions. Search and graph-view coverage remain queued. | Indexing lot integrated. |
+| Registry and GOL | `platform/registry/src/gol_service.rs` compilation of published dependencies, with a RustFS archive fixture. | Test and targeted coverage verified. `compilation_sources` remains blocking. |
 | MCP and plugins | The IMAP transport lot is integrated. Continue typing the first-party Python utils service boundary and reuse verified MCP core evidence. | Ready |
-| Scribe and Pengolo | `galadril_scribe/runtime.py` evidence prefetch phase and its runtime tests, following the document tools and sandbox transport lots. | Active |
+| Scribe and Pengolo | `galadril_scribe/runtime.py` evidence prefetch phase and its runtime tests, following the document tools and sandbox transport lots. Remaining generation phases are queued. | Prefetch lot integrated. |
 
 Every handoff identifies the reviewed files, patch, before-and-after
 diagnostics, and targeted BuildBuddy evidence. Consumers and consolidated
@@ -477,6 +477,21 @@ and have a maximum score of 15.
 [coverage](https://app.buildbuddy.io/invocation/028193eb-45c7-4265-ae0a-2d40cca90e32),
 [Rust checks](https://app.buildbuddy.io/invocation/d920681e-ba72-4011-a653-dd9698ac5b2f).
 
+The next Gateway lot validates the privacy stamp and digest length before
+reading source evidence. It separates evidence preparation from index job
+transitions. Exact regressions reproduced the acceptance of an invalid
+privacy stamp and a read before checksum validation. Twelve Gateway cases,
+the PostgreSQL consumer, Rustfmt, Clippy and Rustdoc pass. On the same targets,
+`index_job` falls from 48.28 to 29 with 100% measured coverage, while `tick`
+falls from 90 to 9.02. The 44 measured test entries have a maximum of 16.
+The remaining orchestration in `index_job` keeps the ordered stage and publish
+operations together. `search` and `graph_view` retain blocking scores.
+[Failing regressions](https://app.buildbuddy.io/invocation/10e76ecd-39ec-4ec2-8d4d-696b5e094f32),
+[tests](https://app.buildbuddy.io/invocation/842dec3c-6086-445b-b062-f9582eb77d14),
+[Rust checks](https://app.buildbuddy.io/invocation/b0282992-ba70-4904-b6af-f3545bd87195),
+[before coverage](https://app.buildbuddy.io/invocation/c4734e53-a2c3-499a-bdd9-fe8b00c8b2ef),
+[after coverage](https://app.buildbuddy.io/invocation/0dcd6ffe-16c3-4f6e-b34a-10c97448255a).
+
 Registry's `gol_service.rs` applies the 31-owner dependency budget
 consistently during preview and approval. The Registry tests cover an
 over-budget preview, owner deduplication, tenant and revision pinning, and
@@ -488,6 +503,24 @@ A published dependency fixture is the next coverage priority.
 [tests](https://app.buildbuddy.io/invocation/8e3d018f-0264-426d-a3c2-9ade058bfa3f),
 [Rust checks](https://app.buildbuddy.io/invocation/9c0268fe-c047-4301-ab09-d8ab985832d9),
 [coverage](https://app.buildbuddy.io/invocation/46bb1219-4b78-49d2-8688-80b485b7e4d4).
+
+Registry's `tests/gol_remote.rs` verifies progressive dependency admission,
+the published source revision alongside a newer draft, rejection of a stale
+transitive plan, and archive immutability during validation. Its Docker
+target reuses the Ontology RustFS fixture. The test reuses the already locked
+`testcontainers` version. Only the Rust crate-universe module extension
+changed in the Bazel module lockfile. The real RustFS test passed with no
+skips, and Rustfmt and Clippy passed. The expanded CRAP comparison uses the
+original three Registry targets plus the live test. With the new evidence,
+`compilation_sources` measures 41.98 at 76.30% coverage and remains blocking.
+On the three original targets it measured 267.72 at 35.84% coverage. The
+new test is selected in the global coverage lane to preserve this evidence.
+The selection check found exactly one addition, from 297 to 298 targets.
+[RustFS test](https://app.buildbuddy.io/invocation/e9491d45-c087-433b-a076-0ec2e8ef2eb7),
+[Rust checks](https://app.buildbuddy.io/invocation/c90bc8c8-7ecc-423f-b498-90a6e385099a),
+[expanded coverage](https://app.buildbuddy.io/invocation/0e27cabc-2b8e-4256-bac1-190f56537a82),
+[selection check](https://app.buildbuddy.io/invocation/da15ef07-0b9c-4767-891c-51ccc3dce240),
+[global collection](https://app.buildbuddy.io/invocation/49038ce6-c44c-43b9-bc71-52fa8e881b09).
 
 Plugin `utils/transport.py` validates IMAP payloads before parsing UID
 state, search results or message literals. Malformed input yields a
@@ -504,6 +537,24 @@ target still pass.
 [Gazelle](https://app.buildbuddy.io/invocation/50175f38-ddd9-44ca-8e2f-52f120082458),
 [recursive Gazelle and tracker checks](https://app.buildbuddy.io/invocation/b55c1e91-8a6e-4d87-8b81-5e86c454782d).
 
+### Scribe evidence prefetch
+
+`galadril_scribe/runtime.py` stops streaming a Gateway evidence response at
+the 256 KiB budget and continues the generation when an optional native
+web lookup fails. Runtime regressions reproduce both previous failures.
+The runtime and teams tests and Gazelle passed with the strict lockfile.
+The strict report on the Scribe candidate records 3,762 diagnostics, four
+fewer than the prior plugin checkpoint, with zero new signatures. The two
+prefetch functions score 8.03 and 7.10. On the same runtime test target,
+`_generate` moves from 2197.15 to 2161.45, with its complexity falling from
+149 to 134. Its blocking score remains open.
+[Failing regressions](https://app.buildbuddy.io/invocation/335e35c2-ec35-4aa0-bd32-ac6c4faf0455),
+[tests](https://app.buildbuddy.io/invocation/e591e0da-bbf9-4679-9c97-fc851f589133),
+[Gazelle](https://app.buildbuddy.io/invocation/41dcb180-3199-4de0-8ea1-620956fcdde3),
+[typing](https://app.buildbuddy.io/invocation/1275e0e4-da2d-44f5-8d01-ef651fc3ecf6),
+[before coverage](https://app.buildbuddy.io/invocation/0029e214-f5f5-4089-8b83-b7e53298818b),
+[after coverage](https://app.buildbuddy.io/invocation/6f8d4f44-e452-4f5e-9a23-ffa9512b7a26).
+
 ### Presubmit execution on BuildBuddy
 
 The initial presubmit run reached the BuildBuddy one-hour execution limit
@@ -516,6 +567,13 @@ required for evidence on this snapshot.
 [workspace](https://app.buildbuddy.io/invocation/cccd4903-23ae-4e31-a1b4-34fd1d8393d1),
 [E2E](https://app.buildbuddy.io/invocation/ff532a5c-03e5-469c-b177-d2bdad55976b),
 [pipeline lifecycle](https://app.buildbuddy.io/invocation/d66013d6-6460-4882-bdfd-80fce4d6a792).
+
+The release image check at `0231ef3c7` built the 14 OCI image targets
+selected by the publication graph, using the release and multiarchitecture
+publishing platforms with the strict lockfile. The invocation only built
+the image artifacts. [BuildBuddy image build](https://app.buildbuddy.io/invocation/a91acd95-46a8-4ff4-acb9-5834ce9fc6a7).
+The separate database image test passed on `711e78b19`.
+[Database image validation](https://app.buildbuddy.io/invocation/44effe78-e13c-4fa8-89d3-6418ab9a440a).
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
