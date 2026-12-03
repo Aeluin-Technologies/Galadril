@@ -159,6 +159,18 @@ class BundleTest(unittest.TestCase):
             result = pack(io.BytesIO(padded), root, expected)
             self.assertEqual(result.source_sha256, expected)
 
+    def test_empty_distribution_cannot_publish_a_bundle(self) -> None:
+        payload = archive([])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaises(BundleError):
+                pack(
+                    io.BytesIO(payload),
+                    root,
+                    hashlib.sha256(payload).hexdigest(),
+                )
+            self.assertFalse((root / "bundle.ttb").exists())
+
     def test_wrong_source_digest_never_publishes_bundle(self) -> None:
         source = archive([("article.cls", b"public class")])
         with tempfile.TemporaryDirectory() as temporary:

@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass
 from http.client import HTTPResponse
 from pathlib import Path, PurePosixPath
 from threading import Event
-from typing import Protocol, cast
+from typing import BinaryIO, Protocol, cast
 
 SOURCE_URL = "https://data1b.fullyjustified.net/tlextras-2022.0r0.tar"
 SOURCE_SHA256 = (
@@ -130,6 +130,33 @@ def pack(
         os.close(descriptor)
 
 
+def _write_resource(
+    archive: tarfile.TarFile, member: tarfile.TarInfo, output: BinaryIO
+) -> str:
+    """Write one gzip member and return its verified TTB index record."""
+    handle = archive.extractfile(member)
+    if handle is None:
+        raise BundleError("Missing public resource bytes")
+
+    offset = output.tell()
+    digest = hashlib.sha256()
+    count = 0
+    with (
+        handle,
+        gzip.GzipFile(
+            fileobj=output, mode="wb", filename="", mtime=0
+        ) as compressed,
+    ):
+        while data := handle.read(CHUNK_BYTES):
+            count += len(data)
+            digest.update(data)
+            compressed.write(data)
+
+    if count != member.size:
+        raise BundleError("Truncated public resource")
+    return f"{offset} {output.tell() - offset} {count} {digest.hexdigest()} {member.name}"
+
+
 def _pack(
     source: Readable,
     destination: Path,
@@ -172,27 +199,7 @@ def _pack(
                         )
                     if len(entries) >= MAX_FILES or member.size > 512 * 1024**2:
                         raise BundleError("Public resource limits exceeded")
-                    handle = archive.extractfile(member)
-                    if handle is None:
-                        raise BundleError("Missing public resource bytes")
-                    offset = output.tell()
-                    digest = hashlib.sha256()
-                    count = 0
-                    with (
-                        handle,
-                        gzip.GzipFile(
-                            fileobj=output, mode="wb", filename="", mtime=0
-                        ) as compressed,
-                    ):
-                        while data := handle.read(CHUNK_BYTES):
-                            count += len(data)
-                            digest.update(data)
-                            compressed.write(data)
-                    if count != member.size:
-                        raise BundleError("Truncated public resource")
-                    entries[name] = (
-                        f"{offset} {output.tell() - offset} {count} {digest.hexdigest()} {name}"
-                    )
+                    entries[name] = _write_resource(archive, member, output)
                     if progress is not None and len(entries) % 10000 == 0:
                         progress(len(entries), output.tell())
             while reader.read(CHUNK_BYTES):
