@@ -20,6 +20,7 @@ py_library(
     srcs = ["official_memory.py"],
     imports = ["."],
     data = ["//tests/e2e/fixtures:retrieval_official.json"],
+    visibility = ["//tests/e2e/fixtures:__pkg__"],
     deps = [":retrieval_benchmark", "//machine-learning/scribe/python/galadril_scribe", "@pip//pydantic"],
 )
 

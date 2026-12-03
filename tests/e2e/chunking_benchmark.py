@@ -1,13 +1,12 @@
 """Cached native embeddings compare boundaries and experimental causal pooling."""
 
-import hashlib
 import math
 import statistics
 from pathlib import Path
 from typing import TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
-from retrieval_benchmark import cosine, load_benchmark
+from retrieval_benchmark import Benchmark, cosine, load_benchmark
 
 
 class CachedChunk(BaseModel):
@@ -41,25 +40,33 @@ class ChunkingReport(TypedDict):
     chunk_counts: dict[str, int]
 
 
-def load_chunking() -> ChunkingCache:
-    """Reject stale inputs, changed qrels, or incompatible cached model outputs."""
-    root = Path(__file__).parent / "fixtures"
-    cache = ChunkingCache.model_validate_json(
-        (root / "retrieval_chunking.json").read_bytes()
-    )
-    source = load_benchmark()
-    if (
-        cache.source_sha256
-        != hashlib.sha256((root / "retail.csv").read_bytes()).hexdigest()
-    ):
+def load_chunking(
+    path: Path | None = None, *, source: Benchmark | None = None
+) -> ChunkingCache:
+    """Validate a saved chunking cache against the supplied or default benchmark."""
+    if path is None:
+        path = Path(__file__).parent / "fixtures" / "retrieval_chunking.json"
+    if source is None:
+        source = load_benchmark()
+    cache = ChunkingCache.model_validate_json(path.read_bytes())
+    if cache.source_sha256 != source.source_sha256:
         raise ValueError("Chunking cache does not match the ESKG source")
     if cache.relevant != {query.id: query.relevant for query in source.queries}:
         raise ValueError("Chunking qrels differ from source evidence")
+    if cache.evidence_spans.keys() != {
+        document.id for document in source.documents
+    }:
+        raise ValueError("Chunking evidence identities changed")
     for document in source.documents:
         start, end = cache.evidence_spans[document.id]
-        if cache.text[start:end] != document.text:
+        if (
+            not 0 <= start < end <= len(cache.text)
+            or cache.text[start:end] != document.text
+        ):
             raise ValueError("Chunking evidence location changed")
     for variant in cache.variants.values():
+        if variant.query_vectors.keys() != cache.relevant.keys():
+            raise ValueError("Chunking query vectors differ from source qrels")
         if len(variant.chunks) < 6:
             raise ValueError("Recall@5 needs more than five chunk candidates")
         for chunk in variant.chunks:
@@ -81,9 +88,9 @@ def load_chunking() -> ChunkingCache:
 
 def chunking_report(data: ChunkingCache) -> ChunkingReport:
     """Count a source passage once when a top-five chunk covers at least half of it."""
-    scores = {}
+    scores: dict[str, float] = {}
     for label, variant in data.variants.items():
-        values = []
+        values: list[float] = []
         for query, relevant in data.relevant.items():
             ranked = sorted(
                 variant.chunks,
