@@ -15,7 +15,8 @@ use uuid::Uuid;
 use crate::application::ports::conversation_store::{
     ConversationStore, EvidenceSource,
 };
-use crate::application::ports::email::EmailAuthority;
+use crate::application::ports::document_compiler::DocumentCompiler;
+use crate::application::ports::email::{EmailAuthority, EmailRejection};
 use crate::application::ports::pengolo_store::Collection;
 use crate::application::ports::relations_store::{GraphNode, GraphNodeKind};
 use crate::application::usecases::audit::{
@@ -39,6 +40,33 @@ use crate::domain::pengolo::Record;
 
 const MAX_CAPABILITIES: usize = 256;
 const MAX_TOOL_OUTPUT_BYTES: usize = 262_144;
+
+/// An operation-specific refusal established by trusted admission.
+#[derive(Debug)]
+enum ToolAccessRefused {
+    EmailTenant,
+    CompilerGeneration,
+    TemplateGeneration,
+}
+
+impl std::fmt::Display for ToolAccessRefused {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::EmailTenant => "Email permission denied",
+            Self::CompilerGeneration => {
+                "Compilation requires a Pengolo generation"
+            },
+            Self::TemplateGeneration => {
+                "Templates require a Pengolo generation"
+            },
+        })
+    }
+}
+
+impl std::error::Error for ToolAccessRefused {}
 
 #[path = "workspace_tools.rs"]
 mod workspace;
@@ -273,11 +301,7 @@ const fn default_depth() -> u8 {
 
 pub struct ChatTools {
     mcp: super::mcp_delegation::McpDelegations,
-    compiler: OnceLock<
-        Arc<
-            dyn crate::application::ports::document_compiler::DocumentCompiler,
-        >,
-    >,
+    compiler: OnceLock<Arc<dyn DocumentCompiler>>,
     email: OnceLock<Arc<dyn crate::application::ports::email::EmailService>>,
     pub capabilities: Arc<Capabilities>,
     pengolo:
@@ -299,9 +323,7 @@ impl ChatTools {
     /// Returns an error if a compiler has already been installed.
     pub fn set_document_compiler(
         &self,
-        compiler: Arc<
-            dyn crate::application::ports::document_compiler::DocumentCompiler,
-        >,
+        compiler: Arc<dyn DocumentCompiler>,
     ) -> Result<()> {
         self.compiler
             .set(compiler)
@@ -505,6 +527,19 @@ impl ChatTools {
         })
     }
 
+    /// Admits only generation-bound compiler calls before using the port.
+    fn generation_compiler(
+        &self,
+        scope: &Scope,
+        refusal: ToolAccessRefused,
+    ) -> Result<&dyn DocumentCompiler> {
+        ensure!(scope.pengolo, refusal);
+        self.compiler
+            .get()
+            .map(Arc::as_ref)
+            .context("Document compiler unavailable")
+    }
+
     /// Handles compiler job actions after the caller's live identity check.
     async fn execute_document_job(
         &self,
@@ -513,11 +548,10 @@ impl ChatTools {
         context: &QueryContext,
         request: JobOperation,
     ) -> Result<Value> {
-        ensure!(scope.pengolo, "Compilation requires a Pengolo generation");
-        let compiler = self
-            .compiler
-            .get()
-            .context("Document compiler unavailable")?;
+        let compiler = self.generation_compiler(
+            scope,
+            ToolAccessRefused::CompilerGeneration,
+        )?;
 
         match request {
             JobOperation::Status { job_id } => {
@@ -528,17 +562,13 @@ impl ChatTools {
             },
             JobOperation::SaveBatch { job_ids, name } => {
                 self.pengolo_service()?
-                    .save_compiled_batch(
-                        token,
-                        compiler.as_ref(),
-                        &job_ids,
-                        &name,
-                    )
+                    .save_compiled_batch(token, compiler, &job_ids, &name)
                     .await
             },
             JobOperation::Save { job_id, name } => {
-                let pdf = compiler.pdf(token, &job_id).await?;
+                // A fetched PDF cannot be published without a destination.
                 let service = self.pengolo_service()?;
+                let pdf = compiler.pdf(token, &job_id).await?;
                 let generation =
                     Self::load_tool_generation(&service, scope).await?;
                 let actor = Principal {
@@ -731,28 +761,21 @@ impl ChatTools {
                     .await
             },
             ToolRequest::DocumentTemplates { request } => {
-                ensure!(
-                    scope.pengolo,
-                    "Templates require a Pengolo generation"
-                );
-                let compiler = self
-                    .compiler
-                    .get()
-                    .context("Document compiler unavailable")?;
+                let compiler = self.generation_compiler(
+                    scope,
+                    ToolAccessRefused::TemplateGeneration,
+                )?;
                 self.pengolo_service()?
-                    .compiler_templates(token, compiler.as_ref(), request)
+                    .compiler_templates(token, compiler, request)
                     .await
             },
             ToolRequest::CompileDocument { request } => {
-                ensure!(
-                    scope.pengolo,
-                    "Compilation requires a Pengolo generation"
-                );
-                self.compiler
-                    .get()
-                    .context("Document compiler unavailable")?
-                    .compile(token, request)
-                    .await
+                self.generation_compiler(
+                    scope,
+                    ToolAccessRefused::CompilerGeneration,
+                )?
+                .compile(token, request)
+                .await
             },
             ToolRequest::DocumentJob { request } => {
                 self.execute_document_job(token, scope, context, request)
@@ -770,7 +793,7 @@ impl ChatTools {
                             Some(context)
                         )
                         .await?,
-                    "Email permission denied"
+                    ToolAccessRefused::EmailTenant
                 );
                 let service =
                     self.email.get().context("Email tools unavailable")?;
@@ -1151,7 +1174,16 @@ async fn execute_audited_tool(
             Ok(value)
         },
         Err(error) => {
-            operation.failed("authorized_tool_failed").await?;
+            if error.is::<ToolAccessRefused>() ||
+                matches!(
+                    error.downcast_ref(),
+                    Some(EmailRejection::Forbidden)
+                )
+            {
+                operation.denied("authorization_denied").await?;
+            } else {
+                operation.failed("authorized_tool_failed").await?;
+            }
             Err(error)
         },
     }
@@ -1281,6 +1313,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use anyhow::{Result, ensure};
+    use testcontainers_modules::postgres::Postgres;
+    use testcontainers_modules::testcontainers::ContainerAsync;
 
     use super::*;
     use crate::application::ports::audit_store::AuditOutcome;
@@ -1288,14 +1322,19 @@ mod tests {
         UserDirectory, UserStatus,
     };
     use crate::application::test_support::{
-        AuthorizationDecision, TestAuthorization, audit, identity,
+        AuthorizationDecision, TestAuditStore, TestAuthorization, audit,
+        identity,
     };
 
-    #[tokio::test]
-    async fn execute_audits_mcp_delegation_and_rechecks_conversation_access()
-    -> Result<()> {
+    struct ToolFixture {
+        tools: ChatTools,
+        authorization: Arc<TestAuthorization>,
+        audit: Arc<TestAuditStore>,
+        _database: ContainerAsync<Postgres>,
+    }
+
+    async fn tool_fixture() -> Result<ToolFixture> {
         use galadril_registry::grpc::registry_client;
-        use testcontainers_modules::postgres::Postgres;
         use testcontainers_modules::testcontainers::ImageExt as _;
         use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
 
@@ -1308,7 +1347,6 @@ mod tests {
         use crate::adapters::outbound::database::search::PgSearchStore;
         use crate::adapters::outbound::embedding::text::FakeEmbeddingGenerator;
         use crate::application::usecases::gol::GolService;
-        use crate::domain::mcp_workspace::{CAPABILITY, resource};
 
         let role = "CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;";
         let container = Postgres::default()
@@ -1362,6 +1400,276 @@ mod tests {
             )),
             Arc::new(PgConversationStore::new(database)),
         );
+        Ok(ToolFixture {
+            tools,
+            authorization,
+            audit: recorded,
+            _database: container,
+        })
+    }
+
+    #[derive(Default)]
+    struct MailOperations {
+        calls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::application::ports::email::EmailService for MailOperations {
+        fn authenticates(&self, _supplied: &str) -> bool {
+            false
+        }
+
+        async fn operation(
+            &self,
+            tenant: &str,
+            user: &str,
+            request: &Value,
+            authority: EmailAuthority,
+        ) -> Result<Value> {
+            ensure!(tenant == "tenant_a" && user == "user_a");
+            ensure!(authority == EmailAuthority::Delegated);
+            let operation = request
+                .get("operation")
+                .and_then(Value::as_str)
+                .context("Missing email operation")?;
+            self.calls
+                .lock()
+                .map_err(|error| {
+                    anyhow::anyhow!("email test lock poisoned: {error}")
+                })?
+                .push(operation.into());
+            if operation == "label" {
+                bail!(EmailRejection::Forbidden);
+            }
+            Ok(json!({"accounts": []}))
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_distinguishes_mail_policy_refusals() -> Result<()> {
+        let fixture = tool_fixture().await?;
+        let mail = Arc::new(MailOperations::default());
+        fixture.tools.set_email(mail.clone())?;
+        let lease = fixture.tools.capabilities.issue(scope())?;
+        let email = |name| ToolRequest::Email {
+            request: json!({"operation": name}),
+        };
+        assert_eq!(
+            fixture
+                .tools
+                .execute(lease.token(), email("accounts"))
+                .await?,
+            json!({"accounts": []})
+        );
+        assert!(
+            fixture
+                .tools
+                .execute(lease.token(), email("label"))
+                .await
+                .is_err()
+        );
+
+        fixture
+            .authorization
+            .denied_permissions
+            .lock()
+            .map_err(|error| {
+                anyhow::anyhow!("authorization test lock poisoned: {error}")
+            })?
+            .push(Permission::View);
+        assert!(
+            fixture
+                .tools
+                .execute(lease.token(), email("accounts"))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            mail.calls
+                .lock()
+                .map_err(|error| {
+                    anyhow::anyhow!("email test lock poisoned: {error}")
+                })?
+                .as_slice(),
+            ["accounts", "label"]
+        );
+        assert_tool_audit(
+            &fixture.audit,
+            &[
+                AuditOutcome::Succeeded,
+                AuditOutcome::Denied,
+                AuditOutcome::Denied,
+            ],
+        )
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum CompilerCall {
+        Job { cancel: bool },
+        Pdf,
+    }
+
+    #[derive(Default)]
+    struct CompilerOperations {
+        calls: Mutex<Vec<CompilerCall>>,
+    }
+
+    #[async_trait::async_trait]
+    impl DocumentCompiler for CompilerOperations {
+        async fn templates(
+            &self,
+            _capability: &str,
+            _operation: galadril_document_compiler::tools::TemplateOperation,
+        ) -> Result<Value> {
+            bail!("Unexpected templates call")
+        }
+
+        async fn compile(
+            &self,
+            _capability: &str,
+            _input: galadril_document_compiler::tools::CompileInput,
+        ) -> Result<Value> {
+            bail!("Unexpected compile call")
+        }
+
+        async fn job(
+            &self,
+            capability: &str,
+            id: &str,
+            cancel: bool,
+        ) -> Result<Value> {
+            ensure!(
+                capability.len() == 64 &&
+                    id.len() == 64 &&
+                    id.bytes().all(|byte| byte == b'a')
+            );
+            self.calls
+                .lock()
+                .map_err(|error| {
+                    anyhow::anyhow!("compiler test lock poisoned: {error}")
+                })?
+                .push(CompilerCall::Job { cancel });
+            Ok(json!({"cancel": cancel}))
+        }
+
+        async fn template(
+            &self,
+            _capability: &str,
+            _id: &str,
+            _version: &str,
+        ) -> Result<galadril_document_compiler::domain::Template> {
+            bail!("Unexpected template call")
+        }
+
+        async fn pdf(&self, _capability: &str, _id: &str) -> Result<Vec<u8>> {
+            self.calls
+                .lock()
+                .map_err(|error| {
+                    anyhow::anyhow!("compiler test lock poisoned: {error}")
+                })?
+                .push(CompilerCall::Pdf);
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_checks_compiler_publication_dependencies_before_fetching()
+    -> Result<()> {
+        let fixture = tool_fixture().await?;
+        let compiler = Arc::new(CompilerOperations::default());
+        fixture.tools.set_document_compiler(compiler.clone())?;
+        let mut generation = scope();
+        generation.pengolo = true;
+        let lease = fixture.tools.capabilities.issue(generation)?;
+        let job = |request| ToolRequest::DocumentJob { request };
+
+        for cancel in [false, true] {
+            let job_id = "a".repeat(64);
+            let operation = if cancel {
+                JobOperation::Cancel { job_id }
+            } else {
+                JobOperation::Status { job_id }
+            };
+            assert_eq!(
+                fixture.tools.execute(lease.token(), job(operation)).await?,
+                json!({"cancel": cancel})
+            );
+        }
+        let save = || {
+            job(JobOperation::Save {
+                job_id: "a".repeat(64),
+                name: "artifact.pdf".into(),
+            })
+        };
+        assert!(fixture.tools.execute(lease.token(), save()).await.is_err());
+
+        let conversation = fixture.tools.capabilities.issue(scope())?;
+        assert!(
+            fixture
+                .tools
+                .execute(conversation.token(), save())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            compiler
+                .calls
+                .lock()
+                .map_err(|error| {
+                    anyhow::anyhow!("compiler test lock poisoned: {error}")
+                })?
+                .as_slice(),
+            [
+                CompilerCall::Job { cancel: false },
+                CompilerCall::Job { cancel: true }
+            ]
+        );
+        assert_tool_audit(
+            &fixture.audit,
+            &[
+                AuditOutcome::Succeeded,
+                AuditOutcome::Succeeded,
+                AuditOutcome::Failed,
+                AuditOutcome::Denied,
+            ],
+        )
+    }
+
+    fn assert_tool_audit(
+        audit: &TestAuditStore,
+        outcomes: &[AuditOutcome],
+    ) -> Result<()> {
+        let events = audit.events.lock().map_err(|error| {
+            anyhow::anyhow!("audit test lock poisoned: {error}")
+        })?;
+        assert_eq!(events.len(), outcomes.len() * 2);
+        for ([attempt, terminal], outcome) in
+            events.as_chunks::<2>().0.iter().zip(outcomes)
+        {
+            assert_eq!(attempt.outcome, AuditOutcome::Attempted);
+            assert_eq!(terminal.outcome, *outcome);
+            assert_eq!(attempt.operation_id, terminal.operation_id);
+            if *outcome == AuditOutcome::Denied {
+                assert_eq!(
+                    terminal.failure_kind.as_deref(),
+                    Some("authorization_denied")
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn execute_audits_mcp_delegation_and_rechecks_conversation_access()
+    -> Result<()> {
+        use crate::domain::mcp_workspace::{CAPABILITY, resource};
+
+        let ToolFixture {
+            tools,
+            authorization,
+            audit: recorded,
+            _database,
+        } = tool_fixture().await?;
         let lease = tools.capabilities.issue(scope())?;
         let delegate = || ToolRequest::McpDelegate {
             capability_id: CAPABILITY.into(),
