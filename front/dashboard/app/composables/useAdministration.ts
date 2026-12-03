@@ -19,6 +19,133 @@ const directoryAccessDenied = (error: unknown): boolean => {
   return code === "UNAUTHENTICATED" || code === "FORBIDDEN";
 };
 
+interface Member {
+  userId: string;
+  displayName?: string | null;
+  email?: string | null;
+  isActive: boolean;
+}
+interface DirectoryPage<T> {
+  items: T[];
+  after: string | null;
+}
+
+const graphql = async <T extends object>(
+  query: string,
+  variables: Record<string, unknown> = {},
+  signal?: AbortSignal,
+): Promise<T> => {
+  const response = await $fetch<{
+    data?: { administration?: T };
+    errors?: unknown[];
+  }>("/graphql", {
+    method: "POST",
+    credentials: "same-origin",
+    signal,
+    body: { query, variables },
+  });
+  administrationResult(response);
+  const result = response.data?.administration;
+  if (!result) throw new Error("Missing administration response");
+  return result;
+};
+
+interface PeopleDirectoryDependencies {
+  reportSearchError: (error: unknown) => void;
+  onAccessDenied: () => void;
+}
+
+/** Owns the people page, its cursor and pending reads for one administration view. */
+const usePeopleDirectory = ({
+  reportSearchError,
+  onAccessDenied,
+}: PeopleDirectoryDependencies) => {
+  const userSearch = ref("");
+  const page = ref<DirectoryPage<Member> & { search: string }>();
+  const request = shallowRef<AbortController>();
+  const searchTimer = shallowRef<ReturnType<typeof setTimeout>>();
+  const users = computed(() => page.value?.items ?? []);
+  const peopleLoaded = computed(() => page.value !== undefined);
+  const peopleAfter = computed(() => {
+    const currentPage = page.value;
+    return currentPage?.search === userSearch.value ? currentPage.after : null;
+  });
+  const peopleRefreshing = computed(
+    () => request.value !== undefined || searchTimer.value !== undefined,
+  );
+
+  const cancel = () => {
+    clearTimeout(searchTimer.value);
+    searchTimer.value = undefined;
+    const pending = request.value;
+    request.value = undefined;
+    pending?.abort();
+  };
+  const discard = () => {
+    userSearch.value = "";
+    cancel();
+    page.value = undefined;
+  };
+
+  /** Loads one page and keeps the current cursor on a retryable failure. */
+  const refreshPeople = async (append = false): Promise<void> => {
+    const after = append ? peopleAfter.value : null;
+    if (append && (peopleRefreshing.value || !after)) return;
+
+    cancel();
+    const pending = new AbortController();
+    request.value = pending;
+    const search = userSearch.value;
+
+    try {
+      const { users: result } = await graphql<{ users: DirectoryPage<Member> }>(
+        "query($search: String, $after: String) { administration { users(search: $search, after: $after, limit: 20) { items { userId displayName email isActive } after } } }",
+        { search: search || null, after },
+        pending.signal,
+      );
+      if (request.value !== pending) return;
+
+      const items = append ? [...users.value, ...result.items] : result.items;
+      page.value = { search, items, after: result.after };
+    } catch (error) {
+      if (request.value !== pending) return;
+
+      if (directoryAccessDenied(error)) {
+        discard();
+        onAccessDenied();
+      } else if (page.value?.search !== search) {
+        page.value = undefined;
+      }
+      throw error;
+    } finally {
+      if (request.value === pending) request.value = undefined;
+    }
+  };
+
+  const schedule = () => {
+    cancel();
+    searchTimer.value = setTimeout(() => {
+      searchTimer.value = undefined;
+      void refreshPeople().catch(reportSearchError);
+    }, 250);
+  };
+  watch(userSearch, schedule, { flush: "sync" });
+
+  return {
+    userSearch,
+    users,
+    peopleLoaded,
+    peopleAfter,
+    peopleRefreshing,
+    refreshPeople,
+    cancel,
+    discard,
+    resume: () => {
+      if (page.value?.search !== userSearch.value) schedule();
+    },
+  };
+};
+
 export function useAdministration() {
   const { t } = useI18n();
   function formatFailure(error: unknown, fallback: string) {
@@ -164,33 +291,12 @@ export function useAdministration() {
   const userId = ref("");
   const organizationName = ref("");
   const providerStep = ref(1);
-  const userSearch = ref("");
-  interface Member {
-    userId: string;
-    displayName?: string | null;
-    email?: string | null;
-    isActive: boolean;
-  }
-  interface DirectoryPage<T> {
-    items: T[];
-    after: string | null;
-  }
-  const peoplePage = ref<DirectoryPage<Member> & { search: string }>();
-  const users = computed(() => peoplePage.value?.items ?? []);
-  const peopleLoaded = computed(() => peoplePage.value !== undefined);
-  const peopleAfter = computed(() => {
-    const page = peoplePage.value;
-    return page?.search === userSearch.value ? page.after : null;
-  });
-  const peopleRefreshing = ref(false);
   const roles = ref<{ roleName: string; displayName?: string | null }[]>([]);
   const assignedRoles = ref<string[]>([]);
   const rolesAfter = ref<string | null>(null);
   const roleSearch = ref("");
   const rolesRefreshing = ref(false);
   const rolesError = ref("");
-  let peopleRequest: AbortController | undefined;
-  let peopleSearchTimer: ReturnType<typeof setTimeout> | undefined;
   let roleRequest: AbortController | undefined;
   let roleSearchTimer: ReturnType<typeof setTimeout> | undefined;
   const selectedUser = ref<Member>();
@@ -216,89 +322,6 @@ export function useAdministration() {
     if (!change) return;
     if (await run(change.action, change.success)) pending.value = undefined;
   }
-  const cancelPeopleRequest = () => {
-    peopleRequest?.abort();
-    peopleRequest = undefined;
-    peopleRefreshing.value = false;
-  };
-  const cancelPeopleSearch = () => {
-    clearTimeout(peopleSearchTimer);
-    peopleSearchTimer = undefined;
-  };
-
-  /** Loads a directory page and retains it across retryable failures in the same search. */
-  const refreshPeople = async (append = false): Promise<void> => {
-    const after = append ? peopleAfter.value : null;
-    if (append && (peopleRefreshing.value || !after)) return;
-
-    cancelPeopleSearch();
-    cancelPeopleRequest();
-    const request = new AbortController();
-    peopleRequest = request;
-    const search = userSearch.value;
-    peopleRefreshing.value = true;
-
-    try {
-      const data = await graphql<{ users: DirectoryPage<Member> }>(
-        "query($search: String, $after: String) { administration { users(search: $search, after: $after, limit: 20) { items { userId displayName email isActive } after } } }",
-        { search: search || null, after },
-        request.signal,
-      );
-      if (peopleRequest !== request) return;
-
-      const items = append
-        ? [...users.value, ...data.users.items]
-        : data.users.items;
-      peoplePage.value = { search, items, after: data.users.after };
-      if (selectedUser.value) {
-        const updated = items.find(
-          (user) => user.userId === selectedUser.value?.userId,
-        );
-        if (updated) selectedUser.value = updated;
-      }
-    } catch (error) {
-      if (peopleRequest !== request) return;
-
-      if (directoryAccessDenied(error)) {
-        discardDirectory();
-      } else if (peoplePage.value?.search !== search) {
-        peoplePage.value = undefined;
-      }
-      throw error;
-    } finally {
-      if (peopleRequest === request) {
-        peopleRequest = undefined;
-        peopleRefreshing.value = false;
-      }
-    }
-  };
-  const refreshPeopleSearch = async () => {
-    try {
-      await refreshPeople();
-    } catch (error) {
-      failed.value = true;
-      message.value = formatFailure(
-        error,
-        t("administration.copy.your_team_could_not_be_loaded_use_reload"),
-      );
-    }
-  };
-  const schedulePeopleSearch = () => {
-    cancelPeopleSearch();
-    peopleRefreshing.value = true;
-    peopleSearchTimer = setTimeout(() => {
-      peopleSearchTimer = undefined;
-      void refreshPeopleSearch();
-    }, 250);
-  };
-  watch(
-    userSearch,
-    () => {
-      cancelPeopleRequest();
-      schedulePeopleSearch();
-    },
-    { flush: "sync" },
-  );
   const cancelRoleRequest = () => {
     roleRequest?.abort();
     roleRequest = undefined;
@@ -400,30 +423,58 @@ export function useAdministration() {
     selectedUser.value = user;
     void refreshUserRoles();
   };
-  const cancelDirectoryActivity = () => {
+  const closeMemberActions = () => {
     closeUser();
-    cancelPeopleSearch();
-    cancelPeopleRequest();
-  };
-  const discardDirectory = () => {
-    userSearch.value = "";
-    cancelDirectoryActivity();
-    peoplePage.value = undefined;
     pending.value = undefined;
+  };
+  const directory = usePeopleDirectory({
+    reportSearchError: (error) => {
+      failed.value = true;
+      message.value = formatFailure(
+        error,
+        t("administration.copy.your_team_could_not_be_loaded_use_reload"),
+      );
+    },
+    onAccessDenied: closeMemberActions,
+  });
+  const {
+    userSearch,
+    users,
+    peopleLoaded,
+    peopleAfter,
+    peopleRefreshing,
+    refreshPeople,
+  } = directory;
+  watch(
+    users,
+    (items) => {
+      const selected = selectedUser.value;
+      if (!selected) return;
+
+      const updated = items.find((user) => user.userId === selected.userId);
+      if (updated) selectedUser.value = updated;
+    },
+    { flush: "sync" },
+  );
+
+  const discardDirectory = () => {
+    directory.discard();
+    closeMemberActions();
   };
   watch(
     [() => account.value?.tenant, () => account.value?.subject],
     discardDirectory,
-    {
-      flush: "sync",
-    },
+    { flush: "sync" },
   );
   useEventListener("pengolo-access-invalidated", discardDirectory);
-  onDeactivated(cancelDirectoryActivity);
-  onBeforeUnmount(cancelDirectoryActivity);
+  const stopDirectoryActivity = () => {
+    closeUser();
+    directory.cancel();
+  };
+  onDeactivated(stopDirectoryActivity);
+  onBeforeUnmount(stopDirectoryActivity);
   onActivated(() => {
-    if (settings.value && peoplePage.value?.search !== userSearch.value)
-      schedulePeopleSearch();
+    if (settings.value) directory.resume();
   });
   function label(user: Member) {
     return user.displayName || user.email || user.userId;
@@ -540,25 +591,6 @@ export function useAdministration() {
       },
       t("administration.copy.sign_in_security_updated"),
     );
-  }
-  async function graphql<T extends object>(
-    query: string,
-    variables: Record<string, unknown> = {},
-    signal?: AbortSignal,
-  ): Promise<T> {
-    const response = await $fetch<{
-      data?: { administration?: T };
-      errors?: unknown[];
-    }>("/graphql", {
-      method: "POST",
-      credentials: "same-origin",
-      signal,
-      body: { query, variables },
-    });
-    administrationResult(response);
-    const result = response.data?.administration;
-    if (!result) throw new Error("Missing administration response");
-    return result;
   }
   async function refresh() {
     const data = await graphql<{ ssoSettings: Settings }>(
