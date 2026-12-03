@@ -11,7 +11,9 @@ py_library(
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/models",
-        "@pip//geoclip",
+        "@pip//geoclip",  # keep: optional runtime backend
+        "@pip//pillow",
+        "@pip//pydantic",
         "@pip//structlog",
         "@pip//torch",
     ],
