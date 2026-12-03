@@ -740,7 +740,9 @@ async def test_causal_runner_rejects_incomplete_configuration_without_io() -> (
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
-@pytest.mark.parametrize("signed_scope", ["exact", "other_key", "other_target"])
+@pytest.mark.parametrize(
+    "signed_scope", ["exact", "failed", "other_key", "other_target"]
+)
 async def test_causal_replay_uses_only_admitted_cache_scope(
     signed_scope: str,
 ) -> None:
@@ -749,7 +751,8 @@ async def test_causal_replay_uses_only_admitted_cache_scope(
             self, query: str, parameters: tuple[object, ...]
         ) -> _Cursor:
             await super().execute(query, parameters)
-            assert "FROM causal_runs" in query
+            if "FROM causal_runs" not in query:
+                return _Cursor()
             tenant, key, target = parameters
             assert tenant == "tenant-a"
             assert isinstance(key, str)
@@ -769,7 +772,9 @@ async def test_causal_replay_uses_only_admitted_cache_scope(
                                 "target": "entity:other"
                                 if signed_scope == "other_target"
                                 else target,
-                                "status": "success",
+                                "status": "failed"
+                                if signed_scope == "failed"
+                                else "success",
                             },
                         },
                     )
@@ -784,11 +789,17 @@ async def test_causal_replay_uses_only_admitted_cache_scope(
             assert result["status"] == "skipped"
             assert result["reason"] == "cache_hit"
             assert result["cache_key"] == client.connection.calls[0][1][1]
+        elif signed_scope == "failed":
+            result = await _causal_runner(client).run()
+            assert result["status"] == "skipped"
+            assert result["reason"] == "empty_slice"
         else:
             with pytest.raises(GolDenied, match="cache scope changed"):
                 await _causal_runner(client).run()
 
-    assert client.connection.statements == 1
+    assert client.connection.statements == (
+        3 if signed_scope == "failed" else 1
+    )
     analysis.assert_not_called()
 
 

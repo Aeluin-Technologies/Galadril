@@ -156,9 +156,10 @@ def _parse_entity_target(target: str) -> str | None:
     return entity_id or None
 
 
-async def _cache_get(
+async def _has_successful_run(
     client: PostgresClient, tenant_id: str, cache_key: str, target: str
-) -> dict[str, JsonValue] | None:
+) -> bool:
+    """Returns whether the exact cached run is signed as successful."""
     if active_gol_lease() is None:
         raise GolDenied("Causal cache requires an admitted generation")
     async with client.tenant_connection(tenant_id) as conn:
@@ -172,13 +173,13 @@ async def _cache_get(
         )
         row = await result.fetchone()
     if row is None:
-        return None
+        return False
     (metadata,) = cast(tuple[object], row)
     effect = _read_evidence(metadata, fields=("cache_key", "target", "status"))
     (signed,) = await _admitted_evidence((effect,), tenant_id)
     if signed.get("cache_key") != cache_key or signed.get("target") != target:
         raise GolDenied("Causal cache scope changed")
-    return signed
+    return signed.get("status") == "success"
 
 
 def _causal_run_value(summary: Mapping[str, object]) -> dict[str, JsonValue]:
@@ -761,10 +762,9 @@ class AmarthCausalRunner:
             "include_presence_links": effective_spec.include_presence_links,
         }
         cache_key = _make_cache_key(cache_payload)
-        cached = await _cache_get(
+        if await _has_successful_run(
             self._pg, self._tenant_id, cache_key, effective_spec.target
-        )
-        if cached and cached.get("status") == "success":
+        ):
             return {
                 "status": "skipped",
                 "reason": "cache_hit",
