@@ -112,7 +112,7 @@ def _loaded_model(
     monkeypatch.setattr(
         AutoModelForImageTextToText, "from_pretrained", load_model
     )
-    model = GlmOcrModel()
+    model = GlmOcrModel(device="cpu")
     model.load()
     return model
 
@@ -164,7 +164,7 @@ def test_load_pins_one_revision_and_disables_executable_artifacts(
         AutoModelForImageTextToText, "from_pretrained", load_model
     )
     artifact_revision = "1" * 40
-    model = GlmOcrModel(revision=artifact_revision)
+    model = GlmOcrModel(device="cpu", revision=artifact_revision)
 
     model.load()
 
@@ -173,6 +173,7 @@ def test_load_pins_one_revision_and_disables_executable_artifacts(
     assert options_seen["processor"].get("trust_remote_code") is False
     assert options_seen["model"].get("trust_remote_code") is False
     assert options_seen["model"].get("use_safetensors") is True
+    assert options_seen["model"].get("dtype") is torch.float32
 
 
 def test_failed_processor_load_leaves_no_prediction_state(
@@ -194,7 +195,7 @@ def test_failed_processor_load_leaves_no_prediction_state(
         "from_pretrained",
         model_load_must_not_start,
     )
-    model = GlmOcrModel()
+    model = GlmOcrModel(device="cpu")
 
     with pytest.raises(ModelLoadError, match="incompatible OCR processor"):
         model.load()

@@ -268,7 +268,7 @@ class GlmOcrModel(BaseModel):
                     revision=self._revision,
                     trust_remote_code=False,
                     use_safetensors=True,
-                    torch_dtype=dtype,
+                    dtype=dtype,
                     low_cpu_mem_usage=True,
                     attn_implementation=attention,
                     **placement,
