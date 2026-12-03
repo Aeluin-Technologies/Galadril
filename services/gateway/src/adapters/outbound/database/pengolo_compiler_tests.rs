@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use galadril_document_compiler::domain::{Asset, Template};
+use galadril_document_compiler::tools::{CompileInput, TemplateDraft};
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
 use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt as _};
@@ -14,6 +16,9 @@ use crate::adapters::outbound::database::connection::Database;
 use crate::adapters::outbound::database::iam::PgIamStore;
 use crate::adapters::outbound::database::pengolo::PgPengoloStore;
 use crate::adapters::outbound::scribe::DisabledScribeAgent;
+use crate::application::ports::conversation_agent::{
+    AgentRequest, AgentStream,
+};
 use crate::application::ports::pengolo_store::FileChunks;
 use crate::application::test_support::{
     AuthorizationDecision, TestAuthorization, identity,
@@ -54,6 +59,7 @@ struct PublicationObjects {
     resume_write: Notify,
     writes: AtomicUsize,
     promotions: AtomicUsize,
+    archive: Mutex<Vec<u8>>,
 }
 
 #[async_trait::async_trait]
@@ -65,7 +71,16 @@ impl PengoloObjects for PublicationObjects {
     ) -> Result<()> {
         assert_eq!(file.tenant, TENANT);
         assert_eq!(file.owner, ACTOR);
-        assert_eq!(file.mime, "application/pdf");
+        match file.mime {
+            "application/pdf" => assert!(bytes.starts_with(b"%PDF-")),
+            "application/zip" => {
+                self.archive
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("archive fixture poisoned"))?
+                    .extend_from_slice(&bytes);
+            },
+            mime => anyhow::bail!("unexpected stored media type: {mime}"),
+        }
         assert_eq!(file.size, i64::try_from(bytes.len())?);
         assert_eq!(
             file.checksum,
@@ -121,6 +136,19 @@ struct Workspace {
 
 impl Workspace {
     async fn start() -> Result<Self> {
+        Self::start_with_project(json!({"executionContext":"private-case"}))
+            .await
+    }
+
+    async fn start_with_project(project_data: Value) -> Result<Self> {
+        Self::start_with_agent(project_data, Arc::new(DisabledScribeAgent))
+            .await
+    }
+
+    async fn start_with_agent(
+        project_data: Value,
+        agent: Arc<dyn ConversationAgent>,
+    ) -> Result<Self> {
         let postgres = Postgres::default()
             .with_init_sql(
                 b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;"
@@ -144,7 +172,7 @@ impl Workspace {
             expires_at: None,
             revision: 1,
             updated_at: now(),
-            data: json!({"executionContext":"private-case"}),
+            data: project_data,
         };
         store
             .save(TENANT, Collection::Project, &project, false, None)
@@ -154,7 +182,7 @@ impl Workspace {
         let relationships = Arc::new(TemplateRelationships::default());
         let service = PengoloService::new(
             store.clone(),
-            Arc::new(DisabledScribeAgent),
+            agent,
             objects.clone(),
             identity(true),
             auth.clone(),
@@ -578,5 +606,522 @@ async fn template_access_checks_permission_library_and_plugin_installation()
             .is_err_and(|error| error.to_string() ==
                 "Plugin template no longer installed")
     );
+    Ok(())
+}
+
+/// Opaque compiler fixture that records port operations in call order.
+#[derive(Default)]
+struct ArchiveCompiler {
+    calls: Mutex<Vec<String>>,
+    unavailable_job: Option<String>,
+    returned_template_id: Option<String>,
+}
+
+impl ArchiveCompiler {
+    fn record(&self, call: String) -> Result<()> {
+        self.calls
+            .lock()
+            .map_err(|_| anyhow::anyhow!("compiler calls poisoned"))?
+            .push(call);
+        Ok(())
+    }
+
+    fn take_calls(&self) -> Result<Vec<String>> {
+        Ok(std::mem::take(
+            &mut *self
+                .calls
+                .lock()
+                .map_err(|_| anyhow::anyhow!("compiler calls poisoned"))?,
+        ))
+    }
+}
+
+#[async_trait::async_trait]
+impl DocumentCompiler for ArchiveCompiler {
+    async fn templates(
+        &self,
+        capability: &str,
+        operation: TemplateOperation,
+    ) -> Result<Value> {
+        assert_eq!(capability, "compiler-delegation");
+        match operation {
+            TemplateOperation::List { after } => {
+                self.record(format!("list/{after}"))?;
+                Ok(json!({"items":[]}))
+            },
+            TemplateOperation::Put { template } => {
+                let id =
+                    template.id.context("missing requested template ID")?;
+                assert_eq!(template.scope, Scope::Plugin);
+                assert_eq!(template.plugin.as_deref(), Some("example-plugin"));
+                assert!(template.project.is_none());
+                self.record(format!("put/{id}"))?;
+                Ok(json!({
+                    "template_id":self.returned_template_id.as_deref().unwrap_or(&id),
+                    "version":"9".repeat(64),
+                }))
+            },
+            TemplateOperation::Publish {
+                template_id,
+                version,
+            } => {
+                self.record(format!("publish/{template_id}/{version}"))?;
+                Ok(json!({"published":true}))
+            },
+            _ => anyhow::bail!("unexpected template operation"),
+        }
+    }
+
+    async fn compile(&self, _: &str, _: CompileInput) -> Result<Value> {
+        anyhow::bail!("unexpected compile")
+    }
+
+    async fn job(&self, _: &str, _: &str, _: bool) -> Result<Value> {
+        anyhow::bail!("unexpected job status")
+    }
+
+    async fn template(
+        &self,
+        capability: &str,
+        id: &str,
+        version: &str,
+    ) -> Result<Template> {
+        assert_eq!(capability, "compiler-delegation");
+        self.record(format!("read/{id}/{version}"))?;
+        Ok(Template {
+            id: id.into(),
+            version: version.into(),
+            name: "Decision".into(),
+            description: String::new(),
+            scope: Scope::Personal,
+            owner: ACTOR.into(),
+            project: None,
+            plugin: None,
+            entrypoint: "draft.tex".into(),
+            assets: vec![Asset {
+                path: "draft.tex".into(),
+                data: b"AUTHORIZED-DRAFT".to_vec(),
+            }],
+            variables: Default::default(),
+        })
+    }
+
+    async fn pdf(&self, capability: &str, id: &str) -> Result<Vec<u8>> {
+        assert_eq!(capability, "compiler-delegation");
+        self.record(format!("pdf/{id}"))?;
+        ensure!(
+            self.unavailable_job.as_deref() != Some(id),
+            "Compilation result unavailable"
+        );
+        Ok(b"%PDF-1.7\n".to_vec())
+    }
+}
+
+#[tokio::test]
+async fn withdrawn_template_origin_blocks_the_compiler_port() -> Result<()> {
+    let workspace =
+        Workspace::start_with_project(json!({"contextMode":"personal"}))
+            .await?;
+    let scope = workspace.scope().await?;
+    let compiler = ArchiveCompiler::default();
+    let list = || TemplateOperation::List {
+        after: "cursor".into(),
+    };
+    let response = workspace
+        .service
+        .compiler_templates_execution(
+            &scope,
+            "compiler-delegation",
+            &compiler,
+            list(),
+        )
+        .await?;
+    assert_eq!(response, json!({"items":[]}));
+    assert_eq!(compiler.take_calls()?, ["list/cursor"]);
+
+    workspace.revoke_origin().await?;
+    assert!(
+        workspace
+            .service
+            .compiler_templates_execution(
+                &scope,
+                "compiler-delegation",
+                &compiler,
+                list()
+            )
+            .await
+            .is_err_and(|error| error.to_string() == "Project unavailable")
+    );
+    assert!(compiler.take_calls()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdrawn_archive_origin_blocks_pdf_reads() -> Result<()> {
+    let workspace =
+        Workspace::start_with_project(json!({"contextMode":"personal"}))
+            .await?;
+    let scope = workspace.scope().await?;
+    workspace.revoke_origin().await?;
+    let jobs = ["1".repeat(64), "2".repeat(64)];
+    let compiler = ArchiveCompiler::default();
+    assert!(
+        workspace
+            .service
+            .save_compiled_batch_execution(
+                &scope,
+                "compiler-delegation",
+                &compiler,
+                &jobs,
+                "decisions.zip"
+            )
+            .await
+            .is_err_and(|error| error.to_string() == "Project unavailable")
+    );
+    assert!(compiler.take_calls()?.is_empty());
+    assert_eq!(workspace.objects.writes.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_pdf_read_never_reserves_partial_archive_and_retry_can_finish()
+-> Result<()> {
+    let workspace =
+        Workspace::start_with_project(json!({"contextMode":"personal"}))
+            .await?;
+    let scope = workspace.scope().await?;
+    let jobs = ["1".repeat(64), "2".repeat(64)];
+    let compiler = ArchiveCompiler {
+        unavailable_job: jobs.last().cloned(),
+        ..ArchiveCompiler::default()
+    };
+    let expected_reads = jobs.each_ref().map(|job| format!("pdf/{job}"));
+    assert!(
+        workspace
+            .service
+            .save_compiled_batch_execution(
+                &scope,
+                "compiler-delegation",
+                &compiler,
+                &jobs,
+                "decisions.zip"
+            )
+            .await
+            .is_err_and(
+                |error| error.to_string() == "Compilation result unavailable"
+            )
+    );
+    assert_eq!(compiler.take_calls()?, expected_reads);
+    assert!(
+        workspace
+            .store
+            .list(TENANT, Collection::File, None, 2)
+            .await?
+            .is_empty()
+    );
+
+    let compiler = ArchiveCompiler::default();
+    let response = workspace
+        .service
+        .save_compiled_batch_execution(
+            &scope,
+            "compiler-delegation",
+            &compiler,
+            &jobs,
+            "decisions.zip",
+        )
+        .await?;
+    assert_eq!(compiler.take_calls()?, expected_reads);
+    assert_eq!(
+        response.pointer("/file/data/mime").and_then(Value::as_str),
+        Some("application/zip")
+    );
+    assert!(response.pointer("/file/data/key").is_none());
+    let bytes = workspace
+        .objects
+        .archive
+        .lock()
+        .map_err(|_| anyhow::anyhow!("archive fixture poisoned"))?;
+    assert!(bytes.starts_with(b"PK\x03\x04"));
+    for entry in [b"document-1.pdf", b"document-2.pdf"] {
+        assert!(bytes.windows(entry.len()).any(|name| name == entry));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn export_selects_requested_assets_and_rejects_missing_paths()
+-> Result<()> {
+    let workspace =
+        Workspace::start_with_project(json!({"contextMode":"personal"}))
+            .await?;
+    let scope = workspace.scope().await?;
+    let compiler = ArchiveCompiler::default();
+    let template_id = "3".repeat(32);
+    let version = "4".repeat(64);
+    let export = |path: &str| TemplateOperation::Export {
+        template_id: template_id.clone(),
+        version: version.clone(),
+        paths: vec![path.into()],
+        name: "decision.zip".into(),
+    };
+    assert!(workspace.service.compiler_templates_execution(&scope, "compiler-delegation", &compiler, export("missing.tex")).await.is_err_and(|error| error.to_string() == "Export file unavailable"));
+    assert_eq!(workspace.objects.writes.load(Ordering::Relaxed), 0);
+    let response = workspace
+        .service
+        .compiler_templates_execution(
+            &scope,
+            "compiler-delegation",
+            &compiler,
+            export("draft.tex"),
+        )
+        .await?;
+    assert_eq!(
+        response.pointer("/file/data/mime").and_then(Value::as_str),
+        Some("application/zip")
+    );
+    assert_eq!(
+        compiler.take_calls()?,
+        vec![format!("read/{template_id}/{version}"); 2]
+    );
+    let bytes = workspace
+        .objects
+        .archive
+        .lock()
+        .map_err(|_| anyhow::anyhow!("archive fixture poisoned"))?;
+    assert!(
+        bytes
+            .windows(b"AUTHORIZED-DRAFT".len())
+            .any(|data| data == b"AUTHORIZED-DRAFT")
+    );
+    Ok(())
+}
+
+struct InstalledTemplates;
+
+#[async_trait::async_trait]
+impl ConversationAgent for InstalledTemplates {
+    async fn models(&self) -> Result<AgentModelCatalog> {
+        Ok(AgentModelCatalog::default())
+    }
+
+    async fn start(&self, _: AgentRequest<'_>) -> Result<AgentStream> {
+        anyhow::bail!("unexpected agent start")
+    }
+
+    async fn capabilities(&self) -> Result<CapabilityCatalog> {
+        Ok(serde_json::from_value(json!({
+            "schema_version":1,
+            "capabilities":[{
+                "id":"example.capability",
+                "plugin_id":"example-plugin",
+                "plugin_version":"1.0.0",
+                "kind":"mcp",
+                "targets":[],
+                "name":"Example",
+                "description":"Fixture with a private context",
+                "parameters_schema":{},
+                "execution_profile":{"contexts":[{"id":"private-case","name":"Private case"}]},
+            }],
+        }))?)
+    }
+
+    async fn document_templates(&self) -> Result<Vec<PluginTemplate>> {
+        let installed =
+            |key: &str, execution_context: Option<&str>| PluginTemplate {
+                plugin_id: "example-plugin".into(),
+                plugin_version: "1.0.0".into(),
+                key: key.into(),
+                execution_context: execution_context.map(str::to_owned),
+                template: TemplateDraft {
+                    id: None,
+                    name: "Decision".into(),
+                    description: String::new(),
+                    scope: Scope::Personal,
+                    project: None,
+                    plugin: None,
+                    entrypoint: "draft.tex".into(),
+                    assets: Vec::new(),
+                    variables: Default::default(),
+                },
+            };
+        Ok(vec![
+            installed("basic", None),
+            installed("restricted", Some("private-case")),
+        ])
+    }
+}
+
+#[tokio::test]
+async fn plugin_list_reconciles_allowed_template_and_requires_matching_receipt()
+-> Result<()> {
+    let workspace = Workspace::start_with_agent(
+        json!({"contextMode":"personal"}),
+        Arc::new(InstalledTemplates),
+    )
+    .await?;
+    let scope = workspace.scope().await?;
+    let list = || TemplateOperation::List {
+        after: String::new(),
+    };
+    let compiler = ArchiveCompiler::default();
+    let expected_id = plugin_template_id(TENANT, "example-plugin", "basic");
+    let version = "9".repeat(64);
+
+    let result = workspace
+        .service
+        .compiler_templates_execution(
+            &scope,
+            "compiler-delegation",
+            &compiler,
+            list(),
+        )
+        .await?;
+    assert_eq!(result, json!({"items":[]}));
+    assert_eq!(
+        compiler.take_calls()?,
+        [
+            format!("put/{expected_id}"),
+            format!("publish/{expected_id}/{version}"),
+            "list/".into(),
+        ]
+    );
+
+    let unexpected = ArchiveCompiler {
+        returned_template_id: Some("8".repeat(32)),
+        ..ArchiveCompiler::default()
+    };
+    assert!(
+        workspace
+            .service
+            .compiler_templates_execution(
+                &scope,
+                "compiler-delegation",
+                &unexpected,
+                list()
+            )
+            .await
+            .is_err_and(|error| error.to_string() ==
+                "Compiler returned a different plugin template")
+    );
+    assert_eq!(unexpected.take_calls()?, [format!("put/{expected_id}")]);
+
+    workspace
+        .auth
+        .denied_permissions
+        .lock()
+        .map_err(|_| anyhow::anyhow!("test authorization poisoned"))?
+        .push(Permission::Use);
+    workspace
+        .service
+        .compiler_templates_execution(
+            &scope,
+            "compiler-delegation",
+            &compiler,
+            list(),
+        )
+        .await?;
+    assert_eq!(compiler.take_calls()?, ["list/"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn plugin_administration_stays_outside_specialized_workspaces()
+-> Result<()> {
+    let workspace = Workspace::start_with_agent(
+        json!({"executionContext":"private-case"}),
+        Arc::new(InstalledTemplates),
+    )
+    .await?;
+    let scope = workspace.scope().await?;
+    let compiler = ArchiveCompiler::default();
+    assert!(workspace.service.compiler_templates_execution(&scope, "compiler-delegation", &compiler, TemplateOperation::PluginCatalog).await.is_err_and(|error| error.to_string() == "Template administration is unavailable inside specialized chats"));
+    assert!(compiler.take_calls()?.is_empty());
+    assert!(
+        workspace
+            .relationships
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("template relationships poisoned"))?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn plugin_catalog_and_enable_follow_tenant_permission() -> Result<()> {
+    let workspace = Workspace::start_with_agent(
+        json!({"contextMode":"personal"}),
+        Arc::new(InstalledTemplates),
+    )
+    .await?;
+    let scope = workspace.scope().await?;
+    let compiler = ArchiveCompiler::default();
+    let catalog = workspace
+        .service
+        .compiler_templates_execution(
+            &scope,
+            "compiler-delegation",
+            &compiler,
+            TemplateOperation::PluginCatalog,
+        )
+        .await?;
+    assert_eq!(
+        catalog
+            .pointer("/items/0/plugin_id")
+            .and_then(Value::as_str),
+        Some("example-plugin")
+    );
+    assert_eq!(
+        catalog.pointer("/items/0/enabled").and_then(Value::as_bool),
+        Some(true)
+    );
+
+    let request = || TemplateOperation::EnablePlugin {
+        plugin_id: "example-plugin".into(),
+        enabled: true,
+    };
+    let enabled = workspace
+        .service
+        .compiler_templates_execution(
+            &scope,
+            "compiler-delegation",
+            &compiler,
+            request(),
+        )
+        .await?;
+    assert_eq!(enabled, json!({"enabled":true}));
+    workspace
+        .auth
+        .denied_permissions
+        .lock()
+        .map_err(|_| anyhow::anyhow!("test authorization poisoned"))?
+        .push(Permission::Manage);
+    assert!(
+        workspace
+            .service
+            .compiler_templates_execution(
+                &scope,
+                "compiler-delegation",
+                &compiler,
+                request()
+            )
+            .await
+            .is_err_and(
+                |error| error.to_string() == "Plugin administration denied"
+            )
+    );
+
+    let relationships = workspace
+        .relationships
+        .0
+        .lock()
+        .map_err(|_| anyhow::anyhow!("template relationships poisoned"))?;
+    let relations: Vec<_> = relationships
+        .iter()
+        .map(|edge| edge.relation.as_str())
+        .collect();
+    assert_eq!(relations, ["parent", "enabled"]);
+    assert!(compiler.take_calls()?.is_empty());
     Ok(())
 }

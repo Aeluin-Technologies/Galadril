@@ -3,11 +3,14 @@ use galadril_document_compiler::delegation::{
     Action, AuthorizationRequest, Grant, TemplatePolicy,
 };
 use galadril_document_compiler::domain::{MAX_PDF_BYTES, Scope, validate_id};
-use galadril_document_compiler::tools::plugin_template_id;
+use galadril_document_compiler::tools::{
+    PluginTemplate, TemplateOperation, plugin_template_id,
+};
 use sha2::Digest as _;
 
 use super::*;
 use crate::application::ports::access_store::AccessTuple;
+use crate::application::ports::document_compiler::DocumentCompiler;
 
 pub struct CompiledArtifact<'a> {
     pub id: &'a str,
@@ -49,6 +52,9 @@ async fn admit_archive_jobs<'a>(
     let unique: std::collections::BTreeSet<&str> =
         jobs.iter().map(String::as_str).collect();
     ensure!(unique.len() == jobs.len(), "Duplicate compilation job");
+    for job in jobs {
+        validate_id(job, 64)?;
+    }
     Ok(limit.acquire().await?)
 }
 
@@ -493,10 +499,10 @@ impl PengoloService {
         .await
     }
 
-    /// Checks the authority that produced the output independently of its
-    /// storage destination. A private project's output may live in the
-    /// owner's personal library.
-    async fn authorize_compiler_publication(
+    /// Checks current project and generation authority independently of the
+    /// output library. A private project's output may live in the owner's
+    /// personal library.
+    async fn authorize_compiler_origin(
         &self,
         actor: &Principal<'_>,
         scope: &CompilerExecution,
@@ -541,7 +547,7 @@ impl PengoloService {
     ) -> Result<Value> {
         use sha2::{Digest, Sha256};
         let actor = &scope.actor();
-        self.authorize_compiler_publication(actor, scope).await?;
+        self.authorize_compiler_origin(actor, scope).await?;
         let CompiledArtifact {
             id: job,
             name,
@@ -624,7 +630,7 @@ impl PengoloService {
             self.objects
                 .write_staging(&staged, axum::body::Bytes::from(pdf))
                 .await?;
-            self.authorize_compiler_publication(actor, scope).await?;
+            self.authorize_compiler_origin(actor, scope).await?;
             self.store
                 .promote_file(
                     actor.tenant,
@@ -700,6 +706,13 @@ fn validate_scope(grant: &Grant, policy: &TemplatePolicy) -> Result<()> {
     Ok(())
 }
 
+struct TemplateExport {
+    template_id: String,
+    version: String,
+    paths: Vec<String>,
+    name: String,
+}
+
 static ARCHIVE_LIMIT: std::sync::OnceLock<tokio::sync::Semaphore> =
     std::sync::OnceLock::new();
 
@@ -707,26 +720,25 @@ impl PengoloService {
     pub async fn compiler_templates(
         &self,
         token: &str,
-        compiler: &dyn crate::application::ports::document_compiler::DocumentCompiler,
-        operation: galadril_document_compiler::tools::TemplateOperation,
+        compiler: &dyn DocumentCompiler,
+        operation: TemplateOperation,
     ) -> Result<Value> {
         let scope = self.compiler_context(token).await?;
         self.compiler_templates_execution(&scope, token, compiler, operation)
             .await
     }
 
+    /// Routes a scoped compiler operation after live authorization of its
+    /// workspace or chat origin.
     pub async fn compiler_templates_execution(
         &self,
         scope: &CompilerExecution,
         token: &str,
-        compiler: &dyn crate::application::ports::document_compiler::DocumentCompiler,
-        operation: galadril_document_compiler::tools::TemplateOperation,
+        compiler: &dyn DocumentCompiler,
+        operation: TemplateOperation,
     ) -> Result<Value> {
-        use galadril_document_compiler::tools::TemplateOperation;
         let actor = scope.actor();
-        self.verify(&actor).await?;
-        let tenant = actor.tenant.to_owned();
-        let context = actor.context;
+        self.authorize_compiler_origin(&actor, scope).await?;
         let execution = match scope.execution_context.as_deref() {
             Some(execution) => registered_context(
                 &self.agent.capabilities().await?,
@@ -765,11 +777,11 @@ impl PengoloService {
                         .auth
                         .is_authorized(
                             actor.user,
-                            &tenant,
+                            actor.tenant,
                             Permission::Use,
                             "document_plugin",
                             &item.plugin_id,
-                            Some(context),
+                            Some(actor.context),
                         )
                         .await?;
                     items.push(json!({"plugin_id":item.plugin_id,"plugin_version":item.plugin_version,"key":item.key,"name":item.template.name,"enabled":enabled}));
@@ -781,11 +793,11 @@ impl PengoloService {
                     self.auth
                         .is_authorized(
                             actor.user,
-                            &tenant,
+                            actor.tenant,
                             Permission::Manage,
                             "tenant",
-                            &tenant,
-                            Some(context)
+                            actor.tenant,
+                            Some(actor.context)
                         )
                         .await?,
                     "Plugin administration denied"
@@ -803,75 +815,26 @@ impl PengoloService {
                     resource_id: plugin_id.clone(),
                     relation: relation.into(),
                     subject_type: "tenant".into(),
-                    subject_id: tenant.clone(),
+                    subject_id: actor.tenant.into(),
                     subject_relation: String::new(),
                 };
-                self.access.set(&tenant, &tuple("parent"), true).await?;
-                self.access.set(&tenant, &tuple("enabled"), enabled).await?;
+                self.access
+                    .set(actor.tenant, &tuple("parent"), true)
+                    .await?;
+                self.access
+                    .set(actor.tenant, &tuple("enabled"), enabled)
+                    .await?;
                 Ok(json!({"enabled":enabled}))
             },
             TemplateOperation::List { after } => {
-                for item in self.agent.document_templates().await? {
-                    if item.execution_context.is_some() &&
-                        item.execution_context != execution
-                    {
-                        continue;
-                    }
-
-                    if !self
-                        .auth
-                        .is_authorized(
-                            actor.user,
-                            &tenant,
-                            Permission::Use,
-                            "document_plugin",
-                            &item.plugin_id,
-                            Some(context),
-                        )
-                        .await?
-                    {
-                        continue;
-                    }
-                    let mut template = item.template;
-                    template.id = Some(plugin_template_id(
-                        &tenant,
-                        &item.plugin_id,
-                        &item.key,
-                    ));
-                    template.scope = Scope::Plugin;
-                    template.plugin = Some(item.plugin_id);
-                    template.project = None;
-                    match compiler
-                        .templates(token, TemplateOperation::Put { template })
-                        .await
-                    {
-                        Ok(reference) => {
-                            let id = reference
-                                .get("template_id")
-                                .and_then(Value::as_str)
-                                .context("Invalid plugin template")?;
-                            let version = reference
-                                .get("version")
-                                .and_then(Value::as_str)
-                                .context("Invalid plugin revision")?;
-                            compiler
-                                .templates(
-                                    token,
-                                    TemplateOperation::Publish {
-                                        template_id: id.into(),
-                                        version: version.into(),
-                                    },
-                                )
-                                .await?;
-                        },
-                        Err(_) => tracing::warn!(
-                            event.name = "document_compiler.plugin.template_unavailable"
-                        ),
-                    }
-                }
-                compiler
-                    .templates(token, TemplateOperation::List { after })
-                    .await
+                self.list_compiler_templates(
+                    &actor,
+                    execution.as_deref(),
+                    token,
+                    compiler,
+                    after,
+                )
+                .await
             },
             TemplateOperation::Put { template } => {
                 ensure!(
@@ -889,41 +852,15 @@ impl PengoloService {
                 paths,
                 name,
             } => {
-                let _permit = ARCHIVE_LIMIT
-                    .get_or_init(|| tokio::sync::Semaphore::new(2))
-                    .acquire()
-                    .await?;
-                ensure!(
-                    !paths.is_empty() && paths.len() <= 64,
-                    "Invalid export selection"
-                );
-                let template =
-                    compiler.template(token, &template_id, &version).await?;
-                let mut archive =
-                    galadril_document_compiler::archive::Archive::new();
-                for path in &paths {
-                    let asset = template
-                        .assets
-                        .iter()
-                        .find(|asset| asset.path == *path)
-                        .context("Export file unavailable")?;
-                    archive.add(path, &asset.data)?;
-                }
-                let identity = format!(
-                    "{:x}",
-                    sha2::Sha256::digest(serde_json::to_vec(&(
+                self.export_compiler_template(
+                    scope,
+                    token,
+                    compiler,
+                    TemplateExport {
                         template_id,
                         version,
-                        paths
-                    ))?)
-                );
-                self.publish_compiler_artifact(
-                    scope,
-                    CompiledArtifact {
-                        id: &identity,
-                        name: &name,
-                        mime: "application/zip",
-                        bytes: archive.finish()?,
+                        paths,
+                        name,
                     },
                 )
                 .await
@@ -932,10 +869,152 @@ impl PengoloService {
         }
     }
 
+    /// Reconciles only installed templates visible to the current scope.
+    async fn list_compiler_templates(
+        &self,
+        actor: &Principal<'_>,
+        execution: Option<&str>,
+        token: &str,
+        compiler: &dyn DocumentCompiler,
+        after: String,
+    ) -> Result<Value> {
+        for item in self.agent.document_templates().await? {
+            if item.execution_context.is_some() &&
+                item.execution_context.as_deref() != execution
+            {
+                continue;
+            }
+
+            if !self
+                .auth
+                .is_authorized(
+                    actor.user,
+                    actor.tenant,
+                    Permission::Use,
+                    "document_plugin",
+                    &item.plugin_id,
+                    Some(actor.context),
+                )
+                .await?
+            {
+                continue;
+            }
+            self.sync_installed_compiler_template(
+                actor, item, token, compiler,
+            )
+            .await?;
+        }
+        compiler
+            .templates(token, TemplateOperation::List { after })
+            .await
+    }
+
+    /// Publishes the exact installed template revision returned by the
+    /// compiler. A failed upsert does not hide the rest of the catalog.
+    async fn sync_installed_compiler_template(
+        &self,
+        actor: &Principal<'_>,
+        item: PluginTemplate,
+        token: &str,
+        compiler: &dyn DocumentCompiler,
+    ) -> Result<()> {
+        let mut template = item.template;
+        let id = plugin_template_id(actor.tenant, &item.plugin_id, &item.key);
+        template.id = Some(id.clone());
+        template.scope = Scope::Plugin;
+        template.plugin = Some(item.plugin_id);
+        template.project = None;
+        match compiler
+            .templates(token, TemplateOperation::Put { template })
+            .await
+        {
+            Ok(reference) => {
+                ensure!(
+                    reference.get("template_id").and_then(Value::as_str) ==
+                        Some(id.as_str()),
+                    "Compiler returned a different plugin template"
+                );
+                let version = reference
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .context("Invalid plugin revision")?;
+                compiler
+                    .templates(
+                        token,
+                        TemplateOperation::Publish {
+                            template_id: id,
+                            version: version.into(),
+                        },
+                    )
+                    .await?;
+            },
+            Err(_) => tracing::warn!(
+                event.name = "document_compiler.plugin.template_unavailable"
+            ),
+        }
+        Ok(())
+    }
+
+    /// Resolves an authorized compiler revision and copies the selected
+    /// assets into a bounded archive.
+    async fn export_compiler_template(
+        &self,
+        scope: &CompilerExecution,
+        token: &str,
+        compiler: &dyn DocumentCompiler,
+        export: TemplateExport,
+    ) -> Result<Value> {
+        let TemplateExport {
+            template_id,
+            version,
+            paths,
+            name,
+        } = export;
+        ensure!(
+            !paths.is_empty() && paths.len() <= 64,
+            "Invalid export selection"
+        );
+        let _permit = ARCHIVE_LIMIT
+            .get_or_init(|| tokio::sync::Semaphore::new(2))
+            .acquire()
+            .await?;
+        self.authorize_compiler_origin(&scope.actor(), scope)
+            .await?;
+        let template =
+            compiler.template(token, &template_id, &version).await?;
+        let mut archive = galadril_document_compiler::archive::Archive::new();
+        for path in &paths {
+            let asset = template
+                .assets
+                .iter()
+                .find(|asset| asset.path == *path)
+                .context("Export file unavailable")?;
+            archive.add(path, &asset.data)?;
+        }
+        let identity = format!(
+            "{:x}",
+            sha2::Sha256::digest(serde_json::to_vec(&(
+                template_id,
+                version,
+                paths
+            ))?)
+        );
+        self.publish_compiler_artifact(
+            scope,
+            CompiledArtifact {
+                id: &identity,
+                name: &name,
+                mime: "application/zip",
+                bytes: archive.finish()?,
+            },
+        )
+        .await
+    }
+
     pub async fn save_compiled_batch(
         &self,
         token: &str,
-        compiler: &dyn crate::application::ports::document_compiler::DocumentCompiler,
+        compiler: &dyn DocumentCompiler,
         jobs: &[String],
         name: &str,
     ) -> Result<Value> {
@@ -948,7 +1027,7 @@ impl PengoloService {
         &self,
         scope: &CompilerExecution,
         token: &str,
-        compiler: &dyn crate::application::ports::document_compiler::DocumentCompiler,
+        compiler: &dyn DocumentCompiler,
         jobs: &[String],
         name: &str,
     ) -> Result<Value> {
@@ -958,6 +1037,8 @@ impl PengoloService {
             jobs,
         )
         .await?;
+        self.authorize_compiler_origin(&scope.actor(), scope)
+            .await?;
         let mut archive = galadril_document_compiler::archive::Archive::new();
         for (index, job) in jobs.iter().enumerate() {
             let pdf = compiler.pdf(token, job).await?;
@@ -1026,7 +1107,7 @@ mod tests {
     #[tokio::test]
     async fn cancelling_an_admitted_archive_releases_its_slot() {
         let limit = tokio::sync::Semaphore::new(1);
-        let jobs = ["first".into(), "second".into()];
+        let jobs = ["1".repeat(64), "2".repeat(64)];
         let mut assembly = Box::pin(async {
             let _permit = admit_archive_jobs(&limit, &jobs).await?;
             std::future::pending::<Result<()>>().await
