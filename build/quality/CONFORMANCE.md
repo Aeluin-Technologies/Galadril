@@ -792,11 +792,25 @@ readiness with one event and is joined before replacement.
 
 The isolated `filelock` 4.2.1 override aligns the two Python locks. Both
 versions pass the same four BuildBuddy targets, including mutual exclusion
-and reuse of a shared CPU cache across two processes. The durable follow-up
-updates the Galadril HippoRAG package declaration and retests the fresh
-resolution.
+and reuse of a shared CPU cache across two processes. The durable update
+`fda6c4578` declares `filelock>=4.2.1,<5` in the Galadril HippoRAG package
+and resolves 4.2.1 in both locks. The same four BuildBuddy targets pass.
+The standalone wheel declares the new range and its complete installation
+plan resolves both the minimum and the default selected version.
 [Reference](https://app.buildbuddy.io/invocation/913d106f-7caa-48f2-9dbb-92b61c11e651)
-· [Override experiment](https://app.buildbuddy.io/invocation/74efdfe5-2312-4d36-96f2-62a13b7dcd2f).
+· [Override experiment](https://app.buildbuddy.io/invocation/74efdfe5-2312-4d36-96f2-62a13b7dcd2f)
+· [Durable update](https://app.buildbuddy.io/invocation/e9e5b9b9-f4b4-4366-a7b8-3db3f559c065)
+· [Standalone plan](https://app.buildbuddy.io/invocation/ae111a59-e46d-4004-80ef-6eb68aa11c1b).
+
+Both previously failing core targets pass together on `17619107c` with
+fresh test results. Rustdoc passes on that revision. The periodic assistant
+scenario passes in 899.3 seconds after authenticating the two negative-case
+tenants before asserting the Pengolo refusals. The latest global replay at
+`0e267c2a6` includes the password-flow browser synchronizations and the
+FileLock update.
+[Core regressions](https://app.buildbuddy.io/invocation/d99ad7a2-166f-4e1f-ab37-bce43d715860)
+· [Rustdoc](https://app.buildbuddy.io/invocation/b085533f-1851-4839-8860-2c8a0fe94b72)
+· [Periodic assistant](https://app.buildbuddy.io/invocation/1af7da3b-dfa8-434f-9d11-86e0eaf8f4f6).
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
