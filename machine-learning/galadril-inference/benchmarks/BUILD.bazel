@@ -61,7 +61,7 @@ py_test(
     name = "test_model_runtime",
     srcs = ["test_model_runtime.py"],
     deps = [
-        ":benchmarks",
+        "//machine-learning/galadril-inference/benchmarks",
         "@pip//pillow",
         "@pip//pydantic",
         "@pip//pytest",
