@@ -438,10 +438,10 @@ class MailService:
                 follow_redirects=False,
             ) as response:
                 # Decompression can allocate beyond the limit before yielding.
-                coding = response.headers.get("content-encoding", "identity")
-                if (
-                    response.status_code != 200
-                    or coding.strip().lower() != "identity"
+                if response.status_code != 200 or (
+                    "content-encoding" in response.headers
+                    and response.headers["content-encoding"].strip().lower()
+                    != "identity"
                 ):
                     raise MailError(unavailable)
                 async for chunk in response.aiter_bytes():
