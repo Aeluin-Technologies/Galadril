@@ -29,6 +29,15 @@ per directional dependency with:
 - `supports_counterfactual`, indicating that the resulting graph is a DAG that
 can be fitted as a DoWhy structural causal model.
 
+For forward interventions and factual counterfactuals, `WhatIfSimulator`
+fits a continuous, invertible additive-noise model to a caller-supplied DAG
+and numerical observations. Each graph label must identify a column. Labels
+of parents of the same node must be mutually orderable so DoWhy can use a
+stable feature order. Fitting leaves the supplied graph untouched.
+Counterfactuals recover observation-specific noise before applying the
+intervention. Their interpretation depends on the supplied causal model and
+its assumptions.
+
 PCMCI is the only observational discovery algorithm in Amarth. The former
 NOTEARS, DirectLiNGAM, and Peter-Clark adapters were removed because ESKG
 inference is explicitly time-ordered. Static input must provide an existing

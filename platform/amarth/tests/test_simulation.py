@@ -40,6 +40,52 @@ def test_counterfactual_preserves_observed_noise() -> None:
     assert changed.loc[0, "outcome"] == pytest.approx(7.5)
 
 
+@pytest.mark.parametrize(
+    ("slope", "factual_noise"), [(-2.0, -0.5), (0.0, 0.1), (2.0, 0.5)]
+)
+def test_empty_counterfactual_preserves_observations_and_graph(
+    slope: float, factual_noise: float
+) -> None:
+    """Preserves the factual world without adding fitted state to the input DAG."""
+    graph = nx.DiGraph([("cause", "outcome")])
+    graph.nodes["cause"]["unit"] = "count"
+    graph.edges["cause", "outcome"]["confidence"] = 0.8
+    frame = pd.DataFrame(
+        {
+            "cause": [0.0, 1.0, 2.0, 3.0],
+            "outcome": [1.0 + slope * n for n in range(4)],
+        }
+    )
+    observed = pd.DataFrame(
+        {
+            "cause": [1.0, 2.0],
+            "outcome": [1.0 + slope + factual_noise, 1.0 + 2.0 * slope],
+        }
+    )
+
+    simulator = WhatIfSimulator.fit(frame, graph)
+    simulator.remove_antecedent(frame, "cause", sample_count=2)
+    unchanged = simulator.counterfactual(observed, {})
+
+    pd.testing.assert_frame_equal(unchanged, observed)
+    assert graph.nodes["cause"] == {"unit": "count"}
+    assert graph.nodes["outcome"] == {}
+    assert graph.edges["cause", "outcome"] == {"confidence": 0.8}
+
+
+def test_fit_rejects_incomparable_parents_of_one_node() -> None:
+    """Rejects mixed parent labels where DoWhy needs a common sort order."""
+    graph = nx.DiGraph([(10, "outcome"), ("cause", "outcome")])
+    frame = pd.DataFrame(
+        {10: [0.0, 1.0], "cause": [1.0, 0.0], "outcome": [0.0, 1.0]}
+    )
+
+    with pytest.raises(
+        ValueError, match="parents of each node must be mutually orderable"
+    ):
+        WhatIfSimulator.fit(frame, graph)
+
+
 def test_fit_rejects_cycles_and_missing_variables() -> None:
     """Rejects graph structures that cannot define a valid SCM."""
     cyclic = nx.DiGraph([("a", "b"), ("b", "a")])
@@ -101,9 +147,9 @@ def test_fit_assigns_root_and_child_mechanisms() -> None:
 
 def test_intervention_and_counterfactual_delegate_atomic_functions() -> None:
     """Builds constant intervention functions for both simulation modes."""
-    model = MagicMock()
-    model.graph = nx.DiGraph([("cause", "outcome")])
-    simulator = WhatIfSimulator(_model=model)
+    graph = nx.DiGraph([("cause", "outcome")])
+    frame = pd.DataFrame({"cause": [1.0, 2.0], "outcome": [2.0, 4.0]})
+    simulator = WhatIfSimulator.fit(frame, graph)
     expected = pd.DataFrame({"outcome": [4.0]})
     with (
         patch(
@@ -127,9 +173,9 @@ def test_intervention_and_counterfactual_delegate_atomic_functions() -> None:
 
 def test_intervention_and_removal_reject_unknown_or_invalid_input() -> None:
     """Validates intervention counts and node identities before invoking DoWhy."""
-    model = MagicMock()
-    model.graph = nx.DiGraph([("cause", "outcome")])
-    simulator = WhatIfSimulator(_model=model)
+    graph = nx.DiGraph([("cause", "outcome")])
+    frame = pd.DataFrame({"cause": [1.0, 2.0], "outcome": [2.0, 4.0]})
+    simulator = WhatIfSimulator.fit(frame, graph)
     with pytest.raises(ValueError, match="sample_count must be positive"):
         simulator.intervene({}, sample_count=0)
     with pytest.raises(ValueError, match="unknown intervention nodes"):
