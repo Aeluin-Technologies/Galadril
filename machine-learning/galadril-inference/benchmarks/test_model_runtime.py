@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+import sys
 import wave
 from pathlib import Path
+from types import ModuleType
 
 import model_runtime
 import pytest
@@ -259,6 +261,91 @@ class WhisperModel(FixtureModel):
         "download:float32",
         "load:[('compute_type', 'float32')]",
     ]
+
+
+def test_whisper_inactive_runtime_requires_explicit_opt_out(
+    tmp_path: Path,
+) -> None:
+    recording = _tiny_audio(tmp_path)
+    implementation = _IMPLEMENTATION.replace(
+        "diarization_enabled=True", "diarization_enabled=False"
+    )
+    args, output = _arguments(
+        tmp_path,
+        "whisper",
+        "--input",
+        str(recording),
+        implementation=implementation,
+    )
+    assert model_runtime.main(args) == 1
+    assert not output.exists()
+    assert (tmp_path / "runtime.events").read_text().splitlines()[
+        -1
+    ] == "cleanup"
+
+    assert model_runtime.main([*args, "--no-diarization"]) == 0
+    metadata = _Output.model_validate_json(output.read_text()).metadata
+    assert metadata.diarization is False
+    assert metadata.providers == ["CPUExecutionProvider"]
+
+
+@pytest.mark.parametrize("prepared_status", ["None", "SimpleNamespace()"])
+def test_whisper_missing_status_fails_instead_of_using_private_fields(
+    tmp_path: Path, prepared_status: str
+) -> None:
+    recording = _tiny_audio(tmp_path)
+    implementation = (
+        _IMPLEMENTATION
+        + """
+class WhisperModel(FixtureModel):
+    name = "whisper"
+    _embedding_inference = object()
+
+    def runtime_status(self):
+        return """
+        + prepared_status
+        + "\n"
+    )
+    args, output = _arguments(
+        tmp_path,
+        "whisper",
+        "--input",
+        str(recording),
+        implementation=implementation,
+    )
+    assert model_runtime.main(args) == 1
+    assert not output.exists()
+
+
+def test_empty_audio_is_rejected_before_backend_setup(tmp_path: Path) -> None:
+    recording = tmp_path / "empty.wav"
+    with wave.open(str(recording), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(16_000)
+        stream.writeframes(b"")
+
+    args, output = _arguments(tmp_path, "whisper", "--input", str(recording))
+    assert model_runtime.main(args) == 1
+    assert not (tmp_path / "runtime.events").exists()
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("implementation", ["# missing model", "class :(\n"])
+def test_invalid_historical_file_restores_previous_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, implementation: str
+) -> None:
+    name = f"galadril_benchmark_timesfm_{abs(hash(tmp_path / 'implementation.py'))}"
+    previous = ModuleType(name)
+    monkeypatch.setitem(sys.modules, name, previous)
+    args, output = _arguments(
+        tmp_path, "timesfm", implementation=implementation
+    )
+
+    assert model_runtime.main(args) == 1
+    assert sys.modules[name] is previous
+    assert not (tmp_path / "runtime.events").exists()
+    assert not output.exists()
 
 
 def test_prediction_error_keeps_primary_failure_and_cleans_up(
