@@ -26,6 +26,34 @@ use crate::domain::document_retrieval::{
     validate_extracted_facts,
 };
 
+const MAX_INDEX_WARNINGS: usize = 8;
+
+/// Keeps the persistence signals for retry or denial within the warning
+/// budget.
+fn bound_index_warnings(warnings: &mut Vec<String>) {
+    if warnings.len() <= MAX_INDEX_WARNINGS {
+        return;
+    }
+
+    let mut transitions = Vec::new();
+    for warning in warnings.extract_if(.., |warning| {
+        matches!(
+            warning.as_str(),
+            "embeddings_unavailable" |
+                "extraction_unavailable" |
+                "graph_extraction_unavailable" |
+                "graph_extraction_unauthorized"
+        )
+    }) {
+        if !transitions.contains(&warning) {
+            transitions.push(warning);
+        }
+    }
+
+    warnings.truncate(MAX_INDEX_WARNINGS - transitions.len());
+    warnings.extend(transitions);
+}
+
 /// An image enriches its passage, while the following slots embed text facts.
 fn image_slots(fact_count: usize, image: Option<&str>) -> Vec<Option<&str>> {
     match image {
@@ -804,7 +832,7 @@ impl DocumentRetrieval {
             ensure!(
                 parsed.units.len() <= 2048 &&
                     parsed.parser_revision.len() <= 128 &&
-                    parsed.warnings.len() <= 8,
+                    parsed.warnings.len() <= MAX_INDEX_WARNINGS,
                 "Invalid parsed evidence"
             );
             ensure!(
@@ -863,7 +891,7 @@ impl DocumentRetrieval {
         }
         if !indexed_units.is_empty() {
             let mut pending = warnings.clone();
-            pending.truncate(7);
+            pending.truncate(MAX_INDEX_WARNINGS - 1);
             pending.push("enrichment_pending".into());
             self.index.checkpoint(tenant, job, &pending).await?;
         }
@@ -896,7 +924,7 @@ impl DocumentRetrieval {
                         "Invalid extraction count"
                     );
                     ensure!(
-                        extracted.warnings.len() <= 8,
+                        extracted.warnings.len() <= MAX_INDEX_WARNINGS,
                         "Extraction warnings exceed limit"
                     );
                     extraction_complete = extracted.passages.len() == 1 &&
@@ -989,7 +1017,7 @@ impl DocumentRetrieval {
                 self.index.complete(tenant, job, units).await?;
             }
         }
-        warnings.truncate(8);
+        bound_index_warnings(&mut warnings);
         self.index
             .progress(tenant, job, IndexStage::Publishing, 95)
             .await?;
@@ -1042,6 +1070,10 @@ impl DocumentRetrieval {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "documents/index_tests.rs"]
+mod index_tests;
 
 #[cfg(test)]
 mod tests {
