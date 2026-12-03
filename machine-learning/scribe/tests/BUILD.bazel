@@ -2,6 +2,21 @@
 load("@rules_python//python:defs.bzl", "py_test")
 
 py_test(
+    name = "background_lifecycle_test",
+    srcs = ["test_background_lifecycle.py"],
+    main = "test_background_lifecycle.py",
+    legacy_create_init = False,
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "@pip//fastapi",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pydantic_ai_slim",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
     name = "legal_mcp_unavailable_test",
     srcs = ["test_legal_mcp_unavailable.py"],
     main = "test_legal_mcp_unavailable.py",
