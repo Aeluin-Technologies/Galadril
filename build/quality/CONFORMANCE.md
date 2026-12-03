@@ -131,9 +131,10 @@ workspace Rustdoc.
 
 ### Implementation assignments
 
-This session has three concurrent implementation slots. Each slot owns a
-bounded set of files in an isolated worktree. The integration owner manages
-the queue, shared contracts, lockfiles, workspace CI and this inventory.
+The first continuation used three concurrent implementation slots. The
+parallel continuation below tracks the newer work. Each slot owns a bounded
+set of files in an isolated worktree. The integration owner manages the queue,
+shared contracts, lockfiles, workspace CI and this inventory.
 
 | Scope | Implementation lot | State |
 | --- | --- | --- |
@@ -574,6 +575,50 @@ publishing platforms with the strict lockfile. The invocation only built
 the image artifacts. [BuildBuddy image build](https://app.buildbuddy.io/invocation/a91acd95-46a8-4ff4-acb9-5834ce9fc6a7).
 The separate database image test passed on `711e78b19`.
 [Database image validation](https://app.buildbuddy.io/invocation/44effe78-e13c-4fa8-89d3-6418ab9a440a).
+
+### Parallel continuation from `3e356a9b4`
+
+The original integration checkout was clean at `3e356a9b4`. Its Git metadata
+is read-only in the execution sandbox. A local shared Git clone preserves that
+commit as the integration base, with detached worktrees for implementation.
+The main checkout and its existing lockfile edit remain separate. Only signed-off
+local commits are collected on the integration branch.
+
+On the older presubmit snapshot `8375c7e7d`, the core partition passed all
+296 tests and pipeline lifecycle passed in 514.7 seconds. The remaining E2E
+partition reached its 55-minute limit. These runs precede the current changes.
+[Core](https://app.buildbuddy.io/invocation/cccd4903-23ae-4e31-a1b4-34fd1d8393d1)
+· [Pipeline lifecycle](https://app.buildbuddy.io/invocation/d66013d6-6460-4882-bdfd-80fce4d6a792)
+· [E2E timeout](https://app.buildbuddy.io/invocation/ff532a5c-03e5-469c-b177-d2bdad55976b).
+
+The consolidated coverage run at `3e356a9b4` passed all 298 selected tests
+on Bazel 9.3.0. The source fingerprint and LCOV digest match the retained
+receipt. The report measures 7,860 functions, including 484 above 30 and
+1,153 in the review band. The 379 missing measurements keep the gate red.
+The largest missing groups include E2E, inference and ontology. The
+coverage query omits several Docker tests that own missing paths, including
+the database extensions, Envoy proxy and Vision SpiceDB contract tests.
+Their instrumented execution is being checked before any change in scope.
+[Coverage and report](https://app.buildbuddy.io/invocation/49038ce6-c44c-43b9-bc71-52fa8e881b09)
+· [Bazel test run](https://app.buildbuddy.io/invocation/691ded06-6e63-4be8-a67c-aaeb959c6030).
+
+| Scope | Current local checkpoint | Verification and open work |
+| --- | --- | --- |
+| Gateway search and graph | `03a6096a1` | Ranking and expansion behavior under scoped evidence. [Targeted checks](https://app.buildbuddy.io/invocation/4bd236a0-390d-4991-ae40-a400ff43c806). |
+| Registry and GOL | Agent commit `ddfd50cd3` | Published dependency generation and companion ownership. [Red](https://app.buildbuddy.io/invocation/1f0b3e9f-465d-4b74-98c7-a8762282669e) · [Rust checks](https://app.buildbuddy.io/invocation/b7a91d0c-1fba-4350-b81b-8b21f953af6a). |
+| Vision Compute | `337003d43`, `34a150dba` | Four uncached targets pass for bounded identity links. Replaced the private test entry point in a separate commit. [Coverage](https://app.buildbuddy.io/invocation/abcd1587-9a7f-409e-9b9c-f2e2352c453b) · [Public sink follow-up](https://app.buildbuddy.io/invocation/daca1a01-6adf-41f4-88f5-1743173bd7b6). |
+| Vision Vector Storage | `418156556` | One live authorization permit per write batch. 39 vector and 59 Compute cases plus Gazelle pass. All 21 functions measured, and the two earlier blocking scores fall to 19.01 and 10.05. [Tests](https://app.buildbuddy.io/invocation/693a97e1-79f5-4c0a-a007-53684ee7e28b) · [Coverage](https://app.buildbuddy.io/invocation/6b4b795a-1352-4151-86ff-91333e394cd4). PostgreSQL graph is the next independent lot. |
+| Vision memory, inference and routing | `1b6d6c6bf`, `0dd519345`, `f19ccc99c` | Validate memory passage correlation, drain cancelled native inferences and validate Scribe routing responses. Streaming shutdown, application execution and test doubles remain separate lots. [Memory](https://app.buildbuddy.io/invocation/66e905a6-0b9f-4c26-b0cc-27620329fca1) · [Inference](https://app.buildbuddy.io/invocation/12587f10-b502-44d7-81e7-07bd6557a611) · [Routing](https://app.buildbuddy.io/invocation/1a559b5d-cf44-4727-ad01-cd16bbb6a090). |
+| MCP and plugins | `1aa46ab74` | MCP legal overlap coverage and checks pass. The service report measures 98 functions and no blocking score. MCP document publication and Utils service typing remain independent. [MCP](https://app.buildbuddy.io/invocation/3b055712-3288-4b87-8ffe-6b11dfc50798). |
+| Scribe and compiler | `a7d0345f1`, `953bd0a8d` | No compiler Python diagnostic in the scoped BuildBuddy comparison, with 12 resolved and no new signature. Scribe resume is active. [Typing](https://app.buildbuddy.io/invocation/769166c7-87c5-4c11-b516-09b972391433) · [Scribe red](https://app.buildbuddy.io/invocation/8ecea624-de90-406c-bc47-17395387486e). |
+| Dashboard | `23ce9ff0c`, `1ad47d708` | Bind Access Map cursors to their query. The delayed response case reproduced in Chromium and passes locally. Strict remote verification remains in progress. |
+| Eru, inference models and Amarth | `628188c62`, `c5af0fa6a` | Eru merger clears 28 diagnostics, three scoped scores remain below 10, and Bazel and Gazelle pass. Amarth targeted checks, Eru LLM contracts and Prithvi remain active. [Eru](https://app.buildbuddy.io/invocation/cb88bf92-b7c3-4467-9929-86acd4e6ccd2) · [Amarth](https://app.buildbuddy.io/invocation/168dcb42-d967-4f83-84cd-770fef82fe05). |
+| Pipeline and development infrastructure | `1d623ca3a`, `3616226b8`, `92fe9802e` | Pipeline typing and direct parser/config test execution. Duplicate upstream edges also require compatibility with existing published unions. The bootstrap check passed five Bazel targets. [Pipeline](https://app.buildbuddy.io/invocation/1778701c-12ef-47ae-a713-30061d89411a) · [Bootstrap](https://app.buildbuddy.io/invocation/dc38b287-3167-454c-b74d-80ec03e96fda). |
+| Telemetry | Prior review retained | The 30 paths are identical to the reviewed tree at `a51ba1e61`. Consolidated BasedPyright has no telemetry diagnostic. The coverage report measures all 22 applicable functions, with a maximum score of 8.125. |
+
+Targeted evidence applies to each submitted source scope. Workspace strict
+typing, CRAP, source review, E2E and artifact results on the consolidated
+revision are still required.
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
