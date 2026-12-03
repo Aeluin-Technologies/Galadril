@@ -190,6 +190,150 @@ class EmailDrafting(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_native_mail_search_runs_only_after_explicit_account_selection(
+        self,
+    ) -> None:
+        from galadril_scribe.email import search_emails
+
+        async def run() -> None:
+            eligible = ("a" * 32, "b" * 32)
+            calls: list[JsonValue] = []
+
+            def gateway(request: httpx.Request) -> httpx.Response:
+                action = _JSON_OBJECT.validate_json(request.content)["request"]
+                calls.append(action)
+                self.assertEqual(
+                    request.headers["authorization"], "Bearer delegated"
+                )
+                if action == {"operation": "accounts"}:
+                    return httpx.Response(
+                        200,
+                        json=[
+                            {"id": eligible[0], "rights": ["read"]},
+                            {"id": "c" * 32, "rights": ["write"]},
+                            {
+                                "id": eligible[1],
+                                "rights": ["read"],
+                                "config": {"address": "owner@example.org"},
+                            },
+                        ],
+                    )
+                return httpx.Response(
+                    200, json={"items": [], "next_before": 41}
+                )
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(gateway)
+            ) as client:
+                ctx = _mail_context(client, capability="delegated")
+                result = _JSON_OBJECT.validate_json(
+                    await search_emails(ctx, "Alex")
+                )
+                self.assertEqual(
+                    result,
+                    {
+                        "status": "select_account",
+                        "accounts": [
+                            {"id": eligible[0], "address": ""},
+                            {"id": eligible[1], "address": "owner@example.org"},
+                        ],
+                    },
+                )
+                self.assertEqual(calls, [{"operation": "accounts"}])
+                page = _JSON_OBJECT.validate_json(
+                    await search_emails(
+                        ctx, "Alex", account=eligible[1], before=42
+                    )
+                )
+
+            self.assertEqual(
+                page,
+                {
+                    "status": "ok",
+                    "account": eligible[1],
+                    "page": {"items": [], "next_before": 41},
+                },
+            )
+            self.assertEqual(
+                calls[1:],
+                [
+                    {
+                        "operation": "messages",
+                        "account": eligible[1],
+                        "query": "Alex",
+                        "before": 42,
+                    }
+                ],
+            )
+
+        asyncio.run(run())
+
+    def test_native_mail_search_stops_when_the_account_catalogue_is_unusable(
+        self,
+    ) -> None:
+        from galadril_scribe.email import search_emails
+
+        async def run() -> None:
+            catalogues: tuple[tuple[JsonValue, str], ...] = (
+                ({"items": []}, "unavailable"),
+                ([{"id": None, "rights": ["read"]}], "unavailable"),
+                ([None, {"rights": ["write"]}], "no_readable_accounts"),
+            )
+            for catalogue, expected_status in catalogues:
+                with self.subTest(expected_status=expected_status):
+                    calls = 0
+
+                    def gateway(
+                        request: httpx.Request, catalogue: JsonValue = catalogue
+                    ) -> httpx.Response:
+                        nonlocal calls
+                        calls += 1
+                        body = _JSON_OBJECT.validate_json(request.content)
+                        self.assertEqual(
+                            body["request"], {"operation": "accounts"}
+                        )
+                        return httpx.Response(200, json=catalogue)
+
+                    async with httpx.AsyncClient(
+                        transport=httpx.MockTransport(gateway)
+                    ) as client:
+                        result = _JSON_OBJECT.validate_json(
+                            await search_emails(
+                                _mail_context(client, capability="delegated"),
+                                "Alex",
+                            )
+                        )
+
+                    self.assertEqual(result["status"], expected_status)
+                    self.assertEqual(calls, 1)
+
+        asyncio.run(run())
+
+    def test_native_mail_search_rejects_bad_inputs_before_contacting_gateway(
+        self,
+    ) -> None:
+        from galadril_scribe.email import search_emails
+        from pydantic_ai import ModelRetry
+
+        async def run() -> None:
+            invalid_inputs = (
+                ("x" * 513, None, 0),
+                ("subject\n", None, 0),
+                ("subject", "unknown", 0),
+                ("subject", None, -1),
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(
+                    lambda request: self.fail("Invalid search reached Gateway")
+                )
+            ) as client:
+                ctx = _mail_context(client)
+                for query, account, before in invalid_inputs:
+                    with self.assertRaises(ModelRetry):
+                        await search_emails(ctx, query, account, before)
+
+        asyncio.run(run())
+
     def test_native_mail_tools_report_denial_without_claiming_a_quota(
         self,
     ) -> None:
