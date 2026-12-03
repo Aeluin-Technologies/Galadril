@@ -1,18 +1,50 @@
 """Provider boundaries reject secret redirection and unbounded remote payloads."""
 
+from __future__ import annotations
+
 import imaplib
 import smtplib
 import unittest
-from unittest.mock import MagicMock, patch
+from email.headerregistry import AddressHeader
+from email.message import EmailMessage
+from typing import Literal
+from unittest.mock import MagicMock, Mock, patch
 
-from galadril_plugins.utils.models import ConnectionInput, Credentials
+from galadril_plugins.utils.models import (
+    ConnectionInput,
+    Credentials,
+    MailMessage,
+)
 from galadril_plugins.utils.store import MailError
 from galadril_plugins.utils.transport import (
     MailTransport,
     SafeIMAP,
+    SafeSMTP,
     resolve_host,
 )
 from pydantic import SecretStr
+
+
+def _session(
+    transport_type: type[SafeIMAP] | type[SafeSMTP], **operations: Mock
+) -> MagicMock:
+    client = MagicMock(spec_set=transport_type)
+    client.configure_mock(__enter__=Mock(return_value=client), **operations)
+    return client
+
+
+def _body_text(
+    message: EmailMessage[str, str], subtype: Literal["html", "plain"]
+) -> str:
+    part = message.get_body((subtype,))
+    assert part is not None, f"Expected a text/{subtype} MIME part"
+    payload = part.get_payload(decode=True)
+    assert isinstance(payload, bytes), (
+        f"Expected a decoded text/{subtype} payload"
+    )
+    return payload.decode(
+        part.get_content_charset() or "ASCII", errors="replace"
+    )
 
 
 class TransportSecurity(unittest.TestCase):
@@ -25,14 +57,17 @@ class TransportSecurity(unittest.TestCase):
             imap_host="imap.example.org",
             smtp_host="smtp.example.org",
         )
-        smtp = MagicMock()
-        smtp.__enter__.return_value = smtp
-        smtp.login.side_effect = smtplib.SMTPAuthenticationError(
-            535, b"private provider response"
+        sendmail = Mock()
+        smtp = _session(
+            SafeSMTP,
+            login=Mock(
+                side_effect=smtplib.SMTPAuthenticationError(
+                    535, b"private provider response"
+                )
+            ),
+            sendmail=sendmail,
         )
-        incoming = MagicMock()
-        incoming.__enter__.return_value = incoming
-        incoming.noop.return_value = ("OK", [])
+        incoming = _session(SafeIMAP, noop=Mock(return_value=("OK", [])))
         with (
             patch(
                 "galadril_plugins.utils.transport.SafeSMTP", return_value=smtp
@@ -56,7 +91,7 @@ class TransportSecurity(unittest.TestCase):
                     ),
                 )
         self.assertNotIn("private provider response", str(raised.exception))
-        smtp.sendmail.assert_not_called()
+        sendmail.assert_not_called()
 
     def test_blank_imap_is_an_authenticated_sending_only_connection(
         self,
@@ -70,10 +105,14 @@ class TransportSecurity(unittest.TestCase):
         credentials = Credentials(
             username="smtp-user", password=SecretStr("private")
         )
-        smtp = MagicMock()
-        smtp.__enter__.return_value = smtp
-        smtp.sendmail.return_value = {}
-        smtp.noop.return_value = (250, b"OK")
+        login = Mock()
+        sendmail = Mock(return_value={})
+        smtp = _session(
+            SafeSMTP,
+            login=login,
+            sendmail=sendmail,
+            noop=Mock(return_value=(250, b"OK")),
+        )
         with (
             patch("galadril_plugins.utils.transport.SafeIMAP") as incoming,
             patch(
@@ -97,14 +136,12 @@ class TransportSecurity(unittest.TestCase):
                 0,
             )
         incoming.assert_not_called()
-        self.assertEqual(smtp.login.call_count, 2)
-        smtp.sendmail.assert_called_once_with(
+        self.assertEqual(login.call_count, 2)
+        sendmail.assert_called_once_with(
             "me@example.org", ("recipient@example.org",), b"Test"
         )
 
     def test_smtp2go_ports_require_tls_before_authentication(self) -> None:
-        from galadril_plugins.utils.transport import SafeSMTP
-
         for port in (25, 80, 443, 465, 587, 2525, 8025, 8465):
             with (
                 self.subTest(port=port),
@@ -130,10 +167,6 @@ class TransportSecurity(unittest.TestCase):
     def test_failed_starttls_closes_the_socket_without_authentication(
         self,
     ) -> None:
-        import smtplib
-
-        from galadril_plugins.utils.transport import SafeSMTP
-
         with (
             patch("smtplib.SMTP.__init__", return_value=None),
             patch.object(
@@ -169,13 +202,13 @@ class TransportSecurity(unittest.TestCase):
                 signature_html=signature,
             )
         )
-        html = message.get_body(preferencelist=("html",)).get_content()
+        html = _body_text(message, "html")
         self.assertIn("<strong>Anthony CHENOT--NOGUES</strong>", html)
         self.assertIn("Bien cordialement,<br>", html)
         self.assertIn("<small>Ce message", html)
         self.assertIn('src="https://static.example.org/logo.png"', html)
         self.assertIn('alt="Logo"', html)
-        plain = message.get_body(preferencelist=("plain",)).get_content()
+        plain = _body_text(message, "plain")
         self.assertIn("Anthony CHENOT--NOGUES", plain)
         self.assertNotIn("**Anthony", plain)
         self.assertIn("Logo", plain)
@@ -195,18 +228,16 @@ class TransportSecurity(unittest.TestCase):
             body="Reply",
         )
         signature = "<div>Line one\nLine two</div><small>{{ subject }}</small><tiny>Normal text</tiny>"
-        html = (
-            BytesParser(policy=policy.default)
-            .parsebytes(
+        html = _body_text(
+            BytesParser(policy=policy.default).parsebytes(
                 compose_reply(
                     "me@example.org",
                     value,
                     "<signature@example.org>",
                     signature_html=signature,
                 )
-            )
-            .get_body(preferencelist=("html",))
-            .get_content()
+            ),
+            "html",
         )
         self.assertIn("Line one<br>Line two", html)
         self.assertIn("![Injected]", html)
@@ -255,7 +286,9 @@ class TransportSecurity(unittest.TestCase):
         from galadril_plugins.utils.mime import compose_reply
         from galadril_plugins.utils.models import DraftInput
 
-        message = BytesParser(policy=policy.default).parsebytes(
+        message: EmailMessage[str, str] = BytesParser(
+            policy=policy.default
+        ).parsebytes(
             compose_reply(
                 "me@example.org",
                 DraftInput(to=("to@example.org",), subject="Test", body="Body"),
@@ -263,12 +296,11 @@ class TransportSecurity(unittest.TestCase):
                 sender_name="Équipe Anthony",
             )
         )
-        self.assertEqual(
-            message["From"].addresses[0].display_name, "Équipe Anthony"
-        )
-        self.assertEqual(
-            message["From"].addresses[0].addr_spec, "me@example.org"
-        )
+        sender = message["From"]
+        assert isinstance(sender, AddressHeader)
+        address = sender.addresses[0]
+        self.assertEqual(address.display_name, "Équipe Anthony")
+        self.assertEqual(address.addr_spec, "me@example.org")
         with self.assertRaises(ValueError):
             ConnectionInput(
                 name="Mailbox",
@@ -297,11 +329,8 @@ class TransportSecurity(unittest.TestCase):
             "<id@example.org>",
             signature_html="<p>Bien cordialement,<br>Anthony CHENOT--NOGUES</p><pre><code>Réf. : {{ ref }}</code></pre>",
         )
-        html = (
-            BytesParser(policy=policy.default)
-            .parsebytes(raw)
-            .get_body(preferencelist=("html",))
-            .get_content()
+        html = _body_text(
+            BytesParser(policy=policy.default).parsebytes(raw), "html"
         )
         self.assertIn("<pre><code>Réf. : " + ref + "</code></pre>", html)
 
@@ -332,12 +361,10 @@ class TransportSecurity(unittest.TestCase):
         )
         message = BytesParser(policy=policy.default).parsebytes(raw)
         self.assertEqual(message["X-Galadril-Reference"], ref)
-        html = message.get_body(preferencelist=("html",)).get_content()
+        html = _body_text(message, "html")
         self.assertIn("<code>" + ref + "</code>", html)
         self.assertNotIn("<img", html)
-        self.assertIn(
-            ref, message.get_body(preferencelist=("plain",)).get_content()
-        )
+        self.assertIn(ref, _body_text(message, "plain"))
         with self.assertRaises(ValueError):
             ResponseProfile(model="local", signature="{{ arbitrary_code }}")
 
@@ -364,25 +391,51 @@ class TransportSecurity(unittest.TestCase):
         )
         message = BytesParser(policy=policy.default).parsebytes(raw)
         self.assertIsNone(message.get("Bcc"))
-        html = message.get_body(preferencelist=("html",)).get_content()
+        html = _body_text(message, "html")
         self.assertIn("<b>Regards</b>", html)
         self.assertIn("&lt;plain text&gt;", html)
         self.assertNotIn("127.0.0.1", html)
         self.assertNotIn("<script", html)
 
     def test_authentication_failure_does_not_expose_provider_text(self) -> None:
-        from galadril_plugins.utils.transport import _login
-
-        client = MagicMock()
-        client.login.side_effect = imaplib.IMAP4.error("private provider text")
+        config = ConnectionInput(
+            name="Mail",
+            address="me@example.org",
+            imap_host="imap.example.org",
+            smtp_host="smtp.example.org",
+        )
         credentials = Credentials(username="user", password=SecretStr("secret"))
-        with self.assertRaisesRegex(MailError, "^AUTHENTICATION_FAILED$"):
-            _login(client, credentials)
+        client = _session(
+            SafeIMAP,
+            login=Mock(
+                side_effect=imaplib.IMAP4.error("private provider text")
+            ),
+        )
+        with (
+            patch(
+                "galadril_plugins.utils.transport.SafeIMAP", return_value=client
+            ),
+            patch(
+                "galadril_plugins.utils.transport.resolve_host",
+                return_value="8.8.8.8",
+            ),
+            self.assertRaisesRegex(MailError, "^AUTHENTICATION_FAILED$"),
+        ):
+            MailTransport().sync(config, credentials, Mock(), Mock(), Mock())
 
     def test_manual_server_probe_verifies_tls_without_authenticating(
         self,
     ) -> None:
-        imap, smtp = MagicMock(), MagicMock()
+        imap_login, imap_authenticate, smtp_login, send_message = (
+            Mock(),
+            Mock(),
+            Mock(),
+            Mock(),
+        )
+        imap = _session(
+            SafeIMAP, login=imap_login, authenticate=imap_authenticate
+        )
+        smtp = _session(SafeSMTP, login=smtp_login, send_message=send_message)
         with (
             patch(
                 "galadril_plugins.utils.transport.resolve_host",
@@ -404,10 +457,10 @@ class TransportSecurity(unittest.TestCase):
         outgoing.assert_called_once_with(
             "smtp.example.org", 587, "8.8.8.8", timeout=5
         )
-        imap.login.assert_not_called()
-        imap.authenticate.assert_not_called()
-        smtp.login.assert_not_called()
-        smtp.send_message.assert_not_called()
+        imap_login.assert_not_called()
+        imap_authenticate.assert_not_called()
+        smtp_login.assert_not_called()
+        send_message.assert_not_called()
 
     def test_initial_collection_can_start_with_new_mail_only(self) -> None:
         config = ConnectionInput(
@@ -417,14 +470,16 @@ class TransportSecurity(unittest.TestCase):
             smtp_host="smtp.example.org",
             initial_sync="new",
         )
-        client = MagicMock()
-        client.__enter__.return_value = client
-        client.select.return_value = ("OK", [])
-        client.response.side_effect = [
-            ("UIDVALIDITY", [b"7"]),
-            ("UIDNEXT", [b"100001"]),
-        ]
-        advance = MagicMock()
+        uid = Mock()
+        client = _session(
+            SafeIMAP,
+            select=Mock(return_value=("OK", [])),
+            response=Mock(
+                side_effect=[("UIDVALIDITY", [b"7"]), ("UIDNEXT", [b"100001"])]
+            ),
+            uid=uid,
+        )
+        advance = Mock()
         with (
             patch(
                 "galadril_plugins.utils.transport.SafeIMAP", return_value=client
@@ -438,11 +493,11 @@ class TransportSecurity(unittest.TestCase):
                 config,
                 Credentials(username="login", password=SecretStr("password")),
                 lambda folder: (None, 0),
-                MagicMock(),
+                Mock(),
                 advance,
             )
         self.assertEqual(count, 0)
-        client.uid.assert_not_called()
+        uid.assert_not_called()
         advance.assert_called_once_with("INBOX", 7, 100000)
 
     def test_sparse_history_advances_bounded_uid_windows(self) -> None:
@@ -453,15 +508,16 @@ class TransportSecurity(unittest.TestCase):
             smtp_host="smtp.example.org",
             initial_sync="all",
         )
-        client = MagicMock()
-        client.__enter__.return_value = client
-        client.select.return_value = ("OK", [])
-        client.response.side_effect = [
-            ("UIDVALIDITY", [b"7"]),
-            ("UIDNEXT", [b"100001"]),
-        ]
-        client.uid.return_value = ("OK", [b""])
-        advance = MagicMock()
+        uid = Mock(return_value=("OK", [b""]))
+        client = _session(
+            SafeIMAP,
+            select=Mock(return_value=("OK", [])),
+            response=Mock(
+                side_effect=[("UIDVALIDITY", [b"7"]), ("UIDNEXT", [b"100001"])]
+            ),
+            uid=uid,
+        )
+        advance = Mock()
         with (
             patch(
                 "galadril_plugins.utils.transport.SafeIMAP", return_value=client
@@ -475,11 +531,121 @@ class TransportSecurity(unittest.TestCase):
                 config,
                 Credentials(username="login", password=SecretStr("password")),
                 lambda folder: (7, 0),
-                MagicMock(),
+                Mock(),
                 advance,
             )
-        client.uid.assert_called_once_with("search", "UID", "1:4096")
+        uid.assert_called_once_with("search", "UID", "1:4096")
         advance.assert_called_once_with("INBOX", 7, 4096)
+
+    def test_invalid_imap_uids_fail_without_advancing_or_exposing_reply(
+        self,
+    ) -> None:
+        config = ConnectionInput(
+            name="Mail",
+            address="me@example.org",
+            imap_host="imap.example.org",
+            smtp_host="smtp.example.org",
+            initial_sync="all",
+        )
+        credentials = Credentials(
+            username="login", password=SecretStr("private")
+        )
+
+        for validity, search, expected in (
+            (
+                b"private provider detail",
+                b"1",
+                "IMAP server did not provide durable UID identity",
+            ),
+            (b"7", b"private provider detail", "IMAP search failed"),
+        ):
+            with self.subTest(expected=expected):
+                client = _session(
+                    SafeIMAP,
+                    select=Mock(return_value=("OK", [])),
+                    response=Mock(
+                        side_effect=[
+                            ("UIDVALIDITY", [validity]),
+                            ("UIDNEXT", [b"2"]),
+                        ]
+                    ),
+                    uid=Mock(return_value=("OK", [search])),
+                )
+                consume = Mock()
+                advance = Mock()
+                with (
+                    patch(
+                        "galadril_plugins.utils.transport.SafeIMAP",
+                        return_value=client,
+                    ),
+                    patch(
+                        "galadril_plugins.utils.transport.resolve_host",
+                        return_value="8.8.8.8",
+                    ),
+                    self.assertRaisesRegex(MailError, f"^{expected}$"),
+                ):
+                    MailTransport().sync(
+                        config,
+                        credentials,
+                        lambda _folder: (7, 0),
+                        consume,
+                        advance,
+                    )
+
+                consume.assert_not_called()
+                advance.assert_not_called()
+
+    def test_uid_fetch_uses_the_literal_and_ignores_response_trailer(
+        self,
+    ) -> None:
+        config = ConnectionInput(
+            name="Mail",
+            address="me@example.org",
+            imap_host="imap.example.org",
+            smtp_host="smtp.example.org",
+            initial_sync="all",
+        )
+        credentials = Credentials(
+            username="login", password=SecretStr("private")
+        )
+        raw = b"From: sender@example.org\r\nMessage-ID: <fixture@example.org>\r\n\r\nTest\r\n"
+        client = _session(
+            SafeIMAP,
+            select=Mock(return_value=("OK", [])),
+            response=Mock(
+                side_effect=[("UIDVALIDITY", [b"7"]), ("UIDNEXT", [b"2"])]
+            ),
+            uid=Mock(
+                side_effect=[
+                    ("OK", [b"1"]),
+                    ("OK", [(b"1 (BODY[]", raw), b")"]),
+                ]
+            ),
+        )
+        consumed: list[tuple[str, int, int, str]] = []
+
+        def consume(
+            folder: str, validity: int, uid: int, message: MailMessage
+        ) -> None:
+            consumed.append((folder, validity, uid, message.message_id))
+
+        advance = Mock()
+        with (
+            patch(
+                "galadril_plugins.utils.transport.SafeIMAP", return_value=client
+            ),
+            patch(
+                "galadril_plugins.utils.transport.resolve_host",
+                return_value="8.8.8.8",
+            ),
+        ):
+            count = MailTransport().sync(
+                config, credentials, lambda _folder: (7, 0), consume, advance
+            )
+
+        self.assertEqual(count, 1)
+        self.assertEqual(consumed, [("INBOX", 7, 1, "<fixture@example.org>")])
+        advance.assert_called_once_with("INBOX", 7, 1)
 
     def test_private_mixed_and_rebound_dns_are_rejected_before_connect(
         self,
