@@ -37,6 +37,26 @@ impl CompilerExecution {
     }
 }
 
+/// Validate request shape before joining the bounded archive queue.
+async fn admit_archive_jobs<'a>(
+    limit: &'a tokio::sync::Semaphore,
+    jobs: &[String],
+) -> Result<tokio::sync::SemaphorePermit<'a>> {
+    ensure!(
+        (2..=8).contains(&jobs.len()),
+        "Batch archives require two to eight documents"
+    );
+    let unique: std::collections::BTreeSet<&str> =
+        jobs.iter().map(String::as_str).collect();
+    ensure!(unique.len() == jobs.len(), "Duplicate compilation job");
+    Ok(limit.acquire().await?)
+}
+
+fn compiled_artifact_response(file: Record, session: Option<&str>) -> Value {
+    let download = download_projection(&file, session);
+    json!({"file":file_projection(file),"download":download})
+}
+
 impl PengoloService {
     /// Resolves the persisted delegation before accepting any compiler claims.
     pub async fn authorize_compiler(
@@ -47,11 +67,10 @@ impl PengoloService {
         ensure!(capability.len() == 64, "Invalid compiler delegation");
         let (tenant, generation, temporary) =
             self.store.resolve_capability(capability).await?;
-        let mut context: QueryContext = serde_json::from_value(
+        let mut context = QueryContext::deserialize(
             generation
                 .data
                 .get("authorization")
-                .cloned()
                 .context("Missing authorization context")?,
         )?;
         context.hour_utc = chrono::Timelike::hour(&chrono::Utc::now()).into();
@@ -80,11 +99,11 @@ impl PengoloService {
             })
             .map(|project| project.id);
         let grant = Grant {
-            tenant: tenant.clone(),
+            tenant,
             actor: generation.owner_id.clone(),
             generation: generation.id.clone(),
             project,
-            temporary_session: temporary.then(|| chat.id.clone()),
+            temporary_session: temporary.then_some(chat.id),
             bindings: Default::default(),
         };
         self.authorize_compiler_execution(
@@ -449,7 +468,7 @@ impl PengoloService {
         let extension =
             validate_upload(name, mime, i64::try_from(pdf.len())?)?;
         let temporary = scope.temporary;
-        let session = scope.grant.temporary_session.clone();
+        let session = scope.grant.temporary_session.as_deref();
         let private = scope.execution_context.is_some();
         let project_id = if private {
             None
@@ -472,7 +491,7 @@ impl PengoloService {
             .to_owned();
         let checksum = base64::engine::general_purpose::STANDARD
             .encode(Sha256::digest(&pdf));
-        let key = if let Some(session) = &session {
+        let key = if let Some(session) = session {
             format!(
                 "{}/temporary/{}/{session}/{id}.{extension}",
                 actor.tenant,
@@ -522,9 +541,7 @@ impl PengoloService {
                     )
                     .await?;
             }
-            return Ok(
-                json!({"file":file_projection(file.clone()),"download":download_projection(&file,session.as_deref())}),
-            );
+            return Ok(compiled_artifact_response(file, session));
         }
         self.objects
             .write_staging(
@@ -562,9 +579,7 @@ impl PengoloService {
                 .await?;
         }
         tracing::info!(event.name = "document_compiler.pdf.published");
-        Ok(
-            json!({"file":file_projection(file.clone()),"download":download_projection(&file,session.as_deref())}),
-        )
+        Ok(compiled_artifact_response(file, session))
     }
 }
 
@@ -663,11 +678,10 @@ impl PengoloService {
         self.verify(&actor).await?;
         let tenant = actor.tenant.to_owned();
         let context = actor.context;
-        let execution = scope.execution_context.clone();
-        let execution = match execution {
+        let execution = match scope.execution_context.as_deref() {
             Some(execution) => registered_context(
                 &self.agent.capabilities().await?,
-                Some(&execution),
+                Some(execution),
             )?,
             None => None,
         };
@@ -890,17 +904,11 @@ impl PengoloService {
         name: &str,
     ) -> Result<Value> {
         use sha2::Digest;
-        let _permit = ARCHIVE_LIMIT
-            .get_or_init(|| tokio::sync::Semaphore::new(2))
-            .acquire()
-            .await?;
-        ensure!(
-            (2..=8).contains(&jobs.len()),
-            "Batch archives require two to eight documents"
-        );
-        let unique: std::collections::BTreeSet<&str> =
-            jobs.iter().map(String::as_str).collect();
-        ensure!(unique.len() == jobs.len(), "Duplicate compilation job");
+        let _permit = admit_archive_jobs(
+            ARCHIVE_LIMIT.get_or_init(|| tokio::sync::Semaphore::new(2)),
+            jobs,
+        )
+        .await?;
         let mut archive = galadril_document_compiler::archive::Archive::new();
         for (index, job) in jobs.iter().enumerate() {
             let pdf = compiler.pdf(token, job).await?;
@@ -924,6 +932,64 @@ impl PengoloService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiler_response_keeps_download_scope_and_omits_storage_keys() {
+        let file = Record {
+            id: "artifact".into(),
+            owner_id: "reader".into(),
+            project_id: None,
+            expires_at: Some(1),
+            revision: 1,
+            updated_at: 0,
+            data: json!({"name":"document.pdf","mime":"application/pdf","size":512,"key":"private-storage","stagingKey":"private-staging"}),
+        };
+        let response = compiled_artifact_response(file, Some("session"));
+        assert_eq!(
+            response.pointer("/download/url").and_then(Value::as_str),
+            Some("/pengolo/files/artifact?session=session")
+        );
+        assert_eq!(
+            response.pointer("/file/data/name").and_then(Value::as_str),
+            Some("document.pdf")
+        );
+        assert!(response.pointer("/file/data/key").is_none());
+        assert!(response.pointer("/file/data/stagingKey").is_none());
+    }
+
+    #[tokio::test]
+    async fn malformed_archive_jobs_do_not_wait_for_a_slot() {
+        let limit = tokio::sync::Semaphore::new(0);
+        for jobs in [
+            vec!["single".into()],
+            vec!["duplicate".into(), "duplicate".into()],
+        ] {
+            let mut request = Box::pin(admit_archive_jobs(&limit, &jobs));
+            let mut context =
+                std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(matches!(
+                request.as_mut().poll(&mut context),
+                std::task::Poll::Ready(Err(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_admitted_archive_releases_its_slot() {
+        let limit = tokio::sync::Semaphore::new(1);
+        let jobs = ["first".into(), "second".into()];
+        let mut assembly = Box::pin(async {
+            let _permit = admit_archive_jobs(&limit, &jobs).await?;
+            std::future::pending::<Result<()>>().await
+        });
+        let mut context =
+            std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(assembly.as_mut().poll(&mut context).is_pending());
+        assert_eq!(limit.available_permits(), 0);
+        drop(assembly);
+        assert_eq!(limit.available_permits(), 1);
+    }
+
     #[test]
     fn templates_cannot_widen_personal_or_project_content() {
         let mut grant = Grant {
