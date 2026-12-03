@@ -1720,33 +1720,22 @@ impl PengoloService {
             .await?
             .context("Conversation unavailable")?;
         self.authorize_record(actor, &chat).await?;
-        let mut visible = Vec::new();
-        if let Some(messages) =
-            chat.data.get("messages").and_then(Value::as_array)
-        {
-            for message in messages {
-                let evidence: Vec<EvidenceSource> = message
-                    .get("evidence")
-                    .cloned()
-                    .map(serde_json::from_value)
-                    .transpose()?
-                    .unwrap_or_default();
-                if self
-                    .message_evidence_visible(
-                        actor, &chat, message, &evidence, temporary,
-                    )
-                    .await?
-                {
-                    visible.push(message.clone());
-                } else {
-                    visible.push(unavailable_message(message)?);
-                }
+        let mut messages = history::take_messages(&mut chat.data)?;
+        for message in &mut messages {
+            let evidence = history::message_evidence(message)?;
+            if !self
+                .message_evidence_visible(
+                    actor, &chat, message, &evidence, temporary,
+                )
+                .await?
+            {
+                *message = unavailable_message(message)?;
             }
         }
         chat.data
             .as_object_mut()
             .context("Invalid conversation")?
-            .insert("messages".into(), json!(visible));
+            .insert("messages".into(), Value::Array(messages));
         Ok(chat)
     }
 
@@ -2038,64 +2027,14 @@ impl PengoloService {
             sources.push(source);
         }
         let mut history = Vec::new();
-        let mut bytes = 0;
         if let Some(chat) = existing {
-            let chat = self.chat(actor, &chat.id, input.temporary).await?;
-            if let Some(messages) =
-                chat.data.get("messages").and_then(Value::as_array)
-            {
-                for message in messages.iter().rev() {
-                    if message
-                        .get("sourceUnavailable")
-                        .and_then(Value::as_bool) ==
-                        Some(true)
-                    {
-                        continue;
-                    }
-                    let text = string(message, "text")?;
-                    if bytes + text.len() > 32768 || history.len() >= 64 {
-                        break;
-                    }
-                    if message
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .is_some_and(|status| status != "completed")
-                    {
-                        continue;
-                    }
-                    let evidence: Vec<EvidenceSource> = message
-                        .get("evidence")
-                        .cloned()
-                        .map(serde_json::from_value)
-                        .transpose()?
-                        .unwrap_or_default();
-                    if !self.evidence_visible(actor, &evidence, false).await? {
-                        continue;
-                    }
-                    let mut files = Vec::new();
-                    let mut visible = true;
-                    for id in history_file_ids(message) {
-                        match self.attachment(actor, &input, id).await {
-                            Ok((file, source, _)) => {
-                                files.push(file);
-                                sources.push(source);
-                            },
-                            Err(_) => {
-                                visible = false;
-                                break;
-                            },
-                        }
-                    }
-                    if !visible {
-                        continue;
-                    }
-                    sources.extend(evidence);
-                    bytes += text.len();
-                    history.push(json!({"role":message.get("role"),"content":text,"attachments":files}));
-                }
-            }
+            let mut chat = self.chat(actor, &chat.id, input.temporary).await?;
+            let messages = history::take_messages(&mut chat.data)?;
+            let prepared =
+                history::prepare(self, actor, &input, messages).await?;
+            history = prepared.messages;
+            sources.extend(prepared.sources);
         }
-        history.reverse();
         let capability = format!(
             "{}{}",
             uuid::Uuid::new_v4().simple(),
@@ -2165,7 +2104,12 @@ impl PengoloService {
                 } else {
                     Vec::new()
                 };
-            let request = json!({"id":reservation.generation.id,"prompt":input.prompt,"model_alias":input.model_alias,"reasoning_effort":"medium","execution_mode":if input.execution_mode.as_deref()==Some("research") || !input.agent_ids.is_empty() {"research"} else {"chat"},"resume_state":resume_state,"resume_source":input.resume_source,"capability":capability,"history":history,"attachments":attachments,"graph_context":input.graph_context,"web_query":input.web_query,"web_search":input.web_search,"library_enabled":true,"conversation_memory":!input.temporary,"team":team,"tool_ids":tool_ids,"openai_owner_id":owner,"user_instructions":user_instructions,"project_instructions":project_instructions,"execution_context":branch,"shared_attachment_indices":defense_attachment_indices});
+            let mut request = json!({"id":reservation.generation.id,"prompt":input.prompt,"model_alias":input.model_alias,"reasoning_effort":"medium","execution_mode":if input.execution_mode.as_deref()==Some("research") || !input.agent_ids.is_empty() {"research"} else {"chat"},"resume_state":resume_state,"resume_source":input.resume_source,"capability":capability,"graph_context":input.graph_context,"web_query":input.web_query,"web_search":input.web_search,"library_enabled":true,"conversation_memory":!input.temporary,"team":team,"tool_ids":tool_ids,"openai_owner_id":owner,"user_instructions":user_instructions,"project_instructions":project_instructions,"execution_context":branch,"shared_attachment_indices":defense_attachment_indices});
+            let payload = request
+                .as_object_mut()
+                .context("Invalid generation request")?;
+            payload.insert("history".into(), Value::Array(history));
+            payload.insert("attachments".into(), Value::Array(attachments));
             if self.agent.submit_generation(request).await.is_err() {
                 self.store
                     .append(
@@ -3647,6 +3591,7 @@ mod tests {
 
 mod compiler;
 mod document_fields;
+mod history;
 mod mcp;
 mod signatures;
 pub(crate) use document_fields::compiler_binding_key_matches;
