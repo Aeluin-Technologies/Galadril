@@ -18,6 +18,7 @@ use crate::application::usecases::authorization::{
 use crate::application::usecases::identity::IdentityService;
 use crate::application::usecases::uploads::UploadDestination;
 use crate::domain::capabilities::CapabilityExecution;
+use crate::domain::validate_tenant_id;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,38 +42,67 @@ fn supplied_bridge_key(headers: &HeaderMap) -> Option<&str> {
     value.to_str().ok()
 }
 
+/// Tenant and user borrowed from a callback after live bridge authorization.
+struct AuthorizedMailPrincipal<'a> {
+    tenant: &'a str,
+    user: &'a str,
+}
+
 /// Rechecks the private bridge credential and the actor's current tenant
 /// access.
-async fn authorize_actor(
+async fn authorize_actor<'a>(
     bridge: Option<&dyn EmailService>,
     identity: &IdentityService,
     authorization: &dyn Authorization,
     headers: &HeaderMap,
-    tenant: &str,
-    user: &str,
-) -> Result<(), (StatusCode, &'static str)> {
+    tenant: &'a str,
+    user: &'a str,
+) -> Result<AuthorizedMailPrincipal<'a>, (StatusCode, &'static str)> {
     const DENIED: (StatusCode, &str) =
         (StatusCode::FORBIDDEN, "Mail identity unavailable");
 
     let valid = bridge
         .zip(supplied_bridge_key(headers))
         .is_some_and(|(client, key)| client.authenticates(key));
-    if !valid || tenant.len() > 64 || user.len() > 256 {
+    if !valid {
+        return Err(DENIED);
+    }
+
+    let canonical = validate_tenant_id(tenant).map_err(|_| DENIED)?;
+    // Keep the exact identifier accepted by the Utils Principal wire contract.
+    if canonical != tenant ||
+        user.is_empty() ||
+        user.len() > 256 ||
+        !user.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() ||
+                matches!(byte, b'_' | b'@' | b'.' | b':' | b'-')
+        })
+    {
         return Err(DENIED);
     }
 
     identity
-        .verify_user(tenant, user)
+        .verify_user(canonical, user)
         .await
         .map_err(|_| DENIED)?;
     let permitted = authorization
-        .is_authorized(user, tenant, Permission::View, "tenant", tenant, None)
+        .is_authorized(
+            user,
+            canonical,
+            Permission::View,
+            "tenant",
+            canonical,
+            None,
+        )
         .await
         .map_err(|_| DENIED)?;
     if !permitted {
         return Err(DENIED);
     }
-    Ok(())
+    Ok(AuthorizedMailPrincipal {
+        tenant: canonical,
+        user,
+    })
 }
 
 fn callback_query_context() -> QueryContext {
@@ -84,12 +114,18 @@ fn callback_query_context() -> QueryContext {
 }
 
 /// Returns mailbox policies or verifies a pinned, published pipeline revision.
+///
+/// # Errors
+///
+/// Denies requests without a canonical, active tenant principal or current
+/// pipeline authority. Rejects malformed mailbox IDs and reports unavailable
+/// policy dependencies.
 pub async fn authorize(
     Extension(services): Extension<Arc<GatewayServices>>,
     headers: HeaderMap,
     Json(actor): Json<MailActor>,
 ) -> Result<Json<Value>, (StatusCode, &'static str)> {
-    authorize_actor(
+    let principal = authorize_actor(
         services.utils.as_deref(),
         &services.identity,
         services.authorization.as_ref(),
@@ -108,7 +144,7 @@ pub async fn authorize(
         let context = callback_query_context();
         let candidates = services
             .pipelines
-            .list(&actor.tenant, &actor.user, &context, 100)
+            .list(principal.tenant, principal.user, &context, 100)
             .await
             .map_err(|_| {
                 (
@@ -118,7 +154,7 @@ pub async fn authorize(
             })?;
         let catalog = services
             .pipelines
-            .capabilities(&actor.tenant, &actor.user)
+            .capabilities(principal.tenant, principal.user)
             .await
             .map_err(|_| {
                 (
@@ -163,8 +199,8 @@ pub async fn authorize(
             if !services
                 .authorization
                 .is_authorized(
-                    &actor.user,
-                    &actor.tenant,
+                    principal.user,
+                    principal.tenant,
                     Permission::Execute,
                     "pipeline",
                     &candidate.pipeline_id,
@@ -183,8 +219,8 @@ pub async fn authorize(
             let pinned = services
                 .pipelines
                 .read(
-                    &actor.tenant,
-                    &actor.user,
+                    principal.tenant,
+                    principal.user,
                     &context,
                     &candidate.pipeline_id,
                     Some(revision),
@@ -235,7 +271,13 @@ pub async fn authorize(
             let context = callback_query_context();
             let definition = services
                 .pipelines
-                .read(&actor.tenant, &actor.user, &context, pipeline, None)
+                .read(
+                    principal.tenant,
+                    principal.user,
+                    &context,
+                    pipeline,
+                    None,
+                )
                 .await
                 .map_err(|_| {
                     (StatusCode::FORBIDDEN, "Mail pipeline unavailable")
@@ -254,8 +296,8 @@ pub async fn authorize(
             let permitted = services
                 .authorization
                 .is_authorized(
-                    &actor.user,
-                    &actor.tenant,
+                    principal.user,
+                    principal.tenant,
                     Permission::Execute,
                     "pipeline",
                     pipeline,
@@ -335,12 +377,17 @@ impl IngestionRequest {
 
 /// Reuses public upload policy, ownership, audit and finalization for
 /// background inputs.
+///
+/// # Errors
+///
+/// Denies unavailable principals and rejected uploads. Returns a bad request
+/// when the authorized callback supplies invalid operation fields.
 pub async fn ingest(
     Extension(services): Extension<Arc<GatewayServices>>,
     headers: HeaderMap,
     Json(input): Json<IngestionRequest>,
 ) -> Result<Json<Value>, (StatusCode, &'static str)> {
-    authorize_actor(
+    let principal = authorize_actor(
         services.utils.as_deref(),
         &services.identity,
         services.authorization.as_ref(),
@@ -359,12 +406,12 @@ pub async fn ingest(
     let result = match command {
         MailIngestion::Stage => services
             .uploads
-            .request_staging_upload(&input.tenant, &input.user, &context, Some("email"))
+            .request_staging_upload(principal.tenant, principal.user, &context, Some("email"))
             .await
             .map(|staging| json!({"data":{"requestStagingUpload":{"uploadUrl":staging.upload_url,"stagingKey":staging.staging_key}}})),
         MailIngestion::Complete(destination) => services
             .uploads
-            .complete_upload(&input.tenant, &input.user, "service:utils", &context, destination)
+            .complete_upload(principal.tenant, principal.user, "service:utils", &context, destination)
             .await
             .map(|key| json!({"data":{"completeUpload":key}})),
     };
@@ -506,15 +553,55 @@ mod tests {
                 tenant,
                 user,
             )
-            .await;
+            .await
+            .map(|principal| (principal.tenant, principal.user));
             assert_eq!(
                 result,
                 if allowed {
-                    Ok(())
+                    Ok((tenant, user))
                 } else {
                     Err((StatusCode::FORBIDDEN, "Mail identity unavailable"))
                 }
             );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mail_callback_rejects_noncanonical_principals()
+    -> anyhow::Result<()> {
+        use crate::adapters::outbound::utils::UtilsClient;
+        use crate::application::test_support::{
+            AuthorizationDecision, TestAuthorization, identity,
+        };
+
+        let key = "a".repeat(32);
+        let bridge = UtilsClient::new(
+            "http://127.0.0.1",
+            secrecy::SecretString::from(key.clone()),
+        )?;
+        let mut headers = HeaderMap::new();
+        headers.insert("x-utils-key", HeaderValue::from_str(&key)?);
+        let identity = identity(true);
+        let authorization =
+            TestAuthorization::new(AuthorizationDecision::Allow);
+        for (tenant, user, allowed) in [
+            ("tenant", "service:user_name@fixture.example", true),
+            ("", "user", false),
+            ("tenant ", "user", false),
+            ("tenant", "", false),
+            ("tenant", "user name", false),
+        ] {
+            let result = authorize_actor(
+                Some(&bridge),
+                &identity,
+                authorization.as_ref(),
+                &headers,
+                tenant,
+                user,
+            )
+            .await;
+            assert_eq!(result.is_ok(), allowed, "fixture {tenant:?}/{user:?}");
         }
         Ok(())
     }
