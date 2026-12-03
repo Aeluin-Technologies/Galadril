@@ -171,6 +171,27 @@ impl Workers {
     }
 }
 
+/// Commits a compatible generation set together, keeping old pins on denial.
+fn record_generation_pins(
+    pins: &mut BTreeMap<String, String>,
+    incoming: impl IntoIterator<Item = (String, String)>,
+) -> Result<()> {
+    let mut pending = BTreeMap::new();
+    for (name, generation) in incoming {
+        ensure!(
+            pending
+                .get(&name)
+                .or_else(|| pins.get(&name))
+                .is_none_or(|existing| existing == &generation),
+            "GOL computation mixes generations"
+        );
+        pending.insert(name, generation);
+    }
+
+    pins.append(&mut pending);
+    Ok(())
+}
+
 impl GolService {
     /// Only the authenticated dispatcher can mint an independent input domain.
     /// Deployment floors classify the channel; user clearance is merely a
@@ -488,28 +509,35 @@ impl GolService {
                 provenance.source_revision.as_ref() == binding.source_revision,
                 "GOL source binding changed"
             );
-            {
-                let mut pins = worker
-                    .pins
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-                for (name, generation) in std::iter::once((
+            let targets = binding.symbols.into_iter().collect::<BTreeSet<_>>();
+            ensure!(
+                !targets.is_empty() && targets.len() <= 1024,
+                "GOL binding selection unavailable"
+            );
+
+            let id = Uuid::new_v4().simple().to_string();
+            let mut leases = worker
+                .leases
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
+            ensure!(leases.len() < 256, "GOL runtime capacity reached");
+            ensure!(!leases.contains_key(&id), "GOL runtime unavailable");
+            let mut pins = worker
+                .pins
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
+            record_generation_pins(
+                &mut pins,
+                std::iter::once((
                     binding.ontology_id.clone(),
-                    binding.generation.clone(),
+                    binding.generation,
                 ))
                 .chain(provenance.dependencies.iter().map(
                     |(name, generation)| {
                         (name.to_string(), generation.to_string())
                     },
-                )) {
-                    ensure!(
-                        pins.get(&name)
-                            .is_none_or(|existing| existing == &generation),
-                        "GOL computation mixes generations"
-                    );
-                    pins.insert(name, generation);
-                }
-            }
+                )),
+            )?;
             let lease = Arc::new(Lease {
                 pipeline: request.pipeline_id,
                 revision: request.pipeline_revision_id,
@@ -517,19 +545,9 @@ impl GolService {
                 binding_pipeline: binding.pipeline_id,
                 ontology: binding.ontology_id,
                 source_revision: binding.source_revision,
-                targets: binding.symbols.into_iter().collect(),
+                targets,
                 archive,
             });
-            ensure!(
-                !lease.targets.is_empty() && lease.targets.len() <= 1024,
-                "GOL binding selection unavailable"
-            );
-            let id = Uuid::new_v4().simple().to_string();
-            let mut leases = worker
-                .leases
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-            ensure!(leases.len() < 256, "GOL runtime capacity reached");
             leases.insert(id.clone(), Arc::clone(&lease));
             (id, lease)
         };
@@ -2179,9 +2197,266 @@ fn parse_worker_key(encoded: &str) -> Option<[u8; 32]> {
 
 #[cfg(test)]
 mod tests {
+    use std::task::Poll;
+
     use galadril_ontology::Classification;
+    use galadril_ontology::authorization::Clearance;
 
     use super::*;
+    use crate::application::ports::user_directory::{
+        UserDirectory, UserStatus,
+    };
+    use crate::application::test_support::{
+        AuthorizationDecision, TestAuthorization,
+    };
+    use crate::application::usecases::iam_admin::tests::MemoryIamStore;
+    use crate::application::usecases::identity::IdentityService;
+
+    const TENANT: &str = "tenant_a";
+    const SOURCE: &str = "raw:tenant_a/input";
+    const PIPELINE: &str = "test_pipeline";
+    const REVISION: &str = "test_revision";
+    const BLOCK: &str = "test_block";
+
+    #[derive(Default)]
+    struct IdentityProbe {
+        calls: std::sync::atomic::AtomicUsize,
+        suspended: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl UserDirectory for IdentityProbe {
+        async fn get_user_status(
+            &self,
+            tenant: &str,
+            user: &str,
+        ) -> Result<UserStatus> {
+            assert_eq!(tenant, TENANT);
+            assert_eq!(user, "reader");
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if self.suspended.load(Ordering::Relaxed) {
+                std::future::pending().await
+            } else {
+                Ok(UserStatus::Disabled)
+            }
+        }
+    }
+
+    fn runtime_fixture(
+        directory: Arc<IdentityProbe>,
+    ) -> Result<(GolService, String, Arc<Worker>)> {
+        let service = GolService {
+            registry: galadril_registry::grpc::registry_client(
+                "http://127.0.0.1:9",
+            )?,
+            identity: Arc::new(IdentityService::new(directory)),
+            iam: Arc::new(MemoryIamStore::default()),
+            auth: TestAuthorization::new(AuthorizationDecision::Deny),
+            backend: None,
+            admissions: super::super::admission::AdmissionRegistry::new(
+                8,
+                Duration::from_secs(30),
+            )?,
+            workers: Workers::new()?,
+        };
+        let now = Instant::now();
+        let token = service.admissions.admit(
+            Actor {
+                issuer: "fixture_issuer".into(),
+                tenant: TENANT.into(),
+                subject_type: "user".into(),
+                subject_id: "reader".into(),
+                cedar: "IAM::User::\"reader\"".parse()?,
+                clearance: Clearance::new(Classification::Restricted),
+            },
+            VerifiedInput {
+                source_object_id: SOURCE.into(),
+                revision: "fixture_etag".into(),
+                flow: Flow::new(Classification::Public),
+            },
+            now,
+        )?;
+        let worker = Arc::new(Worker {
+            admission: service
+                .admissions
+                .resolve(&token, TENANT, SOURCE, now)?
+                .context("Fixture admission missing")?,
+            gate: Arc::new(AsyncMutex::new(())),
+            invalid: Arc::new(AtomicBool::new(false)),
+            facts: QueryContext::default(),
+            leases: Mutex::new(BTreeMap::new()),
+            dependencies: Mutex::new(BTreeSet::new()),
+            pins: Mutex::new(BTreeMap::new()),
+            source_marker: [0; 32],
+            resume: Some(ResumedScope {
+                key: [0; 32],
+                pipeline: PIPELINE.into(),
+                revision: REVISION.into(),
+                block: BLOCK.into(),
+            }),
+            expires: now
+                .checked_add(Duration::from_secs(30))
+                .context("Fixture clock overflow")?,
+        });
+        service
+            .workers
+            .entries
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Fixture worker registry poisoned"))?
+            .insert(token.clone(), Arc::clone(&worker));
+        Ok((service, token, worker))
+    }
+
+    fn runtime_request(token: &str) -> RuntimeRequest {
+        RuntimeRequest {
+            tenant_id: TENANT.into(),
+            pipeline_id: PIPELINE.into(),
+            pipeline_revision_id: REVISION.into(),
+            block_id: BLOCK.into(),
+            source_object_id: SOURCE.into(),
+            admission: token.into(),
+            metadata_target: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_open_rejects_foreign_or_rescoped_admissions_before_identity_checks()
+    -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, token, _) = runtime_fixture(Arc::clone(&directory))?;
+
+        let foreign = RuntimeRequest {
+            tenant_id: "tenant_b".into(),
+            source_object_id: "raw:tenant_b/input".into(),
+            ..runtime_request(&token)
+        };
+        let wrong_source = RuntimeRequest {
+            source_object_id: "raw:tenant_a/other".into(),
+            ..runtime_request(&token)
+        };
+        let wrong_block = RuntimeRequest {
+            block_id: "another_block".into(),
+            ..runtime_request(&token)
+        };
+        for request in [foreign, wrong_source, wrong_block] {
+            assert!(matches!(
+                service.runtime_open(request).await,
+                Err(RuntimeError::Denied)
+            ));
+        }
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
+
+        assert!(matches!(
+            service.runtime_open(runtime_request(&token)).await,
+            Err(RuntimeError::Denied)
+        ));
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_open_before_authority_completes_releases_the_boundary()
+    -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        directory.suspended.store(true, Ordering::Relaxed);
+        let (service, token, worker) =
+            runtime_fixture(Arc::clone(&directory))?;
+
+        let mut opening =
+            Box::pin(service.runtime_open(runtime_request(&token)));
+        assert!(matches!(futures::poll!(opening.as_mut()), Poll::Pending));
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 1);
+        assert!(worker.gate.try_lock().is_err());
+
+        drop(opening);
+
+        assert!(worker.gate.try_lock().is_ok());
+        assert!(!worker.invalid.load(Ordering::Acquire));
+        assert!(
+            worker
+                .leases
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Fixture leases poisoned"))?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runtime_effect_replay_stays_closed_after_calculation_invalidation()
+    -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, token, worker) =
+            runtime_fixture(Arc::clone(&directory))?;
+        worker.invalid.store(true, Ordering::Release);
+        for _ in 0..2 {
+            let request = serde_json::from_value(serde_json::json!({
+                "tenantId": TENANT,
+                "pipelineId": PIPELINE,
+                "pipelineRevisionId": REVISION,
+                "blockId": BLOCK,
+                "sourceObjectId": SOURCE,
+                "admission": token,
+                "contextId": "fixture_context",
+                "generationId": "fixture_generation",
+                "effects": [{
+                    "operation": "transfer",
+                    "target": "fixture::Source",
+                    "destination": "fixture_destination",
+                    "purpose": "fixture_purpose"
+                }]
+            }))?;
+
+            assert!(matches!(
+                service.runtime_effect(request).await,
+                Err(RuntimeError::Denied)
+            ));
+        }
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
+        assert!(worker.gate.try_lock().is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn generation_conflict_keeps_previous_pin_set_intact() {
+        let initial =
+            BTreeMap::from([("retained".into(), "generation-a".into())]);
+        let compatible = ("new".into(), "generation-b".into());
+        let conflicting = ("retained".into(), "generation-c".into());
+
+        for incoming in [
+            [compatible.clone(), conflicting.clone()],
+            [conflicting.clone(), compatible.clone()],
+        ] {
+            let mut pins = initial.clone();
+            assert!(record_generation_pins(&mut pins, incoming).is_err());
+            assert_eq!(pins, initial);
+        }
+
+        let mut pins = initial.clone();
+        let other_generation = ("new".into(), "generation-c".into());
+        assert!(
+            record_generation_pins(&mut pins, [compatible, other_generation])
+                .is_err()
+        );
+        assert_eq!(pins, initial);
+    }
+
+    #[test]
+    fn compatible_generation_pins_are_idempotent() -> Result<()> {
+        let retained = ("retained".into(), "generation-a".into());
+        let added = ("new".into(), "generation-b".into());
+        let mut pins = BTreeMap::from([retained.clone()]);
+
+        record_generation_pins(
+            &mut pins,
+            [retained.clone(), added.clone(), added.clone()],
+        )?;
+        record_generation_pins(&mut pins, [retained.clone(), added.clone()])?;
+
+        assert_eq!(pins, BTreeMap::from([retained, added]));
+        Ok(())
+    }
 
     #[test]
     fn worker_key_decoder_requires_exact_hexadecimal_width() {
