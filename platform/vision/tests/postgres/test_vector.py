@@ -509,6 +509,26 @@ async def test_similarity_rejects_invalid_vectors_before_connection(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("modality", [None, "text"])
+async def test_similarity_limits_result_budget_before_tenant_connection(
+    mock_postgres_client: _ClientMock,
+    postgres_config: PostgresConnectorConfig,
+    modality: str | None,
+) -> None:
+    store = VectorStore(mock_postgres_client.client, postgres_config)
+    mock_postgres_client.tenant_connection.side_effect = AssertionError(
+        "An oversized search must not acquire a tenant lease"
+    )
+
+    with pytest.raises(VectorSearchError, match="Invalid vector search limit"):
+        await store.find_similar(
+            [0.1, 0.2, 0.3, 0.4], modality, "tenant-a", top_k=257
+        )
+
+    mock_postgres_client.tenant_connection.assert_not_called()
+
+
+@pytest.mark.anyio
 @patch("galadril_vision.connectors.postgres.vector.register_vector_async")
 async def test_vector_codec_registers_once_across_connection_leases(
     register: AsyncMock,
@@ -528,8 +548,8 @@ async def test_vector_codec_registers_once_across_connection_leases(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("modality", "timeout_ms", "statement_timeout"),
-    [(None, 1500, "1500ms"), ("text", -500, "1ms")],
+    ("modality", "timeout_ms", "statement_timeout", "top_k", "limit"),
+    [(None, 1500, "1500ms", 0, 1), ("text", -500, "1ms", 256, 256)],
 )
 async def test_find_similar_applies_the_tenant_transaction_timeout(
     mock_postgres_client: _ClientMock,
@@ -537,17 +557,18 @@ async def test_find_similar_applies_the_tenant_transaction_timeout(
     modality: str | None,
     timeout_ms: int,
     statement_timeout: str,
+    top_k: int,
+    limit: int,
 ) -> None:
     config = postgres_config.model_copy(
         update={"vector_search_timeout_ms": timeout_ms}
     )
     store = VectorStore(mock_postgres_client.client, config)
     execute = AsyncMock()
+    rows = [("ent-1", 0.92, "text"), ("ent-2", 0.81, "text")][:limit]
     cursor = MagicMock(
         execute=execute,
-        fetchall=AsyncMock(
-            return_value=[("ent-1", 0.92, "text"), ("ent-2", 0.81, "text")]
-        ),
+        fetchall=AsyncMock(return_value=rows),
     )
     conn, _ = _connection_mock(cursor=cursor)
     mock_postgres_client.tenant_connection.return_value = nullcontext(conn)
@@ -556,15 +577,19 @@ async def test_find_similar_applies_the_tenant_transaction_timeout(
         embedding=[0.1, 0.2, 0.3, 0.4],
         modality=modality,
         tenant_id="tenant-a",
-        top_k=2,
+        top_k=top_k,
     )
 
-    assert results == [("ent-1", 0.92), ("ent-2", 0.81)]
+    assert results == [("ent-1", 0.92), ("ent-2", 0.81)][:limit]
     assert execute.await_count == 2
     execute.assert_any_await(
         "SELECT set_config('statement_timeout', %s, true)",
         (statement_timeout,),
     )
+    arguments: tuple[object, ...] = execute.await_args_list[-1].args
+    _, parameters = arguments
+    assert isinstance(parameters, tuple)
+    assert parameters[-1] == limit
     mock_postgres_client.tenant_connection.assert_called_once_with("tenant-a")
 
 

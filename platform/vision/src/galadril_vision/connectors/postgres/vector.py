@@ -48,6 +48,7 @@ logger = get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 _MAX_PROTOTYPES = 4096
 _MAX_READ_BATCH = 32
+_MAX_SIMILARITY_RESULTS = 256
 # Leave room for the trusted runtime scope and permit metadata on the wire.
 _READ_BATCH_BYTES = 152 * 1024
 _PROTOTYPE_DOMAIN = """
@@ -210,10 +211,14 @@ class VectorStore:
             embedding: Query embedding vector.
             modality: Optional modality filter.
             tenant_id: Target tenant identifier.
-            top_k: Maximum number of results to return.
+            top_k: Result limit. Nonpositive limits use one result.
 
         Returns:
             A list of tuples containing the entity ID and similarity score.
+
+        Raises:
+            VectorSearchError: If the vector is invalid or the result limit
+                exceeds 256.
         """
         rows = await self.find_similar_with_modality(
             embedding=embedding,
@@ -236,10 +241,14 @@ class VectorStore:
             embedding: Query embedding vector.
             modality: Optional modality filter.
             tenant_id: Target tenant identifier.
-            top_k: Maximum number of results to return.
+            top_k: Result limit. Nonpositive limits use one result.
 
         Returns:
             A list of tuples containing entity ID, similarity score, and modality.
+
+        Raises:
+            VectorSearchError: If the vector is invalid or the result limit
+                exceeds 256.
         """
         async with protected_gol_state_effect(
             operation="read",
@@ -250,6 +259,8 @@ class VectorStore:
             tenant_id = normalize_tenant_id(tenant_id)
             validated_vector = self._validate_embedding(embedding)
             limit = max(int(top_k), 1)
+            if limit > _MAX_SIMILARITY_RESULTS:
+                raise VectorSearchError("Invalid vector search limit")
             params: tuple[object, ...]
 
             if modality is None:
@@ -475,7 +486,7 @@ class VectorStore:
         vector = self._validate_embedding(embedding)
         if not all(math.isfinite(value) for value in vector):
             raise VectorSearchError("Invalid identity vector")
-        if not 1 <= top_k <= 256:
+        if not 1 <= top_k <= _MAX_SIMILARITY_RESULTS:
             raise VectorSearchError("Invalid identity candidate limit")
         normalized = _normalize_similarity_vector(vector)
 
