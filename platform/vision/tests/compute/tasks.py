@@ -5,7 +5,7 @@ import json
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from types import MappingProxyType
-from typing import cast
+from typing import Literal, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -21,7 +21,6 @@ from galadril_vision.common.types import (
 from galadril_vision.compute.tasks import (
     PostgresRuntimeState,
     PostgresStores,
-    _upsert_identity_link,
     get_pg_stores,
     resolve_entities_batch,
     sink_to_db_batch,
@@ -261,30 +260,6 @@ class TestTasksDatabasePipelines:
         assert len(result) == item_count
         assert find_candidates.await_count == item_count
         assert peak == expected_concurrency
-
-    @pytest.mark.anyio
-    async def test_identity_link_rejects_identifier_remapping(self) -> None:
-        """Enforces immutable PostgreSQL to LI-ESKG identity correspondence."""
-        fetchone = AsyncMock(side_effect=[(42,), None])
-        cursor = MagicMock(fetchone=fetchone)
-        conn = MagicMock(execute=AsyncMock(return_value=cursor))
-
-        await _upsert_identity_link(
-            conn,
-            tenant_id="tenant-1",
-            entity_id="person-1",
-            licorne_identity_id=42,
-            licorne_version=7,
-        )
-
-        with pytest.raises(RuntimeError, match="different LI-ESKG identity"):
-            await _upsert_identity_link(
-                conn,
-                tenant_id="tenant-1",
-                entity_id="person-1",
-                licorne_identity_id=43,
-                licorne_version=8,
-            )
 
     @pytest.mark.anyio
     async def test_resolve_entities_batch(self) -> None:
@@ -555,35 +530,65 @@ class TestTasksDatabasePipelines:
 
     @pytest.mark.anyio
     @pytest.mark.parametrize(
-        ("relation", "subject", "resource", "accepted"),
+        ("relation", "subject", "resource", "outcome"),
         [
-            ("parent", "tenant:acme", "raw:acme/source/object", True),
-            ("owner", "user:alice", "raw:acme/source/object", True),
-            ("reader", "group:acme/legal", "raw:acme/source/object", True),
-            (["parent"], "tenant:acme", "raw:acme/source/object", False),
-            ("parent", "tenant:acme", "raw:acme/", False),
-            ("parent", "tenant:acme", "raw:other/source/object", False),
-            ("parent", "tenant:other", "raw:acme/source/object", False),
-            ("owner", "tenant:acme", "raw:acme/source/object", False),
-            ("reader", "user:", "raw:acme/source/object", False),
-            ("reader", ":alice", "raw:acme/source/object", False),
+            ("parent", "tenant:acme", "raw:acme/source/object", "persisted"),
+            ("owner", "user:alice", "raw:acme/source/object", "persisted"),
+            (
+                "reader",
+                "group:acme/legal",
+                "raw:acme/source/object",
+                "persisted",
+            ),
+            pytest.param(
+                "parent",
+                "tenant:acme",
+                "raw:acme/source/object",
+                "conflict",
+                id="identity-remapping",
+            ),
+            (["parent"], "tenant:acme", "raw:acme/source/object", "rejected"),
+            ("parent", "tenant:acme", "raw:acme/", "rejected"),
+            ("parent", "tenant:acme", "raw:other/source/object", "rejected"),
+            ("parent", "tenant:other", "raw:acme/source/object", "rejected"),
+            ("owner", "tenant:acme", "raw:acme/source/object", "rejected"),
+            ("reader", "user:", "raw:acme/source/object", "rejected"),
+            ("reader", ":alice", "raw:acme/source/object", "rejected"),
         ],
     )
     async def test_sink_to_db_batch(
-        self, relation: object, subject: str, resource: str, accepted: bool
+        self,
+        relation: object,
+        subject: str,
+        resource: str,
+        outcome: Literal["persisted", "rejected", "conflict"],
     ) -> None:
-        """Require structurally valid relationships before any storage effect."""
+        """Require valid relationships and reject identity remapping."""
         state = PostgresRuntimeState()
         cfg = _postgres_config()
 
         writes: list[tuple[str, str, str]] = []
+        identity_links: list[tuple[str, str, int, int]] = []
+        fetch_identity = AsyncMock(
+            return_value=None if outcome == "conflict" else (41,)
+        )
+        identity_cursor = MagicMock(fetchone=fetch_identity)
 
-        async def write_outbox(
-            _statement: str, values: tuple[str, str, str]
-        ) -> None:
+        async def execute_sql(
+            statement: str,
+            values: tuple[str, str, str] | tuple[str, str, int, int],
+        ) -> MagicMock | None:
+            assert held, "SQL escaped the host-retained effect boundary"
+            if len(values) == 4:
+                assert "INSERT INTO identity_links" in statement
+                identity_links.append(values)
+                return identity_cursor
+
+            assert "INSERT INTO authz_outbox" in statement
             writes.append(values)
+            return None
 
-        execute = AsyncMock(side_effect=write_outbox)
+        execute = AsyncMock(side_effect=execute_sql)
         conn = MagicMock(
             execute=execute, transaction=MagicMock(return_value=nullcontext())
         )
@@ -630,7 +635,6 @@ class TestTasksDatabasePipelines:
             embedding_batches.append(batch)
 
         create_edge = AsyncMock()
-        upsert_identity = AsyncMock()
         graph_store = MagicMock(
             spec=GraphStore,
             insert_event_on_connection=insert_event,
@@ -697,10 +701,6 @@ class TestTasksDatabasePipelines:
 
         with (
             patch(
-                "galadril_vision.compute.tasks._upsert_identity_link",
-                new=upsert_identity,
-            ),
-            patch(
                 "galadril_ontology.protected_gol_effects", side_effect=protected
             ) as guard,
             patch(
@@ -743,13 +743,25 @@ class TestTasksDatabasePipelines:
                 spatials=[{"latitude": 51.0, "longitude": 2.0}],
             )
 
-            if not accepted:
+            if outcome == "rejected":
                 with pytest.raises(TenantIsolationError):
                     await write
                 guard.assert_not_called()
                 assert events == []
                 execute.assert_not_awaited()
-                upsert_identity.assert_not_awaited()
+                fetch_identity.assert_not_awaited()
+                return
+
+            if outcome == "conflict":
+                with pytest.raises(
+                    RuntimeError, match="different LI-ESKG identity"
+                ):
+                    await write
+                assert identity_links == [("acme", "ent_1", 41, 2)]
+                fetch_identity.assert_awaited_once()
+                create_edge.assert_not_awaited()
+                assert embedding_batches == []
+                assert not held
                 return
 
             assert await write == [True]
@@ -768,13 +780,8 @@ class TestTasksDatabasePipelines:
             assert event.properties["gol_receipt"] == "receipt-event"
             assert event.properties["h3_cell"] == 17
             assert event.location_coords == [51.0, 2.0]
-            upsert_identity.assert_awaited_once_with(
-                conn,
-                tenant_id="acme",
-                entity_id="ent_1",
-                licorne_identity_id=41,
-                licorne_version=2,
-            )
+            assert identity_links == [("acme", "ent_1", 41, 2)]
+            fetch_identity.assert_awaited_once()
             assert admitted_effects[0].instance_id == "scoped-event"
             assert admitted_effects[1].instance_id == "ent_1"
             assert tuple(effect.target for effect in admitted_effects) == (
@@ -787,7 +794,6 @@ class TestTasksDatabasePipelines:
             assert guard.call_count == 1
             assert not held
             create_edge.assert_awaited_once()
-            execute.assert_awaited_once()
             expected = [
                 (resource, relation, subject),
                 ("event:acme/scoped-event", "parent", "tenant:acme"),
