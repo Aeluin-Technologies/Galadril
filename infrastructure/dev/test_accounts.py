@@ -2,11 +2,16 @@
 
 import asyncio
 import os
+import ssl
 import tempfile
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
+from pydantic import SecretStr, TypeAdapter
 
 from infrastructure.dev.galadril_dev import accounts as local_accounts
 from infrastructure.dev.galadril_dev.accounts import (
@@ -39,6 +44,105 @@ class LocalAccountTest(unittest.TestCase):
                             )
                         )
                     request.assert_not_awaited()
+
+    def test_failed_gateway_provisioning_reuses_identity_and_request_id_on_retry(
+        self,
+    ) -> None:
+        async def verify(directory: Path) -> None:
+            private_methods: list[str] = []
+            identity = {
+                "id": "fixture-identity",
+                "state": "active",
+                "schema_id": "local",
+                "traits": {"email": "operator@example.invalid"},
+            }
+
+            async def private_request(
+                _url: str,
+                body: Mapping[str, object] | None,
+                method: str,
+                **_options: object,
+            ) -> object:
+                private_methods.append(method)
+                if method in {"GET", "POST"}:
+                    return identity
+
+                assert body is not None
+                self.assertNotIn("credentials", body)
+                self.assertEqual(
+                    body["metadata_admin"],
+                    {
+                        "galadril": {
+                            "tenant_id": "fixture-tenant",
+                            "user_id": "fixture-owner",
+                        }
+                    },
+                )
+                return None
+
+            provisioning: list[dict[str, object]] = []
+            request_body = TypeAdapter(dict[str, object])
+
+            def provision(request: httpx.Request) -> httpx.Response:
+                self.assertEqual(request.url.host, "localhost")
+                self.assertEqual(
+                    request.url.path, "/provisioning/local-organizations"
+                )
+                provisioning.append(request_body.validate_json(request.content))
+                if len(provisioning) == 1:
+                    return httpx.Response(503)
+                return httpx.Response(
+                    200,
+                    json={
+                        "organization": "fixture-tenant",
+                        "owner": "fixture-owner",
+                    },
+                )
+
+            client_type = httpx.AsyncClient
+
+            def gateway_client(**_options: object) -> httpx.AsyncClient:
+                return client_type(transport=httpx.MockTransport(provision))
+
+            async def enroll_once() -> local_accounts.Enrollment:
+                return await local_accounts.enroll(
+                    "operator@example.invalid",
+                    "https://localhost:8080",
+                    directory / "ca.pem",
+                    directory / "accounts",
+                    compose_command=("docker", "compose"),
+                    environment={"SSO_PROVISIONING_KEY": "fixture-key-" * 4},
+                    password=SecretStr("fixture-password"),
+                )
+
+            with (
+                patch.object(
+                    local_accounts,
+                    "request_private_identity",
+                    new=private_request,
+                ),
+                patch.object(httpx, "AsyncClient", new=gateway_client),
+                patch.object(
+                    ssl,
+                    "create_default_context",
+                    return_value=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
+                ),
+            ):
+                with self.assertRaises(httpx.HTTPStatusError):
+                    await enroll_once()
+                enrollment = await enroll_once()
+
+            self.assertEqual(private_methods, ["POST", "GET", "PUT"])
+            first, retry = provisioning
+            self.assertEqual(first, retry)
+            self.assertEqual(
+                first["owner_external_subject"], "fixture-identity"
+            )
+            self.assertEqual(enrollment.organization, "fixture-tenant")
+            self.assertEqual(enrollment.owner, "fixture-owner")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            asyncio.run(verify(Path(temporary)))
 
     def test_private_identity_failures_keep_the_http_status(self) -> None:
         process = SimpleNamespace(
