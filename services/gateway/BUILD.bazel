@@ -238,7 +238,6 @@ rust_test(
     name = "gateway_test",
     size = "large",
     compile_data = [
-        "tests/support/gol_effect_runtime.rs",
         "tests/support/gol_upload.rs",
         "//front/dashboard:navigation_catalog",
         "//platform/pipeline/src/galadril_pipeline:builtin_capabilities.json",

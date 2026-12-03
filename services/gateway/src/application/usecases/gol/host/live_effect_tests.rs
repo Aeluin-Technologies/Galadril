@@ -1,6 +1,6 @@
 //! Exercise the effect authority with an immutable Registry publication.
 
-#[path = "../../../../platform/registry/tests/support/memory.rs"]
+#[path = "../../../../../../../platform/registry/tests/support/memory.rs"]
 mod memory;
 
 use std::sync::RwLock;
@@ -231,7 +231,7 @@ async fn authority_fixture() -> Result<(
     );
     let config = LothConfig::new(endpoint.clone(), "test_key")
         .with_zed_schema(TextSource::from_inline(include_str!(
-            "../../../../schemas/spicedb/schema.zed"
+            "../../../../../../../schemas/spicedb/schema.zed"
         )));
     let (engine, _) = LothEngine::from_config(
         config,
@@ -310,7 +310,7 @@ fn open_fixture_worker(
 async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_handoff()
 -> Result<()> {
     let authority: GolAuthorityConfig = serde_json::from_str(include_str!(
-        "../../../../infrastructure/gol/authorities.json"
+        "../../../../../../../infrastructure/gol/authorities.json"
     ))?;
     let storage = start_storage().await?;
     let (spice, engine, endpoint) = authority_fixture().await?;
