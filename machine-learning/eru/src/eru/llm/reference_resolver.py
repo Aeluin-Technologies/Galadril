@@ -20,14 +20,17 @@ class OutlinesReferenceResolver(OutlinesGenerator):
         text: str,
         candidates: list[ExtractedCandidate],
     ) -> ReferenceResolution:
-        """Groups split text mentions into unified, single-entity coreference clusters.
+        """Ask the backend for candidate clusters of coreferent mentions.
 
         Args:
             text: The source raw text context.
             candidates: Initial raw entity candidates tracking internal mentions.
 
         Returns:
-            A ReferenceResolution container highlighting verified coreference clusters.
+            Cluster proposals validated against the response schema.
+
+        Raises:
+            ReasoningError: If generation fails or the payload violates the schema.
         """
         log = logger.bind(
             text_length=len(text),

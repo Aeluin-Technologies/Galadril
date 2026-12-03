@@ -25,7 +25,7 @@ class OutlinesSemanticNormalizer(OutlinesGenerator):
         candidates: list[ExtractedCandidate],
         references: ReferenceResolution,
     ) -> SemanticNormalization:
-        """Resolves coreference clusters and candidates into precise canonical entities.
+        """Ask the backend to normalize entity names and labels.
 
         Args:
             text: The source raw text context.
@@ -33,7 +33,11 @@ class OutlinesSemanticNormalizer(OutlinesGenerator):
             references: Coreference clusters tracking mentions of the same entity.
 
         Returns:
-            The schema-compliant SemanticNormalization containing grounded entities.
+            Proposed canonical names, aliases, and labels validated against
+            the response schema.
+
+        Raises:
+            ReasoningError: If generation fails or the payload violates the schema.
         """
         log = logger.bind(
             text_length=len(text),
