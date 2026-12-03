@@ -138,10 +138,10 @@ the queue, shared contracts, lockfiles, workspace CI and this inventory.
 | Scope | Implementation lot | State |
 | --- | --- | --- |
 | Frontend | `front/dashboard` paginated search and its administration tests, with the active palette as a browser consumer. | Integrated. Further frontend lots are queued. |
-| Inference | Grounded SAM processor and ONNX tensor contracts, model regression tests, and their direct Bazel declarations. | Active |
+| Inference | Grounded SAM processor and ONNX tensor contracts, model regression tests, and their direct Bazel declarations. | Integrated. Further model lots are queued. |
 | Cross-cutting Python typing | Amarth graph node types and cascades in the router, estimators and simulator. Vision is a consumer for validation. | Active |
 | Vision | PostgreSQL test doubles in `tests/postgres/test_client.py` and `test_graph.py`. The last consolidated report found 94 diagnostics in these files. Streaming and actor tests and other production contracts remain queued. | Active |
-| Gateway | Continue production CRAP remediation and domain contract review beyond the documented Rustdoc and callback lots. | Ready |
+| Gateway | `application/usecases/documents.rs` indexing state and job contracts, with `index_job` coverage and its tests. | Active |
 | Registry and GOL | Continue production contracts and coverage after the Registry Rustdoc and Cedar archive fixes. | Ready |
 | MCP and plugins | Extend strict boundary coverage to remaining first-party plugins. Reuse verified MCP core and service evidence. | Ready |
 | Scribe and Pengolo | Continue runtime and tool contract remediation after the document tools and sandbox transport lots. | Ready |
@@ -373,6 +373,25 @@ wrapper's optional summary failed after the coverage receipt and report
 had been produced. Those baseline artifacts were verified independently.
 [Baseline coverage](https://app.buildbuddy.io/invocation/6d5e7ed2-11e4-4ab1-8033-435b0463e458),
 [final coverage](https://app.buildbuddy.io/invocation/0e7d4478-ee1c-4951-b053-94a404df0313).
+
+### Grounded SAM tensor contracts
+
+`models/image/grounded_sam.py` now holds the processor, tokenizer and ONNX
+sessions as one loaded state. It validates processor tensor outputs before
+feeding ONNX and preserves the detection response shape. The regression
+drives the public model API with fixture sessions and verifies rejection of
+an invalid processor output, exact box and label results, and reuse of the
+contiguous pixel buffer. The test and its Bazel dependency are in
+`machine-learning/galadril-inference/tests/models`.
+
+BasedPyright 1.40.2 reports 135 fewer diagnostics in the production file,
+leaving zero. The eight pre-existing diagnostics in `test_onnx_models.py`
+are unchanged. Ruff and the 18 ONNX and download test cases passed under
+the strict lockfile. Inference with downloaded weights and on a GPU remains
+unverified.
+[Failing regression](https://app.buildbuddy.io/invocation/d980b4bc-de11-4fc7-accc-dcdea5fef023),
+[consumer tests](https://app.buildbuddy.io/invocation/d2ad261a-7a3f-46b8-aafe-f80b90f6f3a1),
+[typing](https://app.buildbuddy.io/invocation/f737d20b-0300-4daf-b4cf-e52adf28a55e).
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
