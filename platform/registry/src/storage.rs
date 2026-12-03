@@ -137,8 +137,12 @@ pub trait RevisionStore: Send + Sync {
         revision_id: Option<&str>,
     ) -> Result<Snapshot>;
 
-    /// Opens one admitted source package; callers must apply source disclosure
-    /// first.
+    /// Opens the matching source record at one immutable tenant revision.
+    /// Callers must admit disclosure for the package before opening it.
+    ///
+    /// # Errors
+    /// Returns an error when the revision or package is unavailable, the
+    /// record is fenced for deletion, or its source fails validation.
     async fn load_gol_sources(
         &self,
         tenant_id: &str,
@@ -150,6 +154,10 @@ pub trait RevisionStore: Send + Sync {
             .state
             .ontologies
             .remove(ontology_id)
+            .filter(|record| {
+                record.ontology_id == ontology_id &&
+                    record.deletion_base.is_none()
+            })
             .context("ontology unavailable")?;
         crate::gol::validate_files(&record.files)?;
         Ok(record.files)
@@ -581,6 +589,10 @@ impl LakeFsStore {
             .get(ontology_id)
             .filter(|record| record.deletion_base.is_none())
             .context("ontology unavailable")?;
+        ensure!(
+            record.ontology_id == ontology_id,
+            "invalid Registry source catalog"
+        );
         ensure!(
             valid_source_digest(&record.source_digest),
             "invalid Registry source digest"

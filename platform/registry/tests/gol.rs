@@ -108,6 +108,58 @@ async fn dependency_validation_requires_primary_identity_and_authority()
 }
 
 #[tokio::test]
+async fn pinned_source_reads_respect_the_deletion_fence_at_each_revision()
+-> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use galadril_registry::domain::Registry;
+    use galadril_registry::gol_service::SaveGolOntology;
+    use galadril_registry::storage::RevisionStore as _;
+
+    let tenant = "tenant_a";
+    let ontology = "workspace.fixture";
+    let store = memory::MemoryStore::default();
+    let registry = Registry::new(store.clone());
+    let draft = registry
+        .save_gol_ontology(SaveGolOntology {
+            tenant_id: tenant,
+            ontology_id: ontology,
+            display_name: "Fixture",
+            files: vec![GolFile {
+                path: "contract.gol".into(),
+                text: r#"ontology workspace.fixture version "1.0.0" {}"#
+                    .into(),
+            }],
+            author: "alice",
+            expected_revision: None,
+            origin: None,
+        })
+        .await?;
+    let revision = &draft.summary.source_revision;
+    let mut snapshot = store.load(tenant, Some(revision)).await?;
+    snapshot
+        .state
+        .ontologies
+        .get_mut(ontology)
+        .context("fixture package missing")?
+        .deletion_base = Some(revision.clone());
+    let fenced_revision = store
+        .commit(tenant, revision, &snapshot.state, "alice", "Fence deletion")
+        .await?;
+
+    assert!(
+        store
+            .load_gol_sources(tenant, &fenced_revision, ontology)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store.load_gol_sources(tenant, revision, ontology).await?,
+        draft.files
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn plugin_installation_is_idempotent_and_preserves_tenant_edits()
 -> anyhow::Result<()> {
     use galadril_registry::domain::Registry;

@@ -571,8 +571,10 @@ impl<S: RevisionStore> Registry<S> {
         Ok(record)
     }
 
-    /// Discovers only imports of source packages already admitted by Gateway.
-    /// Source and dependency diagnostics are deferred to validation.
+    /// Discovers imports from source packages already admitted by Gateway.
+    /// Each newly approved package is opened at the source revision of its
+    /// active archive in the selected tenant. Source and dependency
+    /// diagnostics are deferred to validation.
     ///
     /// # Errors
     ///
@@ -711,6 +713,9 @@ impl<S: RevisionStore> Registry<S> {
 
     /// Compiles the pinned revision and atomically activates its whole
     /// archive.
+    ///
+    /// Dependency generations are rechecked before staging and recorded in
+    /// provenance. The compare-and-swap applies to this package's manifest.
     ///
     /// # Errors
     ///
@@ -1173,11 +1178,6 @@ impl<S: RevisionStore> Registry<S> {
         }
 
         let revision = provenance.source_revision.as_ref();
-        let snapshot = self.store.load(tenant, Some(revision)).await?;
-        ensure!(
-            snapshot.state.ontologies.contains_key(&owner_name),
-            "published dependency source unavailable"
-        );
         let files = self
             .store
             .load_gol_sources(tenant, revision, &owner_name)

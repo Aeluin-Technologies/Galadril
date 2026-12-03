@@ -1,6 +1,8 @@
 //! Published GOL dependency plans against an immutable source store and
 //! RustFS.
 
+use std::sync::atomic::Ordering;
+
 use anyhow::{Context, Result, ensure};
 use aws_sdk_s3::Client;
 use galadril_ontology::SymbolRef;
@@ -155,6 +157,7 @@ async fn stale_transitive_generation_invalidates_the_root_plan() -> Result<()>
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let store = memory::MemoryStore::default();
+    let pinned_reads = store.pinned_reads.clone();
     let publisher = registry(store.clone(), fixture.client.clone())?;
     let reader = registry(store, rustfs::client(&fixture.endpoint))?;
 
@@ -199,6 +202,7 @@ async fn stale_transitive_generation_invalidates_the_root_plan() -> Result<()>
         .await?;
     let next_leaf_revision = &draft_leaf.summary.source_revision;
 
+    let reads_before_preview = pinned_reads.load(Ordering::Relaxed);
     let incremental = reader
         .preview_gol_dependencies(
             TENANT,
@@ -207,6 +211,11 @@ async fn stale_transitive_generation_invalidates_the_root_plan() -> Result<()>
             &[MIDDLE.into()],
         )
         .await?;
+    assert_eq!(
+        pinned_reads.load(Ordering::Relaxed) - reads_before_preview,
+        3,
+        "preview read only the root and the admitted published dependency"
+    );
     assert_eq!(incremental.required_owners, [LEAF]);
     assert!(incremental.plan_pin.is_none());
     assert_eq!(incremental.dependencies.len(), 1);
@@ -220,9 +229,15 @@ async fn stale_transitive_generation_invalidates_the_root_plan() -> Result<()>
 
     let owners = [LEAF.into(), MIDDLE.into()];
     let approval = approve(&reader, ROOT, root_revision, &owners).await?;
+    let reads_before_validation = pinned_reads.load(Ordering::Relaxed);
     let original = reader
         .validate_gol_ontology(TENANT, ROOT, root_revision, &approval)
         .await?;
+    assert_eq!(
+        pinned_reads.load(Ordering::Relaxed) - reads_before_validation,
+        4,
+        "expected two pinned root reads and one source read per dependency"
+    );
     assert_eq!(original.status, "valid", "{:?}", original.diagnostics);
     assert_eq!(
         original.dependencies,
@@ -278,11 +293,24 @@ async fn stale_transitive_generation_invalidates_the_root_plan() -> Result<()>
             .iter()
             .any(|issue| issue.code == "gol::dependency_unavailable")
     );
-    let mut objects_after_validation = rustfs::object_keys(&fixture.client)
+    assert!(
+        reader
+            .publish_gol_ontology(
+                TENANT,
+                ROOT,
+                root_revision,
+                None,
+                "alice",
+                &approval
+            )
+            .await
+            .is_err()
+    );
+    let mut objects_after_rejection = rustfs::object_keys(&fixture.client)
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    objects_after_validation.sort_unstable();
-    assert_eq!(objects_after_validation, active_objects);
+    objects_after_rejection.sort_unstable();
+    assert_eq!(objects_after_rejection, active_objects);
 
     let updated_middle = publisher
         .save_gol_ontology(draft(
