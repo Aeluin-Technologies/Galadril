@@ -95,6 +95,7 @@ py_test(
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
         "//plugins:galadril_plugins",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )
@@ -222,7 +223,7 @@ py_test(
     main = "test_utils_deployment.py",
     data = ["//infrastructure/docker:compose_configuration", "//infrastructure/kubernetes:configuration", "//infrastructure/kubernetes-overlays:configuration"],
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins", "@pip//pyyaml"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic", "@pip//pyyaml"],
 )
 
 py_test(

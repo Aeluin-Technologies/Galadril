@@ -1,12 +1,17 @@
 """Deployment discovery must bind metadata to executable, tenant-owned code."""
 
 import asyncio
-from types import SimpleNamespace
+from collections.abc import Callable, Mapping
+from typing import Never
 
 import pytest
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
 from galadril_plugins import PluginRegistry, PluginScope
+from galadril_plugins import registry as registry_module
+from galadril_plugins.registry import HandlerFactory
+from galadril_plugins.worker import PluginService, serve
+from pydantic import JsonValue
 
 
 @pytest.mark.parametrize(
@@ -22,31 +27,35 @@ from galadril_plugins import PluginRegistry, PluginScope
         "forward",
     ],
 )
-def test_invalid_bundle_fails_before_importing_code(mutation: str) -> None:
-    manifest = {
+def test_invalid_bundle_fails_before_importing_code(
+    mutation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capability: dict[str, object] = {
+        "id": "example.algorithm.test",
+        "plugin_id": "example",
+        "plugin_version": "1.0.0",
+        "kind": "algorithm",
+        "targets": ["pipeline"],
+        "step_type": "algorithm",
+        "name": "Example",
+        "description": "Test registration",
+        "parameters_schema": {"type": "object"},
+    }
+    capabilities = [capability]
+    binding = {"pipeline": "galadril_plugins.example.handlers.Factory"}
+    manifest: dict[str, object] = {
         "id": "example",
         "version": "1.0.0",
-        "capabilities": [
-            {
-                "id": "example.algorithm.test",
-                "plugin_id": "example",
-                "plugin_version": "1.0.0",
-                "kind": "algorithm",
-                "targets": ["pipeline"],
-                "step_type": "algorithm",
-                "name": "Example",
-                "description": "Test registration",
-                "parameters_schema": {"type": "object"},
-            }
-        ],
-        "bindings": {
-            "example.algorithm.test": {
-                "pipeline": "galadril_plugins.example.handlers.Factory"
-            }
-        },
+        "capabilities": capabilities,
+        "bindings": {"example.algorithm.test": binding},
     }
+
+    def reject_load(path: str) -> Never:
+        raise AssertionError(f"Invalid manifest loaded a factory: {path}")
+
+    monkeypatch.setattr(registry_module, "_load", reject_load)
     if mutation == "duplicate":
-        manifest["capabilities"].append(manifest["capabilities"][0])
+        capabilities.append(capability)
     elif mutation == "namespace":
         manifest["id"] = "other"
     elif mutation == "unbound":
@@ -54,9 +63,9 @@ def test_invalid_bundle_fails_before_importing_code(mutation: str) -> None:
     elif mutation == "dependency":
         manifest["requires"] = {"absent": "1.0.0"}
     elif mutation in {"route", "pipeline", "forward"}:
-        manifest["capabilities"][0]["step_type"] = mutation
+        capability["step_type"] = mutation
     else:
-        manifest["bindings"]["example.algorithm.test"]["pipeline"] = "os.system"
+        binding["pipeline"] = "os.system"
     with pytest.raises(ValueError):
         PluginRegistry.from_manifests((manifest,))
 
@@ -64,8 +73,6 @@ def test_invalid_bundle_fails_before_importing_code(mutation: str) -> None:
 def test_service_worker_runs_only_an_explicit_registered_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from galadril_plugins.worker import serve
-
     calls: list[str] = []
 
     class Service:
@@ -73,12 +80,37 @@ def test_service_worker_runs_only_an_explicit_registered_service(
             calls.append("run")
             stop.set()
 
-    def factory(environment: dict[str, str]) -> Service:
+    def factory(environment: Mapping[str, str]) -> Service:
         assert environment == {"deployment": "trusted"}
         return Service()
 
-    registry = SimpleNamespace(service=lambda plugin, name: factory)
-    monkeypatch.setattr(PluginRegistry, "discover", lambda: registry)
+    def load_service(path: str) -> Callable[[Mapping[str, str]], PluginService]:
+        assert path == "galadril_plugins.example.listener.Service"
+        return factory
+
+    registry = PluginRegistry.from_manifests(
+        (
+            {
+                "id": "example",
+                "version": "1.0.0",
+                "capabilities": [],
+                "bindings": {},
+                "services": {
+                    "input": "galadril_plugins.example.listener.Service"
+                },
+            },
+        )
+    )
+
+    def discover() -> PluginRegistry:
+        return registry
+
+    monkeypatch.setattr(registry_module, "_load", load_service)
+    monkeypatch.setattr(PluginRegistry, "discover", discover)
+    with pytest.raises(ValueError, match="Unknown plugin service"):
+        asyncio.run(serve("example", "unregistered", {"deployment": "trusted"}))
+    assert calls == []
+
     asyncio.run(serve("example", "input", {"deployment": "trusted"}))
     assert calls == ["run"]
 
@@ -86,29 +118,25 @@ def test_service_worker_runs_only_an_explicit_registered_service(
 def test_model_and_algorithm_bindings_use_registered_factories(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from galadril_plugins import registry as module
-
-    manifest = {
-        "id": "example",
-        "version": "1.0.0",
-        "capabilities": [],
-        "bindings": {},
-    }
     capabilities: list[dict[str, object]] = []
-    bindings: dict[str, object] = {}
+    bindings: dict[str, dict[str, str]] = {}
     seen: list[str] = []
 
     class Handler:
         async def execute(
             self, command: PipelineCommand, step: PipelineStep
-        ) -> dict[str, str]:
+        ) -> dict[str, JsonValue]:
             return {"selected": step.capability_id or ""}
 
     def factory(scope: PluginScope, step: PipelineStep) -> Handler:
         seen.append(scope.tenant_id)
         return Handler()
 
-    monkeypatch.setattr(module, "_load", lambda path: factory)
+    def load_handler(path: str) -> HandlerFactory:
+        assert path == "galadril_plugins.example.handlers.Factory"
+        return factory
+
+    monkeypatch.setattr(registry_module, "_load", load_handler)
     for kind, step_type in (("model", "inference"), ("algorithm", "algorithm")):
         identifier = f"example.{kind}.custom"
         capabilities.append(
@@ -132,7 +160,12 @@ def test_model_and_algorithm_bindings_use_registered_factories(
         bindings[identifier] = {
             "pipeline": "galadril_plugins.example.handlers.Factory"
         }
-    manifest.update(capabilities=capabilities, bindings=bindings)
+    manifest = {
+        "id": "example",
+        "version": "1.0.0",
+        "capabilities": capabilities,
+        "bindings": bindings,
+    }
     registry = PluginRegistry.from_manifests((manifest,))
     for item in capabilities:
         step = PipelineStep.model_validate(
@@ -150,15 +183,17 @@ def test_model_and_algorithm_bindings_use_registered_factories(
 def test_input_discovery_does_not_start_its_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from galadril_plugins import registry as module
-
     starts: list[str] = []
 
-    def factory(environment: dict[str, str]) -> object:
+    def factory(environment: Mapping[str, str]) -> object:
         starts.append(environment["tenant"])
         return object()
 
-    monkeypatch.setattr(module, "_load", lambda path: factory)
+    def load_listener(path: str) -> Callable[[Mapping[str, str]], object]:
+        assert path == "galadril_plugins.example.listener.Service"
+        return factory
+
+    monkeypatch.setattr(registry_module, "_load", load_listener)
     manifest = {
         "id": "example",
         "version": "1.0.0",
