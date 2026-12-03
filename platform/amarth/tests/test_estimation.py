@@ -2,7 +2,7 @@
 
 from collections.abc import Hashable
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import lightgbm as lgb
 import networkx as nx
@@ -303,14 +303,24 @@ def test_heterogeneous_estimator_handles_unidentifiable_and_missing_p_value(
     """Handles optional DoWhy failures without leaking third-party exceptions."""
     unidentifiable = MagicMock()
     unidentifiable.identify_effect.side_effect = ValueError("unknown")
-    with patch(
-        "amarth.estimation.heterogeneous.CausalModel",
-        return_value=unidentifiable,
+    record_error = Mock()
+    with (
+        patch(
+            "amarth.estimation.heterogeneous.CausalModel",
+            return_value=unidentifiable,
+        ),
+        patch(
+            "amarth.estimation.heterogeneous.logger",
+            new=Mock(error=record_error),
+        ),
     ):
         result = EmbeddingConfounderEstimator().estimate_effect(
             embedding_frame, "treatment", "outcome", "embedding"
         )
     assert result is None
+    record_error.assert_called_once_with(
+        "unidentifiable_effect", error_type="ValueError"
+    )
 
     econml_wrapper = MagicMock()
     econml_wrapper.effect.return_value = np.array([2.0, 2.0, 2.0])
@@ -323,8 +333,15 @@ def test_heterogeneous_estimator_handles_unidentifiable_and_missing_p_value(
         estimator=econml_wrapper
     )
     model.refute_estimate.return_value = SimpleNamespace(new_effect=None)
-    with patch(
-        "amarth.estimation.heterogeneous.CausalModel", return_value=model
+    record_warning = Mock()
+    with (
+        patch(
+            "amarth.estimation.heterogeneous.CausalModel", return_value=model
+        ),
+        patch(
+            "amarth.estimation.heterogeneous.logger",
+            new=Mock(warning=record_warning),
+        ),
     ):
         result = EmbeddingConfounderEstimator(
             discrete_treatment=True
@@ -332,6 +349,9 @@ def test_heterogeneous_estimator_handles_unidentifiable_and_missing_p_value(
     assert result is not None
     assert result.p_value is None
     assert result.refutation_passed is False
+    record_warning.assert_called_once_with(
+        "failed_to_extract_p_value", error_type="RuntimeError"
+    )
 
 
 @pytest.mark.parametrize(

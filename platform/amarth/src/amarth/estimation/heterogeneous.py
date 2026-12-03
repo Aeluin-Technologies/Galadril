@@ -156,7 +156,7 @@ class EmbeddingConfounderEstimator:
                 proceed_when_unidentifiable=False
             )
         except ValueError as e:
-            logger.error("unidentifiable_effect", error=str(e))
+            logger.error("unidentifiable_effect", error_type=type(e).__name__)
             return None
 
         model_y, model_t, cv_folds = self._build_nuisance_models(n_samples)
@@ -210,7 +210,9 @@ class EmbeddingConfounderEstimator:
             if raw_p.size > 0 and np.isfinite(raw_p[0]):
                 p_value = float(np.clip(raw_p[0], 0.0, 1.0))
         except Exception as e:
-            logger.warning("failed_to_extract_p_value", error=str(e))
+            logger.warning(
+                "failed_to_extract_p_value", error_type=type(e).__name__
+            )
 
         refutation_passed = False
         if self.refutation_simulations > 0:
