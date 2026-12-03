@@ -704,7 +704,7 @@ class AmarthRouter:
         """Removes the least confident edge until DoWhy receives a valid DAG."""
         clean = dag.copy()
         while not nx.is_directed_acyclic_graph(clean):
-            source, target = _weakest_cycle_edge(nx.find_cycle, clean)
+            source, target = _weakest_cycle_edge(clean)
             clean.remove_edge(source, target)
         return clean
 
@@ -779,7 +779,7 @@ def _unit_interval(value: float) -> float:
 
 
 def _weakest_cycle_edge[Node: Hashable](
-    find_cycle: _DirectedCycleFinder, graph: nx.DiGraph[Node]
+    graph: nx.DiGraph[Node], find_cycle: _DirectedCycleFinder = nx.find_cycle
 ) -> tuple[Node, Node]:
     """Ranks the edges of one directed cycle on validated confidence only."""
     return min(
