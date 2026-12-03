@@ -111,7 +111,7 @@ class ExtractionPolicy(BaseModel):
             for resource in ontology.symbols
             if resource.kind is GolSymbolKind.ENTITY
         )
-        relations = []
+        relations: list[RelationConstraint] = []
         for resource in ontology.symbols:
             if resource.kind != GolSymbolKind.RELATION:
                 continue
@@ -356,8 +356,8 @@ class _Reasoner:
             self.model(prompt, Relations, max_new_tokens=1024)
         )
         allowed = {(pair.source_id, pair.target_id) for pair in candidates}
-        accepted = []
-        seen = set()
+        accepted: list[Relation] = []
+        seen: set[tuple[str, str, str]] = set()
         rejected = 0
         for relation in proposed.relations:
             key = (

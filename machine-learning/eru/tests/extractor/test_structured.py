@@ -7,6 +7,7 @@ from eru.common.exceptions import ExtractionError
 from eru.extractor.structured import (
     StructuredCandidateExtractor,
 )
+from pydantic import BaseModel, JsonValue
 
 
 class MockStructuredModel:
@@ -15,7 +16,9 @@ class MockStructuredModel:
     def __init__(self, should_fail: bool = False) -> None:
         self.should_fail = should_fail
 
-    def __call__(self, prompt: str, schema: type, max_new_tokens: int) -> dict:
+    def __call__(
+        self, prompt: str, schema: type[BaseModel], *, max_new_tokens: int
+    ) -> dict[str, JsonValue]:
         if self.should_fail:
             raise RuntimeError("LLM timed out.")
         return {

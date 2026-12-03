@@ -19,8 +19,9 @@ from eru.reasoner.relation_candidates import DefaultRelationCandidateGenerator
 from eru.schema import GraphSchema, RelationConstraint
 from huggingface_hub import hf_hub_download, snapshot_download
 from pydantic import BaseModel, Field
+from structlog.stdlib import get_logger
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
 
 labels = Literal[
     "WEAPON",

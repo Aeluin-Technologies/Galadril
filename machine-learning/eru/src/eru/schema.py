@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import BaseModel, Field
 
 from eru.common.types import RelationDef
@@ -48,4 +46,4 @@ class GraphSchema(BaseModel):
     relation_defs: list[RelationDef] = Field(default_factory=list)
     constraints: list[RelationConstraint] = Field(default_factory=list)
     implicit_entity_types: list[str] = Field(default_factory=list)
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, object] = Field(default_factory=dict)
