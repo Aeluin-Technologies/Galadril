@@ -10,6 +10,7 @@ import warnings
 from collections.abc import Hashable
 from dataclasses import dataclass
 from time import perf_counter
+from typing import TypedDict
 
 import lightgbm as lgb
 import networkx as nx
@@ -44,6 +45,18 @@ class HeterogeneousEstimateResult:
     refutation_passed: bool
     summary: str
     p_value: float | None
+
+
+class _LightGbmNuisanceOptions(TypedDict):
+    """Tree and thread limits shared by the DML nuisance estimators."""
+
+    n_estimators: int
+    max_depth: int
+    num_leaves: int
+    min_child_samples: int
+    learning_rate: float
+    n_jobs: int
+    verbose: int
 
 
 class EmbeddingConfounderEstimator:
@@ -251,9 +264,9 @@ class EmbeddingConfounderEstimator:
             n_estimators = 96
 
         # Enforce minimum samples per leaf to prevent memorization of noise.
-        min_child = int(np.clip(n_samples * 0.02, 20, 500))
+        min_child = int(min(500.0, max(20.0, n_samples * 0.02)))
 
-        lgb_params = {
+        lgb_params: _LightGbmNuisanceOptions = {
             "n_estimators": n_estimators,
             "max_depth": max_depth,
             "num_leaves": (2**max_depth) - 1,
