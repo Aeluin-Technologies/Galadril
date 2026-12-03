@@ -27,6 +27,7 @@ use crate::domain::document_retrieval::{
 };
 
 const MAX_INDEX_WARNINGS: usize = 8;
+const MAX_RANK_PASSAGES: usize = 256;
 
 /// Keeps the persistence signals for retry or denial within the warning
 /// budget.
@@ -192,7 +193,7 @@ struct Ranked {
 }
 
 impl Ranked {
-    /// Applies a validated response in the ranker's order.
+    /// Applies a validated response to the submitted window in ranker order.
     fn apply_to(
         self,
         hits: &mut Vec<SearchHit>,
@@ -201,6 +202,7 @@ impl Ranked {
         let mut selected = Vec::with_capacity(self.passages.len());
         let mut available: HashMap<_, _> = std::mem::take(hits)
             .into_iter()
+            .take(MAX_RANK_PASSAGES)
             .map(|hit| (hit.unit_id.clone(), hit))
             .collect();
         for item in self.passages {
@@ -330,6 +332,7 @@ fn fuse(lexical: &[String], dense: &[String]) -> HashMap<String, f64> {
     scores
 }
 
+/// Accepts only evidence from the exact prefix submitted to the ranker.
 fn valid_ranking(ranked: &Ranked, hits: &[SearchHit]) -> bool {
     let mut seen = HashSet::with_capacity(ranked.passages.len().min(64));
     ranked.passages.len() <= 64 &&
@@ -341,7 +344,9 @@ fn valid_ranking(ranked: &Ranked, hits: &[SearchHit]) -> bool {
                 item.graph_score.is_none_or(|score| {
                     score.is_finite() && (0.0..=1.0).contains(&score)
                 }) &&
-                hits.iter().any(|hit| hit.unit_id == item.id)
+                hits.iter()
+                    .take(MAX_RANK_PASSAGES)
+                    .any(|hit| hit.unit_id == item.id)
         })
 }
 
@@ -824,7 +829,7 @@ impl DocumentRetrieval {
         let passages: Vec<_> = candidates
             .hits
             .iter()
-            .take(256)
+            .take(MAX_RANK_PASSAGES)
             .map(|hit| {
                 json!({
                     "id": hit.unit_id,
@@ -1575,6 +1580,46 @@ mod tests {
         assert_eq!(ranking.profile.as_deref(), Some("fixture-profile"));
         assert_eq!(ranking.engine, "fixture-engine");
         assert_eq!(warnings, ["fixture-warning"]);
+        Ok(())
+    }
+
+    #[test]
+    fn ranking_rejects_a_candidate_outside_the_request_window() -> Result<()> {
+        let hits = (0..=256)
+            .map(|index| graph_hit(&format!("bounded-{index:03}")))
+            .collect::<Vec<_>>();
+        let ranked: Ranked = serde_json::from_value(json!({
+            "passages": [{ "id": "bounded-256", "score": 0.75 }],
+            "warnings": [],
+            "reranker_profile": "fixture",
+        }))?;
+
+        assert!(!valid_ranking(&ranked, &hits));
+        Ok(())
+    }
+
+    #[test]
+    fn ranking_applies_the_submitted_instance_of_a_passage() -> Result<()> {
+        let mut hits = (0..256)
+            .map(|index| graph_hit(&format!("bounded-{index:03}")))
+            .collect::<Vec<_>>();
+        let mut duplicate = graph_hit("bounded-000");
+        duplicate.text = "outside the window".into();
+        hits.push(duplicate);
+        let ranked: Ranked = serde_json::from_value(json!({
+            "passages": [{ "id": "bounded-000", "score": 0.75 }],
+            "warnings": [],
+            "reranker_profile": "fixture",
+        }))?;
+        assert!(valid_ranking(&ranked, &hits));
+
+        ranked.apply_to(&mut hits, &mut Vec::new())?;
+
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits.first().map(|hit| hit.text.as_str()),
+            Some("bounded-000")
+        );
         Ok(())
     }
 

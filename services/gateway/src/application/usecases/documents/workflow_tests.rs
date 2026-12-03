@@ -44,6 +44,7 @@ enum Call {
 enum SearchScope {
     Stable,
     Changed,
+    OversizedCandidates,
 }
 
 impl SearchScope {
@@ -301,15 +302,25 @@ impl DocumentIndex for Journal {
         vector: Option<&[f32]>,
         profile: Option<&str>,
     ) -> Result<Candidates> {
-        ensure!(
-            self.search.is_some(),
-            "Indexing must not read search candidates"
-        );
+        let search = self
+            .search
+            .context("Indexing must not read search candidates")?;
         SearchScope::check(scope)?;
         ensure!(
             vector == Some([1.0].as_slice()) && profile == Some(PROFILE),
             "Search must use the verified query embedding"
         );
+        if matches!(search, SearchScope::OversizedCandidates) {
+            return Ok(Candidates {
+                hits: (0..=256)
+                    .map(|number| graph_hit(&format!("bounded-{number:03}")))
+                    .collect(),
+                lexical: Vec::new(),
+                dense: Vec::new(),
+                facts: Vec::new(),
+                lexical_backend: "fixture".into(),
+            });
+        }
         Ok(Candidates {
             hits: vec![graph_hit("seed")],
             lexical: vec!["seed".into()],
@@ -460,6 +471,32 @@ impl ConversationAgent for Agent {
                 );
                 Ok(json!({"indices": [0, 0], "warnings": []}))
             },
+            DocumentOperation::Rank
+                if matches!(
+                    self.journal.search,
+                    Some(SearchScope::OversizedCandidates)
+                ) =>
+            {
+                let sent = request
+                    .get("passages")
+                    .and_then(Value::as_array)
+                    .context(
+                    "Rank request must carry its candidate window",
+                )?;
+                ensure!(
+                    sent.len() == 256 &&
+                        sent.last().and_then(|item| item.get("id")) ==
+                            Some(&json!("bounded-255")),
+                    "Rank request sent an unexpected candidate window"
+                );
+                self.journal.record(Call::RankSearch)?;
+                Ok(json!({
+                    "passages": [{"id": "bounded-256", "score": 0.8}],
+                    "warnings": [],
+                    "reranker_profile": "fixture",
+                    "engine": "hipporag2",
+                }))
+            },
             DocumentOperation::Rank if self.journal.search.is_some() => {
                 ensure!(
                     request.pointer("/recognized/indices") ==
@@ -557,22 +594,27 @@ async fn search_fixture(scope: SearchScope) -> Result<SearchPage> {
     let input = SearchInput::parse(json!({
         "query": SEARCH_QUERY,
         "mode": "hipporag2",
+        "includeEskg": !matches!(scope, SearchScope::OversizedCandidates),
     }))?;
 
     let page = retrieval
         .search(SEARCH_TENANT, OWNER, &input, &QueryContext::default())
         .await?;
 
-    assert_eq!(
-        journal.drain()?,
-        [
-            Call::Embed(vec![SEARCH_QUERY.into()], Vec::new()),
+    let mut expected =
+        vec![Call::Embed(vec![SEARCH_QUERY.into()], Vec::new())];
+    if matches!(scope, SearchScope::OversizedCandidates) {
+        expected.push(Call::RankSearch);
+    } else {
+        expected.extend([
             Call::ReadSearchLinks(vec!["seed".into()]),
             Call::ReadSearchLinks(vec!["expanded".into()]),
             Call::RankSearch,
             Call::ReadSearchLinks(vec!["seed".into(), "expanded".into()]),
-        ]
-    );
+        ]);
+    }
+
+    assert_eq!(journal.drain()?, expected);
     Ok(page)
 }
 
@@ -614,6 +656,21 @@ async fn document_search_discards_graph_ranking_after_policy_context_changes()
     assert!(seed.graph_score.is_none());
     assert!(seed.eskg_refs.is_empty());
     assert!(hits.next().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn document_search_rejects_ranking_evidence_outside_the_sent_window()
+-> Result<()> {
+    let page = search_fixture(SearchScope::OversizedCandidates).await?;
+
+    assert_eq!(page.engine, "first-stage");
+    assert_eq!(page.warnings, ["ranking_unavailable"]);
+    assert_eq!(page.hits.len(), 8);
+    assert_eq!(
+        page.hits.first().map(|hit| hit.unit_id.as_str()),
+        Some("bounded-000")
+    );
     Ok(())
 }
 
