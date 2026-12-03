@@ -436,7 +436,15 @@ test("projects use colored Heroicons and confirm owner deletion", async ({
   expect(removed).toBe(true);
 });
 
-for (const outcome of ["allowed", "denied", "cancelled"]) {
+for (const outcome of [
+  "allowed",
+  "denied",
+  "cancelled",
+  "revoked",
+  "appearance",
+  "collision",
+  "retired",
+]) {
   test(`signing confirmation respects the latest document access (${outcome})`, async ({
     page,
   }) => {
@@ -446,6 +454,17 @@ for (const outcome of ["allowed", "denied", "cancelled"]) {
     const original = Buffer.from(await pdf.save());
     const id = "d".repeat(32);
     const password = "a separate signing test password";
+    const visibleMark = outcome === "appearance";
+    const competingVault =
+      outcome === "collision"
+        ? await import("../app/utils/signing-vault.ts").then(
+            ({ createSigningVault }) =>
+              createSigningVault(
+                { tenant: "tenant", subject: "owner" },
+                password,
+              ),
+          )
+        : undefined;
     const accessStarted = Promise.withResolvers<undefined>();
     const releaseAccess = Promise.withResolvers<undefined>();
     const events: string[] = [];
@@ -484,7 +503,7 @@ for (const outcome of ["allowed", "denied", "cancelled"]) {
           events.push("check access");
           accessStarted.resolve(undefined);
           if (outcome === "cancelled") await releaseAccess.promise;
-          if (refuse)
+          if (refuse || (outcome === "revoked" && accessChecks > 2))
             return route.fulfill({
               json: {
                 errors: [{ message: "Document access denied in fixture" }],
@@ -502,11 +521,41 @@ for (const outcome of ["allowed", "denied", "cancelled"]) {
         events.push("create vault");
         envelope = text(variables.envelope);
         expect(envelope).not.toContain(password);
-        data = { createPengoloSigningVault: true };
+        if (competingVault) envelope = JSON.stringify(competingVault);
+        data = { createPengoloSigningVault: !competingVault };
       } else if (query.includes("pengoloSigningVault")) {
         data = { pengoloSigningVault: envelope };
+      } else if (query.includes("pengoloHandwrittenSignatureTrace")) {
+        expect(visibleMark).toBe(true);
+        data = {
+          pengoloHandwrittenSignatureTrace: JSON.stringify([
+            [
+              [100, 500],
+              [500, 100],
+              [900, 650],
+            ],
+          ]),
+        };
+      } else if (query.includes("pengoloDocumentProfile")) {
+        data = {
+          pengoloDocumentProfile: {
+            firstName: "Camille",
+            lastName: "Martin",
+            email: "fixture@example.org",
+          },
+        };
       } else if (query.includes("pengoloHandwrittenSignatures")) {
-        data = { pengoloHandwrittenSignatures: [] };
+        data = {
+          pengoloHandwrittenSignatures: visibleMark
+            ? [
+                {
+                  id: "a".repeat(32),
+                  label: "Fixture mark",
+                  includeCaption: true,
+                },
+              ]
+            : [],
+        };
       } else if (query.includes("query Workspace")) {
         data = {
           pengoloIdentity: {
@@ -535,6 +584,16 @@ for (const outcome of ["allowed", "denied", "cancelled"]) {
     );
     await page.goto(`/mcp/sign/${id}`);
     const dialog = page.getByRole("dialog", { name: "Sign PDF", exact: true });
+    if (visibleMark) {
+      const canvas = dialog.getByRole("button", {
+        name: "Place signature on page 1",
+      });
+      await expect(canvas).toBeEnabled();
+      await canvas.press("Enter");
+      await expect(
+        dialog.getByRole("button", { name: "Move signature box" }),
+      ).toBeVisible();
+    }
     await dialog
       .getByRole("button", { name: "Continue to authentication" })
       .click();
@@ -565,6 +624,25 @@ for (const outcome of ["allowed", "denied", "cancelled"]) {
       return;
     }
 
+    if (outcome === "revoked") {
+      await expect(
+        dialog.getByText("The PDF could not be signed."),
+      ).toBeVisible();
+      await expect(unlock).toHaveValue("");
+      await expect(download).toBeHidden();
+      expect(events).toEqual(["check access", "create vault", "check access"]);
+      return;
+    }
+
+    if (outcome === "collision") {
+      await expect(
+        dialog.getByText(/The signing key could not be set up/),
+      ).toBeVisible();
+      await expect(confirm).toBeHidden();
+      await expect(unlock).toHaveValue("");
+      await unlock.fill(password);
+      await sign.click();
+    }
     if (outcome === "denied") {
       await expect(
         dialog.getByText("The PDF could not be signed."),
@@ -589,7 +667,34 @@ for (const outcome of ["allowed", "denied", "cancelled"]) {
     const signed = await readFile(signedPath);
     expect(signed.subarray(0, original.length)).toEqual(original);
     const signedPdf = await PDF.load(signed);
-    expect(signedPdf.getForm()?.getSignatureFields()[0]?.isSigned()).toBe(true);
+    const field = signedPdf.getForm()?.getSignatureFields()[0];
+    expect(field?.isSigned()).toBe(true);
+    if (visibleMark) {
+      const widget = field?.getWidgets()[0];
+      const ink = widget?.getNormalAppearance();
+      expect(widget?.width).toBeGreaterThan(0);
+      if (!ink) throw new Error("Missing signature appearance");
+      expect(new TextDecoder().decode(ink.getDecodedData())).toContain(
+        Buffer.from("Camille Martin", "latin1").toString("hex"),
+      );
+    }
+    if (outcome === "retired") {
+      const revoked = await page.evaluate((downloadUrl) => {
+        let revoked = false;
+        const revokeObjectURL = URL.revokeObjectURL;
+        URL.revokeObjectURL = (url) => {
+          if (url === downloadUrl) revoked = true;
+          revokeObjectURL(url);
+        };
+        try {
+          window.dispatchEvent(new Event("pengolo-access-invalidated"));
+          return revoked;
+        } finally {
+          URL.revokeObjectURL = revokeObjectURL;
+        }
+      }, output.url());
+      expect(revoked).toBe(true);
+    }
     if (outcome === "denied") {
       expect(events).toEqual([
         "check access",
