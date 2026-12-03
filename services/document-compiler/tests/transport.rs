@@ -10,6 +10,7 @@ use aws_sdk_s3::config::{Credentials, Region};
 use document_compiler::adapters::objects::S3Objects;
 use document_compiler::adapters::queue::{Queue, QueueHandle};
 use document_compiler::application::{Compiler, now};
+use document_compiler::domain::Job;
 use document_compiler::grpc::CompilerGrpc;
 use document_compiler::ports::{Authorizer, JobQueue, ObjectStore, Sandbox};
 use galadril_document_compiler::delegation::{
@@ -175,7 +176,7 @@ fn draft() -> Template {
 async fn claim_compilation_fixture(
     compiler: &Compiler,
     template: proto::TemplateRef,
-) -> Result<document_compiler::domain::Job> {
+) -> Result<Job> {
     compiler
         .submit(
             &"a".repeat(64),
@@ -345,84 +346,9 @@ async fn assert_binding_confidentiality(
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn grpc_s3_libsql_preserve_revisions_tenants_idempotence_and_live_revocation()
--> Result<()> {
-    let minio = GenericImage::new(
-        "bitnamilegacy/minio@sha256",
-        "6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20",
-    )
-    .with_exposed_port(9000.tcp())
-    .with_wait_for(WaitFor::message_on_stderr("API:"))
-    .with_cmd([
-        "server",
-        "/bitnami/minio/data",
-        "--console-address",
-        ":9001",
-    ])
-    .with_env_var("MINIO_ROOT_USER", "minioadmin")
-    .with_env_var("MINIO_ROOT_PASSWORD", "minioadmin")
-    .start()
-    .await?;
-    let s3 = aws_sdk_s3::Client::from_conf(
-        aws_sdk_s3::config::Builder::new()
-            .behavior_version_latest()
-            .endpoint_url(format!(
-                "http://127.0.0.1:{}",
-                minio.get_host_port_ipv4(9000).await?
-            ))
-            .region(Region::new("us-east-1"))
-            .credentials_provider(Credentials::new(
-                "minioadmin",
-                "minioadmin",
-                None,
-                None,
-                "test",
-            ))
-            .force_path_style(true)
-            .build(),
-    );
-    s3.create_bucket().bucket("documents").send().await?;
-    let objects = Arc::new(S3Objects::new(s3, "documents".into())?);
-    let directory = tempfile::tempdir()?;
-    let queue: Arc<dyn JobQueue> = Arc::new(QueueHandle::new(Queue::open(
-        directory.path().join("queue.db"),
-    )?));
-    let authority = Arc::new(Authority {
-        allowed: AtomicBool::new(true),
-        pause_next_use: Mutex::new(None),
-    });
-    let engine = Arc::new(EngineFixture {
-        authority: Arc::clone(&authority),
-        next_pause: Mutex::new(None),
-    });
-    let compiler = Arc::new(Compiler::new(
-        Arc::clone(&queue),
-        objects.clone(),
-        authority.clone(),
-        engine.clone(),
-    ));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    let (shutdown, stopped) = tokio::sync::oneshot::channel();
-    let server_compiler = Arc::clone(&compiler);
-    let server = tokio::spawn(async move {
-        Server::builder()
-            .add_service(DocumentCompilerServer::new(CompilerGrpc(
-                server_compiler,
-            )))
-            .serve_with_incoming_shutdown(
-                TcpListenerStream::new(listener),
-                async {
-                    if stopped.await.is_err() {
-                        tracing::debug!("Test shutdown sender dropped");
-                    }
-                },
-            )
-            .await
-    });
-    let mut client =
-        DocumentCompilerClient::connect(format!("http://{address}")).await?;
+async fn assert_catalog_revisions_and_tenant_isolation(
+    client: &mut DocumentCompilerClient<Channel>,
+) -> Result<proto::TemplateRef> {
     assert_eq!(
         client
             .list_templates(authorized(
@@ -495,6 +421,15 @@ async fn grpc_s3_libsql_preserve_revisions_tenants_idempotence_and_live_revocati
             .manifest_json,
         original
     );
+    Ok(reference)
+}
+
+async fn assert_idempotent_submission_and_durable_pdf(
+    client: &mut DocumentCompilerClient<Channel>,
+    compiler: &Compiler,
+    objects: &dyn ObjectStore,
+    reference: &proto::TemplateRef,
+) -> Result<Job> {
     client
         .publish_template(authorized(reference.clone(), 'a')?)
         .await?;
@@ -520,12 +455,15 @@ async fn grpc_s3_libsql_preserve_revisions_tenants_idempotence_and_live_revocati
         identifiers.insert(result??.job_id);
     }
     assert_eq!(identifiers.len(), 1);
-    let job = queue.claim(now()).await?.context("Missing queued work")?;
-    assert!(queue.claim(now()).await?.is_none());
+    let job = compiler
+        .queue
+        .claim(now())
+        .await?
+        .context("Missing queued work")?;
+    assert!(compiler.queue.claim(now()).await?.is_none());
     compiler.execute(&job).await?;
-    assert!(queue.finish(job.clone(), true).await?);
-    // PDF authorization needs durable identifiers, not another source
-    // download.
+    assert!(compiler.queue.finish(job.clone(), true).await?);
+    // Removing the source verifies that the PDF uses the durable job identity.
     objects
         .delete(&format!("tenant_a/document-compiler/jobs/{}.json", job.id))
         .await?;
@@ -553,21 +491,17 @@ async fn grpc_s3_libsql_preserve_revisions_tenants_idempotence_and_live_revocati
             .await
             .is_err()
     );
-    assert_binding_confidentiality(&mut client, &compiler, objects.as_ref())
-        .await?;
-    assert_cancellation_during_final_authorization(
-        &compiler,
-        &engine,
-        objects.as_ref(),
-        reference.clone(),
-    )
-    .await?;
-    assert_lease_check_while_authority_waits(
-        &compiler,
-        &engine,
-        reference.clone(),
-    )
-    .await?;
+    Ok(job)
+}
+
+async fn assert_revocation_and_retire_artifacts(
+    client: &mut DocumentCompilerClient<Channel>,
+    compiler: &Compiler,
+    objects: &dyn ObjectStore,
+    authority: &Authority,
+    reference: proto::TemplateRef,
+    job: &Job,
+) -> Result<()> {
     authority.allowed.store(false, Ordering::Release);
     assert!(
         client
@@ -586,7 +520,7 @@ async fn grpc_s3_libsql_preserve_revisions_tenants_idempotence_and_live_revocati
             .await
             .is_err()
     );
-    assert!(compiler.execute(&job).await.is_err());
+    assert!(compiler.execute(job).await.is_err());
     authority.allowed.store(true, Ordering::Release);
     client
         .delete_template(authorized(reference.clone(), 'a')?)
@@ -600,6 +534,120 @@ async fn grpc_s3_libsql_preserve_revisions_tenants_idempotence_and_live_revocati
     let key = format!("tenant_a/document-compiler/jobs/{}.pdf", job.id);
     objects.delete(&key).await?;
     assert!(!objects.exists(&key).await?);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_s3_libsql_preserve_revisions_tenants_idempotence_and_live_revocation()
+-> Result<()> {
+    let minio = GenericImage::new(
+        "bitnamilegacy/minio@sha256",
+        "6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20",
+    )
+    .with_exposed_port(9000.tcp())
+    .with_wait_for(WaitFor::message_on_stderr("API:"))
+    .with_cmd([
+        "server",
+        "/bitnami/minio/data",
+        "--console-address",
+        ":9001",
+    ])
+    .with_env_var("MINIO_ROOT_USER", "minioadmin")
+    .with_env_var("MINIO_ROOT_PASSWORD", "minioadmin")
+    .start()
+    .await?;
+    let s3 = aws_sdk_s3::Client::from_conf(
+        aws_sdk_s3::config::Builder::new()
+            .behavior_version_latest()
+            .endpoint_url(format!(
+                "http://127.0.0.1:{}",
+                minio.get_host_port_ipv4(9000).await?
+            ))
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new(
+                "minioadmin",
+                "minioadmin",
+                None,
+                None,
+                "test",
+            ))
+            .force_path_style(true)
+            .build(),
+    );
+    s3.create_bucket().bucket("documents").send().await?;
+    let objects = Arc::new(S3Objects::new(s3, "documents".into())?);
+    let directory = tempfile::tempdir()?;
+    let queue: Arc<dyn JobQueue> = Arc::new(QueueHandle::new(Queue::open(
+        directory.path().join("queue.db"),
+    )?));
+    let authority = Arc::new(Authority {
+        allowed: AtomicBool::new(true),
+        pause_next_use: Mutex::new(None),
+    });
+    let engine = Arc::new(EngineFixture {
+        authority: Arc::clone(&authority),
+        next_pause: Mutex::new(None),
+    });
+    let compiler = Arc::new(Compiler::new(
+        queue,
+        objects.clone(),
+        authority.clone(),
+        engine.clone(),
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    let server_compiler = Arc::clone(&compiler);
+    let server = tokio::spawn(async move {
+        Server::builder()
+            .add_service(DocumentCompilerServer::new(CompilerGrpc(
+                server_compiler,
+            )))
+            .serve_with_incoming_shutdown(
+                TcpListenerStream::new(listener),
+                async {
+                    if stopped.await.is_err() {
+                        tracing::debug!("Test shutdown sender dropped");
+                    }
+                },
+            )
+            .await
+    });
+    let mut client =
+        DocumentCompilerClient::connect(format!("http://{address}")).await?;
+    let reference =
+        assert_catalog_revisions_and_tenant_isolation(&mut client).await?;
+    let job = assert_idempotent_submission_and_durable_pdf(
+        &mut client,
+        &compiler,
+        objects.as_ref(),
+        &reference,
+    )
+    .await?;
+    assert_binding_confidentiality(&mut client, &compiler, objects.as_ref())
+        .await?;
+    assert_cancellation_during_final_authorization(
+        &compiler,
+        &engine,
+        objects.as_ref(),
+        reference.clone(),
+    )
+    .await?;
+    assert_lease_check_while_authority_waits(
+        &compiler,
+        &engine,
+        reference.clone(),
+    )
+    .await?;
+    assert_revocation_and_retire_artifacts(
+        &mut client,
+        &compiler,
+        objects.as_ref(),
+        &authority,
+        reference,
+        &job,
+    )
+    .await?;
     shutdown
         .send(())
         .map_err(|_| anyhow::anyhow!("Server stopped early"))?;
