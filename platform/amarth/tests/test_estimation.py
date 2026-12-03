@@ -1,5 +1,7 @@
 """Unit tests for DoWhy and heterogeneous-effect estimation adapters."""
 
+from __future__ import annotations
+
 from collections.abc import Hashable, Mapping
 from types import SimpleNamespace
 from typing import TypedDict
@@ -295,18 +297,29 @@ def embedding_frame() -> pd.DataFrame:
     ],
     ids=["ordinary", "absent", "nonfinite", "below-zero", "above-one"],
 )
+@pytest.mark.parametrize(
+    "edges",
+    [
+        (
+            ("prior", "treatment"),
+            ("treatment", "mediator"),
+            ("mediator", "outcome"),
+        ),
+        (("prior", "outcome"),),
+        (("prior", "treatment"),),
+        None,
+    ],
+    ids=["complete-graph", "missing-treatment", "missing-outcome", "no-graph"],
+)
 def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
     embedding_frame: pd.DataFrame,
     raw_p_value: tuple[float, ...],
     expected_p_value: float | None,
+    edges: tuple[tuple[str, str], ...] | None,
 ) -> None:
     """Fits DML using embedding dimensions and graph-derived confounders."""
-    dag: nx.DiGraph[Hashable] = nx.DiGraph(
-        [
-            ("prior", "treatment"),
-            ("treatment", "mediator"),
-            ("mediator", "outcome"),
-        ]
+    dag: nx.DiGraph[Hashable] | None = (
+        None if edges is None else nx.DiGraph(edges)
     )
     inference = SimpleNamespace(pvalue=Mock(return_value=np.array(raw_p_value)))
     econml_wrapper = SimpleNamespace(
@@ -354,7 +367,10 @@ def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
     else:
         assert result.p_value == pytest.approx(expected_p_value)
     assert result.refutation_passed is True
-    assert received_causes == {"embedding_0", "embedding_1", "prior"}
+    expected_causes: set[Hashable] = {"embedding_0", "embedding_1"}
+    if edges is not None:
+        expected_causes.add("prior")
+    assert received_causes == expected_causes
     assert received_method_params["fit_params"] == {"inference": "auto"}
     refute.assert_called_once_with(
         "estimand",
