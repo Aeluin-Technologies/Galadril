@@ -15,7 +15,7 @@ py_test(
     main = "test_mcp_deployment.py",
     legacy_create_init = False,
     data = ["//infrastructure/docker:compose_configuration", "//infrastructure/envoy:configuration"],
-    deps = ["@pip//pyyaml"],
+    deps = ["@pip//pydantic", "@pip//pyyaml"],
 )
 
 py_test(
@@ -31,7 +31,7 @@ py_test(
     srcs = ["test_law_mcp.py"],
     main = "test_law_mcp.py",
     legacy_create_init = False,
-    deps = ["//services/mcp:lib", "@pip//httpx", "@pip//httpx2", "@pip//mcp", "@pip//cryptography"],
+    deps = [":json_assertions", "//services/mcp:lib", "@pip//httpx", "@pip//httpx2", "@pip//mcp", "@pip//cryptography", "@pip//pydantic"],
 )
 
 py_test(
