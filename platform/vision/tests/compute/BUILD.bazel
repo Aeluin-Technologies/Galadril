@@ -1,4 +1,5 @@
 load("@rules_python//python:defs.bzl", "py_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
 package(default_visibility = ["//platform/vision/tests:__pkg__"])
 
@@ -32,5 +33,31 @@ py_test(
         "@pip//psycopg",
         "@pip//pydantic",
         "@pip//pytest",
+    ],
+)
+
+# gazelle:exclude test_sink_postgres.py
+py_test(
+    name = "test_sink_postgres",
+    size = "large",
+    srcs = ["test_sink_postgres.py"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    legacy_create_init = False,
+    tags = [
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        "//platform/ontology/src/galadril_ontology",
+        "//platform/vision/src/galadril_vision/common",
+        "//platform/vision/src/galadril_vision/compute",
+        "//platform/vision/src/galadril_vision/connectors/postgres",
+        "@pip//anyio",  # keep: pytest plugin loaded at runtime
+        "@pip//psycopg",
+        "@pip//pytest",
+        "@pip//sqlalchemy",
+        "@pip//testcontainers",
     ],
 )
