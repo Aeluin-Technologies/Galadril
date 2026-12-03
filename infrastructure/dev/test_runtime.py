@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import unittest
 from io import StringIO
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from pydantic import SecretStr
 
 from infrastructure.dev.galadril_dev.bootstrap import Bootstrap, State
+from infrastructure.dev.galadril_dev.files import BootstrapError
 from infrastructure.dev.galadril_dev.runtime import (
     CommandError,
     ContainerStatus,
@@ -162,11 +164,60 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
                 "DOCUMENT_COMPILER_BUNDLE_SHA256": "c" * 64,
             }
         )
-        from infrastructure.dev.galadril_dev.files import BootstrapError
 
         with self.assertRaises(BootstrapError):
             await pin_compiler_images(bootstrap, pull=False)
         self.assertEqual(bootstrap.updates, [])
+
+    async def test_malformed_compiler_pin_fails_before_invoking_docker(
+        self,
+    ) -> None:
+        bootstrap = _RuntimeBootstrap(
+            {
+                "GALADRIL_DOCUMENT_COMPILER_IMAGE": "registry.test/compiler@sha256:invalid",
+                "GALADRIL_DOCUMENT_WORKER_IMAGE": "sha256:" + "b" * 64,
+                "DOCUMENT_COMPILER_BUNDLE_SHA256": "c" * 64,
+            }
+        )
+        with patch(
+            "infrastructure.dev.galadril_dev.runtime.run",
+            new_callable=AsyncMock,
+        ) as docker:
+            with self.assertRaisesRegex(
+                BootstrapError, "valid SHA-256 image digest"
+            ):
+                await pin_compiler_images(bootstrap, pull=False)
+
+        docker.assert_not_awaited()
+        self.assertEqual(bootstrap.updates, [])
+
+    async def test_only_valid_digest_from_requested_repository_is_published(
+        self,
+    ) -> None:
+        repository = "registry.test:5443/team/compiler"
+        expected = repository + "@sha256:" + "a" * 64
+        bootstrap = _RuntimeBootstrap(
+            {
+                "GALADRIL_DOCUMENT_COMPILER_IMAGE": repository,
+                "GALADRIL_DOCUMENT_WORKER_IMAGE": "sha256:" + "b" * 64,
+                "DOCUMENT_COMPILER_BUNDLE_SHA256": "c" * 64,
+            }
+        )
+        digests = [
+            repository + "@sha256:invalid",
+            "registry.test/other@sha256:" + "d" * 64,
+            expected,
+        ]
+        with patch(
+            "infrastructure.dev.galadril_dev.runtime.run",
+            new_callable=AsyncMock,
+            return_value=json.dumps(digests),
+        ) as docker:
+            await pin_compiler_images(bootstrap, pull=False)
+
+        docker.assert_awaited_once()
+        (update,) = bootstrap.updates
+        self.assertEqual(update["GALADRIL_DOCUMENT_COMPILER_IMAGE"], expected)
 
     async def test_subprocess_errors_redact_secrets_and_keep_exit_status(
         self,

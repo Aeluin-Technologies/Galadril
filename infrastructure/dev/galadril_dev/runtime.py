@@ -17,6 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from .bootstrap import Bootstrap
 from .files import BootstrapError
 
+_IMAGE_DIGEST = re.compile(r"(?:[^@\s]+@)?sha256:([0-9a-f]{64})")
+
 
 class CommandError(BootstrapError):
     def __init__(self, status: int, detail: str) -> None:
@@ -141,6 +143,13 @@ async def containers(bootstrap: Bootstrap) -> list[ContainerStatus]:
 
 
 async def pin_compiler_images(bootstrap: Bootstrap, *, pull: bool) -> None:
+    """Resolve immutable image provenance before publishing the runtime revision.
+
+    Raises:
+        BootstrapError: An image digest is invalid or absent, the bundle
+            digest is invalid, or the container runtime cannot be contacted.
+        ValidationError: Docker returned an invalid repository-digest list.
+    """
     environment = bootstrap.environment()
     updates: dict[str, str] = {}
     for name in (
@@ -148,8 +157,13 @@ async def pin_compiler_images(bootstrap: Bootstrap, *, pull: bool) -> None:
         "GALADRIL_DOCUMENT_WORKER_IMAGE",
     ):
         image = environment[name]
-        if "@sha256:" in image or re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        if _IMAGE_DIGEST.fullmatch(image):
             continue
+        if "@" in image or image.startswith("sha256:"):
+            raise BootstrapError(
+                f"{name} requires a valid SHA-256 image digest"
+            )
+
         if pull:
             await run(("docker", "pull", image), environment=environment)
         raw = await run(
@@ -165,12 +179,13 @@ async def pin_compiler_images(bootstrap: Bootstrap, *, pull: bool) -> None:
             timeout=30,
         )
         digests = TypeAdapter(list[str]).validate_json(raw)
-        repository = image.rsplit(":", 1)[0]
+        repository = re.sub(r":[^/:]+$", "", image)
         digest = next(
             (
                 item
                 for item in digests
-                if item.startswith(repository + "@sha256:")
+                if item.startswith(repository + "@")
+                and _IMAGE_DIGEST.fullmatch(item)
             ),
             None,
         )
@@ -195,7 +210,7 @@ async def pin_compiler_images(bootstrap: Bootstrap, *, pull: bool) -> None:
 
 def _runtime_revision(worker: str, bundle: str) -> str:
     """Keep immutable runtime volumes separate across image or bundle updates."""
-    match = re.fullmatch(r"(?:[^@\s]+@)?sha256:([0-9a-f]{64})", worker)
+    match = _IMAGE_DIGEST.fullmatch(worker)
     if match is None or re.fullmatch(r"[0-9a-f]{64}", bundle) is None:
         raise BootstrapError(
             "A pinned worker and verified bundle digest are required"
