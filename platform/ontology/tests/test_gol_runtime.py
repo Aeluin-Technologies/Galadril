@@ -1,5 +1,6 @@
 """Runtime projections require a server-admitted calculation for every effect."""
 
+import json
 import unittest
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -846,6 +847,81 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     finish, {**scope, "completion": "held", "succeeded": False}
                 )
+
+    async def test_effect_batch_enforces_the_exact_encoded_byte_budget(
+        self,
+    ) -> None:
+        request = WorkerCredential.request()
+        selected = lease()
+
+        def batch(first: str, second: str) -> tuple[GolEffect, ...]:
+            return tuple(
+                GolEffect(
+                    operation="write",
+                    target="communication.mail::Message",
+                    destination="eskg",
+                    purpose="persistence",
+                    instanceId=f"message-{index}",
+                    proposal={"text": value},
+                )
+                for index, value in enumerate((first, second))
+            )
+
+        empty_body = {
+            **request.model_dump(by_alias=True),
+            "admission": "server-admission",
+            "contextId": selected.context_id,
+            "generationId": selected.generation_id,
+            "effects": [
+                effect.model_dump(mode="json", by_alias=True, exclude_none=True)
+                for effect in batch("", "")
+            ],
+        }
+        overhead = len(
+            json.dumps(
+                empty_body, ensure_ascii=False, separators=(",", ":")
+            ).encode()
+        )
+        remaining = 160 * 1024 - overhead
+        first = "é" * (remaining // 4)
+        second = "x" * (remaining - len(first.encode()))
+        begin_lengths: list[int] = []
+
+        def transport(outgoing: httpx.Request) -> httpx.Response:
+            body = _WIRE_OBJECT.validate_json(outgoing.content)
+            if "completion" in body:
+                self.assertIs(body["succeeded"], True)
+                return httpx.Response(200, json={"allowed": True})
+
+            begin_lengths.append(len(outgoing.content))
+            return httpx.Response(
+                200,
+                json={
+                    "allowed": True,
+                    "permit": "held",
+                    "receipts": ["first-receipt", "second-receipt"],
+                },
+            )
+
+        async with mock_gateway(
+            transport, worker_key_path=self.worker_key_path
+        ) as client:
+            async with client.protected(
+                request,
+                selected,
+                "server-admission",
+                effects=batch(first, second),
+            ) as receipts:
+                self.assertEqual(receipts, ("first-receipt", "second-receipt"))
+            with self.assertRaisesRegex(GolDenied, "batch exceeds limit"):
+                async with client.protected(
+                    request,
+                    selected,
+                    "server-admission",
+                    effects=batch(first, second + "x"),
+                ):
+                    self.fail("An oversized batch cannot reach the Gateway")
+        self.assertEqual(begin_lengths, [160 * 1024])
 
     async def test_misaligned_read_mask_finishes_without_releasing_values(
         self,
