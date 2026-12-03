@@ -433,6 +433,30 @@ typing contract.
 [consumer tests](https://app.buildbuddy.io/invocation/4cb0725c-d259-42ec-a574-9b0b76f4c5fb),
 [Gazelle](https://app.buildbuddy.io/invocation/75411e8c-e3aa-40ed-bb24-2b15f7a79572).
 
+### Consolidated typing and coverage executor
+
+At `4a8f6e6b4`, strict BasedPyright reports 3,850 errors across 546 files,
+including 1,366 in production, 2,194 in tests and 290 in tools and examples.
+That is 326 fewer instances than the previous consolidated checkpoint and
+508 fewer than the initial reference. The file, rule and message comparison
+finds zero new diagnostic signatures. Architecture passes at the same
+checkpoint. The strict typing gate remains open.
+[Typing](https://app.buildbuddy.io/invocation/eff69edd-7428-4754-8bfd-791a2610d212),
+[architecture](https://app.buildbuddy.io/invocation/afaae51c-ab95-4ae1-8e94-770392fee84c).
+
+The first consolidated coverage replay failed in the document compiler's
+worker test because its executor lacked the required Landlock rights. The
+standalone kernel probe reproduced the incompatibility. Both tests now use
+Firecracker with external networking disabled. `test_worker.py` stages
+fixtures on Bazel's test volume. The worker test requests two CPUs and 3 GB
+for its concurrent compilations. The probe and all nine worker cases pass
+under coverage, with the original Landlock, seccomp and worker limits.
+The new full coverage replay is in progress.
+[Failing coverage replay](https://app.buildbuddy.io/invocation/16cf0966-b365-46ac-81be-56d55275a25d),
+[executor probe](https://app.buildbuddy.io/invocation/ce881b71-9a45-4613-bc32-c6d6da5e8e0b),
+[passing scoped coverage](https://app.buildbuddy.io/invocation/5184aa1a-2ec1-4ebf-883e-b02ec0a2f463),
+[consolidated replay](https://app.buildbuddy.io/invocation/c74e52db-1767-4dea-8c05-95a6587bc0e5).
+
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |
