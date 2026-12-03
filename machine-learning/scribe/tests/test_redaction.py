@@ -306,6 +306,26 @@ def test_pdf_verifies_public_labels_on_each_intended_page(
         project_document(payload)
 
 
+def test_pdf_verification_refuses_metadata_left_by_sanitizer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = Pdf.from_text("Durand reads.").to_bytes()
+
+    def retain_metadata(document: PdfDocument) -> None:
+        """Return synthetic metadata to the final verifier."""
+        document.set_author("Synthetic author")
+
+    monkeypatch.setattr(PdfDocument, "sanitize_document", retain_metadata)
+    with pytest.raises(ValueError, match="Private PDF metadata remains"):
+        project_document(
+            request(
+                source,
+                "application/pdf",
+                [{"kind": "literal", "pattern": "Durand"}],
+            )
+        )
+
+
 def test_pdfium_descendants_close_with_their_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -29,6 +29,7 @@ from galadril_scribe.redaction_names import (
     initials,
 )
 from galadril_scribe.redaction_pdf import (
+    GlyphKey,
     Mask,
     character_text,
     remove_pdf_glyphs,
@@ -338,9 +339,8 @@ def _edit_pdf(
         return output.getvalue(), removed
 
 
-def _redact_pdf(
-    source: bytes, rules: tuple[RedactionRule, ...]
-) -> tuple[bytes, int, int, bool]:
+def _admit_pdf(source: bytes, rules: tuple[RedactionRule, ...]) -> int:
+    """Bound the document shape and reject private text in unsupported outlines."""
     with pdfium.PdfDocument(source) as original:
         pages = len(original)
         if not 1 <= pages <= _MAX_PDF_PAGES:
@@ -354,13 +354,31 @@ def _redact_pdf(
                 raise ValueError("PDF outline limit")
             if _find_spans(title, rules):
                 raise ValueError("Private PDF outline requires review")
-    source, annotations_removed = _edit_pdf(source, {}, True)
+    return pages
+
+
+@dataclass(frozen=True, slots=True)
+class _RedactionPlan:
+    """Record the original glyphs that must be removed or preserved."""
+
+    survivors: Sequence[Counter[GlyphKey]]
+    removed_glyphs: Sequence[set[GlyphKey]]
+    labels: Mapping[int, Sequence[_Label]]
+    masks: Sequence[Mask]
+    secrets: set[tuple[str, bool]]
+    match_count: int
+
+
+def _plan_pdf(
+    source: bytes, pages: int, rules: tuple[RedactionRule, ...]
+) -> _RedactionPlan:
+    """Map all admitted matches to PDF glyphs before modifying page content."""
     document = PdfDocument.from_bytes(source)
     _require_page_count(int(document.page_count), pages)
     if document.get_layers():
         raise ValueError("Unsupported PDF structure")
-    survivors: list[Counter[tuple[str, int, int]]] = []
-    removed_glyphs: list[set[tuple[str, int, int]]] = []
+    survivors: list[Counter[GlyphKey]] = []
+    removed_glyphs: list[set[GlyphKey]] = []
     labels: dict[int, list[_Label]] = {}
     masks: list[Mask] = []
     secrets: set[tuple[str, bool]] = set()
@@ -438,35 +456,31 @@ def _redact_pdf(
                     if glyph not in selected and glyph.char.strip()
                 )
             )
-    output = remove_pdf_glyphs(source, removed_glyphs, masks)
-    for page, remaining in enumerate(_counters(output, pages)):
-        if any(key in remaining for key in removed_glyphs[page]):
-            raise ValueError("Selected PDF glyphs remain")
-        if survivors[page] - remaining:
-            raise ValueError("Unrelated PDF content changed")
-    if labels:
-        output, _ = _edit_pdf(output, labels, False)
-    cleaned = PdfDocument.from_bytes(output)
-    cleaned.sanitize_document()
-    output = cleaned.to_bytes(compress=False, garbage_collect=True)
+    return _RedactionPlan(
+        survivors, removed_glyphs, labels, masks, secrets, count
+    )
+
+
+def _verify_pdf(output: bytes, pages: int, plan: _RedactionPlan) -> None:
+    """Verify the emitted bytes independently after labels and metadata cleanup."""
     verifier = PdfDocument.from_bytes(output)
     _require_page_count(int(verifier.page_count), pages)
     if verifier.xmp_metadata():
         raise ValueError("PDF verification failed")
     verified_text: list[str] = []
     for page, actual in enumerate(_counters(output, pages)):
-        if survivors[page] - actual:
+        if plan.survivors[page] - actual:
             raise ValueError("Unrelated PDF content changed")
         page_text = verifier.extract_text(page, extract_tables=False)
-        for label in labels.get(page, ()):
+        for label in plan.labels.get(page, ()):
             if label.text not in page_text:
                 raise ValueError("Public initials could not be preserved")
         verified_text.append(page_text)
     folded = "\n".join(verified_text).casefold() + "\n"
-    if any(secret in folded for secret, bounded in secrets if not bounded):
+    if any(secret in folded for secret, bounded in plan.secrets if not bounded):
         raise ValueError("Private text remains")
     with pdfium.PdfDocument(output) as verification:
-        aliases = tuple(secret for secret, bounded in secrets if bounded)
+        aliases = tuple(secret for secret, bounded in plan.secrets if bounded)
         if aliases:
             # PDF Oxide can split a compound surname at its hyphen after glyph reconstruction.
             for page in range(pages):
@@ -486,7 +500,29 @@ def _redact_pdf(
             )
         ):
             raise ValueError("Private PDF metadata remains")
-    return output, count, pages, annotations_removed
+
+
+def _redact_pdf(
+    source: bytes, rules: tuple[RedactionRule, ...]
+) -> tuple[bytes, int, int, bool]:
+    pages = _admit_pdf(source, rules)
+    source, annotations_removed = _edit_pdf(source, {}, True)
+    plan = _plan_pdf(source, pages, rules)
+
+    output = remove_pdf_glyphs(source, plan.removed_glyphs, plan.masks)
+    for page, remaining in enumerate(_counters(output, pages)):
+        if any(key in remaining for key in plan.removed_glyphs[page]):
+            raise ValueError("Selected PDF glyphs remain")
+        if plan.survivors[page] - remaining:
+            raise ValueError("Unrelated PDF content changed")
+    if plan.labels:
+        output, _ = _edit_pdf(output, plan.labels, False)
+
+    cleaned = PdfDocument.from_bytes(output)
+    cleaned.sanitize_document()
+    output = cleaned.to_bytes(compress=False, garbage_collect=True)
+    _verify_pdf(output, pages, plan)
+    return output, plan.match_count, pages, annotations_removed
 
 
 def project_document(request: RedactionInput) -> RedactionResult:
