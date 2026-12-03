@@ -758,6 +758,46 @@ affected path. Three existing paths have changed diff patterns.
 · [Gazelle baseline](https://app.buildbuddy.io/invocation/f7920d73-aac7-44b7-9b9f-fa2b637b8790)
 · [Gazelle checkpoint](https://app.buildbuddy.io/invocation/bff3eb16-ac76-4f8e-9019-e30740960a1a).
 
+### Latest consolidated checks and resource ownership
+
+`a95cef621` builds all 14 OCI image targets and passes the pipeline lifecycle
+test. Its core presubmit passes 301 of 303 tests and the coverage invocation
+passes 304 of 306. The same two targets fail in both: Vision's `test_main`
+runner and the worker library's native loader. The later integration includes
+their scoped fixes. The partial coverage reports 449 scores above 30, 1,183
+for review, and 345 missing measurements.
+[OCI build](https://app.buildbuddy.io/invocation/f1564900-eaf5-4a70-9531-da58ee68eb91)
+· [Lifecycle](https://app.buildbuddy.io/invocation/cbb27f04-572b-4d69-b99e-3ae7888bed24)
+· [Core](https://app.buildbuddy.io/invocation/9d744d50-981b-46bf-925c-adbd918e4a60)
+· [Partial coverage](https://app.buildbuddy.io/invocation/c18485b3-064a-4b0f-b82d-39a95b2b8e15).
+
+`602239f72` reports 2,503 strict errors across 552 files, down 158
+occurrences from `a95cef621` with zero new signatures. The nine frontend
+targets, ten security regression targets, 87 Rust engineering targets and
+architecture pass on the same revision. The checkout requires the full
+replay with the updated dependency and browser lots.
+[Typing](https://app.buildbuddy.io/invocation/9f55f8b8-d502-44ac-8a72-f42395c56483)
+· [Frontend](https://app.buildbuddy.io/invocation/fa992c3b-78d5-40e2-8248-c5d8696dda20)
+· [Security regressions](https://app.buildbuddy.io/invocation/febaa8d6-d533-47ee-a63e-5dfaf474273a)
+· [Rust](https://app.buildbuddy.io/invocation/8e94a57d-cf3e-4c19-89e8-2175c15dde51)
+· [Architecture](https://app.buildbuddy.io/invocation/9fe34902-fb87-4f63-936f-5ec49fed5066).
+
+The compiler semaphore is the new shared Rust owner in production since
+`3e356a9b4`. Its owned permit follows the worker into asynchronous cleanup
+and keeps admission bounded until cleanup completes. Other `Arc` additions
+in the diff are test fixtures. The added Rust MPSC channel controls a
+test-only blocking task. Production uses the existing bounded queues
+and assigns the Vision publication lifecycle to the serving task, which signals
+readiness with one event and is joined before replacement.
+
+The isolated `filelock` 4.2.1 override aligns the two Python locks. Both
+versions pass the same four BuildBuddy targets, including mutual exclusion
+and reuse of a shared CPU cache across two processes. The durable follow-up
+updates the Galadril HippoRAG package declaration and retests the fresh
+resolution.
+[Reference](https://app.buildbuddy.io/invocation/913d106f-7caa-48f2-9dbb-92b61c11e651)
+· [Override experiment](https://app.buildbuddy.io/invocation/74efdfe5-2312-4d36-96f2-62a13b7dcd2f).
+
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |
