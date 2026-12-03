@@ -205,7 +205,11 @@ class GatewayGolClient:
         *,
         effects: Sequence[GolEffect | Mapping[str, object]],
     ) -> AsyncGenerator[tuple[str | None, ...], None]:
-        """Retains the host's exclusion boundary until real I/O has completed."""
+        """Retain the host's exclusion boundary until I/O completes.
+
+        A recognized permit is completed as failed if its receipts are unusable
+        or the caller raises. A completion error is reported if I/O succeeds.
+        """
         async with self._protected_batch(
             request, selected, admission, effects=effects, select_readable=False
         ) as (receipts, _):
@@ -220,7 +224,10 @@ class GatewayGolClient:
         *,
         effects: Sequence[GolEffect],
     ) -> AsyncGenerator[tuple[bool, ...], None]:
-        """Returns a positional mask only while the live read scope is held."""
+        """Yield a positional mask while the live read scope is held.
+
+        If the returned mask is unusable, complete the permit as failed.
+        """
         async with self._protected_batch(
             request, selected, admission, effects=effects, select_readable=True
         ) as (_, allowed):
@@ -288,31 +295,36 @@ class GatewayGolClient:
         except ValueError:
             raise GolDenied("GOL effect permit unavailable") from None
         permit = result.get("permit")
-        receipts = result.get("receipts")
         if (
             result.get("allowed") is not True
             or not isinstance(permit, str)
             or not permit
             or len(permit) > 4096
-            or not isinstance(receipts, list)
-            or len(receipts) != len(checked)
-            or any(
-                receipt is not None
-                and (
-                    not isinstance(receipt, str)
-                    or not receipt
-                    or len(receipt) > 65536
-                )
-                for receipt in receipts
-            )
-            or any(
-                effect.operation in {"write", "execute"} and not receipt
-                for effect, receipt in zip(checked, receipts, strict=True)
-            )
         ):
             raise GolDenied("GOL effect permit unavailable")
-        succeeded = False
+
+        completion = {**scope, "completion": permit, "succeeded": False}
         try:
+            receipts = result.get("receipts")
+            if (
+                not isinstance(receipts, list)
+                or len(receipts) != len(checked)
+                or any(
+                    receipt is not None
+                    and (
+                        not isinstance(receipt, str)
+                        or not receipt
+                        or len(receipt) > 65536
+                    )
+                    for receipt in receipts
+                )
+                or any(
+                    effect.operation in {"write", "execute"} and not receipt
+                    for effect, receipt in zip(checked, receipts, strict=True)
+                )
+            ):
+                raise GolDenied("GOL effect permit unavailable")
+
             allowed_reads = result.get("allowedReads")
             mask = None
             if select_readable:
@@ -332,11 +344,15 @@ class GatewayGolClient:
                 ),
                 mask,
             )
-            succeeded = True
-        finally:
-            await self._finish(
-                {**scope, "completion": permit, "succeeded": succeeded}
-            )
+        except BaseException:
+            try:
+                await self._finish(completion)
+            except GolError:
+                _log_rpc_failure("finish", "after_effect_error")
+            raise
+        else:
+            completion["succeeded"] = True
+            await self._finish(completion)
 
     async def _finish(self, body: dict[str, object]) -> None:
         """Cancellation cannot silently release a calculation as successful."""

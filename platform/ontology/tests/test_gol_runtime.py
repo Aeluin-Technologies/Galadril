@@ -615,7 +615,9 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                         self.fail("Invalid proposals cannot reach I/O")
         self.assertEqual(calls, [])
 
-    async def test_allowed_without_receipt_cannot_reach_a_write(self) -> None:
+    async def test_missing_write_receipt_finishes_the_permit_as_a_failure(
+        self,
+    ) -> None:
         request = GolRequest(
             tenantId="tenant-a",
             pipelineId="p",
@@ -623,32 +625,138 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
             blockId="b",
             sourceObjectId="raw:tenant-a/source/object",
         )
-        async with mock_gateway(
-            lambda _: httpx.Response(
-                200,
-                json={"allowed": True, "permit": "held", "receipts": [None]},
-            ),
-            worker_key_path=self.worker_key_path,
-        ) as client:
-            writes: list[str] = []
-            with self.assertRaises(GolDenied):
-                async with client.protected(
-                    request,
-                    lease(),
-                    "server-admission",
-                    effects=(
-                        GolEffect(
-                            operation="write",
-                            target="communication.mail::Message",
-                            destination="eskg",
-                            purpose="persistence",
-                            proposal={"subject": "approved"},
-                            instanceId="message-one",
-                        ),
-                    ),
-                ) as receipts:
-                    writes.append(str(receipts))
-        self.assertEqual(writes, [])
+        effect = GolEffect(
+            operation="write",
+            target="communication.mail::Message",
+            destination="eskg",
+            purpose="persistence",
+            proposal={"subject": "approved"},
+            instanceId="message-one",
+        )
+        for finish_status in (200, 503):
+            with self.subTest(finish_status=finish_status):
+                requests: list[dict[str, JsonValue]] = []
+
+                def transport(
+                    outgoing: httpx.Request,
+                    *,
+                    requests: list[dict[str, JsonValue]] = requests,
+                    finish_status: int = finish_status,
+                ) -> httpx.Response:
+                    self.assertEqual(outgoing.url.path, "/internal/gol/effect")
+                    document = _WIRE_OBJECT.validate_json(outgoing.content)
+                    requests.append(document)
+                    if "completion" in document:
+                        return httpx.Response(
+                            finish_status, json={"allowed": True}
+                        )
+                    return httpx.Response(
+                        200,
+                        json={
+                            "allowed": True,
+                            "permit": "held",
+                            "receipts": [None],
+                        },
+                    )
+
+                async with mock_gateway(
+                    transport, worker_key_path=self.worker_key_path
+                ) as client:
+                    with self.assertRaisesRegex(
+                        GolDenied, "permit unavailable"
+                    ):
+                        async with client.protected(
+                            request,
+                            lease(),
+                            "server-admission",
+                            effects=(effect,),
+                        ):
+                            self.fail(
+                                "An incomplete permit cannot authorize a write"
+                            )
+
+                self.assertEqual(len(requests), 2)
+                begin, finish = requests
+                scope = {
+                    "tenantId": "tenant-a",
+                    "pipelineId": "p",
+                    "pipelineRevisionId": "r",
+                    "blockId": "b",
+                    "sourceObjectId": "raw:tenant-a/source/object",
+                    "admission": "server-admission",
+                    "contextId": "admitted-context",
+                    "generationId": "generation-one",
+                }
+                self.assertEqual(
+                    begin,
+                    {
+                        **scope,
+                        "effects": [
+                            effect.model_dump(
+                                mode="json", by_alias=True, exclude_none=True
+                            )
+                        ],
+                    },
+                )
+                self.assertEqual(
+                    finish, {**scope, "completion": "held", "succeeded": False}
+                )
+
+    async def test_misaligned_read_mask_finishes_without_releasing_values(
+        self,
+    ) -> None:
+        effect = GolEffect(
+            operation="read",
+            target="communication.mail::Message",
+            destination="identity_state",
+            purpose="identity_resolution",
+            instanceId="message-one",
+            proposal={"length": 12},
+            receipt="signed-value",
+        )
+        mismatched_masks: tuple[list[bool], ...] = ([], [True, False])
+        for allowed_reads in mismatched_masks:
+            with self.subTest(allowed_reads=allowed_reads):
+                completions: list[JsonValue] = []
+
+                def transport(
+                    outgoing: httpx.Request,
+                    *,
+                    completions: list[JsonValue] = completions,
+                    allowed_reads: list[bool] = allowed_reads,
+                ) -> httpx.Response:
+                    body = _WIRE_OBJECT.validate_json(outgoing.content)
+                    if "completion" in body:
+                        self.assertEqual(body["completion"], "read-permit")
+                        completions.append(body["succeeded"])
+                        return httpx.Response(200, json={"allowed": True})
+                    self.assertIs(body["selectReadable"], True)
+                    return httpx.Response(
+                        200,
+                        json={
+                            "allowed": True,
+                            "permit": "read-permit",
+                            "receipts": [None],
+                            "allowedReads": allowed_reads,
+                        },
+                    )
+
+                async with mock_gateway(
+                    transport, worker_key_path=self.worker_key_path
+                ) as client:
+                    with self.assertRaisesRegex(
+                        GolDenied, "read selection unavailable"
+                    ):
+                        async with client.authorized_reads(
+                            WorkerCredential.request(),
+                            lease(),
+                            "server-admission",
+                            effects=(effect,),
+                        ):
+                            self.fail(
+                                "A misaligned mask cannot authorize a read"
+                            )
+                self.assertEqual(completions, [False])
 
 
 class WorkerCredential(unittest.IsolatedAsyncioTestCase):
