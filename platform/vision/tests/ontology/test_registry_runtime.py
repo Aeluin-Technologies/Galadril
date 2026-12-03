@@ -8,6 +8,8 @@ from unittest.mock import patch
 import pytest
 from galadril_ontology import GatewayGolClient
 
+_SERIALIZER = import_module("cloudpickle")
+
 
 @runtime_checkable
 class _ActorSerializer(Protocol):
@@ -20,9 +22,8 @@ class _ActorSerializer(Protocol):
 
 def test_runtime_transport_is_created_inside_the_actor() -> None:
     client = GatewayGolClient("http://api-proxy:8082")
-    serializer = import_module("cloudpickle")
-    assert isinstance(serializer, _ActorSerializer)
-    restored = serializer.loads(serializer.dumps(client))
+    assert isinstance(_SERIALIZER, _ActorSerializer)
+    restored = _SERIALIZER.loads(_SERIALIZER.dumps(client))
     assert isinstance(restored, GatewayGolClient)
     with patch("galadril_ontology.client.httpx.AsyncClient") as factory:
         asyncio.run(restored.close())
