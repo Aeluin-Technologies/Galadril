@@ -199,6 +199,12 @@ rust_test(
     proc_macro_deps = all_crate_deps(proc_macro = True),
 )
 
+rust_test(
+    name = "worker_logic_test",
+    crate = ":worker_lib",
+    deps = crate_deps(["tempfile"]),
+)
+
 oci_load(
     name = "load_worker",
     image = ":worker_amd64",

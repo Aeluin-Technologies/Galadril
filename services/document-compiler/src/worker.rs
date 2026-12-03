@@ -279,3 +279,99 @@ pub fn probe() -> Result<()> {
     std::io::stdout().write_all(b"ready\n")?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use tectonic_bundles::dir::DirBundle;
+
+    use super::*;
+
+    #[test]
+    fn project_assets_take_precedence_and_support_seeking() -> Result<()> {
+        let public = tempfile::tempdir()?;
+        std::fs::write(public.path().join("letter.cls"), b"public")?;
+        let mut bundle = ProjectBundle {
+            files: BTreeMap::from([(
+                "letter.cls".into(),
+                Arc::from(b"project".as_slice()),
+            )]),
+            bundle: Box::new(DirBundle::new(public.path())),
+        };
+        let OpenResult::Ok(mut source) =
+            bundle.input_open_name("letter.cls", &mut NoopStatusBackend {})
+        else {
+            anyhow::bail!("Project asset unavailable");
+        };
+
+        assert_eq!(source.get_size()?, 7);
+        assert_eq!(source.try_seek(SeekFrom::Start(4))?, 4);
+        let mut suffix = Vec::new();
+        source.read_to_end(&mut suffix)?;
+        assert_eq!(suffix, b"ect");
+        Ok(())
+    }
+
+    #[test]
+    fn public_bundle_carries_fallback_assets_and_format_digest() -> Result<()>
+    {
+        let public = tempfile::tempdir()?;
+        let digest = DigestData::of_nothing();
+        std::fs::write(public.path().join("SHA256SUM"), digest.to_string())?;
+        std::fs::write(public.path().join("letter.cls"), b"public fixture")?;
+        let mut bundle = ProjectBundle {
+            files: BTreeMap::from([(
+                "draft.tex".into(),
+                Arc::from(b"draft".as_slice()),
+            )]),
+            bundle: Box::new(DirBundle::new(public.path())),
+        };
+        let mut status = NoopStatusBackend {};
+        let OpenResult::Ok(mut source) =
+            bundle.input_open_name("letter.cls", &mut status)
+        else {
+            anyhow::bail!("Public bundle asset unavailable");
+        };
+
+        let mut content = Vec::new();
+        source.read_to_end(&mut content)?;
+        assert_eq!(content, b"public fixture");
+        let mut names = bundle.all_files();
+        names.sort();
+        assert_eq!(names, ["SHA256SUM", "draft.tex", "letter.cls"]);
+        assert_eq!(bundle.get_digest()?, digest);
+        assert!(matches!(
+            bundle.input_open_name("unavailable.tex", &mut status),
+            OpenResult::NotAvailable
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn public_runtime_copy_is_repeatable_and_preserves_links() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let source = fixture.path().join("source");
+        let destination = fixture.path().join("public");
+        std::fs::create_dir(&source)?;
+        std::fs::write(source.join("support.dat"), b"fixture data")?;
+        std::os::unix::fs::symlink("support.dat", source.join("alias.dat"))?;
+
+        copy_runtime(&source, &destination)?;
+        copy_runtime(&source, &destination)?;
+
+        assert_eq!(
+            std::fs::read(destination.join("support.dat"))?,
+            b"fixture data"
+        );
+        assert_eq!(
+            std::fs::read_link(destination.join("alias.dat"))?,
+            std::path::Path::new("support.dat")
+        );
+        std::fs::write(source.join("support.dat"), b"new fixture data")?;
+        assert!(copy_runtime(&source, &destination).is_err());
+        assert_eq!(
+            std::fs::read(destination.join("support.dat"))?,
+            b"fixture data"
+        );
+        Ok(())
+    }
+}
