@@ -624,6 +624,45 @@ Targeted evidence applies to each submitted source scope. Workspace strict
 typing, CRAP, source review, E2E and artifact results on the consolidated
 revision are still required.
 
+### Industrial review and verification
+
+Component owners review security boundaries, failure behavior, test oracles,
+resource costs, design, readability and public contract documentation alongside
+the mandatory gates. Include relevant callers that have no automated finding.
+Establish behavioral failures or negative controls before remediation. Compare
+the same representative input before and after a significant optimization.
+Keep quantitative quality gates and all existing protection controls active.
+
+Independent reviewers cover authentication and delegated authority, tenant
+data and GOL, performance, test effectiveness, and architecture. They send
+findings to the component owner. Any implementation by a reviewer receives
+an exclusive write scope. The engineering references are
+[OWASP ASVS 5.0.0](https://asvs.owasp.org/),
+[NIST SSDF](https://csrc.nist.gov/pubs/sp/800/218/final),
+[Google Engineering Practices](https://google.github.io/eng-practices/review/reviewer/),
+and [Microsoft Pragmatic Rust Guidelines](https://microsoft.github.io/rust-guidelines/).
+
+| Independent evidence | Outcome and ownership |
+| --- | --- |
+| Authentication and delegation | Gateway checks tenant, actor, project, thread and generation when loading a Scribe checkpoint, and revalidates the sources. The reviewer identified buffered authorization response bodies with late size checks. The Utils owner handles Gateway responses and the independent reviewer owns the host MCP transport patch. |
+| Tenant data and policy | Vision's schema enforces RLS, while the application pool relies on the promised effective role. A separate PostgreSQL client owner is verifying the role at connection setup. The Kafka test checks tenant consistency after delivery. Broker producer authorization remains an external deployment assumption. |
+| Test effectiveness | On Pipeline, the independent mutation run confirms three failures when deduplication is removed. Replacing stable order with sorted order survived the original 22 tests. The new permutation property rejects that mutant in five cases and passes all 28 cases on the reference. [BuildBuddy mutation check](https://app.buildbuddy.io/invocation/9c2ffe4d-9a72-4d64-a566-4b8be7c30832). |
+| Performance | With eight 1,024-dimensional writes under the GOL request limit, a paired local benchmark uses the actual GOL runtime and HTTP and SQL doubles. Reusing the write permit halves canonicalizations from 16 to 8, preserves one begin, finish and SQL batch, and moves median execution from 13.76 to 11.41 ms. It does not measure PostgreSQL or gateway service latency. |
+| Architecture and lifecycle | The independent review confirmed the Registry admission/source split and the Scribe checkpoint boundary. It identified a non-serializable HTTP client constructed before the Vision actor transfer and an implicit Gateway ranking window. The corresponding owners are correcting resource ownership and proof bounds. |
+
+BuildBuddy strict diagnostics at `cd00d59b7` report 3,265 errors across
+548 files, compared with 3,762 at the preceding Scribe checkpoint. Signature
+comparison finds 498 removed occurrences and one reformulated DoWhy argument
+diagnostic in Amarth. All 86 Rust targets pass the engineering checks, and
+Rustdoc, architecture and the database image test pass on this snapshot.
+The complete Rust, frontend, E2E, image, typing and coverage evidence must
+be refreshed against the final consolidated source.
+[Typing](https://app.buildbuddy.io/invocation/5450238e-2cb1-4b13-a692-943730196d1e)
+· [Rust](https://app.buildbuddy.io/invocation/706967c7-a7c8-4359-914f-7c2454aae8d5)
+· [Rustdoc](https://app.buildbuddy.io/invocation/4f8b5b4f-2c0b-490b-8eef-0632e3e8e5c1)
+· [Architecture](https://app.buildbuddy.io/invocation/9e151491-a23f-4a03-81f3-c21dff936713)
+· [Database image](https://app.buildbuddy.io/invocation/7d5bccc4-2481-4d7c-8eea-cca705809217).
+
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |
