@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from importlib.metadata import distribution
 from pathlib import Path
 from types import TracebackType
-from typing import cast
 
 import httpx
 from galadril_sandbox.contracts import (
@@ -17,10 +16,20 @@ from galadril_sandbox.contracts import (
     InstalledLibrary,
     Library,
 )
-from pydantic import ValidationError
 from pydantic_monty import AsyncMonty, MontyError
 
 from galadril_scribe.scientific import Plot, scientific_source
+
+_IMPORT_LIBRARIES: dict[str, Library] = {
+    "numpy": "numpy",
+    "matplotlib": "matplotlib",
+    "pandas": "pandas",
+    "scipy": "scipy",
+    "sympy": "sympy",
+    "PIL": "pillow",
+    "sklearn": "scikit-learn",
+}
+_REMOTE_MAX_RESPONSE_BYTES = 524288
 
 
 class SandboxFailure(RuntimeError):
@@ -74,6 +83,7 @@ class Sandbox:
             self.client = httpx.AsyncClient(
                 transport=httpx.AsyncHTTPTransport(uds=self.socket_path),
                 base_url="http://python-sandbox/",
+                headers={"accept-encoding": "identity"},
                 trust_env=False,
                 follow_redirects=False,
             )
@@ -153,35 +163,41 @@ class Sandbox:
     async def _remote(
         self, code: str, libraries: tuple[Library, ...]
     ) -> SandboxResult:
-        if self.client is None:
+        """Send bounded code to the local worker and validate its streamed result.
+
+        Args:
+            code: Source already checked against the UTF-8 input limit.
+            libraries: Requested packages, combined with recognized imports.
+
+        Returns:
+            The completed worker output and its installed package versions.
+
+        Raises:
+            SandboxFailure: The request fails or the worker violates the result contract.
+        """
+        client = self.client
+        if client is None:
             raise SandboxFailure("Sandbox unavailable")
+
         try:
-            roots = {
-                "numpy": "numpy",
-                "matplotlib": "matplotlib",
-                "pandas": "pandas",
-                "scipy": "scipy",
-                "sympy": "sympy",
-                "PIL": "pillow",
-                "sklearn": "scikit-learn",
-            }
             selected = set(libraries)
             for node in ast.walk(ast.parse(code)):
-                imports = (
-                    [alias.name for alias in node.names]
-                    if isinstance(node, ast.Import)
-                    else [node.module]
-                    if isinstance(node, ast.ImportFrom) and node.module
-                    else []
-                )
+                if isinstance(node, ast.Import):
+                    imports = (alias.name for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    imports = (node.module,)
+                else:
+                    continue
+
                 for name in imports:
-                    if name.split(".")[0] in roots:
-                        selected.add(cast(Library, roots[name.split(".")[0]]))
+                    if library := _IMPORT_LIBRARIES.get(name.split(".", 1)[0]):
+                        selected.add(library)
+
             request = ExecutionRequest(
                 code=code, libraries=tuple(sorted(selected))
             )
             body = bytearray()
-            async with self.client.stream(
+            async with client.stream(
                 "POST",
                 "/execute",
                 json=request.model_dump(mode="json"),
@@ -189,13 +205,24 @@ class Sandbox:
             ) as response:
                 if response.status_code != 200:
                     raise SandboxFailure("Sandbox unavailable")
-                async for part in response.aiter_bytes():
-                    if len(body) + len(part) > 524288:
+
+                # Count the JSON bytes before a content decoder could expand them.
+                if (
+                    "content-encoding" in response.headers
+                    and response.headers["content-encoding"].strip().lower()
+                    != "identity"
+                ):
+                    raise SandboxFailure("Sandbox output encoding rejected")
+
+                async for part in response.aiter_raw():
+                    if len(body) + len(part) > _REMOTE_MAX_RESPONSE_BYTES:
                         raise SandboxFailure("Sandbox output exceeds limit")
                     body.extend(part)
+
             result = ExecutionResult.model_validate_json(body)
             if result.status != "completed":
                 raise SandboxFailure("Sandbox execution failed")
+
             return SandboxResult(
                 text=result.text,
                 image=base64.b64decode(result.image, validate=True)
@@ -208,6 +235,5 @@ class Sandbox:
             ValueError,
             SyntaxError,
             RecursionError,
-            ValidationError,
         ):
             raise SandboxFailure("Sandbox execution failed") from None

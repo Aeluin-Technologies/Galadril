@@ -284,6 +284,18 @@ py_test(
 )
 
 py_test(
+    name = "sandbox_transport_test",
+    srcs = ["test_sandbox_transport.py"],
+    main = "test_sandbox_transport.py",
+    legacy_create_init = False,
+    deps = [
+        "//machine-learning/scribe/python/galadril_sandbox:contracts",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "@pip//httpx",
+    ],
+)
+
+py_test(
     name = "redaction_test",
     srcs = ["test_redaction.py"],
     main = "test_redaction.py",
