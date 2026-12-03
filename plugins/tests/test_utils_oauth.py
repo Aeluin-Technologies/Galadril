@@ -33,7 +33,7 @@ class _TokenBody(httpx.AsyncByteStream):
         self.closed = False
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        for chunk in (b" " * 16384, b" " * 16384, b" "):
+        for chunk in (b" " * 16384, b" " * 16384, b" ", b"unread"):
             self.chunks_read += 1
             yield chunk
 
