@@ -97,6 +97,7 @@ from galadril_scribe.contracts import (
     AvailableModel,
     Chunk,
     GenerationRequest,
+    HistoryMessage,
     LibraryDocument,
     ModelCatalog,
     ModelConfig,
@@ -223,6 +224,20 @@ async def _publish_web_research(
                     id=uuid.uuid4().hex, sites=envelope.research.sites
                 ).model_dump_json()
             )
+
+
+async def _initial_message_history(
+    messages: Sequence[HistoryMessage], media: StorageMedia
+) -> list[ModelMessage]:
+    """Prepare caller history for a new run, resolving its attachments in order."""
+    history: list[ModelMessage] = []
+    for message in messages:
+        if message.role == "user":
+            contents = await media.content(message.content, message.attachments)
+            history.append(ModelRequest(parts=[UserPromptPart(contents)]))
+        else:
+            history.append(ModelResponse(parts=[TextPart(message.content)]))
+    return history
 
 
 async def _gateway_prefetched_evidence(
@@ -1540,36 +1555,36 @@ class Runtime:
                 async with asyncio.timeout(
                     max(0.001, budget.timeout_seconds - prior_elapsed)
                 ):
-                    history: list[ModelMessage] = []
-                    for message in request.history:
-                        if message.role == "user":
-                            history.append(
-                                ModelRequest(
-                                    parts=[
-                                        UserPromptPart(
-                                            await deps.media.content(
-                                                message.content,
-                                                message.attachments,
-                                            )
-                                        )
-                                    ]
-                                )
-                            )
-                        else:
-                            history.append(
-                                ModelResponse(parts=[TextPart(message.content)])
-                            )
-                    prompt = await deps.media.content(
-                        request.prompt, request.attachments
+                    history = (
+                        await _initial_message_history(
+                            request.history, deps.media
+                        )
+                        if resumed is None
+                        else ModelMessagesTypeAdapter.validate_json(
+                            unpack_text(resumed.messages)
+                        )
                     )
-                    if deps.media.unavailable:
-                        await warning("attachment")
-                    orchestrator_tools = self.toolsets(request, alias)
                     workflow = (
                         self.extensions.workflow(request.tool_ids)
                         if team is not None
                         else None
                     )
+                    # A resumed team can still request follow-ups from specialists
+                    # that share the current prompt.
+                    needs_prompt = resumed is None or (
+                        team is not None and workflow is None
+                    )
+                    prompt = (
+                        await deps.media.content(
+                            request.prompt, request.attachments
+                        )
+                        if needs_prompt
+                        else []
+                    )
+                    if deps.media.unavailable:
+                        await warning("attachment")
+
+                    orchestrator_tools = self.toolsets(request, alias)
                     replayable_tools = self.extensions.replayable(
                         self.chat_tool_ids(request), toolsets=orchestrator_tools
                     )
@@ -1658,11 +1673,12 @@ class Runtime:
                                 selected_context
                             ).instructions
                         )
-                    prompt.extend(
-                        await _prefetch_requested_evidence(
-                            request, deps, policy, progress, warning
+                    if needs_prompt:
+                        prompt.extend(
+                            await _prefetch_requested_evidence(
+                                request, deps, policy, progress, warning
+                            )
                         )
-                    )
                     if team is not None and workflow is None:
                         shared_prompt = tuple(prompt)
                         sealed_ids = {
@@ -2057,9 +2073,6 @@ class Runtime:
                     if workflow is not None:
                         writing_mission += "\n" + workflow.instructions
                     if resumed is not None:
-                        history = ModelMessagesTypeAdapter.validate_json(
-                            unpack_text(resumed.messages)
-                        )
                         writing_mission = resumed.mission
                     orchestrator_tools.append(
                         memory_capability.toolset(request_checkpoint)

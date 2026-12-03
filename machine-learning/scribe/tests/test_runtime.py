@@ -1723,7 +1723,12 @@ def test_pending_read_tools_can_be_replayed_but_unknown_effects_cannot() -> (
 async def test_recovery_replays_a_pending_read_tool_before_requesting_the_model() -> (
     None
 ):
-    from galadril_scribe.contracts import GenerationRequest
+    from galadril_scribe.contracts import (
+        Attachment,
+        GenerationRequest,
+        GraphContext,
+        HistoryMessage,
+    )
     from galadril_scribe.execution import ExecutionState, pack_text
     from pydantic_ai.messages import (
         ModelMessage,
@@ -1760,6 +1765,15 @@ async def test_recovery_replays_a_pending_read_tool_before_requesting_the_model(
         safe=True,
         mission="Verify dates",
     )
+    discarded_inputs: list[str] = []
+
+    def attachment(name: str) -> Attachment:
+        return Attachment(
+            kind="document",
+            url=f"http://127.0.0.1/library/{name}",
+            media_type="application/pdf",
+            trusted_storage=True,
+        )
 
     async def resumed(
         messages: list[ModelMessage], info: AgentInfo
@@ -1773,7 +1787,16 @@ async def test_recovery_replays_a_pending_read_tool_before_requesting_the_model(
         yield "Verified two days."
 
     def gateway(incoming: httpx.Request) -> httpx.Response:
-        assert json.loads(incoming.content)["operation"] == "agent_state"
+        if incoming.method == "GET":
+            discarded_inputs.append(incoming.url.path)
+            return httpx.Response(403)
+
+        operation = _EVIDENCE_REQUEST.validate_json(incoming.content)[
+            "operation"
+        ]
+        assert isinstance(operation, str)
+        if operation != "agent_state":
+            discarded_inputs.append(operation)
         return httpx.Response(200, content="null")
 
     async with httpx.AsyncClient(
@@ -1791,10 +1814,21 @@ async def test_recovery_replays_a_pending_read_tool_before_requesting_the_model(
                     capability="a" * 64,
                     resume_state=state.model_dump_json(),
                     resume_source="b" * 32,
+                    history=[
+                        HistoryMessage(
+                            role="user",
+                            content="Earlier attachment",
+                            attachments=[attachment("previous.pdf")],
+                        )
+                    ],
+                    attachments=[attachment("current.pdf")],
+                    graph_context=GraphContext(kind="entity", id="entity"),
+                    web_query="public dates",
                 )
             )
         ]
     assert chunks[-1].kind == "completed"
+    assert discarded_inputs == []
     assert "Verified two days." == "".join(
         chunk.content for chunk in chunks if chunk.kind == "content"
     )
