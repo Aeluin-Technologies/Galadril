@@ -296,6 +296,11 @@ def test_dynamic_parameters_handle_static_and_invalid_window() -> None:
         router.analyze(
             frame, "value", time_col="timestamp", window_size="invalid"
         )
+    for duration in ("0s", "NaT"):
+        with pytest.raises(ValueError, match="positive duration"):
+            router.analyze(
+                frame, "value", time_col="timestamp", window_size=duration
+            )
 
 
 def test_preprocess_imputes_scalar_and_vector_data() -> None:
@@ -429,26 +434,35 @@ def test_sparse_temporal_windows_only_group_observed_rows() -> None:
     assert candidate_rows == [30, 30]
 
 
-def test_pcmci_budget_prioritizes_target_neighborhood_and_limits_windows() -> (
-    None
-):
+@pytest.mark.parametrize(
+    ("prior_edges", "chosen_columns"),
+    [
+        ((("prior_cause", "target"),), ("target", "prior_cause", "filler_one")),
+        (
+            (("prior_cause", "elsewhere"),),
+            ("target", "filler_one", "filler_two"),
+        ),
+        (None, ("target", "filler_one", "filler_two")),
+    ],
+    ids=["supported-target", "unrelated-prior", "no-prior"],
+)
+def test_pcmci_budget_prioritizes_target_neighborhood_and_limits_windows(
+    prior_edges: tuple[tuple[str, str], ...] | None,
+    chosen_columns: tuple[str, ...],
+) -> None:
     """Bounds PCMCI variables and windows while retaining ESKG-local causes."""
-    frame = pd.DataFrame(
-        {
-            "timestamp": pd.date_range("2026-01-01", periods=90, freq="1min"),
-            "target": np.arange(90, dtype=float),
-            "prior_cause": np.arange(90, dtype=float),
-            "filler_one": np.arange(90, dtype=float),
-            "filler_two": np.arange(90, dtype=float),
-        }
+    frame = _time_frame(90, "filler_one", "filler_two", "prior_cause", "target")
+    prior: nx.DiGraph[Hashable] | None = (
+        None if prior_edges is None else nx.DiGraph(prior_edges)
     )
-    prior: nx.DiGraph[Hashable] = nx.DiGraph([("prior_cause", "target")])
-    selected: list[list[Hashable]] = []
+    selected: list[tuple[Hashable, ...]] = []
+    first_samples: list[list[object]] = []
 
     def discover(
         window: pd.DataFrame, **_kwargs: object
     ) -> nx.DiGraph[Hashable]:
-        selected.append(list(window.columns))
+        selected.append(tuple(window.columns))
+        first_samples.append(window["target"].iloc[:1].to_list())
         return nx.DiGraph()
 
     with patch("amarth.router.discover_graph", side_effect=discover):
@@ -460,7 +474,8 @@ def test_pcmci_budget_prioritizes_target_neighborhood_and_limits_windows() -> (
             prior_graph=prior,
         )
 
-    assert selected == [["target", "prior_cause", "filler_one"]] * 2
+    assert selected == [chosen_columns] * 2
+    assert first_samples == [[0.0], [60.0]]
 
 
 def test_feature_budget_stops_reading_prior_after_enough_candidates() -> None:
