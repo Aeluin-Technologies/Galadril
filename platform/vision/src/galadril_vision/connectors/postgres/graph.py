@@ -754,21 +754,24 @@ class GraphStore:
         relationship_types: list[str],
         tenant_id: str,
     ) -> list[str]:
-        """Queries for neighbor vertex IDs within specified step distance constraints.
+        """Finds tenant-scoped neighbors with a bounded breadth-first traversal.
 
         Args:
             entity_id: Source node identifier.
             k_min: Minimum hop depth limit.
             k_max: Maximum hop depth limit.
-            max_vertices: Caps the number of records returned.
+            max_vertices: Maximum number of returned neighbors across all hops.
+                Hops below `k_min` may each expand up to this limit.
             relationship_types: Permitted relationship names to traverse.
             tenant_id: Tenant context filtering identifier.
 
         Returns:
-            A list of unique neighbor vertex identifiers.
+            Unique neighbor IDs ordered by hop, then by ID using the PostgreSQL
+            C collation.
 
         Raises:
-            GraphOperationError: If the traversal query fails.
+            GraphOperationError: If the bounds or relationship types are invalid,
+                or the traversal query fails.
         """
         async with protected_gol_state_effect(
             operation="read",
@@ -793,7 +796,9 @@ class GraphStore:
                 ) as conn:
                     # AGE cannot alternate relationship labels in a variable-length pattern.
                     query = sql.SQL("""
-                          SELECT * FROM cypher({graph}, $$
+                          SELECT (ag_catalog.agtype_to_jsonb(id) #>> '{{}}')
+                              COLLATE "C" AS vertex_id
+                          FROM cypher({graph}, $$
                               MATCH (e)-[r]->(n)
                               WHERE e.tenant_id = $tenant_id
                                 AND e.id IN $frontier_ids
@@ -814,10 +819,10 @@ class GraphStore:
                                 AND NOT (n.id IN $seen_ids)
                               RETURN DISTINCT n.id
                           $$, %s::agtype) AS (id agtype)
-                          LIMIT {max_vertices}
+                          ORDER BY vertex_id
+                          LIMIT %s
                     """).format(
                         graph=sql.Literal(self._graph_name),
-                        max_vertices=sql.Literal(max_vertices_val),
                         contract=_relation_predicate("e", "n", "r"),
                         reverse_contract=_relation_predicate("n", "e", "r"),
                     )
@@ -827,7 +832,8 @@ class GraphStore:
                     out: list[str] = []
                     async with conn.cursor() as cur:
                         for depth in range(1, k_max_val + 1):
-                            if not frontier or len(out) >= max_vertices_val:
+                            remaining = max_vertices_val - len(out)
+                            if not frontier or remaining == 0:
                                 break
                             params = orjson.dumps(
                                 {
@@ -837,22 +843,26 @@ class GraphStore:
                                     "relationship_types": permitted,
                                 }
                             ).decode()
-                            await cur.execute(query, (params,))
-                            rows = await cur.fetchall()
+                            await cur.execute(query, (params, remaining))
+                            rows: list[
+                                tuple[object, ...]
+                            ] = await cur.fetchall()
                             next_frontier: list[str] = []
-                            for row in cast("list[tuple[object, ...]]", rows):
-                                if not row or row[0] is None:
+                            for row in rows:
+                                if not row:
                                     continue
-                                node_id = str(row[0]).strip('"')
-                                if not node_id or node_id in seen:
+                                node_id = row[0]
+                                if (
+                                    not isinstance(node_id, str)
+                                    or not node_id
+                                    or node_id in seen
+                                ):
                                     continue
                                 seen.add(node_id)
                                 visited_ids.append(node_id)
                                 next_frontier.append(node_id)
-                                if depth >= k_min_val:
-                                    out.append(node_id)
-                                if len(next_frontier) >= max_vertices_val:
-                                    break
+                            if depth >= k_min_val:
+                                out.extend(next_frontier)
                             frontier = next_frontier
             except Exception as exc:
                 raise GraphOperationError(

@@ -549,12 +549,16 @@ async def test_get_entity_k_hop_neighbors_routing(
     }
     assert first_params["relationship_types"] == ["DERIVED_FROM", "LEADS_TO"]
     query = mock_cursor.execute.await_args.args[0].as_string(None)
+    assert isinstance(query, str)
     assert "-[r]->(n)" in query
     assert "label(r) IN $relationship_types" in query
-    assert "e.tenant_id = $tenant_id" in query
-    assert "n.tenant_id = $tenant_id" in query
+    assert query.count("e.tenant_id = $tenant_id") == 2
+    assert query.count("n.tenant_id = $tenant_id") == 2
+    assert query.count("r.tenant_id = $tenant_id") == 2
     assert "|" not in query
-    assert "LIMIT 10" in query
+    assert 'COLLATE "C" AS vertex_id' in query
+    assert "ORDER BY vertex_id" in query
+    assert "LIMIT %s" in query
     assert "$max_vertices" not in query
 
 
@@ -601,6 +605,46 @@ async def test_get_entity_k_hop_neighbors_keeps_deeper_candidates(
 
     assert result == ["neighbor-3"]
     assert mock_cursor.execute.await_count == 2
+
+
+@pytest.mark.anyio
+async def test_get_entity_k_hop_neighbors_caps_results_across_depths(
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    """The final hop may only fill the result slots left by earlier hops."""
+    candidates = iter(
+        (
+            [("neighbor-a",), ("neighbor-b",)],
+            [("neighbor-c",), ("neighbor-d",), ("neighbor-e",)],
+        )
+    )
+    fetchall = AsyncMock()
+
+    async def execute_with_limit(
+        _query: object, parameters: tuple[str] | tuple[str, int]
+    ) -> None:
+        rows = next(candidates)
+        fetchall.return_value = (
+            rows[: parameters[1]] if len(parameters) == 2 else rows
+        )
+
+    execute = AsyncMock(side_effect=execute_with_limit)
+    mock_conn = _ConnectionMock()
+    mock_conn.cursor.return_value = nullcontext(
+        MagicMock(execute=execute, fetchall=fetchall)
+    )
+    mock_postgres_client.tenant_connection.return_value = nullcontext(
+        mock_conn.connection
+    )
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+
+    result = await store.get_entity_k_hop_neighbors(
+        "ent-1", 1, 3, 3, ["TRIGGERS", "LEADS_TO"], "tenant-1"
+    )
+
+    assert result == ["neighbor-a", "neighbor-b", "neighbor-c"]
+    assert execute.await_count == 2
 
 
 @pytest.mark.anyio

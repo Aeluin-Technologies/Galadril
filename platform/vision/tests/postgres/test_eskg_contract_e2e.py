@@ -181,6 +181,37 @@ async def test_eskg_structural_contract_on_age(
             )
             == []
         )
+        for vertex_id, kind in (
+            ("hop-root", "State"),
+            ("hop-event-b", "Event"),
+            ("hop-event-a", "Event"),
+            ("hop-state-c", "State"),
+            ("hop-state-a", "State"),
+            ("hop-state-b", "State"),
+        ):
+            await store.ensure_vertex(GraphVertex(vertex_id, kind, "tenant-a"))
+        for source, target, relation in (
+            ("hop-root", "hop-event-b", "TRIGGERS"),
+            ("hop-root", "hop-event-a", "TRIGGERS"),
+            ("hop-event-b", "hop-state-c", "LEADS_TO"),
+            ("hop-event-b", "hop-state-a", "LEADS_TO"),
+            ("hop-event-a", "hop-state-b", "LEADS_TO"),
+        ):
+            await store.create_edge(
+                GraphEdge(source, target, relation, "tenant-a")
+            )
+
+        relations = ["TRIGGERS", "LEADS_TO"]
+        assert await store.get_entity_k_hop_neighbors(
+            "hop-root", 1, 2, 3, relations, "tenant-a"
+        ) == ["hop-event-a", "hop-event-b", "hop-state-a"]
+        assert await store.get_entity_k_hop_neighbors(
+            "hop-root", 2, 2, 3, relations, "tenant-a"
+        ) == ["hop-state-a", "hop-state-b", "hop-state-c"]
+        assert not await store.get_entity_k_hop_neighbors(
+            "hop-root", 1, 2, 3, relations, "tenant-b"
+        )
+
         observations = await store.get_relationship_observations(
             [entity.vertex_id, event.event_id],
             ("DERIVED_FROM", "OCCUR"),
