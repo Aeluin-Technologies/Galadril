@@ -21,6 +21,11 @@ pub struct Selection {
 
 impl Selection {
     /// Selects candidate fields without claiming any authorization.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExportError::Unavailable`] unless the access route is a
+    /// description operation.
     pub fn new(
         access: Access,
         fields: impl IntoIterator<Item = Name>,
@@ -97,6 +102,11 @@ pub struct ProjectExporter<'a> {
 #[cfg(feature = "parser")]
 impl<'a> ProjectExporter<'a> {
     /// Compiles the mandatory security contracts before exposing metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExportError::Unavailable`] if the project's security contract
+    /// is invalid or still requires external validation.
     pub fn new(
         project: &'a crate::semantic::Project,
         environment: &crate::authorization::SecurityEnvironment,

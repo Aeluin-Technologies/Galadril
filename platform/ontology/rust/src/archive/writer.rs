@@ -49,6 +49,12 @@ impl CompiledArchive {
 ///
 /// Security is compiled from this exact project, so callers cannot pair
 /// permitted routes from one IR with another IR at the same declared version.
+///
+/// # Errors
+///
+/// Rejects invalid or externally unverified security contracts. Returns an
+/// archive error when the validated project cannot be encoded within the
+/// storage format's limits.
 pub fn compile_archive(
     project: &Project,
     environment: &SecurityEnvironment,

@@ -102,6 +102,11 @@ impl std::error::Error for Error {}
 /// replace a missing fact with a default. This interface makes no I/O calls.
 pub trait Bindings {
     /// Returns a pre-admitted field, preserving intermediate owners and base.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MissingBinding`] by default. Implementations report
+    /// unavailable fields or values that do not match the expected type.
     fn field<'a>(
         &'a self,
         _base: Option<&Checked>,
@@ -112,6 +117,11 @@ pub trait Bindings {
     }
 
     /// Returns a typed context fact verified by the host, not request JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MissingBinding`] by default. Implementations report
+    /// unavailable facts or values that do not match the expected type.
     fn context<'a>(
         &'a self,
         _name: &Name,
@@ -173,6 +183,11 @@ impl Contract {
     ///
     /// This checks structure and budgets, not artifact provenance or the
     /// semantic authority of names. The archive reader verifies those pins.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed contracts or limits that exceed the supported
+    /// decoding budget.
     #[cfg(feature = "archive")]
     pub fn decode(bytes: &[u8], limits: Limits) -> Result<Self, Error> {
         #[derive(serde::Deserialize)]
@@ -198,6 +213,14 @@ impl Contract {
     /// Both Boolean operands are checked. A true disjunction cannot hide a
     /// missing or unauthorized dependency. The caller must still enforce
     /// SpiceDB, Cedar, IFC, reference validity, and atomic write semantics.
+    ///
+    /// # Errors
+    ///
+    /// Reports invalid contracts, budget exhaustion, unavailable or invalid
+    /// facts, and arithmetic errors. A false predicate returns
+    /// [`Error::Violation`].
+    ///
+    /// # Examples
     ///
     /// ```
     /// use galadril_ontology::validation::{Bindings, Contract, Error, Limits};

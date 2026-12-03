@@ -59,6 +59,12 @@ impl Default for RemoteOptions {
 
 impl RemoteOptions {
     /// Validates the timing, space, and concurrency limits before connecting.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteError::Configuration`] if a duration is outside one
+    /// millisecond to one hour or has sub-millisecond precision, parallelism
+    /// is outside `1..=8`, or an enabled disk cache has no capacity.
     pub fn validate(&self) -> Result<(), RemoteError> {
         let valid_window = |window: Duration| {
             (Duration::from_millis(1)..=Duration::from_secs(3_600))
@@ -276,6 +282,11 @@ pub struct RemoteStore {
 impl RemoteStore {
     /// Validates an unversioned bucket and probes conditional writes using
     /// isolated temporary keys before enabling publication or cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid configuration, unsupported versioning
+    /// or conditional writes, or a failed or timed-out storage probe.
     pub async fn connect(
         client: Client,
         bucket: &str,
@@ -298,6 +309,12 @@ impl RemoteStore {
     ///
     /// The host owns namespace selection. Hashing an IAM tenant must never
     /// rewrite the identity checked by the archive's authorization boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteError::Configuration`] for an empty bucket, invalid
+    /// logical tenant identity, or invalid limits. Bucket validation and
+    /// the conditional-write probe can return storage or integrity errors.
     pub async fn connect_namespace(
         client: Client,
         bucket: &str,
@@ -332,11 +349,23 @@ impl RemoteStore {
     }
 
     /// Reads the current generation for use as an expected publication value.
+    /// An absent or deactivated manifest yields `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage cannot read the manifest, its timing
+    /// profile differs from this store's, or its contents are invalid.
     pub async fn active(&self) -> Result<Option<Generation>, RemoteError> {
         Ok(self.load().await?.state.active.map(|artifact| artifact.id))
     }
 
     /// Opens the current archive under a single bounded generation snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there is no active generation, the manifest or
+    /// pinned artifact cannot be read or verified, or the reader window
+    /// elapses during opening.
     pub async fn open(&self) -> Result<RemoteArchive, RemoteError> {
         self.open_selected(None).await
     }
@@ -345,6 +374,12 @@ impl RemoteStore {
     ///
     /// Existing handles retain their original bounded lease across activation.
     /// A new request cannot prolong a retired generation's cleanup deadline.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteError::Conflict`] if another generation is active or
+    /// [`RemoteError::Missing`] if none is active. The storage, integrity,
+    /// and lifetime errors of [`Self::open`] also apply.
     pub async fn open_generation(
         &self,
         generation: Generation,
@@ -432,6 +467,11 @@ impl RemoteArchive {
     }
 
     /// Loads private verified requirements for a trusted runtime resolver.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the reader window expires or archive storage
+    /// cannot supply verified route metadata for the resolver.
     pub async fn requirements(
         &self,
         route: &crate::authorization::Route,
@@ -468,6 +508,12 @@ impl RemoteArchive {
     ///
     /// Do not disclose denial categories or storage errors to callers that
     /// lack access to the underlying artifact.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the reader window expires or policy records
+    /// cannot be read or verified. Tenant and policy denials are decisions
+    /// in a successful result.
     pub async fn authorize_checked(
         &self,
         access: &Access,
@@ -501,6 +547,12 @@ impl RemoteArchive {
     }
 
     /// Separates an expired reader from a denied or unavailable projection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteDescriptionError::Archive`] if the reader window
+    /// expires, or [`RemoteDescriptionError::Projection`] if any selection
+    /// has another tenant or its metadata cannot be authorized or projected.
     #[cfg(feature = "export")]
     pub async fn describe_checked(
         &self,
@@ -532,6 +584,16 @@ impl RemoteArchive {
     /// Admits an effect while this snapshot is live. Once admitted, storage
     /// work is not cancelled at expiry: its outcome must retain its label
     /// even when the backend has already committed a mutation.
+    ///
+    /// The host binds the callback to the authorized resource and destination
+    /// and supplies the trusted input provenance.
+    ///
+    /// # Errors
+    ///
+    /// Returns a denial if the tenant or reader fails admission, the archived
+    /// route cannot be resolved, or an authority or flow obligation fails.
+    /// A callback failure is kept in the receipt for separately authorized
+    /// observation.
     pub async fn perform<T, E, F: Future<Output = Result<T, E>>>(
         &self,
         access: &Access,
@@ -557,6 +619,13 @@ impl RemoteArchive {
     }
 
     /// Rechecks the receipt's tenant and live read policies before disclosure.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this reader cannot authorize observation of the
+    /// receipt, including a tenant mismatch, unavailable observation route,
+    /// failed policy check, or expired reader window. The inner result is
+    /// the protected outcome of the effect.
     pub async fn inspect<'a, T>(
         &self,
         receipt: &'a crate::authorization::EffectReceipt<T>,
@@ -578,6 +647,12 @@ impl RemoteArchive {
     }
 
     /// Projects an authorized schema within this generation's use window.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::export::ExportError::Unavailable`] if the root tenant
+    /// differs or the reader window expires. The projection can also fail
+    /// authorization, archive reads, or schema representation checks.
     #[cfg(feature = "export")]
     pub async fn export_schema(
         &self,
@@ -597,6 +672,12 @@ impl RemoteArchive {
     }
 
     /// Validates a candidate against fresh permissions and GOL obligations.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tenant, reader window, or permissions prevent
+    /// validation, if the schema cannot be projected, or if the candidate
+    /// violates the structural or host business contract.
     #[cfg(feature = "export")]
     pub async fn validate_proposal(
         &self,
@@ -623,6 +704,12 @@ impl RemoteArchive {
 
     /// Keeps schema metadata and a concrete write instance independently
     /// gated.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either access belongs to another tenant, the
+    /// reader expires, projection or concrete write authorization fails, or
+    /// the candidate violates the schema or host business constraints.
     #[cfg(feature = "export")]
     pub async fn validate_proposal_for(
         &self,
@@ -680,6 +767,12 @@ impl RemoteArchive {
     /// failure.
     ///
     /// Denial and archive categories are private to the trusted host.
+    ///
+    /// # Errors
+    ///
+    /// Returns a denial when the requested read or write is outside the
+    /// tenant or is not authorized. Returns an archive error if the reader
+    /// expires or the required invariant definition cannot be verified.
     pub async fn invariant_contract_checked(
         &self,
         access: &Access,

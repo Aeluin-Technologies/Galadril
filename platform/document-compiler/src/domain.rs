@@ -75,6 +75,11 @@ pub struct Rendered {
 }
 
 /// Restricts object identifiers before they become storage key components.
+///
+/// # Errors
+///
+/// Returns an error unless `value` has the requested length and consists of
+/// lowercase hexadecimal digits.
 pub fn validate_id(value: &str, length: usize) -> Result<()> {
     ensure!(
         value.len() == length &&
@@ -88,6 +93,11 @@ pub fn validate_id(value: &str, length: usize) -> Result<()> {
 
 /// Uses the same canonical tenant alphabet as Gateway without normalizing
 /// aliases.
+///
+/// # Errors
+///
+/// Returns an error for an empty tenant, a tenant longer than 64 bytes, or
+/// characters outside ASCII alphanumerics, underscores and hyphens.
 pub fn validate_tenant(value: &str) -> Result<()> {
     ensure!(
         !value.is_empty() &&
@@ -100,7 +110,12 @@ pub fn validate_tenant(value: &str) -> Result<()> {
     Ok(())
 }
 
-/// A virtual project never accepts URLs, platform paths, or executable assets.
+/// Restricts asset paths to relative names inside the virtual project.
+///
+/// # Errors
+///
+/// Rejects paths with invalid components or characters, excessive length,
+/// or missing or unsupported extensions.
 pub fn validate_path(path: &str) -> Result<()> {
     ensure!(
         !path.is_empty() &&
@@ -197,6 +212,11 @@ impl Variable {
 
 impl Template {
     /// Binds every byte and its visibility metadata to an immutable revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if template validation or revision serialization
+    /// fails.
     pub fn seal(&mut self) -> Result<()> {
         self.validate()?;
         self.assets.sort_by(|a, b| a.path.cmp(&b.path));
@@ -206,6 +226,12 @@ impl Template {
         Ok(())
     }
 
+    /// Checks that the template can be stored and rendered within its scope.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid metadata, inconsistent scope, unsafe or excessive
+    /// assets, missing entrypoints, and invalid or incompatible variables.
     pub fn validate(&self) -> Result<()> {
         validate_id(&self.id, 32)?;
         ensure!(
@@ -305,6 +331,13 @@ impl Template {
         }
     }
 
+    /// Checks a submission before the authenticated renderer resolves
+    /// bindings.
+    ///
+    /// # Errors
+    ///
+    /// Propagates template or document validation errors from rendering with
+    /// empty placeholders for server-owned fields.
     pub fn validate_submission(&self, document: &Document) -> Result<()> {
         let placeholders = self
             .bound_variables()
@@ -316,12 +349,23 @@ impl Template {
         Ok(())
     }
 
+    /// Renders a document without resolving server-owned variables.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid templates or submissions, including a
+    /// missing required server-owned variable.
     pub fn render(&self, document: &Document) -> Result<Rendered> {
         self.render_with_bindings(document, &BTreeMap::new())
     }
 
     /// Substitutes only original placeholders, never placeholders inside
     /// values.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid templates, values from the wrong authority, missing
+    /// or invalid variables, and source or output that violates render limits.
     pub fn render_with_bindings(
         &self,
         document: &Document,

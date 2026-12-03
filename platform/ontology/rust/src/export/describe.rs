@@ -74,6 +74,11 @@ impl<R: crate::archive::RangeReader + Sync> crate::archive::ArchiveReader<R> {
     }
 
     /// Preserves backend failures for hosts that can retry a read.
+    ///
+    /// # Errors
+    ///
+    /// Reports denied root access, unavailable authorization or archive
+    /// reads, and projections that exceed the supported bounds.
     pub async fn describe_checked(
         &self,
         projection: &Projection,

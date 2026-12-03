@@ -677,6 +677,12 @@ impl std::error::Error for EffectError {}
 /// destination. It must use transactional storage where atomicity is required.
 /// Nested calls with the same computation are forbidden; dependencies belong
 /// in the compiled route, before the effect begins.
+///
+/// # Errors
+///
+/// Returns [`EffectError::Denied`] if the route, fresh authorization or
+/// information-flow checks fail. A backend effect failure is retained in the
+/// protected receipt and requires [`EffectReceipt::inspect`] to observe.
 pub async fn perform<T, E, F: Future<Output = Result<T, E>>>(
     contract: &Contract,
     access: &Access,
@@ -775,6 +781,13 @@ impl<T> EffectReceipt<T> {
     /// Rechecks access and raises the originating calculation before
     /// disclosure. A field mutation's result needs its read route,
     /// independently of write.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EffectError::Denied`] if access cannot be re-established, the
+    /// current computation differs from the origin, or the result's flow
+    /// restrictions cannot be applied. After authorization, the returned
+    /// reference may contain the original effect failure.
     pub async fn inspect(
         &self,
         contract: &Contract,
