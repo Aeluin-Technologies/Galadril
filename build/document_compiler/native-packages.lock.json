@@ -26,9 +26,9 @@
       "SHA256": "19fee1dbf36e8481199533e608ad6ab58da0fcdd8afc36803c433a67ffa0a1ac"
     },
     "libexpat1-dev": {
-      "Version": "2.4.7-1ubuntu0.9",
-      "Filename": "pool/main/e/expat/libexpat1-dev_2.4.7-1ubuntu0.9_amd64.deb",
-      "SHA256": "5ed152003cdb6e840985d41a5fbc72a72dfe2e92e187d57b66052de3ea8ee2cd"
+      "Version": "2.4.7-1ubuntu0.11",
+      "Filename": "pool/main/e/expat/libexpat1-dev_2.4.7-1ubuntu0.11_amd64.deb",
+      "SHA256": "a76946d0bada90a47a4a96a628a8202b563170d256f4ddf50931e03446621d8c"
     },
     "zlib1g-dev": {
       "Version": "1:1.2.11.dfsg-2ubuntu9.2",
@@ -56,9 +56,9 @@
       "SHA256": "2fd35bb1ac601fa1bf35da2fa08dba3541766ca791927342b5efcb18ef17aecb"
     },
     "libexpat1": {
-      "Version": "2.4.7-1ubuntu0.9",
-      "Filename": "pool/main/e/expat/libexpat1_2.4.7-1ubuntu0.9_amd64.deb",
-      "SHA256": "0ee31596316d2275ab351d11290c63e7547fff0ecd7f431e56855cb7c5f18588"
+      "Version": "2.4.7-1ubuntu0.11",
+      "Filename": "pool/main/e/expat/libexpat1_2.4.7-1ubuntu0.11_amd64.deb",
+      "SHA256": "25391e7a917e397c7a3ea7415638cffada482618ebffa69aded54d2e171d4719"
     },
     "libfontconfig1": {
       "Version": "2.13.1-4.2ubuntu5",
@@ -128,9 +128,9 @@
       "SHA256": "3c6fff89fc8edf036ada997a3ce083c8ade9586b7846509c81c201a9d7c5e56a"
     },
     "libexpat1-dev": {
-      "Version": "2.4.7-1ubuntu0.9",
-      "Filename": "pool/main/e/expat/libexpat1-dev_2.4.7-1ubuntu0.9_arm64.deb",
-      "SHA256": "1b2eecc8f16627544c8c20530d01c2d1e5d7485630f4a8748133a661c1fae6ac"
+      "Version": "2.4.7-1ubuntu0.11",
+      "Filename": "pool/main/e/expat/libexpat1-dev_2.4.7-1ubuntu0.11_arm64.deb",
+      "SHA256": "359fd993623051a95c992c4366f20537f7797d48bbcfa2e4b8b5b0814f379909"
     },
     "zlib1g-dev": {
       "Version": "1:1.2.11.dfsg-2ubuntu9.2",
@@ -158,9 +158,9 @@
       "SHA256": "facd10a2446b6c75a95fcbaedf2303126ac2f669413f423dabda41047539f8a9"
     },
     "libexpat1": {
-      "Version": "2.4.7-1ubuntu0.9",
-      "Filename": "pool/main/e/expat/libexpat1_2.4.7-1ubuntu0.9_arm64.deb",
-      "SHA256": "b61d2bdf82134f6db0ba5c73d9cfe88805a64cbadbd0d0dffff8410958aab005"
+      "Version": "2.4.7-1ubuntu0.11",
+      "Filename": "pool/main/e/expat/libexpat1_2.4.7-1ubuntu0.11_arm64.deb",
+      "SHA256": "52577ab8cc168b64084d6985b43afe674529c8ad0801a44985e4e8185f71ba21"
     },
     "libfontconfig1": {
       "Version": "2.13.1-4.2ubuntu5",

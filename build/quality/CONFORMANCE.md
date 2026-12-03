@@ -3472,3 +3472,27 @@ Ambient security scenarios and the scheduling test with `--lockfile_mode=error`.
 - [Ambient integration scenarios with IPv4](https://app.buildbuddy.io/invocation/69b349be-dac0-4cd7-81eb-128e6ece5a1e)
 - [Ambient scheduling with IPv4](https://app.buildbuddy.io/invocation/811cae90-18ba-4956-99aa-015ef8aff34c)
 - [Coverage pilot for database, Envoy and SpiceDB contracts](https://app.buildbuddy.io/invocation/970f97cd-edc2-4e4c-bcab-c1d8cf5eca4a)
+
+### Native document compiler sysroot downloads
+
+The Ubuntu snapshot returned HTTP 503 for the pinned ARM64 Graphite2
+development package. Both sysroots now try the architecture's official Ubuntu
+archive first and fall back to a dated snapshot. A full workspace run then
+reported HTTP 503 for the retired Expat development package on AMD64. Both
+architectures now pin the Jammy security update `2.4.7-1ubuntu0.11` for Expat's
+development and runtime packages. The four replacement digests match Ubuntu's
+`jammy-security` indexes, and all 40 Bazel entries match the native package lock.
+
+With repository caches disabled and the Graphite2 snapshot URL blocked,
+the ARM64 fetch failed before the mirror change and passed with the mirror.
+After the Expat update, both sysroots fetched without caches. A second cold
+fetch blocked the live Expat URLs and verified the snapshot fallback on both
+architectures. The final ARM64 build produced the marker, headers, native
+libraries and runtime layer. These checks used `--lockfile_mode=error`.
+
+- [ARM64 fetch before the change](https://app.buildbuddy.io/invocation/eac19a22-bc07-45d4-943b-b40b090476c8)
+- [Workspace run reporting the AMD64 Expat failure](https://app.buildbuddy.io/invocation/a36c6a97-8531-441c-8508-52a4c57c4ff5)
+- [Ubuntu Jammy Expat security update](https://ubuntu.com/security/notices/USN-9276-1)
+- [Cold AMD64 and ARM64 fetch with the Graphite2 snapshot URL blocked](https://app.buildbuddy.io/invocation/b7f470f1-7670-4383-a092-d79a453588f7)
+- [Cold AMD64 and ARM64 fetch with the live Expat URLs blocked](https://app.buildbuddy.io/invocation/d84471ad-bdff-4a13-b5dd-396a60529412)
+- [Final ARM64 sysroot build](https://app.buildbuddy.io/invocation/38164f25-d2e2-4ad3-94a9-ee717c4f5c4c)

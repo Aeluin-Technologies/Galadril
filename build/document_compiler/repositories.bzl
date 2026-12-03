@@ -5,11 +5,13 @@ def _native_sysroot_impl(ctx):
     ar = ctx.which("ar")
     if not ar:
         fail("ar is required to unpack pinned Debian development packages")
-    for index in range(len(ctx.attr.urls)):
+    if len(ctx.attr.package_paths) != len(ctx.attr.sha256s):
+        fail("Every native package must have a pinned SHA-256")
+    for index, package_path in enumerate(ctx.attr.package_paths):
         directory = "package_{}".format(index)
         ctx.file(directory + "/.keep", "")
         ctx.download(
-            ctx.attr.urls[index],
+            [base + package_path for base in ctx.attr.archive_bases],
             output = directory + "/package.deb",
             sha256 = ctx.attr.sha256s[index],
         )
@@ -91,7 +93,8 @@ def _native_sysroot_impl(ctx):
 native_sysroot = repository_rule(
     implementation = _native_sysroot_impl,
     attrs = {
-        "urls": attr.string_list(mandatory = True),
+        "archive_bases": attr.string_list(mandatory = True, allow_empty = False),
+        "package_paths": attr.string_list(mandatory = True, allow_empty = False),
         "sha256s": attr.string_list(mandatory = True),
         "triple": attr.string(mandatory = True),
     },
