@@ -444,7 +444,26 @@ class VectorStore:
         *,
         connection: AsyncConnection[TupleRow] | None = None,
     ) -> CandidateSnapshot:
-        """Finishes the SQL snapshot before opening any Gateway read scope."""
+        """Ranks admitted prototypes and retains the backing catalogue revisions.
+
+        An owned SQL lease is released before Gateway receipt checks. A caller
+        supplying a connection retains responsibility for its transaction.
+
+        Args:
+            embedding: Query vector matching the configured dimensions.
+            modality: Profile normalized to its storage key.
+            tenant_id: Tenant whose prototype catalogue is read.
+            top_k: Maximum returned candidates, between one and 256.
+            connection: Optional tenant-scoped connection owned by the caller.
+
+        Returns:
+            Candidates ordered by descending similarity and ascending entity ID
+            at equal scores, with revisions for all signed catalogue rows.
+
+        Raises:
+            VectorSearchError: If the vector, limit, provenance, catalogue size,
+                or serialized prototype exceeds the accepted contract.
+        """
         tenant_id = normalize_tenant_id(tenant_id)
         modality_key = normalize_embedding_modality(modality)
         target = make_gol_state_effect(
@@ -545,6 +564,10 @@ class VectorStore:
                 )
                 + 1
             )
+            if size > _READ_BATCH_BYTES:
+                raise VectorSearchError(
+                    "Identity prototype exceeds the authorization batch budget"
+                )
             if batches and (
                 len(batches) >= _MAX_READ_BATCH
                 or batch_bytes + size > _READ_BATCH_BYTES
@@ -669,16 +692,23 @@ class VectorStore:
         *,
         gol_target: str | None = None,
     ) -> None:
-        """Retains the batch permit through codec setup and each SQL operation."""
+        """Stores embeddings inside the caller's tenant transaction.
+
+        The live permit covers codec setup and the complete SQL batch. The caller
+        owns transaction commit and rollback.
+        """
         if not records:
             return
         tenant_id = normalize_tenant_id(expected_tenant_id)
         prepared, effects = self._prepare_embeddings(
             records, tenant_id, gol_target
         )
-        await self._store_prepared_embeddings(
-            conn, prepared, effects, tenant_id
-        )
+        async with protected_gol_effects(
+            effects, tenant_id=tenant_id
+        ) as receipts:
+            await self._store_prepared_embeddings(
+                conn, prepared, receipts, tenant_id
+            )
 
     @staticmethod
     def embedding_write_effect(
@@ -692,6 +722,7 @@ class VectorStore:
             "embedding",
         } & record.metadata.keys():
             raise VectorSearchError("Conflicting embedding provenance")
+        vector: list[JsonValue] = list(record.vector)
         return eskg_write_effect(
             target,
             f"embedding:{record.embedding_id}",
@@ -700,7 +731,7 @@ class VectorStore:
                 "tenant_id": normalize_tenant_id(record.tenant_id),
                 "entity_id": entity_id,
                 "modality": normalize_embedding_modality(record.modality),
-                "embedding": cast(list[JsonValue], record.vector),
+                "embedding": vector,
             },
         )
 
@@ -719,14 +750,20 @@ class VectorStore:
             modality = normalize_embedding_modality(record.modality)
             metadata = record.metadata.copy()
             timestamp = metadata.get("timestamp")
+            created_at = datetime.now(UTC) if timestamp is None else timestamp
+            if isinstance(created_at, str):
+                try:
+                    created_at = datetime.fromisoformat(created_at)
+                except ValueError:
+                    raise VectorSearchError(
+                        "Embedding timestamp is invalid"
+                    ) from None
+            if not isinstance(created_at, datetime):
+                raise VectorSearchError("Embedding timestamp is invalid")
             if isinstance(timestamp, datetime):
                 metadata["timestamp"] = timestamp.isoformat()
-            value: dict[str, JsonValue] = {
-                "entity_id": entity_id,
-                "modality": modality,
-                "embedding": cast(list[JsonValue], vector),
-                "metadata": metadata,
-            }
+
+            value: dict[str, JsonValue]
             if gol_target:
                 effect = self.embedding_write_effect(
                     record, entity_id, gol_target
@@ -738,6 +775,13 @@ class VectorStore:
                 row_id, value = effect.instance_id, effect.proposal
             else:
                 row_id = f"emb_{uuid4().hex}"
+                json_vector: list[JsonValue] = list(vector)
+                value = {
+                    "entity_id": entity_id,
+                    "modality": modality,
+                    "embedding": json_vector,
+                    "metadata": metadata,
+                }
                 effect = make_gol_state_effect(
                     operation="write",
                     tenant_id=tenant_id,
@@ -748,11 +792,6 @@ class VectorStore:
                     proposal=value,
                 )
             effects.append(effect)
-            created_at = record.metadata.get("timestamp") or datetime.now(UTC)
-            if isinstance(created_at, str):
-                created_at = datetime.fromisoformat(created_at)
-            if not isinstance(created_at, datetime):
-                raise VectorSearchError("Embedding timestamp is invalid")
             prepared.append(
                 _EmbeddingWrite(
                     metadata,
@@ -770,45 +809,41 @@ class VectorStore:
         self,
         conn: AsyncConnection[TupleRow],
         prepared: list[_EmbeddingWrite],
-        effects: list[GolEffect],
+        receipts: tuple[str | None, ...],
         tenant_id: str,
     ) -> None:
-        async with protected_gol_effects(
-            effects, tenant_id=tenant_id
-        ) as receipts:
-            params: list[
-                tuple[str, str, str, list[float], str, str, datetime]
-            ] = []
-            for entry, receipt in zip(prepared, receipts, strict=True):
-                if not receipt:
-                    raise VectorSearchError("Embedding GOL receipt unavailable")
-                params.append(
-                    (
-                        entry.row_id,
-                        entry.entity_id,
-                        entry.modality,
-                        entry.vector,
-                        tenant_id,
-                        orjson.dumps(
-                            {
-                                **entry.metadata,
-                                "gol_value": entry.value,
-                                "gol_receipt": receipt,
-                            }
-                        ).decode(),
-                        entry.created_at,
-                    )
+        """Write rows using receipts from the caller's active permit."""
+        params: list[tuple[str, str, str, list[float], str, str, datetime]] = []
+        for entry, receipt in zip(prepared, receipts, strict=True):
+            if not receipt:
+                raise VectorSearchError("Embedding GOL receipt unavailable")
+            params.append(
+                (
+                    entry.row_id,
+                    entry.entity_id,
+                    entry.modality,
+                    entry.vector,
+                    tenant_id,
+                    orjson.dumps(
+                        {
+                            **entry.metadata,
+                            "gol_value": entry.value,
+                            "gol_receipt": receipt,
+                        }
+                    ).decode(),
+                    entry.created_at,
                 )
-            await self._ensure_vector_registration(conn)
-            query = sql.SQL("""
-                INSERT INTO entity_embeddings (
-                    id, entity_id, modality, embedding, tenant_id, metadata, created_at
-                ) VALUES (%s, %s, %s, %s::vector, %s, %s::jsonb, %s)
-                ON CONFLICT (tenant_id, id, created_at) DO UPDATE
-                SET entity_id = EXCLUDED.entity_id, embedding = EXCLUDED.embedding::vector, metadata = EXCLUDED.metadata::jsonb
-            """)
-            async with conn.cursor() as cur:
-                await cur.executemany(query, params)
+            )
+        await self._ensure_vector_registration(conn)
+        query = sql.SQL("""
+            INSERT INTO entity_embeddings (
+                id, entity_id, modality, embedding, tenant_id, metadata, created_at
+            ) VALUES (%s, %s, %s, %s::vector, %s, %s::jsonb, %s)
+            ON CONFLICT (tenant_id, id, created_at) DO UPDATE
+            SET entity_id = EXCLUDED.entity_id, embedding = EXCLUDED.embedding::vector, metadata = EXCLUDED.metadata::jsonb
+        """)
+        async with conn.cursor() as cur:
+            await cur.executemany(query, params)
 
     async def store_embeddings_batch(
         self, records: list[tuple[EntityEmbedding, str]]
@@ -826,11 +861,13 @@ class VectorStore:
             require_same_tenant(tenant_id, record.tenant_id)
 
         prepared, effects = self._prepare_embeddings(records, tenant_id)
-        async with protected_gol_effects(effects, tenant_id=tenant_id):
+        async with protected_gol_effects(
+            effects, tenant_id=tenant_id
+        ) as receipts:
             async with self._client.tenant_connection(tenant_id) as conn:
                 async with conn.transaction():
                     await self._store_prepared_embeddings(
-                        conn, prepared, effects, tenant_id
+                        conn, prepared, receipts, tenant_id
                     )
 
         logger.debug(

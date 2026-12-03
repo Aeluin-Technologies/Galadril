@@ -10,7 +10,7 @@ from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from galadril_ontology import GolDenied, GolEffect
+from galadril_ontology import GolDenied, GolEffect, make_gol_state_effect
 from galadril_vision.common.config import PostgresConnectorConfig
 from galadril_vision.common.exceptions import VectorSearchError
 from galadril_vision.common.types import EntityEmbedding
@@ -22,7 +22,7 @@ from galadril_vision.connectors.postgres.vector import (
 from galadril_vision.identity.contracts import ResolutionDecision
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
 
 @pytest.mark.anyio
@@ -184,6 +184,170 @@ async def test_unreadable_candidates_cannot_displace_readable_ones(
             connection=connection,
         )
     assert [candidate.entity_id for candidate in candidates] == ["public"]
+
+
+@pytest.mark.anyio
+async def test_prototype_larger_than_one_authorization_batch_is_rejected(
+    mock_postgres_client: _ClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    store = VectorStore(mock_postgres_client.client, postgres_config)
+    value = {
+        "entity_id": "entity-a",
+        "licorne_identity_id": "41",
+        "modality": "text",
+        "embedding": [1.0, 0.0, 0.0, 0.0],
+        "observation_key": "x" * 2048,
+    }
+    connection, _ = _connection_mock(
+        [("entity-a", value, "receipt-a", "revision-a")]
+    )
+    entered = False
+
+    @asynccontextmanager
+    async def authorize(
+        effects: Sequence[GolEffect], *, tenant_id: str
+    ) -> AsyncGenerator[tuple[bool, ...]]:
+        nonlocal entered
+        entered = True
+        yield (True,) * len(effects)
+
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.vector._READ_BATCH_BYTES", 1024
+        ),
+        patch(
+            "galadril_vision.connectors.postgres.vector.authorized_gol_reads",
+            new=authorize,
+        ),
+        pytest.raises(VectorSearchError, match="authorization batch budget"),
+    ):
+        await store.discover_resolution_candidates(
+            [1.0, 0.0, 0.0, 0.0], "text", "tenant-a", 1, connection=connection
+        )
+
+    assert not entered
+
+
+@pytest.mark.anyio
+async def test_equal_similarity_is_ordered_after_the_catalogue_lease(
+    mock_postgres_client: _ClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    rows = [
+        (
+            entity_id,
+            {
+                "entity_id": entity_id,
+                "licorne_identity_id": str(index),
+                "modality": "text",
+                "embedding": [1.0, 0.0, 0.0, 0.0],
+                "observation_key": f"observation-{index}",
+            },
+            f"receipt-{index}",
+            f"revision-{index}",
+        )
+        for index, entity_id in enumerate(("entity-z", "entity-a"), start=1)
+    ]
+    connection, execute = _connection_mock(rows)
+    leased = False
+
+    @asynccontextmanager
+    async def connection_scope() -> AsyncGenerator[AsyncConnection[TupleRow]]:
+        nonlocal leased
+        leased = True
+        try:
+            yield connection
+        finally:
+            leased = False
+
+    @asynccontextmanager
+    async def authorize(
+        effects: Sequence[GolEffect], *, tenant_id: str
+    ) -> AsyncGenerator[tuple[bool, ...]]:
+        assert tenant_id == "tenant-a"
+        assert not leased
+        yield (True,) * len(effects)
+
+    mock_postgres_client.tenant_connection.return_value = connection_scope()
+    store = VectorStore(mock_postgres_client.client, postgres_config)
+    with patch(
+        "galadril_vision.connectors.postgres.vector.authorized_gol_reads",
+        new=authorize,
+    ):
+        result = await store.discover_resolution_candidates(
+            [1.0, 0.0, 0.0, 0.0], "Vendor/Text.onnx", "tenant-a", 1
+        )
+
+    assert [candidate.entity_id for candidate in result.candidates] == [
+        "entity-a"
+    ]
+    assert result.revisions == (
+        ("entity-z", "revision-1"),
+        ("entity-a", "revision-2"),
+    )
+    query = execute.await_args
+    assert query is not None
+    arguments: tuple[object, ...] = query.args
+    statement, parameters = arguments
+    assert isinstance(statement, str)
+    assert "ORDER BY entity_id" in statement
+    assert "LIMIT 4097" in statement
+    assert parameters == ("tenant-a", "text")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("embedding", "limit", "error"),
+    [
+        ([1.0, 0.0], 1, "embedding dimension mismatch"),
+        ([float("inf"), 0.0, 0.0, 0.0], 1, "Invalid identity vector"),
+        ([1.0, 0.0, 0.0, 0.0], 0, "Invalid identity candidate limit"),
+        ([1.0, 0.0, 0.0, 0.0], 257, "Invalid identity candidate limit"),
+    ],
+)
+async def test_invalid_identity_queries_never_acquire_a_lease(
+    mock_postgres_client: _ClientMock,
+    postgres_config: PostgresConnectorConfig,
+    embedding: list[float],
+    limit: int,
+    error: str,
+) -> None:
+    store = VectorStore(mock_postgres_client.client, postgres_config)
+
+    with pytest.raises(VectorSearchError, match=error):
+        await store.discover_resolution_candidates(
+            embedding, "text", "tenant-a", limit
+        )
+
+    mock_postgres_client.tenant_connection.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_identity_catalogue_overflow_fails_before_authorization(
+    mock_postgres_client: _ClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    store = VectorStore(mock_postgres_client.client, postgres_config)
+    empty_value: dict[str, JsonValue] = {}
+    rows = [("entity-a", empty_value, "receipt-a", "revision-a")] * 4097
+    connection, _ = _connection_mock(rows)
+
+    authorize = MagicMock()
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.vector.authorized_gol_reads",
+            new=authorize,
+        ),
+        pytest.raises(
+            VectorSearchError, match="Identity candidate budget exceeded"
+        ),
+    ):
+        await store.discover_resolution_candidates(
+            [1.0, 0.0, 0.0, 0.0], "text", "tenant-a", 1, connection=connection
+        )
+
+    authorize.assert_not_called()
 
 
 @pytest.mark.anyio
@@ -484,6 +648,154 @@ async def test_store_embeddings_batch_processing(
     write.assert_awaited_once()
 
 
+@pytest.mark.anyio
+async def test_batch_keeps_one_permit_through_the_tenant_transaction(
+    mock_postgres_client: _ClientMock, postgres_config: PostgresConnectorConfig
+) -> None:
+    entries = 0
+    active = 0
+
+    @asynccontextmanager
+    async def authorize(
+        effects: Sequence[GolEffect], *, tenant_id: str
+    ) -> AsyncGenerator[tuple[str, ...]]:
+        nonlocal active, entries
+        assert tenant_id == "tenant-a"
+        entries += 1
+        active += 1
+        try:
+            yield ("batch-receipt",) * len(effects)
+        finally:
+            active -= 1
+
+    async def write(
+        _statement: object,
+        rows: list[tuple[str, str, str, list[float], str, str, datetime]],
+    ) -> None:
+        assert active
+        (row,) = rows
+        assert row[2:5] == ("text", [0.1, 0.2, 0.3, 0.4], "tenant-a")
+        assert '"gol_receipt":"batch-receipt"' in row[5]
+
+    execute = AsyncMock(side_effect=write)
+    conn, _ = _connection_mock(cursor=MagicMock(executemany=execute))
+
+    @asynccontextmanager
+    async def lease() -> AsyncGenerator[AsyncConnection[TupleRow]]:
+        assert active == 1
+        yield conn
+        assert active == 1
+
+    mock_postgres_client.tenant_connection.return_value = lease()
+    store = VectorStore(mock_postgres_client.client, postgres_config)
+    embedding = EntityEmbedding(
+        tenant_id="tenant-a",
+        modality="Vendor/Text.onnx",
+        vector=[0.1, 0.2, 0.3, 0.4],
+    )
+
+    with patch(
+        "galadril_vision.connectors.postgres.vector.protected_gol_effects",
+        new=authorize,
+    ):
+        await store.store_embeddings_batch([(embedding, "entity-a")])
+
+    execute.assert_awaited_once()
+    assert entries == 1
+    assert active == 0
+
+
+@pytest.mark.anyio
+async def test_explicit_embedding_publishes_the_admitted_row_and_proposal(
+    mock_postgres_client: _ClientMock, postgres_config: PostgresConnectorConfig
+) -> None:
+    store = VectorStore(mock_postgres_client.client, postgres_config)
+    embedding = EntityEmbedding(
+        embedding_id="embedding-a",
+        tenant_id="tenant-a",
+        modality="Vendor/Text.onnx",
+        vector=[0.1, 0.2, 0.3, 0.4],
+        metadata={"timestamp": "2026-03-29T12:00:00+00:00"},
+    )
+    proposals: list[dict[str, JsonValue]] = []
+
+    @asynccontextmanager
+    async def authorize(
+        effects: Sequence[GolEffect], *, tenant_id: str
+    ) -> AsyncGenerator[tuple[str, ...]]:
+        (effect,) = effects
+        assert tenant_id == "tenant-a"
+        assert effect.target == "example::Embedding"
+        assert effect.instance_id == "scoped-embedding"
+        assert effect.proposal is not None
+        proposals.append(effect.proposal)
+        yield ("signed-receipt",)
+
+    async def write(
+        _statement: object,
+        rows: list[tuple[str, str, str, list[float], str, str, datetime]],
+    ) -> None:
+        (row,) = rows
+        assert row[:5] == (
+            "scoped-embedding",
+            "entity-a",
+            "text",
+            embedding.vector,
+            "tenant-a",
+        )
+        metadata = TypeAdapter(dict[str, JsonValue]).validate_json(row[5])
+        assert metadata["gol_value"] == proposals[0]
+        assert metadata["gol_receipt"] == "signed-receipt"
+        assert row[6] == datetime(2026, 3, 29, 12, tzinfo=UTC)
+
+    execute = AsyncMock(side_effect=write)
+    conn, _ = _connection_mock(cursor=MagicMock(executemany=execute))
+    with (
+        patch(
+            "galadril_vision.common.eskg.scoped_instance_id",
+            return_value="scoped-embedding",
+        ),
+        patch(
+            "galadril_vision.connectors.postgres.vector.protected_gol_effects",
+            new=authorize,
+        ),
+    ):
+        await store.store_embeddings_batch_on_connection(
+            conn,
+            [(embedding, "entity-a")],
+            "tenant-a",
+            gol_target="example::Embedding",
+        )
+
+    execute.assert_awaited_once()
+    mock_postgres_client.tenant_connection.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("timestamp", ["not-a-timestamp", "", 0, False, 123])
+async def test_invalid_embedding_timestamp_is_a_domain_error(
+    mock_postgres_client: _ClientMock,
+    postgres_config: PostgresConnectorConfig,
+    timestamp: JsonValue,
+) -> None:
+    mock_postgres_client.tenant_connection.side_effect = AssertionError(
+        "Invalid embedding timestamps cannot acquire a lease"
+    )
+    store = VectorStore(mock_postgres_client.client, postgres_config)
+    embedding = EntityEmbedding(
+        tenant_id="tenant-a",
+        modality="text",
+        vector=[0.1, 0.2, 0.3, 0.4],
+        metadata={"timestamp": timestamp},
+    )
+    with pytest.raises(
+        VectorSearchError, match="Embedding timestamp is invalid"
+    ):
+        await store.store_embeddings_batch([(embedding, "entity-a")])
+
+    mock_postgres_client.tenant_connection.assert_not_called()
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     """Runs async contracts on the production asyncio backend."""
@@ -495,7 +807,13 @@ async def test_vector_candidate_reads_require_shared_state_admission(
     mock_postgres_client: _ClientMock, postgres_config: PostgresConnectorConfig
 ) -> None:
     store = VectorStore(mock_postgres_client.client, postgres_config)
-    with pytest.raises(GolDenied):
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.vector.make_gol_state_effect",
+            new=make_gol_state_effect,
+        ),
+        pytest.raises(GolDenied),
+    ):
         await store.find_resolution_candidates([0.1] * 4, "text", "tenant-a", 3)
     mock_postgres_client.tenant_connection.assert_not_called()
 
@@ -525,14 +843,8 @@ def _unit_state_effect(**kwargs: object) -> GolEffect:
 
 
 @pytest.fixture(autouse=True)
-def _admitted_sql_transport(request: pytest.FixtureRequest) -> Iterator[None]:
+def _admitted_sql_transport() -> Iterator[None]:
     """Keeps SQL-shape assertions separate from the real denial boundary tests."""
-    if (
-        request.node.name
-        == "test_vector_candidate_reads_require_shared_state_admission"
-    ):
-        yield
-        return
     with (
         patch(
             "galadril_vision.connectors.postgres.vector.authorized_gol_reads",
