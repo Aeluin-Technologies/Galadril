@@ -323,8 +323,22 @@ async function signIn(page: Page) {
     .getByRole("textbox", { name: "Work email", exact: true })
     .fill("ui@example.test");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page.locator('input[name="password"]').fill("Fixture-only-password");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+
+  const password = page.locator('input[name="password"]');
+  // The login step focuses its field after the entering transition.
+  await expect(password).toBeFocused();
+  await password.fill("Fixture-only-password");
+  await expect(password).toHaveValue("Fixture-only-password");
+  const [submitted] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/identity/self-service/login",
+    ),
+    page.getByRole("button", { name: "Sign in", exact: true }).click(),
+  ]);
+  expect(submitted.ok()).toBe(true);
+  await expect(page).toHaveURL((url) => url.pathname === "/");
   await expect(page.getByLabel("Account menu")).toBeVisible();
 }
 
