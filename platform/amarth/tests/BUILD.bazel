@@ -64,6 +64,19 @@ py_test(
 )
 
 py_test(
+    name = "test_dowhy",
+    srcs = ["test_dowhy.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth",
+        "@pip//networkx",
+        "@pip//numpy",
+        "@pip//pandas",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
     name = "test_estimation",
     srcs = ["test_estimation.py"],
     legacy_create_init = False,
