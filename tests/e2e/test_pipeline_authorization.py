@@ -8,6 +8,7 @@ import json
 import ssl
 import sys
 from collections.abc import Mapping
+from urllib.parse import parse_qs
 
 import authentication
 import httpx
@@ -85,16 +86,44 @@ def test_expiration_contract_preserves_the_active_browser_session(
         return "actor@fixture.invalid", "fixture-password"
 
     def respond(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/auth/start":
-            return httpx.Response(
-                303,
-                headers={
-                    "Location": "/",
-                    "Set-Cookie": f"__Host-galadril-token={next(issued)}; Secure; Path=/",
-                },
-            )
-        assert request.url.path == "/auth/session"
-        return httpx.Response(200)
+        match (request.method, request.url.path):
+            case ("POST", "/auth/start"):
+                return httpx.Response(
+                    303, headers={"Location": "/login?flow=expected"}
+                )
+            case ("GET", "/auth/local/flow"):
+                assert request.url.params.get("flow") == "expected"
+                return httpx.Response(
+                    200, content=_form_body(_LOGIN_ACTION, [_CSRF_NODE])
+                )
+            case ("POST", "/identity/self-service/login"):
+                fields = parse_qs(request.content.decode())
+                assert fields.get("csrf_token") == ["fixture"]
+                assert fields.get("identifier") == ["actor@fixture.invalid"]
+                assert fields.get("method") == ["password"]
+                return httpx.Response(303, headers={"Location": "/login?mfa=1"})
+            case ("GET", "/auth/mfa/options"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "operation": "registration",
+                        "options": {"challenge": "Zml4dHVyZQ"},
+                    },
+                )
+            case ("POST", "/auth/mfa/verify"):
+                return httpx.Response(
+                    303,
+                    headers={
+                        "Location": "/",
+                        "Set-Cookie": f"__Host-galadril-token={next(issued)}; Secure; Path=/",
+                    },
+                )
+            case ("GET", "/auth/session"):
+                return httpx.Response(200)
+            case _:
+                raise AssertionError(
+                    "Unexpected authentication fixture request"
+                )
 
     real_client = httpx.AsyncClient
 
