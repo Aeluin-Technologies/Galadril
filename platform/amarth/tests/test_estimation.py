@@ -571,6 +571,42 @@ def test_embedding_boundary_rejects_invalid_vectors(
     model.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("third_party_estimate", "message"),
+    [
+        (SimpleNamespace(), "an estimate without an estimator"),
+        (
+            SimpleNamespace(estimator=object()),
+            "an estimator without a treatment effect",
+        ),
+        (
+            SimpleNamespace(
+                estimator=SimpleNamespace(
+                    effect=Mock(return_value="not numeric")
+                )
+            ),
+            "EconML returned a non-numeric result",
+        ),
+    ],
+)
+def test_heterogeneous_estimator_rejects_invalid_effect_results(
+    embedding_frame: pd.DataFrame,
+    third_party_estimate: object,
+    message: str,
+) -> None:
+    """Rejects invalid vendor outputs before they can become a causal claim."""
+    with (
+        patch(
+            "amarth.estimation.heterogeneous.CausalModel",
+            return_value=_causal_model(third_party_estimate),
+        ),
+        pytest.raises(TypeError, match=message),
+    ):
+        EmbeddingConfounderEstimator(refutation_simulations=0).estimate_effect(
+            embedding_frame, "treatment", "outcome", "embedding"
+        )
+
+
 def test_embedding_boundary_rejects_an_existing_feature_column(
     embedding_frame: pd.DataFrame,
 ) -> None:
