@@ -12,10 +12,13 @@ use crate::application::ports::pengolo_store::{FileChunks, StagedFile};
 use crate::application::test_support::{
     AuthorizationDecision, TestAuthorization,
 };
-use crate::domain::document_retrieval::SearchHit;
+use crate::domain::document_retrieval::Fact;
 use crate::domain::pengolo::Record;
 
 const TENANT: &str = "tenant-index";
+const SEARCH_TENANT: &str = "tenant-search";
+const OWNER: &str = "reader";
+const SEARCH_QUERY: &str = "appeal";
 const SOURCE: &[u8] = b"source passage";
 const KEY: &str = "tenant-index/documents/source";
 const PROFILE: &str =
@@ -24,6 +27,8 @@ const PROFILE: &str =
 #[derive(Debug, PartialEq)]
 enum Call {
     Read,
+    ReadSearchLinks(Vec<String>),
+    RankSearch,
     Progress(Value, u8),
     Parse { private: bool },
     Extract(String),
@@ -35,12 +40,33 @@ enum Call {
     Failed(String),
 }
 
+#[derive(Clone, Copy)]
+enum SearchScope {
+    Stable,
+    Changed,
+}
+
+impl SearchScope {
+    fn check(index_scope: IndexScope<'_>) -> Result<()> {
+        let parameters = index_scope.input.parameters();
+        ensure!(
+            index_scope.tenant == SEARCH_TENANT &&
+                index_scope.owner == OWNER &&
+                parameters.query == SEARCH_QUERY &&
+                parameters.mode == SearchMode::Hipporag2,
+            "Search escaped its caller and mode"
+        );
+        Ok(())
+    }
+}
+
 type Claim = Result<Option<IndexJob>>;
 
 #[derive(Default)]
 struct Journal {
     calls: Mutex<Vec<Call>>,
     claims: Mutex<Option<VecDeque<Claim>>>,
+    search: Option<SearchScope>,
 }
 
 impl Journal {
@@ -161,18 +187,51 @@ impl DocumentIndex for Journal {
 
     async fn graph_expand(
         &self,
-        _: IndexScope<'_>,
-        _: &[GraphLink],
+        scope: IndexScope<'_>,
+        seeds: &[GraphLink],
     ) -> Result<Vec<SearchHit>> {
-        anyhow::bail!("Indexing must not read graph neighbors")
+        ensure!(
+            self.search.is_some(),
+            "Indexing must not read graph neighbors"
+        );
+        SearchScope::check(scope)?;
+        ensure!(
+            seeds
+                .iter()
+                .map(|seed| seed.passage_id.as_str())
+                .eq(["seed"]),
+            "Graph expansion must use the authorized seed"
+        );
+        Ok(vec![graph_hit("expanded")])
     }
 
     async fn graph_links(
         &self,
-        _: IndexScope<'_>,
-        _: &[String],
+        scope: IndexScope<'_>,
+        units: &[String],
     ) -> Result<Vec<GraphLink>> {
-        anyhow::bail!("Indexing must not read graph links")
+        let search =
+            self.search.context("Indexing must not read graph links")?;
+        SearchScope::check(scope)?;
+        self.record(Call::ReadSearchLinks(units.to_vec()))?;
+        let seed = graph_link("seed", "entity-a", "event-a");
+        let mut expanded = graph_link("expanded", "entity-a", "event-b");
+        match units
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["seed"] => Ok(vec![seed]),
+            ["expanded"] => Ok(vec![expanded]),
+            ["seed", "expanded"] => {
+                if matches!(search, SearchScope::Changed) {
+                    expanded.state_type = Some("different".into());
+                }
+                Ok(vec![seed, expanded])
+            },
+            _ => anyhow::bail!("Unexpected graph evidence scope"),
+        }
     }
 
     async fn enqueue(&self, _: &str, _: &str) -> Result<()> {
@@ -209,10 +268,22 @@ impl DocumentIndex for Journal {
 
     async fn expand(
         &self,
-        _: IndexScope<'_>,
-        _: &[FactHit],
+        scope: IndexScope<'_>,
+        seeds: &[FactHit],
     ) -> Result<Vec<SearchHit>> {
-        anyhow::bail!("Indexing must not expand search hits")
+        ensure!(
+            self.search.is_some(),
+            "Indexing must not expand search hits"
+        );
+        SearchScope::check(scope)?;
+        ensure!(
+            seeds
+                .iter()
+                .map(|seed| seed.passage_id.as_str())
+                .eq(["seed"]),
+            "Repeated recognizer indices must resolve to one fact"
+        );
+        Ok(vec![graph_hit("seed")])
     }
 
     async fn fail(
@@ -226,11 +297,35 @@ impl DocumentIndex for Journal {
 
     async fn candidates(
         &self,
-        _: IndexScope<'_>,
-        _: Option<&[f32]>,
-        _: Option<&str>,
+        scope: IndexScope<'_>,
+        vector: Option<&[f32]>,
+        profile: Option<&str>,
     ) -> Result<Candidates> {
-        anyhow::bail!("Indexing must not read search candidates")
+        ensure!(
+            self.search.is_some(),
+            "Indexing must not read search candidates"
+        );
+        SearchScope::check(scope)?;
+        ensure!(
+            vector == Some([1.0].as_slice()) && profile == Some(PROFILE),
+            "Search must use the verified query embedding"
+        );
+        Ok(Candidates {
+            hits: vec![graph_hit("seed")],
+            lexical: vec!["seed".into()],
+            dense: Vec::new(),
+            facts: vec![FactHit {
+                passage_id: "seed".into(),
+                ordinal: 0,
+                fact: Fact {
+                    subject: "Alice".into(),
+                    predicate: "submits".into(),
+                    object: "appeal".into(),
+                },
+                similarity: 0.9,
+            }],
+            lexical_backend: "fixture".into(),
+        })
     }
 }
 
@@ -357,12 +452,169 @@ impl ConversationAgent for Agent {
                     json!({"profile_id": profile, "vectors": vec![vec![1.0]; count]}),
                 )
             },
+            DocumentOperation::Recognize if self.journal.search.is_some() => {
+                ensure!(
+                    request.get("query").and_then(Value::as_str) ==
+                        Some(SEARCH_QUERY),
+                    "Recognition must use the scoped query"
+                );
+                Ok(json!({"indices": [0, 0], "warnings": []}))
+            },
+            DocumentOperation::Rank if self.journal.search.is_some() => {
+                ensure!(
+                    request.pointer("/recognized/indices") ==
+                        Some(&json!([0])) &&
+                        request.pointer("/passages/0/id") ==
+                            Some(&json!("seed")) &&
+                        request.pointer("/passages/1/id") ==
+                            Some(&json!("expanded")) &&
+                        request.pointer("/eskg_links/1/event_id") ==
+                            Some(&json!("event-b")) &&
+                        request
+                            .pointer("/eskg_links/1/state_type")
+                            .is_none(),
+                    "Rank input must preserve ordering, graph links and privacy"
+                );
+                self.journal.record(Call::RankSearch)?;
+                Ok(json!({
+                    "passages": [
+                        {"id": "expanded", "score": 0.8, "graph_score": 0.9},
+                        {"id": "seed", "score": 0.5},
+                    ],
+                    "warnings": [],
+                    "reranker_profile": "fixture",
+                    "engine": "hipporag2",
+                }))
+            },
             _ => anyhow::bail!(
                 "Unexpected document operation: {}",
                 operation.path()
             ),
         }
     }
+}
+
+pub(super) fn graph_hit(id: &str) -> SearchHit {
+    SearchHit {
+        file: crate::domain::pengolo::Record {
+            id: id.into(),
+            owner_id: "reader".into(),
+            project_id: None,
+            expires_at: None,
+            revision: 1,
+            updated_at: 1,
+            data: Value::Null,
+        },
+        source_id: id.into(),
+        source_checksum: "checksum".into(),
+        unit_id: id.into(),
+        filename: "fixture.txt".into(),
+        mime: "text/plain".into(),
+        text: id.into(),
+        page: None,
+        start: 0,
+        end: 1,
+        similarity: None,
+        relevance: None,
+        rank_score: 0.0,
+        graph_score: None,
+        facts: Vec::new(),
+        eskg_refs: Vec::new(),
+    }
+}
+
+pub(super) fn graph_link(
+    passage: &str,
+    entity: &str,
+    event: &str,
+) -> GraphLink {
+    GraphLink {
+        passage_id: passage.into(),
+        entity_id: entity.into(),
+        event_id: event.into(),
+        state_type: Some("legal".into()),
+    }
+}
+
+async fn search_fixture(scope: SearchScope) -> Result<SearchPage> {
+    let journal = Arc::new(Journal {
+        search: Some(scope),
+        ..Journal::default()
+    });
+    let agent = Arc::new(Agent {
+        journal: journal.clone(),
+        parse_revision: "",
+        parse_warnings: Vec::new(),
+        extraction_warning: None,
+        embedding_profile: Some(PROFILE),
+    });
+    let retrieval = DocumentRetrieval::new(
+        journal.clone(),
+        agent,
+        journal.clone(),
+        TestAuthorization::new(AuthorizationDecision::Allow),
+    );
+    let input = SearchInput::parse(json!({
+        "query": SEARCH_QUERY,
+        "mode": "hipporag2",
+    }))?;
+
+    let page = retrieval
+        .search(SEARCH_TENANT, OWNER, &input, &QueryContext::default())
+        .await?;
+
+    assert_eq!(
+        journal.drain()?,
+        [
+            Call::Embed(vec![SEARCH_QUERY.into()], Vec::new()),
+            Call::ReadSearchLinks(vec!["seed".into()]),
+            Call::ReadSearchLinks(vec!["expanded".into()]),
+            Call::RankSearch,
+            Call::ReadSearchLinks(vec!["seed".into(), "expanded".into()]),
+        ]
+    );
+    Ok(page)
+}
+
+#[tokio::test]
+async fn document_search_publishes_only_revalidated_graph_ranking()
+-> Result<()> {
+    let page = search_fixture(SearchScope::Stable).await?;
+
+    assert_eq!(page.engine, "hipporag2");
+    assert!(page.warnings.is_empty());
+    let mut hits = page.hits.iter();
+    let expanded = hits.next().context("Search omitted graph evidence")?;
+    assert_eq!(expanded.unit_id, "expanded");
+    assert_eq!(expanded.graph_score, Some(0.9));
+    assert_eq!(
+        expanded
+            .eskg_refs
+            .first()
+            .map(|link| link.event_id.as_str()),
+        Some("event-b")
+    );
+    assert_eq!(hits.next().map(|hit| hit.unit_id.as_str()), Some("seed"));
+    assert!(hits.next().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn document_search_discards_graph_ranking_after_policy_context_changes()
+-> Result<()> {
+    let page = search_fixture(SearchScope::Changed).await?;
+
+    assert_eq!(page.engine, "first-stage");
+    assert_eq!(page.warnings, ["eskg_scope_changed", "ranking_unavailable"]);
+    let mut hits = page.hits.iter();
+    let seed = hits
+        .next()
+        .context("Search lost its first-stage evidence")?;
+    assert_eq!(seed.unit_id, "seed");
+    assert!(seed.graph_score.is_none());
+    assert!(seed.eskg_refs.is_empty());
+    assert!(hits.next().is_none());
+    Ok(())
 }
 
 fn job(private: bool, mime: &str) -> IndexJob {

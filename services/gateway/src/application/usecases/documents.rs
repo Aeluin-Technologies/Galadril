@@ -1281,8 +1281,8 @@ impl DocumentRetrieval {
 }
 
 #[cfg(test)]
-#[path = "documents/index_tests.rs"]
-mod index_tests;
+#[path = "documents/workflow_tests.rs"]
+mod workflow_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1470,45 +1470,8 @@ mod tests {
         assert_eq!(auth.calls.load(std::sync::atomic::Ordering::Relaxed), 5);
         Ok(())
     }
+    use super::workflow_tests::{graph_hit, graph_link};
     use super::*;
-
-    fn graph_hit(id: &str) -> SearchHit {
-        SearchHit {
-            file: crate::domain::pengolo::Record {
-                id: id.into(),
-                owner_id: "reader".into(),
-                project_id: None,
-                expires_at: None,
-                revision: 1,
-                updated_at: 1,
-                data: Value::Null,
-            },
-            source_id: id.into(),
-            source_checksum: "checksum".into(),
-            unit_id: id.into(),
-            filename: "fixture.txt".into(),
-            mime: "text/plain".into(),
-            text: id.into(),
-            page: None,
-            start: 0,
-            end: 1,
-            similarity: None,
-            relevance: None,
-            rank_score: 0.0,
-            graph_score: None,
-            facts: Vec::new(),
-            eskg_refs: Vec::new(),
-        }
-    }
-
-    fn graph_link(passage: &str, entity: &str, event: &str) -> GraphLink {
-        GraphLink {
-            passage_id: passage.into(),
-            entity_id: entity.into(),
-            event_id: event.into(),
-            state_type: Some("legal".into()),
-        }
-    }
 
     #[test]
     fn graph_view_appends_linked_passages_once_in_expansion_order()
