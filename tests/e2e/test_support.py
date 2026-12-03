@@ -9,13 +9,16 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import ssl
 import sys
 import tarfile
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from typing import cast
+from uuid import uuid4, uuid5
 
 import authentication as e2e_authentication
 import clients as e2e_clients
@@ -60,6 +63,7 @@ from galadril_pipeline.telemetry_contract import (
     ErrorCode,
     VisionPhase,
 )
+from pydantic import JsonValue, TypeAdapter
 
 E2E_COMPOSE = Path(__file__).parent / "environment" / "compose.yaml"
 E2E_CONNECTORS = Path(__file__).parent / "fixtures" / "connectors.yaml"
@@ -1012,6 +1016,162 @@ def test_pipeline_failure_preserves_step_and_error() -> None:
     require_pipeline_execution_not_failed([("infer", "completed", None)])
 
 
+def test_causal_result_requires_the_same_command_and_analysis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unrelated executions and stale analyses cannot prove this command."""
+    tenant = e2e_clients.TENANT_ID
+    correlation_id = uuid4()
+    entity_id = "expected-entity"
+    target = f"entity:{entity_id}"
+
+    def summary(cache_key: str, observation_count: int) -> str:
+        value: dict[str, JsonValue] = {
+            "cache_key": cache_key,
+            "target": target,
+            "causal_links": 1,
+            "validated_effects": 1,
+            "entity_scope_size": 1,
+            "event_scope_size": observation_count,
+            "observation_count": observation_count,
+            "effect_sizes": [],
+            "confidence_scores": [],
+            "lag_seconds": [],
+            "p_values": [],
+            "q_values": [],
+            "stabilities": [],
+            "counterfactual_flags": [],
+        }
+        return json.dumps({"gol_value": value})
+
+    with closing(sqlite3.connect(":memory:")) as database:
+        json_value = TypeAdapter(JsonValue)
+
+        def decode_json_columns(
+            cursor: sqlite3.Cursor, row: tuple[object, ...]
+        ) -> tuple[object, ...]:
+            return tuple(
+                json_value.validate_json(value)
+                if column[0] in {"result", "result_summary"}
+                and isinstance(value, str)
+                else value
+                for column, value in zip(cursor.description, row, strict=True)
+            )
+
+        database.row_factory = decode_json_columns
+        database.executescript(
+            """
+            CREATE TABLE causal_runs (
+                tenant_id TEXT, target TEXT, cache_key TEXT, status TEXT,
+                result_summary TEXT, created_at INTEGER
+            );
+            CREATE TABLE pipeline_executions (
+                tenant_id TEXT, correlation_id TEXT, command_id TEXT, step TEXT,
+                status TEXT, error TEXT, result TEXT, created_at INTEGER
+            );
+            """
+        )
+        database.execute(
+            "INSERT INTO causal_runs VALUES (?, ?, ?, 'success', ?, 1)",
+            (
+                tenant,
+                target,
+                "completed-analysis",
+                summary("completed-analysis", 30),
+            ),
+        )
+        database.execute(
+            "INSERT INTO causal_runs VALUES (?, ?, ?, 'success', ?, 2)",
+            (tenant, target, "stale-analysis", summary("stale-analysis", 15)),
+        )
+        for owner, observed_entity, correlation, order in (
+            (tenant, entity_id, correlation_id, 1),
+            (tenant, "unrelated-entity", uuid4(), 2),
+            ("another-tenant", entity_id, correlation_id, 3),
+        ):
+            command_id = uuid5(correlation, "e2e:causal")
+            result = StepResult(
+                correlation_id=correlation,
+                tenant_id=owner,
+                entity_id=observed_entity,
+                pipeline=f"{owner}/{e2e_clients.PIPELINE_ID}/revision",
+                step="causal",
+                step_type=StepType.CAUSAL,
+                resource_class=ResourceClass.CAUSAL,
+                command_id=command_id,
+                status=EventStatus.COMPLETED,
+                duration_seconds=0.1,
+                output={"data": {"cache_key": "completed-analysis"}},
+            )
+            status = "completed" if order == 1 else "failed"
+            database.execute(
+                """
+                INSERT INTO pipeline_executions
+                VALUES (?, ?, ?, 'causal', ?, ?, ?, ?)
+                """,
+                (
+                    owner,
+                    str(correlation),
+                    str(command_id),
+                    status,
+                    None if status == "completed" else "unrelated failure",
+                    result.model_dump_json() if status == "completed" else None,
+                    order,
+                ),
+            )
+
+        class Cursor:
+            def __init__(self, value: sqlite3.Cursor) -> None:
+                self._value = value
+
+            async def fetchone(self) -> tuple[object, ...] | None:
+                row = cast(object, self._value.fetchone())
+                if row is None:
+                    return None
+                assert isinstance(row, tuple)
+                return cast(tuple[object, ...], row)
+
+        class Connection:
+            async def __aenter__(self) -> Connection:
+                return self
+
+            async def __aexit__(self, *_: object) -> None:
+                return None
+
+            async def execute(
+                self, query: str, parameters: tuple[str | bool | None, ...]
+            ) -> Cursor:
+                return Cursor(
+                    database.execute(query.replace("%s", "?"), parameters)
+                )
+
+        async def connect(_dsn: str) -> Connection:
+            return Connection()
+
+        monkeypatch.setattr(
+            e2e_clients.psycopg.AsyncConnection, "connect", connect
+        )
+        outcome = asyncio.run(e2e_clients.read_causal_state(entity_id))
+        assert outcome is not None
+        assert outcome["observation_count"] == 30
+        assert (
+            asyncio.run(
+                e2e_clients.read_causal_state(
+                    entity_id, correlation_id=str(correlation_id)
+                )
+            )
+            == outcome
+        )
+        assert (
+            asyncio.run(
+                e2e_clients.read_causal_state(
+                    entity_id, correlation_id=str(uuid4())
+                )
+            )
+            is None
+        )
+
+
 @pytest.mark.parametrize(
     ("probe", "rows", "step"),
     [
@@ -1021,8 +1181,10 @@ def test_pipeline_failure_preserves_step_and_error() -> None:
             "sink",
         ),
         (
-            lambda: e2e_clients.read_causal_state("entity_one"),
-            [None, ("causal", "failed", "effect denied")],
+            lambda: e2e_clients.read_causal_state(
+                "entity_one", correlation_id=str(uuid4())
+            ),
+            [("causal", "failed", "effect denied", None)],
             "causal",
         ),
         (

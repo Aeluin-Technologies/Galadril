@@ -102,7 +102,9 @@ async def exercise_causal_branch(
     )
     async with capture_tempo_failure(_CAUSAL_TRACE_ID):
         causal = await eventually(
-            lambda: read_causal_state(alpha_entity),
+            lambda: read_causal_state(
+                alpha_entity, correlation_id=correlation_id
+            ),
             timeout_seconds=300.0,
             description="real Amarth causal analysis of Gateway-derived entity",
             abort_on=(PipelineExecutionError,),

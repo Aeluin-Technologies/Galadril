@@ -475,6 +475,7 @@ py_test(
         ":e2e_environment",
         ":pipeline_ingestion",
         "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )

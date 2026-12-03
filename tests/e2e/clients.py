@@ -81,6 +81,7 @@ _VISION_CONSUMER_GROUPS = (
     "galadril-e2e-causal",
 )
 _JSON = TypeAdapter(JsonValue, config=ConfigDict(hide_input_in_errors=True))
+_CAUSAL_COMMAND_LABEL = "e2e:causal"
 
 
 def gateway_tls_context() -> ssl.SSLContext:
@@ -874,7 +875,7 @@ async def publish_causal_command(
         )
     correlation_id = sink_result.correlation_id
     command = PipelineCommand(
-        event_id=uuid5(correlation_id, "e2e:causal"),
+        event_id=uuid5(correlation_id, _CAUSAL_COMMAND_LABEL),
         correlation_id=correlation_id,
         causation_id=sink_result.event_id,
         tenant_id=TENANT_ID,
@@ -890,40 +891,100 @@ async def publish_causal_command(
     return str(correlation_id)
 
 
-async def read_causal_state(entity_id: str) -> dict[str, object] | None:
-    """Requires both a real Amarth result and a completed Vision command."""
+async def read_causal_state(
+    entity_id: str, *, correlation_id: str | None = None
+) -> dict[str, object] | None:
+    """Read the Amarth analysis referenced by the entity's Vision command.
+
+    With a correlation ID, wait for the exact command published by the fixture.
+    Otherwise, use the latest recorded execution result for the entity. In
+    either case the command and analysis belong to the same tenant and entity.
+    """
+    correlation = UUID(correlation_id) if correlation_id is not None else None
+    command = (
+        uuid5(correlation, _CAUSAL_COMMAND_LABEL)
+        if correlation is not None
+        else None
+    )
+    exact_command = command is not None
     async with await psycopg.AsyncConnection.connect(
         POSTGRES_DSN
     ) as connection:
+        step_cursor = await connection.execute(
+            """
+            SELECT step, status, error, result FROM pipeline_executions
+            WHERE tenant_id = %s AND step = 'causal'
+              AND ((%s AND correlation_id = %s AND command_id = %s)
+                   OR (NOT %s AND result->>'entity_id' = %s))
+            ORDER BY created_at DESC, command_id DESC LIMIT 1
+            """,
+            (
+                TENANT_ID,
+                exact_command,
+                str(correlation) if correlation is not None else None,
+                str(command) if command is not None else None,
+                exact_command,
+                entity_id,
+            ),
+        )
+        step_row: tuple[object, ...] | None = await step_cursor.fetchone()
+        if step_row is None:
+            return None
+        step, status, error, stored_result = step_row
+        require_pipeline_execution_not_failed(((step, status, error),))
+        if status != "completed":
+            return None
+
+        result = StepResult.model_validate(stored_result)
+        if (
+            result.tenant_id != TENANT_ID
+            or result.entity_id != entity_id
+            or result.step != "causal"
+            or result.step_type is not StepType.CAUSAL
+            or result.status is not EventStatus.COMPLETED
+            or (
+                exact_command
+                and (
+                    result.command_id != command
+                    or result.correlation_id != correlation
+                )
+            )
+        ):
+            raise AssertionError(
+                "Vision causal result does not match the command scope"
+            )
+        analysis = require_mapping(
+            result.output.get("data"), "Vision causal output"
+        )
+        cache_key = analysis.get("cache_key")
+        if not isinstance(cache_key, str) or not cache_key:
+            raise AssertionError(
+                "Vision causal result does not identify an analysis"
+            )
+
         run_cursor = await connection.execute(
             """
             SELECT status, result_summary FROM causal_runs
-            WHERE tenant_id = %s AND target = %s
-            ORDER BY created_at DESC LIMIT 1
+            WHERE tenant_id = %s AND target = %s AND cache_key = %s
             """,
-            (TENANT_ID, f"entity:{entity_id}"),
+            (TENANT_ID, f"entity:{entity_id}", cache_key),
         )
         run: tuple[object, ...] | None = await run_cursor.fetchone()
-        step_cursor = await connection.execute(
-            """
-            SELECT step, status, error FROM pipeline_executions
-            WHERE tenant_id = %s AND step = 'causal'
-            ORDER BY created_at DESC LIMIT 1
-            """,
-            (TENANT_ID,),
-        )
-        step_row: tuple[object, ...] | None = await step_cursor.fetchone()
-    if step_row is not None:
-        step, status, error = step_row
-        require_pipeline_execution_not_failed(((step, status, error),))
-    if run is not None and run[0] != "success":
-        raise AssertionError(f"Amarth causal run did not succeed: {run[0]}")
-    if run is None or step_row is None or step_row[1] != "completed":
+    if run is None:
         return None
+    if run[0] != "success":
+        raise AssertionError(f"Amarth causal run did not succeed: {run[0]}")
     envelope = require_mapping(run[1], "Amarth causal result envelope")
     signed = require_mapping(
         envelope.get("gol_value"), "signed Amarth causal result"
     )
+    if (
+        signed.get("cache_key") != cache_key
+        or signed.get("target") != f"entity:{entity_id}"
+    ):
+        raise AssertionError(
+            "Amarth evidence does not match the Vision causal result"
+        )
     estimate_columns = {
         "effect_size": "effect_sizes",
         "confidence_score": "confidence_scores",
