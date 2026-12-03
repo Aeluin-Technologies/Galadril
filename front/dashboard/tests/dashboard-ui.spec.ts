@@ -493,6 +493,105 @@ test("administration disclosures, spacing and graph selections remain actionable
   ).toBeVisible();
 });
 
+test("member permissions isolate pending reads and retry within the open panel", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  const firstStarted = Promise.withResolvers<undefined>();
+  const releaseFirst = Promise.withResolvers<undefined>();
+  const firstSettled = Promise.withResolvers<undefined>();
+  let secondAttempts = 0;
+  await page.route("**/graphql", async (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("assignedRoles(userId:")) {
+      if (variables.subject === "alex") {
+        firstStarted.resolve(undefined);
+        await releaseFirst.promise;
+        try {
+          await route.fulfill({
+            json: { errors: [{ message: "Earlier member read failed" }] },
+          });
+        } finally {
+          firstSettled.resolve(undefined);
+        }
+        return;
+      }
+
+      expect(variables.subject).toBe("blair");
+      secondAttempts++;
+      if (secondAttempts === 1)
+        return route.fulfill({
+          json: { errors: [{ message: "Current member read failed" }] },
+        });
+
+      return route.fulfill({
+        json: {
+          data: {
+            administration: {
+              roles: {
+                items: [{ roleName: "reviewer", displayName: "Reviewer" }],
+                assignedRoles: ["reviewer"],
+                after: null,
+              },
+            },
+          },
+        },
+      });
+    }
+
+    if (query.includes("users(search:"))
+      return route.fulfill({
+        json: {
+          data: {
+            administration: {
+              users: {
+                items: [
+                  { userId: "alex", displayName: "Alex", isActive: true },
+                  { userId: "blair", displayName: "Blair", isActive: true },
+                ],
+                after: null,
+              },
+            },
+          },
+        },
+      });
+
+    return route.fallback();
+  });
+
+  await page.goto("/settings/sso#users");
+  await page.getByRole("button", { name: "Manage Alex" }).click();
+  try {
+    await firstStarted.promise;
+    const firstPanel = page.getByRole("dialog", { name: "Access for Alex" });
+    await expect(
+      firstPanel.getByText("Loading roles…", { exact: true }),
+    ).toHaveAttribute("role", "status");
+    await firstPanel.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: "Manage Blair" }).click();
+    const panel = page.getByRole("dialog", { name: "Access for Blair" });
+    const retry = panel.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible({ timeout: 5_000 });
+    await expect(panel.getByRole("alert")).toContainText(
+      "Roles could not be loaded. Retry your search.",
+    );
+    await retry.click();
+    await expect(
+      panel.getByRole("checkbox", { name: "Reviewer" }),
+    ).toBeChecked();
+    expect(secondAttempts).toBe(2);
+    releaseFirst.resolve(undefined);
+    await firstSettled.promise;
+    await expect(panel.getByRole("alert")).toBeHidden();
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("pengolo-access-invalidated")),
+    );
+    await expect(panel).toBeHidden();
+  } finally {
+    releaseFirst.resolve(undefined);
+  }
+});
+
 test("access map connections expose names and actions to keyboard users", async ({
   page,
 }) => {

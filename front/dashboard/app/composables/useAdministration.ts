@@ -1,4 +1,4 @@
-import { useDebounceFn } from "@vueuse/core";
+import { useDebounceFn, useEventListener } from "@vueuse/core";
 import {
   administrationResult,
   administrationError,
@@ -169,8 +169,10 @@ export function useAdministration() {
   const rolesAfter = ref<string | null>(null);
   const roleSearch = ref("");
   const rolesRefreshing = ref(false);
+  const rolesError = ref("");
   let peopleEpoch = 0;
-  let rolesEpoch = 0;
+  let roleRequest: AbortController | undefined;
+  let roleSearchTimer: ReturnType<typeof setTimeout> | undefined;
   const selectedUser = ref<Member>();
   const { session: account } = useAccount();
   const visibleUsers = computed(() => users.value);
@@ -236,19 +238,36 @@ export function useAdministration() {
       if (epoch === peopleEpoch) peopleRefreshing.value = false;
     }
   }
-  async function refreshUserRoles(append = false) {
+  const cancelRoleRequest = () => {
+    roleRequest?.abort();
+    roleRequest = undefined;
+    rolesRefreshing.value = false;
+  };
+  const cancelRoleSearch = () => {
+    clearTimeout(roleSearchTimer);
+    roleSearchTimer = undefined;
+  };
+  const clearRoleResults = () => {
+    roles.value = [];
+    assignedRoles.value = [];
+    rolesAfter.value = null;
+  };
+
+  /** Loads role choices for the open member. Superseded reads cannot publish. */
+  const refreshUserRoles = async (append = false): Promise<void> => {
     const subject = selectedUser.value?.userId;
-    if (!subject || (append && (rolesRefreshing.value || !rolesAfter.value)))
-      return;
-    const epoch = ++rolesEpoch;
-    const search = roleSearch.value;
     const after = append ? rolesAfter.value : null;
+    if (!subject || (append && (rolesRefreshing.value || !after))) return;
+
+    cancelRoleSearch();
+    cancelRoleRequest();
+    const request = new AbortController();
+    roleRequest = request;
+    const search = roleSearch.value;
     rolesRefreshing.value = true;
-    if (!append) {
-      roles.value = [];
-      assignedRoles.value = [];
-      rolesAfter.value = null;
-    }
+    rolesError.value = "";
+    if (!append) clearRoleResults();
+
     try {
       const data = await graphql<{
         roles: DirectoryPage<{
@@ -260,13 +279,10 @@ export function useAdministration() {
       }>(
         "query($search: String, $after: String, $subject: String!) { administration { roles(search: $search, after: $after, limit: 20) { items { roleName displayName } after assignedRoles(userId: $subject) } } }",
         { search: search || null, after, subject },
+        request.signal,
       );
-      if (
-        epoch !== rolesEpoch ||
-        subject !== selectedUser.value?.userId ||
-        search !== roleSearch.value
-      )
-        return;
+      if (roleRequest !== request) return;
+
       roles.value = append
         ? [...roles.value, ...data.roles.items]
         : data.roles.items;
@@ -275,25 +291,64 @@ export function useAdministration() {
         : data.roles.assignedRoles;
       rolesAfter.value = data.roles.after;
     } catch (error) {
-      if (epoch === rolesEpoch) {
-        roles.value = [];
-        assignedRoles.value = [];
-        rolesAfter.value = null;
-      }
-      throw error;
+      if (roleRequest !== request) return;
+
+      clearRoleResults();
+      rolesError.value = formatFailure(
+        error,
+        t("administration.copy.roles_could_not_be_loaded_retry_your_search"),
+      );
     } finally {
-      if (epoch === rolesEpoch) rolesRefreshing.value = false;
+      if (roleRequest === request) {
+        roleRequest = undefined;
+        rolesRefreshing.value = false;
+      }
     }
-  }
-  function openUser(user: Member) {
-    selectedUser.value = user;
+  };
+  watch(
+    roleSearch,
+    () => {
+      if (!selectedUser.value) return;
+
+      cancelRoleSearch();
+      cancelRoleRequest();
+      clearRoleResults();
+      rolesError.value = "";
+      rolesRefreshing.value = true;
+      roleSearchTimer = setTimeout(() => {
+        roleSearchTimer = undefined;
+        void refreshUserRoles();
+      }, 250);
+    },
+    { flush: "sync" },
+  );
+
+  /** Closes the member panel and discards role reads, cursors and errors. */
+  const closeUser = () => {
+    selectedUser.value = undefined;
+    cancelRoleSearch();
+    cancelRoleRequest();
+    clearRoleResults();
+    rolesError.value = "";
     roleSearch.value = "";
-    void run(
-      () => refreshUserRoles(),
-      "",
-      t("administration.copy.this_person_s_access_could_not_be_loaded"),
-    );
-  }
+  };
+  const openUser = (user: Member) => {
+    closeUser();
+    failed.value = false;
+    message.value = "";
+    selectedUser.value = user;
+    void refreshUserRoles();
+  };
+  watch(
+    [() => account.value?.tenant, () => account.value?.subject],
+    closeUser,
+    {
+      flush: "sync",
+    },
+  );
+  useEventListener("pengolo-access-invalidated", closeUser);
+  onDeactivated(closeUser);
+  onBeforeUnmount(closeUser);
   watch(
     userSearch,
     useDebounceFn(
@@ -303,22 +358,6 @@ export function useAdministration() {
           message.value = formatFailure(
             error,
             t("administration.copy.your_team_could_not_be_loaded_use_reload"),
-          );
-        }),
-      250,
-    ),
-  );
-  watch(
-    roleSearch,
-    useDebounceFn(
-      () =>
-        refreshUserRoles().catch((error) => {
-          failed.value = true;
-          message.value = formatFailure(
-            error,
-            t(
-              "administration.copy.roles_could_not_be_loaded_retry_your_search",
-            ),
           );
         }),
       250,
@@ -340,7 +379,8 @@ export function useAdministration() {
         'mutation($id: String!, $name: String!) { administration { setDirectoryDisplayName(subjectType: "user", subjectId: $id, displayName: $name) } }',
         { id: person.userId, name },
       );
-      selectedUser.value = { ...person, displayName: name };
+      if (selectedUser.value?.userId === person.userId)
+        selectedUser.value = { ...selectedUser.value, displayName: name };
       await refreshPeople();
     }, t("administration.display_name_saved"));
   }
@@ -362,7 +402,8 @@ export function useAdministration() {
             : "mutation($user: String!, $role: String!) { administration { unassignRoleFromUser(userId: $user, roleName: $role) } }",
           { user: user.userId, role },
         );
-        await refreshUserRoles();
+        if (selectedUser.value?.userId === user.userId)
+          await refreshUserRoles();
       },
       t("administration.copy.access_updated"),
     );
@@ -441,6 +482,7 @@ export function useAdministration() {
   async function graphql<T extends object>(
     query: string,
     variables: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<T> {
     const response = await $fetch<{
       data?: { administration?: T };
@@ -448,6 +490,7 @@ export function useAdministration() {
     }>("/graphql", {
       method: "POST",
       credentials: "same-origin",
+      signal,
       body: { query, variables },
     });
     administrationResult(response);
@@ -610,8 +653,8 @@ export function useAdministration() {
     rolesAfter,
     roleSearch,
     rolesRefreshing,
+    rolesError,
     peopleEpoch,
-    rolesEpoch,
     selectedUser,
     account,
     visibleUsers,
@@ -621,6 +664,7 @@ export function useAdministration() {
     refreshPeople,
     refreshUserRoles,
     openUser,
+    closeUser,
     label,
     hasRole,
     changeRole,
