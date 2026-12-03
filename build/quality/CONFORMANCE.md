@@ -824,15 +824,28 @@ plan resolves both the minimum and the default selected version.
 Both previously failing core targets pass together on `17619107c` with
 fresh test results. Rustdoc passes on that revision. Its strict report has
 2,425 errors across 552 files, down from 4,358 on the starting revision.
-The periodic assistant
-scenario passes in 899.3 seconds after authenticating the two negative-case
-tenants before asserting the Pengolo refusals. The latest global replay at
-`0e267c2a6` includes the password-flow browser synchronizations and the
-FileLock update.
+The periodic assistant scenario passes in 899.3 seconds after authenticating
+the two negative-case tenants before asserting the Pengolo refusals.
 [Core regressions](https://app.buildbuddy.io/invocation/d99ad7a2-166f-4e1f-ab37-bce43d715860)
 · [Rustdoc](https://app.buildbuddy.io/invocation/b085533f-1851-4839-8860-2c8a0fe94b72)
 · [Typing](https://app.buildbuddy.io/invocation/e890545a-46df-43f9-a6db-f83c372e63d5)
 · [Periodic assistant](https://app.buildbuddy.io/invocation/1af7da3b-dfa8-434f-9d11-86e0eaf8f4f6).
+
+`0e267c2a6` includes the browser password-flow synchronizations and the FileLock
+update. Its strict report records 2,335 errors across 553 files, 90 fewer
+occurrences and zero new signatures since `17619107c`. Rust, frontend,
+architecture, the ten security regressions and the image layout check pass.
+Core passed 304 of 305 tests. The Collector metrics listener answered before
+the trace receiver accepted traffic. The fixture correction checks the OTLP
+HTTP endpoint before sending the traced payloads. Its uncached Collector run
+passes with the presubmit profile. The consolidated core, coverage, and strict
+typing reruns use `f35539f3a`.
+[Typing](https://app.buildbuddy.io/invocation/9fda78b1-2174-42dc-826b-7dd3dea114da)
+· [Core](https://app.buildbuddy.io/invocation/656e9ffe-fad0-4ff0-b27d-115f5b2d6389)
+· [Collector](https://app.buildbuddy.io/invocation/13ad1a12-7915-432f-bd5c-48e05659bf42)
+· [Core rerun](https://app.buildbuddy.io/invocation/47c85bea-af00-462a-9eca-8c0e6e43bbc2)
+· [Coverage rerun](https://app.buildbuddy.io/invocation/6e447ef7-2f99-4688-9887-fe7b8a7e0782)
+· [Typing rerun](https://app.buildbuddy.io/invocation/4dc6b867-1d1a-4d12-8c75-5abacdef0a35).
 
 Scribe redaction enforces the 128-page PDF limit before page editing, checks
 parser page-count agreement, and reports malformed UTF-8 and RE2 values without
@@ -844,6 +857,24 @@ lot's focused coverage records `_edit_pdf` at 43.08 and `_redact_pdf` at 55.33.
 · [RE2 regression and consumers](https://app.buildbuddy.io/invocation/bce6112c-e02d-4157-a545-a96c76a7d8c1)
 · [Typing](https://app.buildbuddy.io/invocation/3c1f802b-e433-4e94-8979-62b0f15a326b)
 · [Focused coverage](https://app.buildbuddy.io/invocation/b29d3eef-d147-4abc-b7ea-df79cad86ba5).
+
+Amarth validates DoWhy and EconML outputs before admitting them into the
+domain. Bazel now declares the dynamically loaded EconML backend. The test
+executes the real estimator on a synthetic effect and checks the estimate and
+confidence. Nine qualification targets pass. Strict typing removes 22 of 28
+diagnostics with zero new signatures. The six remaining findings concern
+third-party declarations. The 17 measured estimation functions have a maximum
+CRAP score of 10.024.
+[Tests](https://app.buildbuddy.io/invocation/4cc7a2ea-5ab8-42cb-90a3-0b85223ab810)
+· [Strict typing](https://app.buildbuddy.io/invocation/7315e24e-1132-43b0-b16c-da39f48d9289)
+· [Focused coverage](https://app.buildbuddy.io/invocation/fb6bb5c1-ed85-41fe-a7d2-ed710b3e816d).
+
+E2E support tests exercise the public transport boundaries, including OTLP
+trace correlation and process cleanup. Strict typing removes 44 diagnostics
+in the support and causal fixture files. All 152 support functions in the
+qualification report are measured and at or below CRAP 30. The coverage of the
+causal scenario depends on its separate E2E run.
+[BuildBuddy support qualification](https://app.buildbuddy.io/invocation/bc044b34-de2b-4201-8b57-222d519f0f94).
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
