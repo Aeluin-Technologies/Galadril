@@ -170,7 +170,7 @@ class _NativeObservation(BoundaryModel):
         numbers = _finite_geometry(value)
         if numbers.shape != (4,):
             raise ValueError("A bounding box must contain four coordinates.")
-        return [float(number) for number in numbers.flat]
+        return numbers.reshape((4,)).tolist()
 
 
 class _NativeDetection(_NativeObservation):
@@ -184,11 +184,7 @@ class _NativeDetection(_NativeObservation):
         numbers = _finite_geometry(value)
         if numbers.ndim != 2 or numbers.shape[1:] != (2,):
             raise ValueError("Each facial keypoint must have two coordinates.")
-        components = iter(numbers.flat)
-        return [
-            [float(x), float(y)]
-            for x, y in zip(components, components, strict=True)
-        ]
+        return numbers.reshape((-1, 2)).tolist()
 
 
 class _NativeEmbedding(_NativeObservation):
@@ -202,7 +198,7 @@ class _NativeEmbedding(_NativeObservation):
         numbers = _finite_geometry(value)
         if numbers.ndim != 1 or not numbers.size:
             raise ValueError("An embedding must be a nonempty vector.")
-        return [float(number) for number in numbers.flat]
+        return numbers.reshape((-1,)).tolist()
 
 
 class _GeometryResult(TypedDict):

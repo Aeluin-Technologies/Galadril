@@ -288,6 +288,34 @@ def test_invalid_native_geometry_cannot_be_returned(
         model.predict(_request())
 
 
+@pytest.mark.parametrize(
+    ("action", "field", "invalid"),
+    [
+        ("detect", "kps", np.ones((3, 3), dtype=np.float32)),
+        ("detect", "det_score", np.float32(np.nan)),
+        ("embed", "embedding", np.ones((2, 2), dtype=np.float32)),
+    ],
+)
+def test_native_output_is_validated_before_projection(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    action: str,
+    field: str,
+    invalid: object,
+) -> None:
+    record: dict[str, object] = {
+        "bbox": np.array([0.0, 0.0, 2.0, 1.0], dtype=np.float32),
+        "det_score": 0.5,
+    }
+    record[field] = invalid
+    _install_runtime(monkeypatch, [_App([record])], [])
+    model = FaceRecognitionModel()
+    model.load(str(tmp_path))
+
+    with pytest.raises(SchemaValidationError, match=field):
+        model.predict(_request(action))
+
+
 def test_download_leaves_unrelated_archive_and_publishes_model_pack(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
