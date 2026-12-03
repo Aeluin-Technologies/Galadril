@@ -1,12 +1,14 @@
 //! Durable orchestration never treats workload identity as tenant authority.
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use galadril_document_compiler::delegation::{
     Action, AuthorizationRequest, Grant, TemplatePolicy,
 };
 use galadril_document_compiler::domain::{
-    Document, MAX_PDF_BYTES, MAX_PROJECT_BYTES, Template, validate_id,
+    Document, MAX_PDF_BYTES, MAX_PROJECT_BYTES, Rendered, Template,
+    validate_id,
 };
 use galadril_document_compiler::proto;
 use serde::{Deserialize, Serialize};
@@ -22,6 +24,12 @@ struct Submission {
     template_id: String,
     version: String,
     document: Document,
+}
+
+struct PreparedCompilation {
+    grant: Grant,
+    policy: TemplatePolicy,
+    project: Rendered,
 }
 
 pub struct Compiler {
@@ -526,14 +534,55 @@ impl Compiler {
             .await
     }
 
-    /// Compiles a leased submission while checking cancellation and authority.
+    /// Compiles a leased submission with independent lease and authority
+    /// checks.
+    ///
+    /// Admission releases the queued document and template before starting
+    /// the sandbox. During rendering, each monitor can stop the worker even
+    /// while the other monitor waits on its port.
     ///
     /// # Errors
     ///
     /// Rejects invalid or changed inputs, delegation, templates, and leases.
-    /// Propagates rendering, worker execution, and artifact failures.
+    /// Rechecks the lease after final authorization and before storing the
+    /// PDF. Propagates rendering, worker execution, and artifact failures.
     #[tracing::instrument(skip_all, name = "document_compiler.execute")]
     pub async fn execute(&self, job: &Job) -> Result<()> {
+        let PreparedCompilation {
+            grant,
+            policy,
+            project,
+        } = self.prepare_compilation(job).await?;
+        self.require_active_lease(job).await?;
+        let pdf = tokio::select! {
+            biased;
+            error = self.await_lease_loss(job) => Err(error),
+            error = self.await_authority_loss(job, &grant, &policy) => Err(error),
+            result = self.sandbox.compile(project) => result,
+        }?;
+        ensure!(
+            pdf.starts_with(b"%PDF-") && pdf.len() <= MAX_PDF_BYTES,
+            "Invalid compiler output"
+        );
+
+        self.template(
+            &job.capability,
+            &grant,
+            &job.template_id,
+            &job.template_version,
+            Action::Use,
+        )
+        .await?;
+        self.require_active_lease(job).await?;
+        self.objects
+            .put_new(&job_key(&job.tenant, &job.id, "pdf"), pdf)
+            .await
+    }
+
+    async fn prepare_compilation(
+        &self,
+        job: &Job,
+    ) -> Result<PreparedCompilation> {
         let authorized = self.resolve(&job.capability).await?;
         ensure!(
             authorized.tenant == job.tenant &&
@@ -550,18 +599,7 @@ impl Compiler {
                 Action::Use,
             )
             .await?;
-        let bytes = self
-            .objects
-            .get(
-                &job_key(&job.tenant, &job.id, "json"),
-                MAX_PROJECT_BYTES * 5,
-            )
-            .await?;
-        ensure!(
-            format!("{:x}", Sha256::digest(&bytes)) == job.fingerprint,
-            "Queued input changed"
-        );
-        let submission: Submission = serde_json::from_slice(&bytes)?;
+        let submission = self.load_submission(job).await?;
         let grant = self.resolve(&job.capability).await?;
         ensure!(
             grant == submission.grant &&
@@ -592,44 +630,63 @@ impl Compiler {
         } else {
             Default::default()
         };
-        let rendered =
+        let project =
             template.render_with_bindings(&submission.document, &bindings)?;
-        drop(bindings);
-        let compile = self.sandbox.compile(rendered);
-        tokio::pin!(compile);
-        let mut interval =
-            tokio::time::interval(std::time::Duration::from_millis(500));
-        let mut last_authorized = std::time::Instant::now();
-        let pdf = loop {
-            tokio::select! {
-                result = &mut compile => break result?,
-                _ = interval.tick() => {
-                    let id = job.id.clone(); let tenant = job.tenant.clone();
-                    let current = self.queue.get(&tenant, &id).await?;
-                    ensure!(current.status == "running" && current.lease == job.lease, "Compilation cancelled");
-                    if last_authorized.elapsed() >= std::time::Duration::from_secs(2) {
-                        self.authorize(&job.capability, &grant, Action::Use, (&template).into()).await?;
-                        last_authorized = std::time::Instant::now();
-                    }
-                },
-            }
-        };
-        ensure!(
-            pdf.starts_with(b"%PDF-") && pdf.len() <= MAX_PDF_BYTES,
-            "Invalid compiler output"
-        );
-        self.template(
-            &job.capability,
-            &grant,
-            &submission.template_id,
-            &submission.version,
-            Action::Use,
-        )
-        .await?;
-        self.objects
-            .put_new(&job_key(&job.tenant, &job.id, "pdf"), pdf)
+        Ok(PreparedCompilation {
+            grant,
+            policy: (&template).into(),
+            project,
+        })
+    }
+
+    async fn load_submission(&self, job: &Job) -> Result<Submission> {
+        let bytes = self
+            .objects
+            .get(
+                &job_key(&job.tenant, &job.id, "json"),
+                MAX_PROJECT_BYTES * 5,
+            )
             .await?;
+        ensure!(
+            format!("{:x}", Sha256::digest(&bytes)) == job.fingerprint,
+            "Queued input changed"
+        );
+        serde_json::from_slice(&bytes).map_err(Into::into)
+    }
+
+    async fn require_active_lease(&self, job: &Job) -> Result<()> {
+        let current = self.queue.get(&job.tenant, &job.id).await?;
+        ensure!(
+            current.status == "running" && current.lease == job.lease,
+            "Compilation cancelled"
+        );
         Ok(())
+    }
+
+    async fn await_lease_loss(&self, job: &Job) -> anyhow::Error {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if let Err(error) = self.require_active_lease(job).await {
+                return error;
+            }
+        }
+    }
+
+    async fn await_authority_loss(
+        &self,
+        job: &Job,
+        grant: &Grant,
+        policy: &TemplatePolicy,
+    ) -> anyhow::Error {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if let Err(error) = self
+                .authorize(&job.capability, grant, Action::Use, policy.clone())
+                .await
+            {
+                return error;
+            }
+        }
     }
 
     async fn cleanup(&self) -> Result<()> {

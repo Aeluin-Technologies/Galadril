@@ -1,8 +1,9 @@
 //! Real S3, libSQL, and gRPC boundaries; the engine fixture only controls
 //! timing.
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use aws_sdk_s3::config::{Credentials, Region};
@@ -23,11 +24,38 @@ use galadril_document_compiler::proto::{self};
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{GenericImage, ImageExt};
+use tokio::sync::oneshot;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::Request;
-use tonic::transport::Server;
+use tonic::transport::{Channel, Server};
 
-struct Authority(AtomicBool);
+struct AuthorizationPause {
+    entered: oneshot::Sender<()>,
+    resume: oneshot::Receiver<()>,
+}
+
+struct Authority {
+    allowed: AtomicBool,
+    pause_next_use: Mutex<Option<AuthorizationPause>>,
+}
+
+impl Authority {
+    async fn wait_for_scripted_use(&self) -> Result<()> {
+        let pause = self
+            .pause_next_use
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Fixture authority lock failed"))?
+            .take();
+        if let Some(pause) = pause {
+            pause.entered.send(()).map_err(|_| {
+                anyhow::anyhow!("Authorization fixture stopped")
+            })?;
+            pause.resume.await?;
+        }
+        Ok(())
+    }
+}
+
 #[tonic::async_trait]
 impl Authorizer for Authority {
     async fn authorize(
@@ -35,7 +63,10 @@ impl Authorizer for Authority {
         capability: &str,
         request: AuthorizationRequest,
     ) -> Result<Grant> {
-        ensure!(self.0.load(Ordering::Acquire), "Revoked");
+        ensure!(self.allowed.load(Ordering::Acquire), "Revoked");
+        if request.action == Action::Use {
+            self.wait_for_scripted_use().await?;
+        }
         let tenant = match capability.chars().next() {
             Some('a') => "tenant_a",
             Some('b') => "tenant_b",
@@ -58,7 +89,31 @@ impl Authorizer for Authority {
         })
     }
 }
-struct EngineFixture;
+struct EngineFixture {
+    authority: Arc<Authority>,
+    next_pause: Mutex<Option<EnginePause>>,
+}
+
+enum EnginePause {
+    AfterRendering(AuthorizationPause),
+    WhileRendering {
+        authorization: AuthorizationPause,
+        dropped: oneshot::Sender<()>,
+    },
+}
+
+struct DropSignal(Option<oneshot::Sender<()>>);
+
+impl Drop for DropSignal {
+    fn drop(&mut self) {
+        if let Some(sender) = self.0.take() &&
+            sender.send(()).is_err()
+        {
+            tracing::debug!("Cancellation fixture receiver closed");
+        }
+    }
+}
+
 #[tonic::async_trait]
 impl Sandbox for EngineFixture {
     async fn compile(&self, project: Rendered) -> Result<Vec<u8>> {
@@ -79,6 +134,29 @@ impl Sandbox for EngineFixture {
                 "Applicant details were not rendered"
             );
         }
+        let pause = self
+            .next_pause
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Fixture engine lock failed"))?
+            .take();
+        if let Some(pause) = pause {
+            let (authorization, dropped) = match pause {
+                EnginePause::AfterRendering(authorization) => {
+                    (authorization, None)
+                },
+                EnginePause::WhileRendering {
+                    authorization,
+                    dropped,
+                } => (authorization, Some(dropped)),
+            };
+            *self.authority.pause_next_use.lock().map_err(|_| {
+                anyhow::anyhow!("Fixture authority lock failed")
+            })? = Some(authorization);
+            if let Some(dropped) = dropped {
+                let _signal = DropSignal(Some(dropped));
+                return std::future::pending().await;
+            }
+        }
         Ok(b"%PDF-1.7\ntransport fixture\n%%EOF".to_vec())
     }
 }
@@ -92,6 +170,179 @@ fn authorized<T>(body: T, actor: char) -> Result<Request<T>> {
 }
 fn draft() -> Template {
     Template { id: String::new(), version: String::new(), name: "Letter".into(), description: String::new(), scope: Scope::Personal, owner: "alice".into(), project: None, plugin: None, entrypoint: "main.tex".into(), assets: vec![Asset { path: "main.tex".into(), data: br"\documentclass{letter}\begin{document}Hello\end{document}".to_vec() }, Asset { path: "letter.cls".into(), data: br"\LoadClass{article}".to_vec() }], variables: BTreeMap::new() }
+}
+
+async fn claim_compilation_fixture(
+    compiler: &Compiler,
+    template: proto::TemplateRef,
+) -> Result<document_compiler::domain::Job> {
+    compiler
+        .submit(
+            &"a".repeat(64),
+            proto::CompileRequest {
+                template: Some(template),
+                document_json: br#"{"variables":{},"source":null}"#.to_vec(),
+                idempotency_key: uuid::Uuid::new_v4().to_string(),
+            },
+        )
+        .await?;
+    compiler
+        .queue
+        .claim(now())
+        .await?
+        .context("Missing cancellation fixture")
+}
+
+async fn assert_cancellation_during_final_authorization(
+    compiler: &Compiler,
+    engine: &EngineFixture,
+    objects: &dyn ObjectStore,
+    template: proto::TemplateRef,
+) -> Result<()> {
+    let job = claim_compilation_fixture(compiler, template).await?;
+    let (entered, waiting) = oneshot::channel();
+    let (release, resume) = oneshot::channel();
+    *engine
+        .next_pause
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Fixture engine lock failed"))? =
+        Some(EnginePause::AfterRendering(AuthorizationPause {
+            entered,
+            resume,
+        }));
+
+    let cancel = async {
+        waiting.await?;
+        compiler.queue.cancel(&job.tenant, &job.id).await?;
+        release
+            .send(())
+            .map_err(|_| anyhow::anyhow!("Publication check stopped"))
+    };
+    let (execution, cancellation) =
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(compiler.execute(&job), cancel)
+        })
+        .await?;
+    cancellation?;
+
+    let error = execution.err().context("Cancelled job published output")?;
+    assert_eq!(error.to_string(), "Compilation cancelled");
+    let output = format!("tenant_a/document-compiler/jobs/{}.pdf", job.id);
+    assert!(!objects.exists(&output).await?);
+    Ok(())
+}
+
+async fn assert_lease_check_while_authority_waits(
+    compiler: &Compiler,
+    engine: &EngineFixture,
+    template: proto::TemplateRef,
+) -> Result<()> {
+    let job = claim_compilation_fixture(compiler, template).await?;
+    let (entered, waiting) = oneshot::channel();
+    let (release, resume) = oneshot::channel();
+    let (dropped, mut observed_drop) = oneshot::channel();
+    *engine
+        .next_pause
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Fixture engine lock failed"))? =
+        Some(EnginePause::WhileRendering {
+            authorization: AuthorizationPause { entered, resume },
+            dropped,
+        });
+
+    let cancel = async {
+        waiting.await?;
+        compiler.queue.cancel(&job.tenant, &job.id).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (execution, cancellation) =
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(compiler.execute(&job), cancel)
+        })
+        .await?;
+    cancellation?;
+    let error = execution.err().context("Cancelled job completed")?;
+    assert_eq!(error.to_string(), "Compilation cancelled");
+    observed_drop
+        .try_recv()
+        .context("The cancelled compilation was retained")?;
+    assert!(
+        release.is_closed(),
+        "The pending authority request was retained"
+    );
+    Ok(())
+}
+
+async fn assert_binding_confidentiality(
+    client: &mut DocumentCompilerClient<Channel>,
+    compiler: &Compiler,
+    objects: &dyn ObjectStore,
+) -> Result<()> {
+    let mut private_template = draft();
+    private_template.scope = Scope::Plugin;
+    private_template.plugin = Some("fixture".into());
+    private_template.assets.push(Asset {
+        path: "draft.tex".into(),
+        data: b"Default".to_vec(),
+    });
+    private_template.assets.push(Asset {
+        path: "information.tex".into(),
+        data: b"<<galadril:profile_name>>".to_vec(),
+    });
+    private_template.variables.insert(
+        "profile_name".into(),
+        Variable {
+            kind: VariableKind::Text,
+            required: true,
+            choices: Vec::new(),
+        },
+    );
+    let private_ref = client
+        .put_template(authorized(
+            proto::TemplateArtifact {
+                manifest_json: serde_json::to_vec(&private_template)?,
+            },
+            'a',
+        )?)
+        .await?
+        .into_inner();
+    client
+        .publish_template(authorized(private_ref.clone(), 'a')?)
+        .await?;
+    let manifest = client
+        .read_template(authorized(private_ref.clone(), 'a')?)
+        .await?
+        .into_inner()
+        .manifest_json;
+    assert!(!String::from_utf8(manifest)?.contains("SYNTHETIC_APPLICANT"));
+    client
+        .submit(authorized(
+            proto::CompileRequest {
+                template: Some(private_ref),
+                document_json: br#"{"variables":{},"source":null}"#.to_vec(),
+                idempotency_key: uuid::Uuid::new_v4().to_string(),
+            },
+            'a',
+        )?)
+        .await?;
+    let private_job = compiler
+        .queue
+        .claim(now())
+        .await?
+        .context("Missing private job")?;
+    let queued = objects
+        .get(
+            &format!(
+                "tenant_a/document-compiler/jobs/{}.json",
+                private_job.id
+            ),
+            16384,
+        )
+        .await?;
+    assert!(!String::from_utf8(queued)?.contains("SYNTHETIC_APPLICANT"));
+    compiler.execute(&private_job).await?;
+    assert!(compiler.queue.finish(private_job, true).await?);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -137,12 +388,19 @@ async fn grpc_s3_libsql_preserve_revisions_tenants_idempotence_and_live_revocati
     let queue: Arc<dyn JobQueue> = Arc::new(QueueHandle::new(Queue::open(
         directory.path().join("queue.db"),
     )?));
-    let authority = Arc::new(Authority(AtomicBool::new(true)));
+    let authority = Arc::new(Authority {
+        allowed: AtomicBool::new(true),
+        pause_next_use: Mutex::new(None),
+    });
+    let engine = Arc::new(EngineFixture {
+        authority: Arc::clone(&authority),
+        next_pause: Mutex::new(None),
+    });
     let compiler = Arc::new(Compiler::new(
         Arc::clone(&queue),
         objects.clone(),
         authority.clone(),
-        Arc::new(EngineFixture),
+        engine.clone(),
     ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
@@ -295,68 +553,22 @@ async fn grpc_s3_libsql_preserve_revisions_tenants_idempotence_and_live_revocati
             .await
             .is_err()
     );
-    let mut private_template = draft();
-    private_template.scope = Scope::Plugin;
-    private_template.plugin = Some("fixture".into());
-    private_template.assets.push(Asset {
-        path: "draft.tex".into(),
-        data: b"Default".to_vec(),
-    });
-    private_template.assets.push(Asset {
-        path: "information.tex".into(),
-        data: b"<<galadril:profile_name>>".to_vec(),
-    });
-    private_template.variables.insert(
-        "profile_name".into(),
-        Variable {
-            kind: VariableKind::Text,
-            required: true,
-            choices: Vec::new(),
-        },
-    );
-    let private_ref = client
-        .put_template(authorized(
-            proto::TemplateArtifact {
-                manifest_json: serde_json::to_vec(&private_template)?,
-            },
-            'a',
-        )?)
-        .await?
-        .into_inner();
-    client
-        .publish_template(authorized(private_ref.clone(), 'a')?)
+    assert_binding_confidentiality(&mut client, &compiler, objects.as_ref())
         .await?;
-    let manifest = client
-        .read_template(authorized(private_ref.clone(), 'a')?)
-        .await?
-        .into_inner()
-        .manifest_json;
-    assert!(!String::from_utf8(manifest)?.contains("SYNTHETIC_APPLICANT"));
-    client
-        .submit(authorized(
-            proto::CompileRequest {
-                template: Some(private_ref),
-                document_json: br#"{"variables":{},"source":null}"#.to_vec(),
-                idempotency_key: uuid::Uuid::new_v4().to_string(),
-            },
-            'a',
-        )?)
-        .await?;
-    let private_job =
-        queue.claim(now()).await?.context("Missing private job")?;
-    let queued = objects
-        .get(
-            &format!(
-                "tenant_a/document-compiler/jobs/{}.json",
-                private_job.id
-            ),
-            16384,
-        )
-        .await?;
-    assert!(!String::from_utf8(queued)?.contains("SYNTHETIC_APPLICANT"));
-    compiler.execute(&private_job).await?;
-    assert!(queue.finish(private_job, true).await?);
-    authority.0.store(false, Ordering::Release);
+    assert_cancellation_during_final_authorization(
+        &compiler,
+        &engine,
+        objects.as_ref(),
+        reference.clone(),
+    )
+    .await?;
+    assert_lease_check_while_authority_waits(
+        &compiler,
+        &engine,
+        reference.clone(),
+    )
+    .await?;
+    authority.allowed.store(false, Ordering::Release);
     assert!(
         client
             .read_template(authorized(reference.clone(), 'a')?)
@@ -375,7 +587,7 @@ async fn grpc_s3_libsql_preserve_revisions_tenants_idempotence_and_live_revocati
             .is_err()
     );
     assert!(compiler.execute(&job).await.is_err());
-    authority.0.store(true, Ordering::Release);
+    authority.allowed.store(true, Ordering::Release);
     client
         .delete_template(authorized(reference.clone(), 'a')?)
         .await?;
