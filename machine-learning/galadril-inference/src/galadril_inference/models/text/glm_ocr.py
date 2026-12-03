@@ -698,11 +698,19 @@ class GlmOcrModel(BaseModel):
                 ],
             )
 
-        compact_schema = json.dumps(
-            schema,
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
+        try:
+            compact_schema = json.dumps(
+                schema,
+                ensure_ascii=False,
+                allow_nan=False,
+                separators=(",", ":"),
+            )
+        except (TypeError, ValueError, RecursionError):
+            raise SchemaValidationError(
+                _MODEL_NAME,
+                ["Feature 'json_schema' must contain valid JSON."],
+            ) from None
+
         return (
             "Extract the information from the image and return only valid JSON "
             "matching exactly this schema:\n"

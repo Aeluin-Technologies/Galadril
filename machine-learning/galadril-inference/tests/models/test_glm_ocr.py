@@ -6,7 +6,10 @@ from dataclasses import dataclass, field
 import numpy as np
 import pytest
 import torch
-from galadril_inference.common.exceptions import ModelLoadError
+from galadril_inference.common.exceptions import (
+    ModelLoadError,
+    SchemaValidationError,
+)
 from galadril_inference.common.types import PredictionRequest
 from galadril_inference.models.text.glm_ocr import GlmOcrModel
 from PIL.Image import Image
@@ -46,19 +49,27 @@ class _Model:
         assert "token_type_ids" not in options
         assert options["do_sample"] is False
         assert options["eos_token_id"] == 2
-        return torch.tensor([[11, 12, 31], [13, 14, 32]])
+        input_ids = options.get("input_ids")
+        assert isinstance(input_ids, torch.Tensor)
+        completion = torch.arange(31, 31 + input_ids.shape[0]).unsqueeze(1)
+        return torch.cat((input_ids, completion), dim=1)
 
 
 @dataclass
 class _Processor:
     texts: list[str]
     images: list[Image] = field(default_factory=list)
+    conversation: list[dict[str, object]] = field(default_factory=list)
 
-    @staticmethod
     def apply_chat_template(
-        _conversation: object, *, tokenize: bool, add_generation_prompt: bool
+        self,
+        conversation: list[dict[str, object]],
+        *,
+        tokenize: bool,
+        add_generation_prompt: bool,
     ) -> str:
         assert not tokenize and add_generation_prompt
+        self.conversation = conversation
         return "OCR prompt"
 
     def __call__(
@@ -69,13 +80,14 @@ class _Processor:
         padding: bool,
         return_tensors: str,
     ) -> BatchFeature:
-        assert text == ["OCR prompt", "OCR prompt"]
+        assert text == ["OCR prompt"] * len(images)
         assert padding and return_tensors == "pt"
         self.images.extend(images)
+        rows = len(images)
         return BatchFeature(
             data={
-                "input_ids": torch.tensor([[11, 12], [13, 14]]),
-                "token_type_ids": torch.zeros((2, 2), dtype=torch.long),
+                "input_ids": torch.arange(11, 11 + 2 * rows).reshape(rows, 2),
+                "token_type_ids": torch.zeros((rows, 2), dtype=torch.long),
             }
         )
 
@@ -87,7 +99,8 @@ class _Processor:
         clean_up_tokenization_spaces: bool,
     ) -> list[str]:
         assert skip_special_tokens and not clean_up_tokenization_spaces
-        assert torch.equal(tokens, torch.tensor([[31], [32]]))
+        continuation = torch.arange(31, 31 + len(self.images)).unsqueeze(1)
+        assert torch.equal(tokens, continuation)
         return self.texts
 
 
@@ -202,6 +215,111 @@ def test_failed_processor_load_leaves_no_prediction_state(
 
     with pytest.raises(ModelLoadError, match="not loaded"):
         model.predict(_request())
+
+
+@pytest.mark.parametrize(
+    "box",
+    [None, [True, 1, 4, 3], [0, "1", 4, 3], [2, 1, 2, 3], [2, 1, 6, 3]],
+)
+def test_invalid_regions_never_reach_the_processor(
+    monkeypatch: pytest.MonkeyPatch, box: object
+) -> None:
+    processor = _Processor([])
+    model = _loaded_model(monkeypatch, processor)
+    image = np.zeros((3, 5), dtype=np.uint8)
+
+    with pytest.raises(SchemaValidationError, match="'box'"):
+        model.predict(
+            PredictionRequest("glm_ocr", {"image": image, "box": box})
+        )
+
+    assert processor.images == []
+
+
+def test_region_uses_exclusive_end_coordinates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    processor = _Processor([" region "])
+    model = _loaded_model(monkeypatch, processor)
+    image = np.zeros((3, 5), dtype=np.uint8)
+    request = PredictionRequest(
+        "glm_ocr", {"image": image, "box": (1, 1, 4, 3), "task": "table"}
+    )
+
+    assert model.predict(request).prediction == {
+        "text": "region",
+        "task": "table",
+        "box": [1, 1, 4, 3],
+    }
+    assert [region.size for region in processor.images] == [(3, 2)]
+
+
+@pytest.mark.parametrize(
+    ("features", "expected_prompt"),
+    [
+        ({"prompt": "  Find invoice numbers  "}, "Find invoice numbers"),
+        (
+            {"json_schema": {"type": "object"}},
+            "Extract the information from the image and return only valid JSON "
+            'matching exactly this schema:\n{"type":"object"}',
+        ),
+    ],
+)
+def test_extraction_builds_the_requested_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+    features: dict[str, object],
+    expected_prompt: str,
+) -> None:
+    processor = _Processor(["{}"])
+    model = _loaded_model(monkeypatch, processor)
+    image = np.zeros((3, 5), dtype=np.uint8)
+    request = PredictionRequest(
+        "glm_ocr",
+        {"image": image, "task": "information_extraction", **features},
+    )
+
+    assert model.predict(request).prediction["text"] == "{}"
+    assert processor.conversation == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image"},
+                {"type": "text", "text": expected_prompt},
+            ],
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("features", "error"),
+    [
+        ({}, "'prompt' or a non-empty 'json_schema'"),
+        ({"prompt": " "}, "'prompt' must be a non-empty string"),
+        (
+            {"json_schema": {"default": object()}},
+            "'json_schema' must contain valid JSON",
+        ),
+        (
+            {"json_schema": {"default": float("nan")}},
+            "'json_schema' must contain valid JSON",
+        ),
+    ],
+)
+def test_invalid_extraction_never_reaches_the_processor(
+    monkeypatch: pytest.MonkeyPatch, features: dict[str, object], error: str
+) -> None:
+    processor = _Processor(["{}"])
+    model = _loaded_model(monkeypatch, processor)
+    image = np.zeros((3, 5), dtype=np.uint8)
+    request = PredictionRequest(
+        "glm_ocr",
+        {"image": image, "task": "information_extraction", **features},
+    )
+
+    with pytest.raises(SchemaValidationError, match=error):
+        model.predict(request)
+
+    assert processor.images == []
 
 
 if __name__ == "__main__":
