@@ -1,5 +1,6 @@
 """Verify automatic reply provenance, consent, and response bounds."""
 
+import asyncio
 import tempfile
 import unittest
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
@@ -223,6 +224,53 @@ class ReplyContract(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result, {"status": status})
         self.assertEqual(self.transport.deliveries, [])
         self.assertEqual(self.store.drafts(self.actor, self.account), [])
+
+    async def test_concurrent_pipeline_replies_deliver_one_approved_draft(
+        self,
+    ) -> None:
+        self.store.save_profile(
+            self.actor,
+            self.account,
+            ResponseProfile(
+                model="fixture",
+                pipeline=self.binding,
+                mode="automatic",
+                allowed_senders=("sender@example.org",),
+            ),
+        )
+        key = self.source(1)
+        calls = 0
+
+        def replies(request: httpx.Request) -> httpx.Response:
+            if request.url.host == "scribe":
+                nonlocal calls
+                calls += 1
+                return httpx.Response(200, json={"body": "Reply"})
+            self.assertEqual(request.url.host, "gateway")
+            return httpx.Response(200, json={"active": True})
+
+        request = self.request(key)
+        async with _reply_ports(replies):
+            outcomes = await asyncio.wait_for(
+                asyncio.gather(
+                    self.service.pipeline_reply(request),
+                    self.service.pipeline_reply(request),
+                ),
+                timeout=10,
+            )
+            draft = self.store.drafts(self.actor, self.account)[0]
+            replay = await self.service.pipeline_reply(
+                request.model_copy(
+                    update={"draft_id": json_at(draft, "id", expected=str)}
+                )
+            )
+        self.assertCountEqual(
+            outcomes, [{"status": "sent"}, {"status": "already_processed"}]
+        )
+        self.assertEqual(replay, {"status": "already_processed"})
+        self.assertEqual(draft["status"], "sent")
+        self.assertEqual(self.transport.deliveries, [("sender@example.org",)])
+        self.assertEqual(calls, 1)
 
     async def test_publication_revocation_between_approval_and_send_denies_effect(
         self,

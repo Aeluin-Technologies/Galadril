@@ -34,6 +34,7 @@ from galadril_plugins.utils.discovery import (
 from galadril_plugins.utils.mime import compose_reply
 from galadril_plugins.utils.models import (
     DEFAULT_SIGNATURE,
+    Attachment,
     ConnectionInput,
     Contract,
     Credentials,
@@ -316,6 +317,29 @@ class PipelineDecision(PipelineMail, ReplyDecisionOptions):
 
 
 _SCRIBE_REPLY_SCHEMA = TypeAdapter(dict[str, JsonValue])
+
+
+def _select_reply_attachments(
+    message: MailMessage, composition: ReplyComposition | None
+) -> tuple[Attachment, ...]:
+    """Resolve and bound attachments from the canonical mailbox message."""
+    indices = composition.source_attachment_indices if composition else ()
+    if any(index > len(message.attachments) for index in indices):
+        raise MailError("Selected source attachment unavailable")
+    attachments = tuple(message.attachments[index - 1] for index in indices)
+    if sum(len(item.content) for item in attachments) > 14 * 1024 * 1024:
+        raise MailError("Selected source attachments exceed mail limit")
+    return attachments
+
+
+def _validated_scribe_reply_text(body: JsonValue, *, automatic: bool) -> str:
+    """Keep automatic model replies within the authored content policy."""
+    if not isinstance(body, str) or not body or len(body) > 16384:
+        raise MailError("Invalid Scribe draft")
+    if automatic and contains_contact_address(body):
+        logger.warning("utils.email.reply_contact_address_blocked")
+        raise MailError("Automatic reply contains a contact address")
+    return body
 
 
 def _pipeline_draft(draft: dict[str, JsonValue]) -> dict[str, JsonValue]:
@@ -752,118 +776,179 @@ class MailService:
     async def pipeline_reply(
         self, request: PipelineMail
     ) -> dict[str, JsonValue]:
-        """The immutable binding and canonical mailbox state remain authoritative at the effect boundary."""
+        """Reply to a canonical source under its current deployed mailbox policy."""
         actor, policy = await self.pipeline_context(request)
         sender = policy.sender_account_id if policy else request.account_id
         binding = PipelineBinding(
             pipeline_id=request.pipeline_id, revision_id=request.revision_id
         )
         await self.authorize(actor, binding)
+
         async with self.lock(actor, sender):
             message = await asyncio.to_thread(
                 self.store.message, actor, request.account_id, request.email_id
             )
             if message.historical:
                 return {"status": "historical_message"}
-            if (
-                request.decision_id is not None
-                or policy is not None
-                and policy.decision_required
-            ):
-                decision = await asyncio.to_thread(
-                    self.store.reply_decision,
-                    actor,
-                    request.account_id,
-                    request.pipeline_id,
-                    request.revision_id,
-                    request.email_id,
-                )
-                if (
-                    decision is None
-                    or decision.get("decision_id") != request.decision_id
-                ):
-                    raise MailError("FORBIDDEN")
-                if decision.get("status") == "not_required":
-                    return {"status": "not_required"}
-                if decision.get("id") != request.draft_id:
-                    raise MailError("FORBIDDEN")
-            profile = await asyncio.to_thread(self.store.profile, actor, sender)
-            if policy is None and (
-                profile is None or profile.pipeline != binding
-            ):
-                raise MailError("Pipeline email binding changed")
-            profile = profile or ResponseProfile(model="pipeline")
-            if policy:
-                profile = profile.model_copy(
-                    update={
-                        "mode": policy.mode,
-                        "allowed_senders": (message.sender,),
-                    }
-                )
-            source_id = hashlib.sha256(message.message_id.encode()).hexdigest()
+            if not await self._reply_decision_permits(actor, request, policy):
+                return {"status": "not_required"}
+
+            profile = await self._pipeline_reply_profile(
+                actor, sender, binding, policy, message
+            )
+            source_key = hashlib.sha256(message.message_id.encode()).hexdigest()
             if request.draft_id is None and await asyncio.to_thread(
-                self.store.has_response, actor, sender, source_id
+                self.store.has_response, actor, sender, source_key
             ):
                 return {"status": "already_processed"}
             if profile.allowed_senders and message.sender.casefold() not in {
-                sender.casefold() for sender in profile.allowed_senders
+                address.casefold() for address in profile.allowed_senders
             }:
                 return {"status": "sender_not_selected"}
             if not message.reply_allowed:
                 return {"status": "reply_not_allowed"}
-            if request.draft_id is not None:
-                draft = await asyncio.to_thread(
-                    self.store.draft,
-                    actor,
-                    sender,
-                    request.draft_id,
-                    "use",
-                )
-                if (
-                    draft.get("source_id") != source_id
-                    or draft.get("automatic") is not True
-                ):
-                    raise MailError(
-                        "Pipeline draft does not match the source message"
-                    )
-                _verify_attachment_source(draft, request)
-                if draft.get("status") == "sent":
-                    return {"status": "already_processed"}
-            else:
-                draft = await self.generate(
-                    actor,
-                    request.account_id,
-                    request.email_id,
-                    automatic=True,
-                    sender_account=sender,
-                )
-            draft_id = draft.get("id")
-            if not isinstance(draft_id, str):
-                raise MailError("Pipeline draft unavailable")
-            if profile.mode == "automatic":
-                try:
-                    await asyncio.to_thread(
-                        self.store.approve_automatic,
-                        actor,
-                        sender,
-                        draft_id,
-                        message,
-                        policy=profile if policy else None,
-                        source_account=request.account_id if policy else None,
-                    )
-                except MailError:
-                    return {"status": "approval_required"}
-                await self.pipeline_context(request)
-                await self.send(actor, sender, draft_id, 1)
+
+            draft_id = await self._prepare_pipeline_draft(
+                actor, sender, request, source_key
+            )
+            if draft_id is None:
+                return {"status": "already_processed"}
+            automatic = profile.mode == "automatic"
+            if automatic and not await self._deliver_pipeline_draft(
+                actor,
+                sender,
+                draft_id,
+                request,
+                message,
+                profile,
+                policy=policy,
+            ):
+                return {"status": "approval_required"}
             await asyncio.to_thread(
                 self.store.processed,
                 actor,
                 request.account_id,
                 request.email_id,
             )
-            return {
-                "status": "sent" if profile.mode == "automatic" else "draft"
-            }
+            return {"status": "sent" if automatic else "draft"}
+
+    async def _reply_decision_permits(
+        self,
+        actor: Principal,
+        request: PipelineMail,
+        policy: PipelineMailPolicy | None,
+    ) -> bool:
+        """Verify the durable choice for this source and published revision."""
+        if request.decision_id is None and not (
+            policy and policy.decision_required
+        ):
+            return True
+
+        decision = await asyncio.to_thread(
+            self.store.reply_decision,
+            actor,
+            request.account_id,
+            request.pipeline_id,
+            request.revision_id,
+            request.email_id,
+        )
+        if (
+            decision is None
+            or decision.get("decision_id") != request.decision_id
+        ):
+            raise MailError("FORBIDDEN")
+        if decision.get("status") == "not_required":
+            return False
+        if decision.get("id") != request.draft_id:
+            raise MailError("FORBIDDEN")
+        return True
+
+    async def _pipeline_reply_profile(
+        self,
+        actor: Principal,
+        sender: str,
+        binding: PipelineBinding,
+        policy: PipelineMailPolicy | None,
+        message: MailMessage,
+    ) -> ResponseProfile:
+        """Resolve legacy mailbox preferences and apply any deployed override."""
+        profile = await asyncio.to_thread(self.store.profile, actor, sender)
+        if policy is None:
+            if profile is None or profile.pipeline != binding:
+                raise MailError("Pipeline email binding changed")
+            return profile
+
+        return (profile or ResponseProfile(model="pipeline")).model_copy(
+            update={"mode": policy.mode, "allowed_senders": (message.sender,)}
+        )
+
+    async def _prepare_pipeline_draft(
+        self,
+        actor: Principal,
+        sender: str,
+        request: PipelineMail,
+        source_key: str,
+    ) -> str | None:
+        """Find or create a draft for this source while the sender lock is held.
+
+        A previously sent draft returns None so the caller can acknowledge its
+        replay without attempting another delivery.
+        """
+        if request.draft_id is None:
+            draft = await self.generate(
+                actor,
+                request.account_id,
+                request.email_id,
+                automatic=True,
+                sender_account=sender,
+            )
+        else:
+            draft = await asyncio.to_thread(
+                self.store.draft, actor, sender, request.draft_id, "use"
+            )
+            if (
+                draft.get("source_id") != source_key
+                or draft.get("automatic") is not True
+            ):
+                raise MailError(
+                    "Pipeline draft does not match the source message"
+                )
+            _verify_attachment_source(draft, request)
+            if draft.get("status") == "sent":
+                return None
+
+        draft_id = draft.get("id")
+        if not isinstance(draft_id, str):
+            raise MailError("Pipeline draft unavailable")
+        return draft_id
+
+    async def _deliver_pipeline_draft(
+        self,
+        actor: Principal,
+        sender: str,
+        draft_id: str,
+        request: PipelineMail,
+        message: MailMessage,
+        profile: ResponseProfile,
+        *,
+        policy: PipelineMailPolicy | None,
+    ) -> bool:
+        """Apply automatic approval, then recheck the deployed authority before SMTP."""
+        try:
+            await asyncio.to_thread(
+                self.store.approve_automatic,
+                actor,
+                sender,
+                draft_id,
+                message,
+                policy=profile if policy else None,
+                source_account=request.account_id if policy else None,
+            )
+        except MailError:
+            return False
+        await self.pipeline_context(request)
+        await self.send(actor, sender, draft_id, 1)
+        return True
 
     async def generate(
         self,
@@ -875,6 +960,7 @@ class MailService:
         composition: ReplyComposition | None = None,
         sender_account: str | None = None,
     ) -> dict[str, JsonValue]:
+        """Create a draft from canonical evidence and the selected sender profile."""
         message = await asyncio.to_thread(
             self.store.message, actor, identifier, message_id
         )
@@ -882,21 +968,16 @@ class MailService:
             raise MailError(
                 "Historical messages require manual reply generation"
             )
-        indices = composition.source_attachment_indices if composition else ()
-        if any(index > len(message.attachments) for index in indices):
-            raise MailError("Selected source attachment unavailable")
-        attachments = tuple(message.attachments[index - 1] for index in indices)
-        if sum(len(item.content) for item in attachments) > 14 * 1024 * 1024:
-            raise MailError("Selected source attachments exceed mail limit")
+        attachments = _select_reply_attachments(message, composition)
         sender = sender_account or identifier
-        profile = await asyncio.to_thread(self.store.profile, actor, sender)
-        if profile is None:
-            if sender_account is None:
-                raise MailError("Configure a Scribe response profile first")
-            profile = ResponseProfile(
-                model=(composition.model_alias if composition else "")
-                or "pipeline"
-            )
+        profile = await self._generation_profile(
+            actor,
+            sender,
+            composition,
+            pipeline_sender=sender_account is not None,
+        )
+        source = ReplySource(account=identifier, message=message_id)
+
         context = json.dumps(
             await self.context_snapshot(
                 actor,
@@ -925,24 +1006,16 @@ class MailService:
                 source_id = hashlib.sha256(
                     message.message_id.encode()
                 ).hexdigest()
-                existing = await asyncio.to_thread(
-                    self.store.response_draft, actor, sender, source_id
+                existing = await self._matching_pipeline_response(
+                    actor, sender, source_id, source
                 )
                 if existing is not None:
-                    content = existing.get("content")
-                    if not isinstance(content, dict) or content.get(
-                        "reply_source"
-                    ) != {"account": identifier, "message": message_id}:
-                        raise MailError("Reply source identity conflict")
                     return existing
-            body = result.get("body")
-            if not isinstance(body, str) or not body or len(body) > 16384:
-                raise MailError("Invalid Scribe draft")
-            if automatic and contains_contact_address(body):
-                logger.warning("utils.email.reply_contact_address_blocked")
-                raise MailError("Automatic reply contains a contact address")
+            body = _validated_scribe_reply_text(
+                result.get("body"), automatic=automatic
+            )
         draft = DraftInput(
-            reply_source=ReplySource(account=identifier, message=message_id),
+            reply_source=source,
             track_opens=profile.track_opens,
             to=(message.sender,),
             subject=(
@@ -972,29 +1045,72 @@ class MailService:
             automatic=automatic,
             source_reference=message.reference,
         )
+        saved["analysis"] = await self._record_draft_analysis(
+            actor, source, result
+        )
+        return saved
+
+    async def _generation_profile(
+        self,
+        actor: Principal,
+        sender: str,
+        composition: ReplyComposition | None,
+        *,
+        pipeline_sender: bool,
+    ) -> ResponseProfile:
+        profile = await asyncio.to_thread(self.store.profile, actor, sender)
+        if profile is not None:
+            return profile
+        if not pipeline_sender:
+            raise MailError("Configure a Scribe response profile first")
+        return ResponseProfile(
+            model=(composition.model_alias if composition else "") or "pipeline"
+        )
+
+    async def _matching_pipeline_response(
+        self, actor: Principal, sender: str, source_id: str, source: ReplySource
+    ) -> dict[str, JsonValue] | None:
+        """Resolve duplicate replies by durable source, beyond the RFC message key."""
+        existing = await asyncio.to_thread(
+            self.store.response_draft, actor, sender, source_id
+        )
+        if existing is not None:
+            content = existing.get("content")
+            if not isinstance(content, dict) or content.get("reply_source") != {
+                "account": source.account,
+                "message": source.message,
+            }:
+                raise MailError("Reply source identity conflict")
+        return existing
+
+    async def _record_draft_analysis(
+        self,
+        actor: Principal,
+        source: ReplySource,
+        result: dict[str, JsonValue],
+    ) -> dict[str, JsonValue]:
+        """Attach bounded display evidence and preserve analysis on the source thread."""
         category = result.get("category")
         if isinstance(category, str):
             await asyncio.to_thread(
                 self.store.label,
                 actor,
-                identifier,
-                message_id,
+                source.account,
+                source.message,
                 category[:128],
                 "use",
             )
-        saved["analysis"] = {
-            "summary": str(result.get("summary", ""))[:4096],
-            "model": str(result.get("model", ""))[:128],
-        }
+        model = str(result.get("model", ""))
+        summary = str(result.get("summary", ""))
         await asyncio.to_thread(
             self.store.record_analysis,
             actor,
-            identifier,
-            message_id,
-            str(result.get("model", "")),
-            str(result.get("summary", "")),
+            source.account,
+            source.message,
+            model,
+            summary,
         )
-        return saved
+        return {"summary": summary[:4096], "model": model[:128]}
 
     async def _request_scribe_draft(
         self,
