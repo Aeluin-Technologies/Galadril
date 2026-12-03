@@ -211,11 +211,7 @@ class EmailDrafting(unittest.TestCase):
                         json=[
                             {"id": eligible[0], "rights": ["read"]},
                             {"id": "c" * 32, "rights": ["write"]},
-                            {
-                                "id": eligible[1],
-                                "rights": ["read"],
-                                "config": {"address": "owner@example.org"},
-                            },
+                            {"id": eligible[1], "rights": ["read"]},
                         ],
                     )
                 return httpx.Response(
@@ -235,7 +231,7 @@ class EmailDrafting(unittest.TestCase):
                         "status": "select_account",
                         "accounts": [
                             {"id": eligible[0], "address": ""},
-                            {"id": eligible[1], "address": "owner@example.org"},
+                            {"id": eligible[1], "address": ""},
                         ],
                     },
                 )
