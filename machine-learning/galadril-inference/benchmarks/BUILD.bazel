@@ -1,6 +1,7 @@
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 # gazelle:resolve py model_runtime :benchmarks
+# gazelle:resolve py whisper_segmentation_runtime :benchmarks
 
 py_binary(
     name = "model_runtime",
@@ -29,7 +30,8 @@ py_binary(
         "//machine-learning/galadril-inference/src/galadril_inference/benchmarks",
         "//machine-learning/galadril-inference/src/galadril_inference/models",
         "@pip//numpy",
-        "@pip//onnxruntime",
+        "@pip//onnxruntime",  # keep: legacy runtime is loaded dynamically
+        "@pip//pydantic",
     ],
 )
 
@@ -50,7 +52,7 @@ py_library(
         "//machine-learning/galadril-inference/src/galadril_inference/models/image",
         "//machine-learning/galadril-inference/src/galadril_inference/models/temporal",
         "@pip//numpy",
-        "@pip//onnxruntime",
+        "@pip//onnxruntime",  # keep: legacy runtime is loaded dynamically
         "@pip//pillow",
         "@pip//pydantic",
         "@pip//soundfile",  # keep: optional audio decoder loaded at runtime
@@ -63,6 +65,17 @@ py_test(
     deps = [
         "//machine-learning/galadril-inference/benchmarks",
         "@pip//pillow",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_whisper_segmentation_runtime",
+    srcs = ["test_whisper_segmentation_runtime.py"],
+    deps = [
+        ":benchmarks",
+        "@pip//numpy",
         "@pip//pydantic",
         "@pip//pytest",
     ],

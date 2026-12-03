@@ -1,3 +1,38 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
 # gazelle:exclude *.py
 
 exports_files(["images/gazelle.png", "images/military_camp.png"])
+
+# keep: the example scripts are invoked directly outside of tests
+py_library(
+    name = "example_renderers",
+    srcs = [
+        "relation_extraction.py",
+        "segmentation.py",
+    ],
+    imports = ["."],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/core",
+        "//machine-learning/galadril-inference/src/galadril_inference/loading",
+        "@pip//huggingface_hub",
+        "@pip//numpy",
+        "@pip//opencv_python_headless",
+        "@pip//pydantic",
+        "@pip//structlog",
+    ],
+)
+
+# keep: tests intentionally use the directly runnable example modules
+py_test(
+    name = "test_example_contracts",
+    srcs = ["test_example_contracts.py"],
+    deps = [
+        ":example_renderers",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "@pip//numpy",
+        "@pip//pytest",
+    ],
+)
