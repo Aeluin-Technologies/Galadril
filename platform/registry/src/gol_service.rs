@@ -31,12 +31,13 @@ use crate::storage::{RevisionStore, valid_revision};
 const MAX_GOL_DEPENDENCIES: usize = 31;
 
 /// Trusted artifact dependencies, separate from authored source payloads.
+/// Cloning copies the deployment approvals and external type descriptors.
 #[derive(Clone)]
 pub struct GolPublicationConfig {
     client: aws_sdk_s3::Client,
     bucket: Arc<str>,
-    authority: Arc<GolAuthorityConfig>,
-    external_types: Arc<ExternalTypeRegistry>,
+    authority: GolAuthorityConfig,
+    external_types: ExternalTypeRegistry,
     stores: Cache<(String, String), RemoteStore>,
     metadata: Arc<dyn MetadataProvisioner>,
 }
@@ -72,8 +73,8 @@ impl GolPublicationConfig {
         Ok(Self {
             client,
             bucket,
-            authority: Arc::new(authority),
-            external_types: Arc::new(external_types),
+            authority,
+            external_types,
             stores: Cache::builder().max_capacity(1024).build(),
             metadata,
         })
@@ -632,7 +633,7 @@ impl<S: RevisionStore> Registry<S> {
         revision: &str,
         dependencies: &[GolDependency],
     ) -> Result<String> {
-        let host = self.gol.as_ref().map(|config| config.authority.as_ref());
+        let host = self.gol.as_ref().map(|config| &config.authority);
         let bytes = serde_json::to_vec(&(
             tenant,
             ontology,
@@ -1250,7 +1251,7 @@ impl<S: RevisionStore> Registry<S> {
         let external = self
             .gol
             .as_ref()
-            .map_or(&empty, |config| config.external_types.as_ref());
+            .map_or(&empty, |config| &config.external_types);
         let mut semantic = Environment::new(external);
         if let Some(config) = &self.gol {
             for (name, value) in &config.authority.cedar_context {
