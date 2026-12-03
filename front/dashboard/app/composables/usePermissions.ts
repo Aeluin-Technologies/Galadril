@@ -5,8 +5,7 @@ import {
 } from "@heroicons/vue/24/outline";
 import { useDebounceFn, useEventListener } from "@vueuse/core";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
-import { pengoloData } from "~/utils/pengolo-api";
-import { record } from "#shared/records.ts";
+import { record, records } from "#shared/records.ts";
 import {
   accessGraphLayout,
   administrationError,
@@ -117,6 +116,45 @@ const accessDenied = (failure: unknown): boolean => {
   );
 };
 
+/** Supplement authorized graph nodes with optional Pengolo labels. */
+const accessMapNames = async (
+  signal: AbortSignal,
+): Promise<Map<string, string>> => {
+  const span = trace
+    .getTracer("galadril.dashboard")
+    .startSpan("administration.access_map.labels");
+  try {
+    // Permission to read these labels does not authorize or deny the map.
+    const result = record(
+      await $fetch<unknown>("/graphql", {
+        method: "POST",
+        credentials: "same-origin",
+        signal,
+        body: {
+          query:
+            "query AccessMapProjectNames { pengoloProjects { id data { name } } }",
+        },
+      }),
+    );
+    const projects = record(result.data).pengoloProjects;
+    if (!Array.isArray(projects) || records(result.errors).length)
+      throw new Error("Access map project names unavailable");
+
+    const names = new Map<string, string>();
+    for (const project of records(projects)) {
+      const name = record(project.data).name;
+      if (typeof project.id === "string" && typeof name === "string")
+        names.set(`project:${project.id}`, name);
+    }
+    return names;
+  } catch {
+    if (!signal.aborted) span.setStatus({ code: SpanStatusCode.ERROR });
+    return new Map<string, string>();
+  } finally {
+    span.end();
+  }
+};
+
 export function usePermissions(
   props: PermissionProps,
   events: PermissionEvents,
@@ -133,6 +171,7 @@ export function usePermissions(
 
   const mode = ref<"" | "sync" | "roles" | "rules">("");
   const editorOpen = ref(false);
+  let graphScope = new AbortController();
   const newRoleDetails = ref<HTMLDetailsElement>();
   const newRoleInput = ref<{ focus: () => void }>();
   watch(
@@ -140,8 +179,10 @@ export function usePermissions(
     async (task) => {
       if (task !== "create-role") return;
       mode.value = "roles";
+      const { signal } = graphScope;
       editorOpen.value = true;
       await nextTick();
+      if (signal.aborted) return;
       if (newRoleDetails.value) newRoleDetails.value.open = true;
       newRoleInput.value?.focus();
       await choose("roles");
@@ -214,7 +255,9 @@ export function usePermissions(
       else parentRole.value = target.data.resourceId;
     } else if (resourceAccessOptions(target.data.kind).length) {
       targetResource.value = target.id;
+      const { signal } = graphScope;
       nextTick(() => {
+        if (signal.aborted) return;
         access.value =
           edge.data.relations.find((relation: string) =>
             canSetResourceAccess(target.data.kind, relation),
@@ -246,13 +289,16 @@ export function usePermissions(
   async function renameSelected(name: string) {
     const node = selectedNode.value;
     if (!node || !["user", "role"].includes(node.data.kind)) return;
+    const { signal } = graphScope;
     await perform(
       async () => {
         await props.request(
           "mutation($kind: String!, $id: String!, $name: String!) { administration { setDirectoryDisplayName(subjectType: $kind, subjectId: $id, displayName: $name) } }",
           { kind: node.data.kind, id: node.data.resourceId, name },
+          signal,
         );
-        await loadGraph();
+        await loadGraph(signal);
+        signal.throwIfAborted();
         events.peopleChanged();
       },
       t("administration.display_name_saved"),
@@ -260,8 +306,9 @@ export function usePermissions(
     );
   }
   async function awaitPersonEditor(person: Person) {
+    const { signal } = graphScope;
     await nextTick();
-    events.managePerson(person);
+    if (!signal.aborted) events.managePerson(person);
   }
   const people = ref<Person[]>(props.users);
   const roleOptions = ref<Role[]>(props.roles);
@@ -419,27 +466,48 @@ export function usePermissions(
     start.value = "08:00";
     end.value = "18:00";
   };
+  const discardGraph = () => {
+    graphScope.abort();
+    graphScope = new AbortController();
+    directoryEpoch++;
+    graph.value = { nodes: [], edges: [], truncated: false };
+    directoryContinuation.value = undefined;
+    people.value = [];
+    roleOptions.value = [];
+    selectedNode.value = undefined;
+    editorOpen.value = false;
+    subject.value = "";
+    newRole.value = "";
+    selectedRole.value = "";
+    parentRole.value = "";
+    targetResource.value = "";
+    access.value = "";
+  };
   watch(
     mode,
     (_view, previous) => {
-      if (previous !== "rules") return;
-      discardRuleView();
-      roleSearch.value = "";
+      if (previous === "rules") {
+        discardRuleView();
+        roleSearch.value = "";
+      } else if (previous === "roles") {
+        discardGraph();
+        search.value = "";
+      }
     },
     { flush: "sync" },
   );
 
-  const revokeRuleView = () => {
-    if (mode.value === "rules") mode.value = "";
+  const revokePermissionView = () => {
+    if (mode.value === "rules" || mode.value === "roles") mode.value = "";
   };
   watch(
     [() => session.value?.tenant, () => session.value?.subject, administrator],
-    revokeRuleView,
+    revokePermissionView,
     { flush: "sync" },
   );
-  useEventListener("pengolo-access-invalidated", revokeRuleView);
-  onDeactivated(revokeRuleView);
-  onBeforeUnmount(discardPolicies);
+  useEventListener("pengolo-access-invalidated", revokePermissionView);
+  onDeactivated(revokePermissionView);
+  onBeforeUnmount(revokePermissionView);
 
   async function perform(
     action: () => Promise<void>,
@@ -448,50 +516,37 @@ export function usePermissions(
     scope?: AbortSignal,
   ) {
     if (busy.value) return false;
+    const signal =
+      scope ?? (mode.value === "roles" ? graphScope.signal : undefined);
     busy.value = true;
     try {
       await action();
-      scope?.throwIfAborted();
+      signal?.throwIfAborted();
       if (success) events.success(success);
       return true;
     } catch (error) {
-      if (scope?.aborted) return false;
-      if (mode.value === "rules" && accessDenied(error)) discardRuleView();
+      if (signal?.aborted) return false;
+      if (accessDenied(error)) {
+        if (mode.value === "rules") discardRuleView();
+        if (mode.value === "roles") discardGraph();
+      }
       events.failure(formatFailure(error, fallback));
       return false;
     } finally {
       busy.value = false;
     }
   }
-  async function loadGraph() {
+  async function loadGraph(signal = graphScope.signal) {
+    signal.throwIfAborted();
     const epoch = ++directoryEpoch;
     const term = search.value;
     directoryContinuation.value = undefined;
+    const current = () =>
+      epoch === directoryEpoch &&
+      mode.value === "roles" &&
+      term === search.value;
 
-    const namesRequest = async () => {
-      const span = trace
-        .getTracer("galadril.dashboard")
-        .startSpan("administration.access_map.labels");
-      try {
-        const result = await pengoloData<{
-          pengoloProjects: { id: string; data: { name: string } }[];
-        }>(
-          "query AccessMapProjectNames { pengoloProjects { id data { name } } }",
-        );
-        return new Map(
-          result.pengoloProjects.map((project) => [
-            "project:" + project.id,
-            project.data.name,
-          ]),
-        );
-      } catch {
-        span.setStatus({ code: SpanStatusCode.ERROR });
-        return new Map<string, string>();
-      } finally {
-        span.end();
-      }
-    };
-    const [data, names] = await Promise.all([
+    const result = await Promise.all([
       props.request<{
         accessGraph: { nodes: unknown[]; edges: unknown[]; truncated: boolean };
         users: DirectoryPage<Person>;
@@ -499,16 +554,17 @@ export function usePermissions(
       }>(
         "query($search: String) { administration { accessGraph(search: $search, limit: 100) { nodes { id label kind resourceId } edges { source target relation } truncated } users(search: $search, limit: 20) { items { userId displayName email isActive } after } roles(search: $search, limit: 20) { items { roleName displayName } after } } }",
         { search: term || null },
+        signal,
       ),
-      namesRequest(),
-    ]);
-    if (
-      epoch !== directoryEpoch ||
-      mode.value !== "roles" ||
-      term !== search.value
-    )
-      return;
+      accessMapNames(signal),
+    ]).catch((error: unknown) => {
+      if (current()) throw error;
+      return undefined;
+    });
+    signal.throwIfAborted();
+    if (!result || !current()) return;
 
+    const [data, names] = result;
     graph.value = accessGraphLayout(data.accessGraph, names);
     selectedNode.value = graph.value.nodes.find(
       (node: AccessNode) => node.id === selectedNode.value?.id,
@@ -527,15 +583,22 @@ export function usePermissions(
     const after = continuation?.[kind];
     if (!continuation || !after) return;
 
+    const signal =
+      continuation.mode === "roles" ? graphScope.signal : undefined;
     const document =
       kind === "users"
         ? "query($search: String, $after: String) { administration { users(search: $search, after: $after, limit: 20) { items { userId displayName email isActive } after } } }"
         : "query($search: String, $after: String) { administration { roles(search: $search, after: $after, limit: 20) { items { roleName displayName } after } } }";
-    const data = await props.request<{
-      users?: DirectoryPage<Person>;
-      roles?: DirectoryPage<Role>;
-    }>(document, { search: continuation.search || null, after });
-    if (continuation !== activeDirectory.value) return;
+    const data = await props
+      .request<{
+        users?: DirectoryPage<Person>;
+        roles?: DirectoryPage<Role>;
+      }>(document, { search: continuation.search || null, after }, signal)
+      .catch((error: unknown) => {
+        if (continuation === activeDirectory.value) throw error;
+        return undefined;
+      });
+    if (!data || continuation !== activeDirectory.value) return;
 
     if (kind === "users" && data.users) {
       people.value.push(...data.users.items);
@@ -633,21 +696,30 @@ export function usePermissions(
         ),
       );
   }
+  const searchGraph = useDebounceFn((term: string, signal: AbortSignal) => {
+    const current = () =>
+      !signal.aborted && mode.value === "roles" && term === search.value;
+    if (!current()) return;
+
+    return loadGraph(signal).catch((error) => {
+      if (!current()) return;
+      if (accessDenied(error)) discardGraph();
+      events.failure(
+        formatFailure(
+          error,
+          t(
+            "administration.copy.your_search_could_not_be_completed_use_reload",
+          ),
+        ),
+      );
+    });
+  }, 250);
   watch(
     search,
-    useDebounceFn(() => {
-      if (mode.value === "roles")
-        return loadGraph().catch((error) =>
-          events.failure(
-            formatFailure(
-              error,
-              t(
-                "administration.copy.your_search_could_not_be_completed_use_reload",
-              ),
-            ),
-          ),
-        );
-    }, 250),
+    (term) => {
+      if (mode.value === "roles") void searchGraph(term, graphScope.signal);
+    },
+    { flush: "sync" },
   );
   const searchRoles = useDebounceFn(
     (view: typeof mode.value, term: string, scope?: AbortSignal) => {
@@ -690,14 +762,18 @@ export function usePermissions(
       : roleSyncDefaults(synchronization.value.connectionId);
   }
   async function createRole() {
+    const { signal } = graphScope;
     await perform(
       async () => {
         await props.request(
           "mutation($name: String!) { administration { createRole(roleName: $name) } }",
           { name: newRole.value.trim() },
+          signal,
         );
+        signal.throwIfAborted();
         newRole.value = "";
-        await loadGraph();
+        await loadGraph(signal);
+        signal.throwIfAborted();
         events.peopleChanged();
       },
       t("administration.copy.role_created_choose_who_should_receive_it_below"),
@@ -705,6 +781,7 @@ export function usePermissions(
     );
   }
   async function assignRole(enabled = true) {
+    const { signal } = graphScope;
     await perform(
       async () => {
         await props.request(
@@ -712,8 +789,10 @@ export function usePermissions(
             ? "mutation($user: String!, $role: String!) { administration { assignRoleToUser(userId: $user, roleName: $role) } }"
             : "mutation($user: String!, $role: String!) { administration { unassignRoleFromUser(userId: $user, roleName: $role) } }",
           { user: subject.value.slice(5), role: selectedRole.value },
+          signal,
         );
-        await loadGraph();
+        await loadGraph(signal);
+        signal.throwIfAborted();
         events.peopleChanged();
       },
       enabled
@@ -723,13 +802,15 @@ export function usePermissions(
     );
   }
   async function includeRole(enabled = true) {
+    const { signal } = graphScope;
     await perform(
       async () => {
         await props.request(
           "mutation($role: String!, $parent: String!, $enabled: Boolean!) { administration { setRoleParent(roleName: $role, parentRoleName: $parent, enabled: $enabled) } }",
           roleInclusion(selectedRole.value, parentRole.value, enabled),
+          signal,
         );
-        await loadGraph();
+        await loadGraph(signal);
       },
       t("administration.copy.role_inheritance_updated"),
       t("administration.copy.this_role_connection_could_not_be_saved_choose"),
@@ -746,6 +827,7 @@ export function usePermissions(
       !canSetResourceAccess(node.data.kind, access.value)
     )
       return;
+    const { signal } = graphScope;
     await perform(
       async () => {
         await props.request(
@@ -758,8 +840,9 @@ export function usePermissions(
             relation: access.value,
             enabled,
           },
+          signal,
         );
-        await loadGraph();
+        await loadGraph(signal);
       },
       enabled
         ? t("administration.copy.data_access_granted_the_access_map_is_up")

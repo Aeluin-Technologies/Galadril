@@ -914,6 +914,119 @@ test("access map pagination uses the cursor returned for the current search", as
   expect(pages).toEqual([{ search: "report", after: "report-users" }]);
 });
 
+test("access map drops denied data and ignores replies from an invalidated scope", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  const searchStarted = Promise.withResolvers<undefined>();
+  const releaseSearch = Promise.withResolvers<undefined>();
+  const searchSettled = Promise.withResolvers<undefined>();
+  let graphResponse: "normal" | "delayed" | "FORBIDDEN" | "UNAUTHENTICATED" =
+    "normal";
+  await page.route("**/graphql", async (route) => {
+    const { query } = graphQL(route.request().postDataJSON());
+    if (query.includes("query AccessMapProjectNames"))
+      return route.fulfill({
+        json: { errors: [{ extensions: { code: "FORBIDDEN" } }] },
+      });
+    if (!query.includes("accessGraph(search:")) return route.fallback();
+
+    if (graphResponse === "normal") return route.fallback();
+    if (graphResponse !== "delayed")
+      return route.fulfill({
+        json: {
+          errors: [
+            {
+              message: "Internal directory refusal",
+              extensions: { code: graphResponse },
+            },
+          ],
+        },
+      });
+
+    searchStarted.resolve(undefined);
+    await releaseSearch.promise;
+    try {
+      await route.fulfill({
+        json: {
+          data: {
+            administration: {
+              accessGraph: {
+                nodes: [
+                  {
+                    id: "document:delayed",
+                    label: "Previous access scope",
+                    kind: "document",
+                    resourceId: "delayed",
+                  },
+                ],
+                edges: [],
+                truncated: false,
+              },
+              users: { items: [], after: null },
+              roles: { items: [], after: null },
+            },
+          },
+        },
+      });
+    } finally {
+      searchSettled.resolve(undefined);
+    }
+  });
+
+  await page.goto("/settings/sso#permissions");
+  const open = page.getByRole("button", { name: /Manage roles and people/ });
+  const map = page.getByRole("region", { name: "Access map" });
+  const report = map.getByRole("group", {
+    name: "Document: Quarterly report",
+    exact: true,
+  });
+  const reload = page.getByRole("button", { name: "Reload access map" });
+  await open.click();
+  await expect(report).toBeVisible();
+
+  for (const [code, feedback] of [
+    ["FORBIDDEN", "Your administrator access does not allow this change."],
+    ["UNAUTHENTICATED", "Your session needs verification."],
+  ] as const) {
+    graphResponse = code;
+    await reload.click();
+    await expect(page.getByRole("alert", { name: "Feedback" })).toContainText(
+      feedback,
+    );
+    await expect(report).toBeHidden();
+
+    graphResponse = "normal";
+    await reload.click();
+    await expect(report).toBeVisible();
+  }
+
+  graphResponse = "delayed";
+  await page
+    .getByRole("searchbox", { name: "Find people, roles or resources" })
+    .fill("delayed");
+  try {
+    await searchStarted.promise;
+    await report.click();
+    const editor = page.getByRole("dialog", {
+      name: "Access for Quarterly report",
+    });
+    await expect(editor).toBeVisible();
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("pengolo-access-invalidated")),
+    );
+    await expect(editor).toBeHidden();
+    await expect(map).toBeHidden();
+  } finally {
+    graphResponse = "normal";
+    releaseSearch.resolve(undefined);
+  }
+  await searchSettled.promise;
+  await open.click();
+  await expect(report).toBeVisible();
+  await expect(page.getByText("Previous access scope")).toBeHidden();
+});
+
 test("saved policies discard denied and superseded scope data", async ({
   page,
 }) => {
