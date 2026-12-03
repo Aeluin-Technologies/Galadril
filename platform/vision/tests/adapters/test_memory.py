@@ -53,6 +53,7 @@ def test_units_are_bounded_stable_and_tenant_qualified() -> None:
         "missing-target",
         "missing-receipt",
         "missing-revision",
+        "sql-retry",
         "missing-admission",
         "foreign-admission",
         "unscoped-time",
@@ -65,6 +66,9 @@ def test_memory_persists_only_after_complete_bound_extraction(
         held = False
         requests: list[str] = []
         saved_rows: list[tuple[object, ...]] = []
+        staged_rows: list[tuple[object, ...]] = []
+        writes: list[list[tuple[object, ...]]] = []
+        transaction_outcomes: list[str] = []
         facts = [
             {"subject": "Alice", "predicate": "attended", "object": "Meeting"}
         ]
@@ -130,15 +134,37 @@ def test_memory_persists_only_after_complete_bound_extraction(
             _statement: str, rows: list[tuple[object, ...]]
         ) -> None:
             assert held, "SQL I/O escaped its effect boundary"
-            saved_rows.extend(rows)
+            writes.append(rows)
+            if scenario == "sql-retry" and len(writes) == 1:
+                staged_rows.extend(rows[:1])
+                raise RuntimeError("Storage write interrupted")
+            staged_rows.extend(rows)
 
         cursor = MagicMock(executemany=write)
         connection = MagicMock(
             cursor=MagicMock(return_value=nullcontext(cursor))
         )
-        client = MagicMock(
-            tenant_connection=MagicMock(return_value=nullcontext(connection))
-        )
+
+        @asynccontextmanager
+        async def tenant_connection(
+            tenant_id: str,
+        ) -> AsyncGenerator[MagicMock]:
+            assert tenant_id == "tenant_a"
+            try:
+                yield connection
+            except RuntimeError as error:
+                assert str(error) == "Storage write interrupted"
+                assert held and len(staged_rows) == 1
+                transaction_outcomes.append("rollback")
+                raise
+            else:
+                assert held, "Commit escaped its effect boundary"
+                saved_rows.extend(staged_rows)
+                transaction_outcomes.append("commit")
+            finally:
+                staged_rows.clear()
+
+        client = MagicMock(tenant_connection=tenant_connection)
         step = PipelineStep.model_validate(
             {
                 "step": "memory",
@@ -157,6 +183,11 @@ def test_memory_persists_only_after_complete_bound_extraction(
                 else {"gol_derived_symbol_key": "communication.mail::Message"},
             }
         )
+        content = "Hello"
+        if scenario == "duplicate-later-batch":
+            content = "x" * (2048 * 8)
+        elif scenario == "sql-retry":
+            content = "x" * 2048
         command = PipelineCommand(
             correlation_id=uuid4(),
             pipeline="mail",
@@ -171,9 +202,7 @@ def test_memory_persists_only_after_complete_bound_extraction(
                     if scenario == "unscoped-time"
                     else "2026-10-26T00:00:00Z",
                     "raw_payload": {
-                        "content": "x" * (2048 * 8)
-                        if scenario == "duplicate-later-batch"
-                        else "Hello",
+                        "content": content,
                         "metadata": {
                             "sender": "alice@example.org",
                             "subject": "Meeting",
@@ -230,7 +259,23 @@ def test_memory_persists_only_after_complete_bound_extraction(
                     return_value=(client, None, None),
                 ),
             ):
-                if scenario not in {"valid", "published-origin"}:
+                if scenario == "sql-retry":
+                    with pytest.raises(
+                        CommandProcessingError,
+                        match="Evidence indexing unavailable",
+                    ):
+                        await sink.execute(command, step)
+                    assert not held
+                    assert saved_rows == []
+                    assert transaction_outcomes == ["rollback"]
+
+                    result = await sink.execute(command, step)
+                    assert not held
+                    assert result["indexed_units"] == 2
+                    assert transaction_outcomes == ["rollback", "commit"]
+                    assert len(writes) == 2
+                    assert saved_rows == writes[0] == writes[1]
+                elif scenario not in {"valid", "published-origin"}:
                     with pytest.raises(CommandProcessingError):
                         await sink.execute(command, step)
                     assert saved_rows == []
