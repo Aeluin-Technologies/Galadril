@@ -29,7 +29,7 @@ from galadril_vision.connectors.postgres.graph import (
 )
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
 
 @pytest.mark.anyio
@@ -829,12 +829,23 @@ async def test_insert_entity_state_geometry_resolution(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("explicit_state_target", [False, True])
 async def test_insert_entity_states_batch_execution(
     mock_postgres_client: _PostgresClientMock,
     postgres_config: PostgresConnectorConfig,
+    explicit_state_target: bool,
 ) -> None:
-    """Confirms empty sequence short-circuit logic and batch processing performance behaviors."""
-    mock_cursor = AsyncMock()
+    """Preserves each state's live receipt alongside its admitted proposal."""
+    rows: list[tuple[str, str, str, str, str | None, datetime, str]] = []
+
+    async def write_states(
+        _query: object,
+        params: list[tuple[str, str, str, str, str | None, datetime, str]],
+    ) -> None:
+        rows.extend(params)
+
+    executemany = AsyncMock(side_effect=write_states)
+    mock_cursor = MagicMock(executemany=executemany)
     mock_conn = _ConnectionMock()
     mock_conn.cursor.return_value = nullcontext(mock_cursor)
     mock_conn.transaction.return_value = nullcontext()
@@ -845,7 +856,7 @@ async def test_insert_entity_states_batch_execution(
     store = GraphStore(mock_postgres_client.client, postgres_config)
 
     await store.insert_entity_states_batch([])
-    mock_cursor.executemany.assert_not_called()
+    executemany.assert_not_awaited()
 
     state = DummyEntityStateRecord(
         entity_id="ent-1",
@@ -855,8 +866,124 @@ async def test_insert_entity_states_batch_execution(
         event_time=datetime.now(),
         tenant_id="t-1",
     )
-    await store.insert_entity_states_batch([state])
-    mock_cursor.executemany.assert_called_once()
+    if explicit_state_target:
+        with patch(
+            "galadril_vision.common.eskg.scoped_instance_id",
+            return_value="state-a",
+        ) as scope_instance:
+            await store.insert_entity_states_batch_on_connection(
+                mock_conn.connection,
+                [state],
+                expected_tenant_id="t-1",
+                gol_target="example::SpatialState",
+                business_values=[({"name": "Entity"}, "business-receipt")],
+            )
+        scope_instance.assert_called_once_with(
+            f"state:ent-1:ev-1:loc:{state.event_time.isoformat()}"
+        )
+    else:
+        await store.insert_entity_states_batch([state])
+
+    executemany.assert_awaited_once()
+    (row,) = rows
+    assert row[:3] == ("ent-1", "ev-1", "loc")
+    assert row[4:] == ("SRID=4326;POINT(20 10)", state.event_time, "t-1")
+    payload = TypeAdapter(dict[str, JsonValue]).validate_json(row[3])
+    if explicit_state_target:
+        assert payload == {
+            "lat": 10,
+            "lon": 20,
+            "gol_value": {"name": "Entity"},
+            "gol_receipt": "business-receipt",
+            "gol_state_symbol_key": "example::SpatialState",
+            "gol_state_id": "state-a",
+            "gol_state_value": {
+                "lat": "10",
+                "lon": "20",
+                "entity_id": "ent-1",
+                "event_id": "ev-1",
+                "state_type": "loc",
+                "event_time": state.event_time.isoformat(),
+                "tenant_id": "t-1",
+            },
+            "gol_state_receipt": "unit-receipt",
+        }
+    else:
+        assert payload == {
+            "lat": 10,
+            "lon": 20,
+            "gol_value": {"lat": 10, "lon": 20},
+            "gol_receipt": "unit-receipt",
+        }
+
+
+@pytest.mark.anyio
+async def test_batch_without_derived_receipt_cannot_write_state(
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    """Refuses a derived row if the live write scope supplies no receipt."""
+
+    @asynccontextmanager
+    async def without_receipt(
+        effects: list[GolEffect], **_kwargs: object
+    ) -> AsyncGenerator[tuple[None, ...]]:
+        yield tuple(None for _ in effects)
+
+    conn = _ConnectionMock()
+    conn.cursor.return_value = nullcontext(MagicMock(executemany=AsyncMock()))
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+    state = EntityStateRecord("ent", "evt", "loc", {}, datetime.now(UTC), "t-1")
+
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.graph.protected_gol_effects",
+            new=without_receipt,
+        ),
+        pytest.raises(
+            GraphOperationError, match="GOL state receipt unavailable"
+        ),
+    ):
+        await store.insert_entity_states_batch_on_connection(
+            conn.connection, [state], expected_tenant_id="t-1"
+        )
+
+    conn.cursor.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("owns_connection", [False, True])
+async def test_state_batch_rejects_mixed_tenants_before_admission(
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+    owns_connection: bool,
+) -> None:
+    """Keeps foreign state evidence out of the selected tenant's GOL scope."""
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+    conn = _ConnectionMock()
+    observed_at = datetime.now(UTC)
+    states = [
+        EntityStateRecord("ent", "evt", "loc", {}, observed_at, "t-1"),
+        EntityStateRecord("ent", "evt", "loc", {}, observed_at, "t-2"),
+    ]
+
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.graph.protected_gol_effects",
+            side_effect=AssertionError("mixed tenant batch reached admission"),
+        ) as admit,
+        pytest.raises(ValueError, match="tenant mismatch"),
+    ):
+        if owns_connection:
+            await store.insert_entity_states_batch(states)
+        else:
+            await store.insert_entity_states_batch_on_connection(
+                conn.connection, states, expected_tenant_id="t-1"
+            )
+
+    admit.assert_not_called()
+    mock_postgres_client.tenant_connection.assert_not_called()
+    conn.cursor.assert_not_called()
 
 
 @pytest.fixture

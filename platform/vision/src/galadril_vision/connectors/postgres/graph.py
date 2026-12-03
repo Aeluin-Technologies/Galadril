@@ -52,6 +52,17 @@ _PROBABILITIES = TypeAdapter(list[tuple[str, float]])
 _SCALAR_EVIDENCE = TypeAdapter(dict[str, int | float])
 
 
+def _derived_state_payload(
+    proposal: dict[str, JsonValue], receipt: str
+) -> dict[str, JsonValue]:
+    """Bind the exact derived state proposal to its durable receipt."""
+    return {
+        **proposal,
+        "gol_value": proposal,
+        "gol_receipt": receipt,
+    }
+
+
 def _cypher_identifier(value: str) -> LiteralString:
     """Validates alphanumeric formatting of a Cypher label or relationship identifier."""
     if not _CYPHER_IDENTIFIER_RE.fullmatch(value):
@@ -1097,11 +1108,7 @@ class GraphStore:
                     "graph_contract", "GOL receipt unavailable"
                 )
             state_json = orjson.dumps(
-                {
-                    **state.state_value,
-                    "gol_value": state.state_value,
-                    "gol_receipt": receipt,
-                }
+                _derived_state_payload(state.state_value, receipt)
             ).decode()
 
             geom_wkt = None
@@ -1150,11 +1157,27 @@ class GraphStore:
         gol_target: str | None = None,
         business_values: list[tuple[dict[str, JsonValue], str]] | None = None,
     ) -> None:
-        """Executes a batch multi-row insertion into a database state hyper-table connection."""
+        """Appends states and their GOL receipts within an open transaction.
+
+        Args:
+            conn: Connection bound to the tenant transaction by the caller.
+            states: Ordered batch of states from the same tenant.
+            expected_tenant_id: Tenant bound to the caller's transaction.
+            gol_target: Optional symbol that authorizes a distinct state value.
+            business_values: Entity proposals and receipts aligned with states
+                when a separate state symbol is configured.
+
+        Raises:
+            ValueError: A state belongs to a different tenant.
+            GolDenied: The batch cannot be authorized by the active GOL scope.
+            GraphOperationError: Required state provenance is unavailable.
+        """
         if not states:
             return
 
         tenant_id = normalize_tenant_id(expected_tenant_id)
+        for state in states:
+            require_same_tenant(tenant_id, state.tenant_id)
         if gol_target and (
             business_values is None or len(business_values) != len(states)
         ):
@@ -1185,15 +1208,14 @@ class GraphStore:
                 zip(states, effects, receipts, strict=True)
             ):
                 require_same_tenant(tenant_id, state.tenant_id)
-                value = state.state_value
+                if not receipt:
+                    raise GraphOperationError(
+                        "graph_contract", "GOL state receipt unavailable"
+                    )
                 if gol_target and business_values is not None:
-                    if not receipt:
-                        raise GraphOperationError(
-                            "graph_contract", "GOL state receipt unavailable"
-                        )
                     business_value, business_receipt = business_values[index]
                     value = {
-                        **value,
+                        **state.state_value,
                         "gol_value": business_value,
                         "gol_receipt": business_receipt,
                         "gol_state_symbol_key": gol_target,
@@ -1201,10 +1223,17 @@ class GraphStore:
                         "gol_state_value": effect.proposal,
                         "gol_state_receipt": receipt,
                     }
+                else:
+                    proposal = effect.proposal
+                    if proposal is None:
+                        raise GraphOperationError(
+                            "graph_contract", "GOL state proposal unavailable"
+                        )
+                    value = _derived_state_payload(proposal, receipt)
                 state_json = orjson.dumps(value).decode()
                 geom_wkt = None
-                if "lat" in state.state_value and "lon" in state.state_value:
-                    geom_wkt = f"SRID=4326;POINT({state.state_value['lon']} {state.state_value['lat']})"
+                if "lat" in value and "lon" in value:
+                    geom_wkt = f"SRID=4326;POINT({value['lon']} {value['lat']})"
 
                 params.append(
                     (
@@ -1231,11 +1260,13 @@ class GraphStore:
     async def insert_entity_states_batch(
         self, states: list[EntityStateRecord]
     ) -> None:
-        """Executes a transactional batch insert for state hyper-table metric entities."""
+        """Appends one tenant's states in an authorized transaction."""
         if not states:
             return
 
         tenant_id = normalize_tenant_id(states[0].tenant_id)
+        for state in states:
+            require_same_tenant(tenant_id, state.tenant_id)
         effects = [
             make_gol_state_effect(
                 operation="write",
