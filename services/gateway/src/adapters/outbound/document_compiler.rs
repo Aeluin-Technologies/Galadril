@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 use tonic::Request;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Channel, Endpoint};
+use tracing::Instrument;
 
 use crate::application::ports::document_compiler::DocumentCompiler;
 
@@ -163,106 +164,109 @@ fn template_preview(
 
 #[async_trait::async_trait]
 impl DocumentCompiler for CompilerClient {
-    #[tracing::instrument(skip_all, name = "document_compiler.templates")]
     async fn templates(
         &self,
         capability: &str,
         operation: TemplateOperation,
     ) -> Result<Value> {
-        match operation {
-            TemplateOperation::DocumentCase { .. } |
-            TemplateOperation::PluginCatalog |
-            TemplateOperation::EnablePlugin { .. } |
-            TemplateOperation::Export { .. } => {
-                anyhow::bail!("Operation requires Gateway orchestration")
-            },
-            TemplateOperation::List { after } => {
-                ensure!(after.len() <= 256, "Invalid catalog cursor");
-                let response = self
-                    .client
-                    .clone()
-                    .list_templates(Self::request(
-                        capability,
-                        proto::ListTemplatesRequest { after },
-                    )?)
-                    .await
-                    .map_err(failure)?
-                    .into_inner();
-                catalog_page(response)
-            },
-            TemplateOperation::Read {
-                template_id,
-                version,
-                path,
-                offset,
-            } => {
-                let template = self
-                    .read_template(
-                        capability,
-                        Self::reference(template_id, version)?,
+        async move {
+            match operation {
+                TemplateOperation::DocumentCase { .. } |
+                TemplateOperation::PluginCatalog |
+                TemplateOperation::EnablePlugin { .. } |
+                TemplateOperation::Export { .. } => {
+                    anyhow::bail!("Operation requires Gateway orchestration")
+                },
+                TemplateOperation::List { after } => {
+                    ensure!(after.len() <= 256, "Invalid catalog cursor");
+                    let response = self
+                        .client
+                        .clone()
+                        .list_templates(Self::request(
+                            capability,
+                            proto::ListTemplatesRequest { after },
+                        )?)
+                        .await
+                        .map_err(failure)?
+                        .into_inner();
+                    catalog_page(response)
+                },
+                TemplateOperation::Read {
+                    template_id,
+                    version,
+                    path,
+                    offset,
+                } => {
+                    let template = self
+                        .read_template(
+                            capability,
+                            Self::reference(template_id, version)?,
+                        )
+                        .await?;
+                    template_preview(&template, path.as_deref(), offset)
+                },
+                TemplateOperation::Put { template } => {
+                    let template = Template {
+                        id: template.id.unwrap_or_default(),
+                        version: String::new(),
+                        owner: String::new(),
+                        name: template.name,
+                        description: template.description,
+                        scope: template.scope,
+                        project: template.project,
+                        plugin: template.plugin,
+                        entrypoint: template.entrypoint,
+                        assets: template.assets,
+                        variables: template.variables,
+                    };
+                    let response = self
+                        .client
+                        .clone()
+                        .put_template(Self::request(
+                            capability,
+                            proto::TemplateArtifact {
+                                manifest_json: serde_json::to_vec(&template)?,
+                            },
+                        )?)
+                        .await
+                        .map_err(failure)?
+                        .into_inner();
+                    Ok(
+                        json!({"template_id":response.template_id,"version":response.version}),
                     )
-                    .await?;
-                template_preview(&template, path.as_deref(), offset)
-            },
-            TemplateOperation::Put { template } => {
-                let template = Template {
-                    id: template.id.unwrap_or_default(),
-                    version: String::new(),
-                    owner: String::new(),
-                    name: template.name,
-                    description: template.description,
-                    scope: template.scope,
-                    project: template.project,
-                    plugin: template.plugin,
-                    entrypoint: template.entrypoint,
-                    assets: template.assets,
-                    variables: template.variables,
-                };
-                let response = self
-                    .client
-                    .clone()
-                    .put_template(Self::request(
-                        capability,
-                        proto::TemplateArtifact {
-                            manifest_json: serde_json::to_vec(&template)?,
-                        },
-                    )?)
-                    .await
-                    .map_err(failure)?
-                    .into_inner();
-                Ok(
-                    json!({"template_id":response.template_id,"version":response.version}),
-                )
-            },
-            TemplateOperation::Publish {
-                template_id,
-                version,
-            } => {
-                self.client
-                    .clone()
-                    .publish_template(Self::request(
-                        capability,
-                        Self::reference(template_id, version)?,
-                    )?)
-                    .await
-                    .map_err(failure)?;
-                Ok(json!({"published":true}))
-            },
-            TemplateOperation::Delete {
-                template_id,
-                version,
-            } => {
-                self.client
-                    .clone()
-                    .delete_template(Self::request(
-                        capability,
-                        Self::reference(template_id, version)?,
-                    )?)
-                    .await
-                    .map_err(failure)?;
-                Ok(json!({"deleted":true}))
-            },
+                },
+                TemplateOperation::Publish {
+                    template_id,
+                    version,
+                } => {
+                    self.client
+                        .clone()
+                        .publish_template(Self::request(
+                            capability,
+                            Self::reference(template_id, version)?,
+                        )?)
+                        .await
+                        .map_err(failure)?;
+                    Ok(json!({"published":true}))
+                },
+                TemplateOperation::Delete {
+                    template_id,
+                    version,
+                } => {
+                    self.client
+                        .clone()
+                        .delete_template(Self::request(
+                            capability,
+                            Self::reference(template_id, version)?,
+                        )?)
+                        .await
+                        .map_err(failure)?;
+                    Ok(json!({"deleted":true}))
+                },
+            }
         }
+        .instrument(tracing::info_span!("document_compiler.templates"))
+        .await
     }
 
     async fn compile(
