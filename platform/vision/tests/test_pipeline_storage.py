@@ -24,6 +24,7 @@ from galadril_vision.common.pipelines import (
 )
 from galadril_vision.common.schemas import CanonicalRecord
 from galadril_vision.streaming.app import ServiceRole, build_stream_app
+from galadril_vision.streaming.codec import AvroMessageDecoder
 from galadril_vision.streaming.handlers import AvroEnvelope, IngressHandler
 from galadril_vision.streaming.topics import TopicLayout
 
@@ -421,11 +422,15 @@ def test_shared_ingress_dispatches_only_matching_tenant_handlers() -> None:
     )
 
     async def publish_to_ingress() -> None:
+        decode = AsyncMock(
+            spec=AvroMessageDecoder,
+            return_value=envelope.model_dump(mode="json"),
+        )
         with (
             patch("galadril_vision.streaming.app.IngressHandler", handler_for),
             patch(
-                "galadril_vision.streaming.app.AvroMessageDecoder.__call__",
-                return_value=envelope.model_dump(mode="json"),
+                "galadril_vision.streaming.app.AvroMessageDecoder",
+                return_value=decode,
             ),
             patch(
                 "galadril_vision.streaming.app.EventNormalizer.normalize",
@@ -441,6 +446,7 @@ def test_shared_ingress_dispatches_only_matching_tenant_handlers() -> None:
             assert isinstance(broker, KafkaBroker)
             async with TestKafkaBroker(broker) as kafka:
                 await kafka.publish(b"test Avro frame", "raw")
+        decode.assert_awaited_once()
 
     asyncio.run(publish_to_ingress())
 
