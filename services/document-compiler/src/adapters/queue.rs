@@ -307,15 +307,20 @@ impl Queue {
     /// Reports an absent or foreign job as not found and propagates database
     /// failures.
     pub fn cancel(&mut self, tenant: &str, id: &str) -> Result<Job> {
-        diesel::update(
+        let cancelled = diesel::update(
             jobs::compilation_jobs
                 .find(id)
                 .filter(jobs::tenant.eq(tenant))
                 .filter(jobs::status.eq_any(["queued", "running"])),
         )
         .set(jobs::status.eq("cancelled"))
-        .execute(&mut self.connection)?;
-        self.get(tenant, id)
+        .returning(QueueRow::as_returning())
+        .get_result::<QueueRow>(&mut self.connection)
+        .optional()?;
+        match cancelled {
+            Some(row) => Ok(row.into()),
+            None => self.get(tenant, id),
+        }
     }
 }
 
@@ -379,5 +384,70 @@ impl crate::ports::JobQueue for QueueHandle {
             )
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use diesel::connection::InstrumentationEvent;
+
+    use super::*;
+
+    #[test]
+    fn cancellation_survives_immediate_retention_cleanup() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("queue.db");
+        let mut writer = Queue::open(&path)?;
+        let item = NewJob {
+            id: "a".repeat(64),
+            tenant: "tenant".into(),
+            actor: "actor".into(),
+            generation: "generation".into(),
+            fingerprint: "b".repeat(64),
+            capability: "c".repeat(64),
+            template_id: "d".repeat(32),
+            template_version: "e".repeat(64),
+        };
+        writer.enqueue(&item, 0)?;
+
+        let deadline = 7 * 24 * 60 * 60 * 1_000;
+        let mut retention = Some(Queue::open(&path)?);
+        let (retired, outcome) = std::sync::mpsc::channel();
+        writer.connection.set_instrumentation(
+            move |event: InstrumentationEvent<'_>| {
+                // Model another controller acting immediately after the
+                // cancellation commits, before the first caller can continue.
+                if let InstrumentationEvent::FinishQuery {
+                    query,
+                    error: None,
+                    ..
+                } = event &&
+                    query.to_string().starts_with("UPDATE") &&
+                    let Some(mut retention) = retention.take()
+                {
+                    let result =
+                        retention.expired(deadline).and_then(|jobs| {
+                            let [expired] = jobs.as_slice() else {
+                                anyhow::bail!(
+                                    "Expected one cancelled expired job"
+                                );
+                            };
+                            retention.forget(expired)
+                        });
+                    assert!(
+                        retired.send(result).is_ok(),
+                        "Retirement receiver dropped"
+                    );
+                }
+            },
+        );
+
+        let cancelled = writer.cancel(&item.tenant, &item.id);
+        outcome.try_recv()??;
+        let cancelled = cancelled?;
+        assert_eq!(cancelled.id, item.id);
+        assert_eq!(cancelled.status, "cancelled");
+        assert!(writer.get(&item.tenant, &item.id).is_err());
+        Ok(())
     }
 }
