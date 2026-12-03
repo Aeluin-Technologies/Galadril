@@ -10,9 +10,12 @@ use galadril_document_compiler::proto::{self};
 use galadril_document_compiler::tools::{CompileInput, TemplateOperation};
 use serde_json::{Value, json};
 use tonic::Request;
+use tonic::metadata::MetadataValue;
 use tonic::transport::{Channel, Endpoint};
 
 use crate::application::ports::document_compiler::DocumentCompiler;
+
+const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct CompilerClient {
     client: DocumentCompilerClient<Channel>,
@@ -31,7 +34,7 @@ impl CompilerClient {
         );
         let channel = Endpoint::from_shared(endpoint.to_owned())?
             .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(30))
+            .timeout(RPC_TIMEOUT)
             .connect_lazy();
         Ok(Self {
             client: DocumentCompilerClient::new(channel)
@@ -54,10 +57,14 @@ impl CompilerClient {
                 capability.bytes().all(|c| c.is_ascii_hexdigit()),
             "Invalid delegation"
         );
+        let mut authorization: MetadataValue<_> =
+            format!("Bearer {capability}").parse()?;
+        authorization.set_sensitive(true);
         let mut request = Request::new(value);
         request
             .metadata_mut()
-            .insert("authorization", format!("Bearer {capability}").parse()?);
+            .insert("authorization", authorization);
+        request.set_timeout(RPC_TIMEOUT);
         Ok(request)
     }
 
@@ -290,3 +297,7 @@ impl DocumentCompiler for CompilerClient {
         Ok(pdf)
     }
 }
+
+#[cfg(test)]
+#[path = "document_compiler_tests.rs"]
+mod tests;
