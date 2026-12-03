@@ -6,15 +6,25 @@ import ast
 import math
 import re
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import PurePosixPath
+from typing import (
+    Literal,
+    Protocol,
+    TypedDict,
+    TypeGuard,
+    Unpack,
+    runtime_checkable,
+)
 
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.colors import is_color_like
 from matplotlib.figure import Figure
 from matplotlib.text import Text
+from numpy.typing import NDArray
 from pydantic_monty import ClassInstance
 
 _RENDER_LOCK = threading.Lock()
@@ -27,18 +37,32 @@ _SCATTER_STYLES = _PATCH_STYLES | {"marker"}
 
 
 def number(value: object) -> float:
+    """Convert a representable real callback value to a finite float."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("Expected finite numbers")
-    converted = float(value)
+    try:
+        converted = float(value)
+    except OverflowError:
+        raise ValueError("Expected finite numbers") from None
     if not math.isfinite(converted):
         raise ValueError("Expected finite numbers")
     return converted
 
 
+def _is_series(value: object) -> TypeGuard[Sequence[object]]:
+    return isinstance(value, (list, tuple))
+
+
 def vector(value: object) -> list[float]:
-    if not isinstance(value, (list, tuple)) or len(value) > _MAX_POINTS:
+    """Parse a bounded Monty list or tuple of finite numbers."""
+    if not _is_series(value) or len(value) > _MAX_POINTS:
         raise ValueError("Use at most 2048 numbers per series")
     return [number(item) for item in value]
+
+
+def _require_finite_samples(values: NDArray[np.float64]) -> None:
+    if not np.isfinite(values).all():
+        raise ValueError("Calculation result must be finite")
 
 
 class Numbers:
@@ -49,20 +73,26 @@ class Numbers:
     def array(self, values: object) -> list[float]:
         return vector(values)
 
-    def linspace(self, start: float, stop: float, num: int = 50) -> list[float]:
+    def linspace(
+        self, start: object, stop: object, num: object = 50
+    ) -> list[float]:
         if (
             isinstance(num, bool)
             or not isinstance(num, int)
             or not 1 <= num <= _MAX_POINTS
         ):
             raise ValueError("Use 1 to 2048 samples")
-        return [
-            float(item)
-            for item in np.linspace(number(start), number(stop), num)
-        ]
+        first, last = number(start), number(stop)
+        if num == 1:
+            return [first]
+        if not math.isfinite(last - first):
+            raise ValueError("Sampling requires a finite span")
+        samples = np.linspace(first, last, num)
+        _require_finite_samples(samples)
+        return [float(item) for item in samples]
 
     def arange(
-        self, start: float, stop: float | None = None, step: float = 1
+        self, start: object, stop: object = None, step: object = 1
     ) -> list[float]:
         first, last = (
             (0.0, number(start))
@@ -76,7 +106,9 @@ class Numbers:
             or abs((last - first) / stride) > _MAX_POINTS
         ):
             raise ValueError("Use at most 2048 samples and a nonzero step")
-        return [float(item) for item in np.arange(first, last, stride)]
+        samples = np.arange(first, last, stride)
+        _require_finite_samples(samples)
+        return [float(item) for item in samples]
 
     def sin(self, values: object) -> float | list[float]:
         return self._map(values, "sin")
@@ -90,16 +122,21 @@ class Numbers:
     def sqrt(self, values: object) -> float | list[float]:
         return self._map(values, "sqrt")
 
-    def _map(self, values: object, operation: str) -> float | list[float]:
+    def _map(
+        self, values: object, operation: Literal["sin", "cos", "exp", "sqrt"]
+    ) -> float | list[float]:
         callback = {
             "sin": math.sin,
             "cos": math.cos,
             "exp": math.exp,
             "sqrt": math.sqrt,
         }[operation]
-        if isinstance(values, (list, tuple)):
-            return [number(callback(item)) for item in vector(values)]
-        return number(callback(number(values)))
+        try:
+            if _is_series(values):
+                return [number(callback(item)) for item in vector(values)]
+            return number(callback(number(values)))
+        except OverflowError:
+            raise ValueError("Calculation result must be finite") from None
 
     def mean(self, values: object) -> float:
         data = vector(values)
@@ -123,16 +160,33 @@ class Numbers:
         return max(vector(values))
 
 
-def label(value: str) -> str:
+def label(value: object) -> str:
     if not isinstance(value, str) or len(value) > 256:
         raise ValueError("Chart labels must not exceed 256 characters")
     return value
 
 
+class _ChartStyle(TypedDict, total=False):
+    color: str
+    linewidth: float
+    alpha: float
+    linestyle: str
+    marker: str
+    markersize: float
+
+
+def _bounded_style(value: object, maximum: float) -> float:
+    converted = number(value)
+    if not 0 <= converted <= maximum:
+        raise ValueError("Chart style exceeds limit")
+    return converted
+
+
 def style_options(
     options: dict[str, object], supported: frozenset[str] = _LINE_STYLES
-) -> dict[str, object]:
+) -> _ChartStyle:
     """Validate literal styling before native Matplotlib sees user values."""
+    style: _ChartStyle = {}
     for key, value in options.items():
         if key not in supported:
             raise ValueError("Unsupported chart style")
@@ -143,10 +197,13 @@ def style_options(
                 or not is_color_like(value)
             ):
                 raise ValueError("Use a named color or a hex color")
-        elif key in {"linewidth", "alpha", "markersize"}:
-            maximum = {"linewidth": 10, "alpha": 1, "markersize": 30}[key]
-            if not 0 <= number(value) <= maximum:
-                raise ValueError("Chart style exceeds limit")
+            style["color"] = value
+        elif key == "linewidth":
+            style["linewidth"] = _bounded_style(value, 10)
+        elif key == "alpha":
+            style["alpha"] = _bounded_style(value, 1)
+        elif key == "markersize":
+            style["markersize"] = _bounded_style(value, 30)
         elif key == "linestyle":
             if not isinstance(value, str) or value not in {
                 "-",
@@ -157,6 +214,7 @@ def style_options(
                 "None",
             }:
                 raise ValueError("Unsupported line style")
+            style["linestyle"] = value
         elif key == "marker":
             if not isinstance(value, str) or value not in {
                 "",
@@ -170,30 +228,133 @@ def style_options(
                 "*",
             }:
                 raise ValueError("Unsupported marker")
+            style["marker"] = value
         else:
             raise ValueError("Unsupported chart style")
-    return options
+    return style
+
+
+type _SeriesKind = Literal["line", "scatter", "bar", "hline", "vline"]
+
+
+@runtime_checkable
+class _PlotAxes(Protocol):
+    """Restricted adapter surface for pinned Matplotlib's broad style kwargs."""
+
+    def plot(
+        self,
+        x: list[float],
+        y: list[float],
+        fmt: str,
+        /,
+        *,
+        label: str,
+        **style: Unpack[_ChartStyle],
+    ) -> object: ...
+
+    def scatter(
+        self,
+        x: list[float],
+        y: list[float],
+        /,
+        *,
+        label: str,
+        **style: Unpack[_ChartStyle],
+    ) -> object: ...
+
+    def bar(
+        self,
+        x: list[float],
+        y: list[float],
+        /,
+        *,
+        label: str,
+        **style: Unpack[_ChartStyle],
+    ) -> object: ...
+
+    def axhline(
+        self,
+        y: float,
+        /,
+        *,
+        xmin: float,
+        xmax: float,
+        **style: Unpack[_ChartStyle],
+    ) -> object: ...
+
+    def axvline(
+        self,
+        x: float,
+        /,
+        *,
+        ymin: float,
+        ymax: float,
+        **style: Unpack[_ChartStyle],
+    ) -> object: ...
+
+    def set_title(
+        self, label: str, /, *, parse_math: Literal[False]
+    ) -> object: ...
+    def set_xlabel(
+        self, label: str, /, *, parse_math: Literal[False]
+    ) -> object: ...
+    def set_ylabel(
+        self, label: str, /, *, parse_math: Literal[False]
+    ) -> object: ...
+    def grid(self, visible: bool, /, **style: Unpack[_ChartStyle]) -> None: ...
+    def legend(self) -> object: ...
+
+
+@runtime_checkable
+class _PngFigure(Protocol):
+    """Render only to an in-memory PNG target."""
+
+    def savefig(
+        self,
+        target: BytesIO,
+        /,
+        *,
+        format: Literal["png"],
+        metadata: dict[str, str],
+    ) -> None: ...
+
+
+def _plot_axes(axes: object) -> _PlotAxes:
+    if not isinstance(axes, _PlotAxes):
+        raise ValueError("Chart axes unavailable")
+    return axes
+
+
+def _chart_png(figure: object) -> bytes:
+    if not isinstance(figure, _PngFigure):
+        raise ValueError("Chart renderer unavailable")
+    with BytesIO() as buffer:
+        figure.savefig(buffer, format="png", metadata={"Software": "Galadril"})
+        result = buffer.getvalue()
+    if len(result) > 131072:
+        raise ValueError("Chart output exceeds limit")
+    return result
 
 
 @dataclass(slots=True)
 class Plot:
     series: list[
-        tuple[str, list[float], list[float], str, str, dict[str, object]]
+        tuple[_SeriesKind, list[float], list[float], str, str, _ChartStyle]
     ] = field(default_factory=list)
     heading: str = ""
     horizontal: str = ""
     vertical: str = ""
     legends: bool = False
     gridlines: bool = False
-    grid_style: dict[str, object] = field(default_factory=dict)
+    grid_style: _ChartStyle = field(default_factory=lambda: _ChartStyle())
 
     def plot(
         self,
         x: object,
         y: object = None,
-        fmt: str = "",
+        fmt: object = "",
         *,
-        label: str = "",
+        label: object = "",
         **style: object,
     ) -> None:
         if not isinstance(fmt, str) or not re.fullmatch(
@@ -203,24 +364,24 @@ class Plot:
         self._series("line", x, y, fmt, label, style)
 
     def scatter(
-        self, x: object, y: object, *, label: str = "", **style: object
+        self, x: object, y: object, *, label: object = "", **style: object
     ) -> None:
         self._series("scatter", x, y, "", label, style)
 
     def bar(
-        self, x: object, height: object, *, label: str = "", **style: object
+        self, x: object, height: object, *, label: object = "", **style: object
     ) -> None:
         self._series("bar", x, height, "", label, style)
 
     def axhline(
-        self, y: float = 0, xmin: float = 0, xmax: float = 1, **style: object
+        self, y: object = 0, xmin: object = 0, xmax: object = 1, **style: object
     ) -> None:
         if not 0 <= number(xmin) <= number(xmax) <= 1:
             raise ValueError("Use a bounded axis span")
         self._series("hline", [xmin, xmax], [y, y], "", "", style)
 
     def axvline(
-        self, x: float = 0, ymin: float = 0, ymax: float = 1, **style: object
+        self, x: object = 0, ymin: object = 0, ymax: object = 1, **style: object
     ) -> None:
         if not 0 <= number(ymin) <= number(ymax) <= 1:
             raise ValueError("Use a bounded axis span")
@@ -229,9 +390,9 @@ class Plot:
     def set(
         self,
         *,
-        title: str | None = None,
-        xlabel: str | None = None,
-        ylabel: str | None = None,
+        title: object = None,
+        xlabel: object = None,
+        ylabel: object = None,
     ) -> None:
         if title is not None:
             self.title(title)
@@ -242,11 +403,11 @@ class Plot:
 
     def _series(
         self,
-        kind: str,
+        kind: _SeriesKind,
         x: object,
         y: object,
         fmt: str,
-        heading: str,
+        heading: object,
         style: dict[str, object],
     ) -> None:
         horizontal = vector(x)
@@ -277,13 +438,13 @@ class Plot:
             )
         )
 
-    def title(self, value: str) -> None:
+    def title(self, value: object) -> None:
         self.heading = label(value)
 
-    def xlabel(self, value: str) -> None:
+    def xlabel(self, value: object) -> None:
         self.horizontal = label(value)
 
-    def ylabel(self, value: str) -> None:
+    def ylabel(self, value: object) -> None:
         self.vertical = label(value)
 
     set_title = title
@@ -291,7 +452,7 @@ class Plot:
     set_ylabel = ylabel
 
     def subplots(
-        self, nrows: int = 1, ncols: int = 1, *, figsize: object = None
+        self, nrows: object = 1, ncols: object = 1, *, figsize: object = None
     ) -> tuple[ClassInstance, ClassInstance]:
         """Expose one bounded figure and axes without native object traversal."""
         if (
@@ -326,11 +487,12 @@ class Plot:
     def legend(self) -> None:
         self.legends = True
 
-    def grid(self, visible: bool = True, **style: object) -> None:
+    def grid(self, visible: object = True, **style: object) -> None:
         if not isinstance(visible, bool):
             raise ValueError("Expected a boolean")
+        validated = style_options(style, _PATCH_STYLES)
         self.gridlines = visible
-        self.grid_style = style_options(style, _PATCH_STYLES)
+        self.grid_style = validated
 
     def show(self) -> None:
         return None
@@ -344,7 +506,7 @@ class Plot:
             if len(size) != 2 or any(not 1 <= item <= 10 for item in size):
                 raise ValueError("Use a bounded figure size")
 
-    def savefig(self, filename: str) -> None:
+    def savefig(self, filename: object) -> None:
         if (
             not isinstance(filename, str)
             or PurePosixPath(filename).name != filename
@@ -362,7 +524,7 @@ class Plot:
         with _RENDER_LOCK:
             figure = Figure(figsize=(6, 4), dpi=100)
             FigureCanvasAgg(figure)
-            axes = figure.subplots()
+            axes = _plot_axes(figure.subplots())
             for kind, x, y, fmt, heading, style in self.series:
                 if kind == "scatter":
                     axes.scatter(x, y, label=heading, **style)
@@ -382,14 +544,7 @@ class Plot:
                 axes.legend()
             for text in figure.findobj(Text):
                 text.set_parse_math(False)
-            buffer = BytesIO()
-            figure.savefig(
-                buffer, format="png", metadata={"Software": "Galadril"}
-            )
-            result = buffer.getvalue()
-            if len(result) > 131072:
-                raise ValueError("Chart output exceeds limit")
-            return result
+            return _chart_png(figure)
 
 
 def scientific_source(code: str, plot: Plot) -> tuple[str, dict[str, object]]:
@@ -512,5 +667,5 @@ def scientific_source(code: str, plot: Plot) -> tuple[str, dict[str, object]]:
                 ]
             return node
 
-    rewritten = ast.fix_missing_locations(Imports().visit(tree))
+    rewritten = ast.fix_missing_locations(Imports().generic_visit(tree))
     return ast.unparse(rewritten), bindings
