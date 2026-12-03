@@ -511,9 +511,36 @@ test("authors can link, connect, inspect, and validate a pinned pipeline", async
   await page.goto("/pipeline/new");
   const initialInput = page.locator('[data-step-kind="source"]');
   await expect(initialInput).toBeVisible({ timeout: 60000 });
-  await expect
-    .poll(async () => (await initialInput.boundingBox())?.width ?? 0)
-    .toBeLessThanOrEqual(270);
+  const inputWidth = async () => (await initialInput.boundingBox())?.width ?? 0;
+  await expect.poll(inputWidth).toBeLessThanOrEqual(270);
+
+  const canvas = page.getByRole("region", {
+    name: "Pipeline canvas",
+    exact: true,
+  });
+  const fittedWidth = await inputWidth();
+  const zoomIn = canvas.getByRole("button", { name: "Zoom in", exact: true });
+  await zoomIn.press("Enter");
+  await expect.poll(inputWidth).toBeGreaterThan(fittedWidth + 5);
+  await canvas
+    .getByRole("button", { name: "Zoom out", exact: true })
+    .press("Space");
+  await expect.poll(inputWidth).toBeLessThanOrEqual(fittedWidth + 2);
+
+  await zoomIn.press("Enter");
+  await expect.poll(inputWidth).toBeGreaterThan(fittedWidth + 5);
+  await canvas
+    .getByRole("button", { name: "Fit pipeline to view", exact: true })
+    .press("Enter");
+  await expect.poll(inputWidth).toBeLessThanOrEqual(fittedWidth + 2);
+
+  const legend = canvas.getByText("Block types", { exact: true });
+  const legendPanel = canvas.locator("details", { hasText: "Block types" });
+  await legend.press("Enter");
+  await expect(legendPanel.getByText("Sources", { exact: true })).toBeVisible();
+  await legend.press("Enter");
+  await expect(legendPanel).toHaveJSProperty("open", false);
+
   await page.getByRole("button", { name: "Add a block", exact: true }).click();
   await page.getByRole("menuitem", { name: /Use another pipeline/ }).click();
   const picker = page.getByRole("dialog", { name: "Choose a pipeline" });
@@ -529,6 +556,12 @@ test("authors can link, connect, inspect, and validate a pinned pipeline", async
   await expect(page.locator('[data-step-kind="pipeline"]')).toHaveCount(0);
   await page.keyboard.press("ControlOrMeta+Shift+z");
   await expect(page.locator('[data-step-kind="pipeline"]')).toHaveCount(1);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Delete");
+  await expect(canvas.locator("[data-pipeline-node]")).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(canvas.locator("[data-pipeline-node]")).toHaveCount(2);
+
   const node = page.locator('[data-step-kind="pipeline"]');
   await node.getByRole("button", { name: "Configure block" }).click();
   const settings = page.getByRole("region", { name: "Configure block" });
@@ -578,9 +611,7 @@ test("authors can link, connect, inspect, and validate a pinned pipeline", async
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
-  await page
-    .getByRole("region", { name: "Pipeline canvas", exact: true })
-    .scrollIntoViewIfNeeded();
+  await canvas.scrollIntoViewIfNeeded();
   await expect(node).toBeInViewport({ ratio: 0.5 });
   await page.screenshot({
     path: testInfo.outputPath("pipeline-mobile.png"),
