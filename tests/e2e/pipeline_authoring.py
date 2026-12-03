@@ -18,7 +18,11 @@ async def exercise_pipeline_authoring(
     """Exercises the public contract through real IAM, Registry and immutable storage."""
     await exercise_gol_plugin_authoring(gateway, token, outsider_token)
     identifier = "e2e_authoring"
-    incomplete = {"name": "E2E authoring", "sources": [], "pipeline": []}
+    incomplete: Mapping[str, object] = {
+        "name": "E2E authoring",
+        "sources": (),
+        "pipeline": (),
+    }
     query = """
       mutation Author($id:String!,$name:String!,$definition:JSON!,$command:JSON!,$head:String) {
         authorPipeline(pipelineId:$id,name:$name,definition:$definition,command:$command,
@@ -64,7 +68,7 @@ async def exercise_pipeline_authoring(
             head,
             outsider_token,
         )
-    complete = {
+    complete: Mapping[str, object] = {
         "name": "E2E authoring",
         "sources": [
             {
@@ -89,7 +93,7 @@ async def exercise_pipeline_authoring(
             }
         },
     }
-    for command in [
+    commands: tuple[Mapping[str, object], ...] = (
         {"operation": "save_draft", "branch": "main"},
         {
             "operation": "create_branch",
@@ -100,7 +104,8 @@ async def exercise_pipeline_authoring(
         {"operation": "merge", "proposal_id": "review", "resolutions": {}},
         {"operation": "approve"},
         {"operation": "publish"},
-    ]:
+    )
+    for command in commands:
         value = await author(command, complete, head)
         head = value.get("headRevisionId")
         assert isinstance(head, str)
