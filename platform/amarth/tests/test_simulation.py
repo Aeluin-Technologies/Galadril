@@ -1,6 +1,7 @@
 """Tests for DoWhy-backed intervention and counterfactual simulation."""
 
-from unittest.mock import MagicMock, patch
+from collections.abc import Callable, Mapping
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 
 import networkx as nx
 import numpy as np
@@ -110,6 +111,8 @@ def test_fit_assigns_root_and_child_mechanisms() -> None:
     frame = pd.DataFrame({"cause": [1.0, 2.0], "outcome": [2.0, 4.0]})
     model = MagicMock()
     model.graph = graph
+    set_mechanism = Mock()
+    model.set_causal_mechanism = set_mechanism
     root_mechanism = object()
     child_mechanism = object()
     with (
@@ -131,18 +134,16 @@ def test_fit_assigns_root_and_child_mechanisms() -> None:
         ),
         patch("amarth.simulation.gcm.fit") as fit,
     ):
-        simulator = WhatIfSimulator.fit(frame, graph)
+        WhatIfSimulator.fit(frame, graph)
 
-    assert simulator._model is model
-    assert model.set_causal_mechanism.call_args_list[0].args == (
-        "cause",
-        root_mechanism,
+    set_mechanism.assert_has_calls(
+        [
+            call("cause", root_mechanism),
+            call("outcome", child_mechanism),
+        ]
     )
-    assert model.set_causal_mechanism.call_args_list[1].args == (
-        "outcome",
-        child_mechanism,
-    )
-    fit.assert_called_once()
+    assert set_mechanism.call_count == 2
+    fit.assert_called_once_with(model, ANY)
 
 
 def test_intervention_and_counterfactual_delegate_atomic_functions() -> None:
@@ -151,24 +152,29 @@ def test_intervention_and_counterfactual_delegate_atomic_functions() -> None:
     frame = pd.DataFrame({"cause": [1.0, 2.0], "outcome": [2.0, 4.0]})
     simulator = WhatIfSimulator.fit(frame, graph)
     expected = pd.DataFrame({"outcome": [4.0]})
+    applied_values: list[float] = []
+
+    def sample(
+        _model: object,
+        interventions: Mapping[str, Callable[[object], float]],
+        **_options: object,
+    ) -> pd.DataFrame:
+        applied_values.append(interventions["cause"](99.0))
+        return expected
+
     with (
         patch(
-            "amarth.simulation.gcm.interventional_samples",
-            return_value=expected,
-        ) as intervene,
+            "amarth.simulation.gcm.interventional_samples", side_effect=sample
+        ),
         patch(
-            "amarth.simulation.gcm.counterfactual_samples",
-            return_value=expected,
-        ) as counterfactual,
+            "amarth.simulation.gcm.counterfactual_samples", side_effect=sample
+        ),
     ):
         assert simulator.intervene({"cause": 2.0}, sample_count=7) is expected
         observed = pd.DataFrame({"cause": [1.0], "outcome": [2.0]})
         assert simulator.counterfactual(observed, {"cause": 3.0}) is expected
 
-    intervention = intervene.call_args.args[1]["cause"]
-    counterfactual_intervention = counterfactual.call_args.args[1]["cause"]
-    assert intervention(99.0) == 2.0
-    assert counterfactual_intervention(99.0) == 3.0
+    assert applied_values == [2.0, 3.0]
 
 
 def test_intervention_and_removal_reject_unknown_or_invalid_input() -> None:
