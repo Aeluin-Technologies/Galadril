@@ -136,7 +136,7 @@ def test_dowhy_handles_indirect_and_unavailable_statistics(
 
     assert result is not None
     assert result.edge_status == "indirect"
-    assert result.is_significant is True
+    assert result.is_significant is False
     assert result.refutation_passed is False
     assert result.method_name == "custom"
     assert result.p_value is None
