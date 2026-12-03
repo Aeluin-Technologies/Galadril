@@ -782,13 +782,32 @@ replay with the updated dependency and browser lots.
 · [Rust](https://app.buildbuddy.io/invocation/8e94a57d-cf3e-4c19-89e8-2175c15dde51)
 · [Architecture](https://app.buildbuddy.io/invocation/9fe34902-fb87-4f63-936f-5ec49fed5066).
 
-The compiler semaphore is the new shared Rust owner in production since
-`3e356a9b4`. Its owned permit follows the worker into asynchronous cleanup
-and keeps admission bounded until cleanup completes. Other `Arc` additions
-in the diff are test fixtures. The added Rust MPSC channel controls a
-test-only blocking task. Production uses the existing bounded queues
-and assigns the Vision publication lifecycle to the serving task, which signals
-readiness with one event and is joined before replacement.
+Since `3e356a9b4`, Registry owns the GOL authority configuration and external
+type registry directly, and Gateway's `DocumentRetrieval` owns its index through
+`Box`. Registry's public clone still works and now copies the two configurations.
+Its production callers borrow them. The serving tasks still share `Registry`
+and `DocumentRetrieval` at their independent lifecycle boundaries. No latency
+or throughput change was measured for these ownership changes.
+[Registry qualification](https://app.buildbuddy.io/invocation/2f4e8dcc-6804-4b0d-bf11-43f4d6513bf3)
+· [Gateway qualification](https://app.buildbuddy.io/invocation/b5b3c5f0-045a-4f5c-9eb6-995563543ea8).
+
+The compiler semaphore is the new shared Rust owner in production. Its owned
+permit follows the worker into asynchronous cleanup and keeps admission bounded
+until cleanup completes. The added Rust MPSC channel controls a test-only
+blocking task. The existing Gateway conversation channel remains bounded at
+256 chunks. It detaches slow subscribers while persistence continues, and the
+subscriber can resume through `generationEvents`. Vision's serving task owns
+the publication lifecycle, signals readiness with one event, and is joined
+before replacement.
+
+The independent libSQL queue benchmark used one WAL fixture at 1, 4, 16, and 32
+producers. At 32 producers in the write workload, per-call p95 was 22.74–23.43 ms,
+mutex wait was 21.98–22.29 ms, and dispatch to the blocking pool was 0.47–0.61 ms.
+The serialized connection remains the limiting resource in this benchmark.
+The mutex stays in place. Tests also establish durable completion after a
+caller drops an in-flight call, idempotent replay, and rejection of a stale
+completion after explicit cancellation.
+[BuildBuddy benchmark and contract tests](https://app.buildbuddy.io/invocation/e7487c17-933e-4ba5-a193-27232e1cf6e5).
 
 The isolated `filelock` 4.2.1 override aligns the two Python locks. Both
 versions pass the same four BuildBuddy targets, including mutual exclusion
@@ -803,14 +822,28 @@ plan resolves both the minimum and the default selected version.
 · [Standalone plan](https://app.buildbuddy.io/invocation/ae111a59-e46d-4004-80ef-6eb68aa11c1b).
 
 Both previously failing core targets pass together on `17619107c` with
-fresh test results. Rustdoc passes on that revision. The periodic assistant
+fresh test results. Rustdoc passes on that revision. Its strict report has
+2,425 errors across 552 files, down from 4,358 on the starting revision.
+The periodic assistant
 scenario passes in 899.3 seconds after authenticating the two negative-case
 tenants before asserting the Pengolo refusals. The latest global replay at
 `0e267c2a6` includes the password-flow browser synchronizations and the
 FileLock update.
 [Core regressions](https://app.buildbuddy.io/invocation/d99ad7a2-166f-4e1f-ab37-bce43d715860)
 · [Rustdoc](https://app.buildbuddy.io/invocation/b085533f-1851-4839-8860-2c8a0fe94b72)
+· [Typing](https://app.buildbuddy.io/invocation/e890545a-46df-43f9-a6db-f83c372e63d5)
 · [Periodic assistant](https://app.buildbuddy.io/invocation/1af7da3b-dfa8-434f-9d11-86e0eaf8f4f6).
+
+Scribe redaction enforces the 128-page PDF limit before page editing, checks
+parser page-count agreement, and reports malformed UTF-8 and RE2 values without
+embedding payload details. The strict comparison on the same scope resolves
+46 diagnostics without new signatures. PDFium accounts for the remaining 45
+engine diagnostics, and 10 diagnostics remain in the test module. The first
+lot's focused coverage records `_edit_pdf` at 43.08 and `_redact_pdf` at 55.33.
+[PDF limits](https://app.buildbuddy.io/invocation/bf3052d0-2588-45ed-99a7-85eee80d60c5)
+· [RE2 regression and consumers](https://app.buildbuddy.io/invocation/bce6112c-e02d-4157-a545-a96c76a7d8c1)
+· [Typing](https://app.buildbuddy.io/invocation/3c1f802b-e433-4e94-8979-62b0f15a326b)
+· [Focused coverage](https://app.buildbuddy.io/invocation/b29d3eef-d147-4abc-b7ea-df79cad86ba5).
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
