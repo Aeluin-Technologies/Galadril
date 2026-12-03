@@ -639,11 +639,35 @@ test("authors can link, connect, inspect, and validate a pinned pipeline", async
   await settings
     .getByRole("textbox", { name: "Expected value", exact: true })
     .fill("2026-10-23");
+  const metadataKeys = settings.getByRole("textbox", {
+    name: "Metadata key",
+    exact: true,
+  });
+  const metadataValues = settings.getByRole("textbox", {
+    name: "Expected value",
+    exact: true,
+  });
+  await settings
+    .getByRole("button", { name: "Add condition", exact: true })
+    .click();
+  await metadataKeys.nth(1).fill("record.metadata.title");
+  await metadataValues.nth(1).fill("Filing receipt");
   await settings.getByRole("button", { name: "Apply changes" }).click();
   await router.getByRole("button", { name: "Configure block" }).click();
-  await expect(
-    settings.getByRole("textbox", { name: "Expected value", exact: true }),
-  ).toHaveValue("2026-10-23");
+  await expect(metadataKeys.nth(0)).toHaveValue("record.metadata.date");
+  await expect(metadataValues.nth(0)).toHaveValue("2026-10-23");
+  await expect(metadataKeys.nth(1)).toHaveValue("record.metadata.title");
+  await expect(metadataValues.nth(1)).toHaveValue("Filing receipt");
+
+  await settings
+    .getByRole("button", { name: "Delete", exact: true })
+    .nth(1)
+    .click();
+  await settings.getByRole("button", { name: "Apply changes" }).click();
+  await router.getByRole("button", { name: "Configure block" }).click();
+  await expect(metadataKeys).toHaveCount(1);
+  await expect(metadataValues).toHaveValue("2026-10-23");
+
   await settings
     .getByRole("combobox", { name: "Routing method", exact: true })
     .last()

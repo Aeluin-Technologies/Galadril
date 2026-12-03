@@ -8,12 +8,13 @@ const models = ref<Array<{ alias: string; model: string }>>([]);
 const failed = ref(false),
   loading = ref(false);
 let generation = 0;
-function param(key: string, value: Json) {
+const param = (key: string, value: Json) => {
   config.value = {
     ...config.value,
     params: { ...config.value.params, [key]: value },
   };
-}
+};
+
 function labels(value: string | undefined) {
   const result = (value ?? "")
     .split(",")
@@ -28,23 +29,6 @@ function labels(value: string | undefined) {
       default_branch: result[1] ?? result[0] ?? "",
     },
   };
-}
-const rows = ref<Array<{ id: string; key: string; value: string }>>([]);
-function syncConditions() {
-  param(
-    "conditions",
-    Object.fromEntries(
-      rows.value.filter((row) => row.key).map((row) => [row.key, row.value]),
-    ),
-  );
-}
-function addCondition() {
-  rows.value.push({
-    id: crypto.randomUUID(),
-    key: "record.metadata.title",
-    value: "",
-  });
-  syncConditions();
 }
 const fields = computed(() => {
   const value = config.value.params?.metadata_fields;
@@ -109,17 +93,6 @@ watch(
   () => config.value.routing,
   (value) => {
     if (value === "slm") void loadModels();
-    if (value === "metadata") {
-      const values = config.value.params?.conditions;
-      rows.value =
-        values && typeof values === "object" && !Array.isArray(values)
-          ? Object.entries(values).map(([key, value]) => ({
-              id: crypto.randomUUID(),
-              key,
-              value: String(value ?? ""),
-            }))
-          : [];
-    }
   },
   { immediate: true },
 );
@@ -177,38 +150,11 @@ const choices = computed(() => [
       :label="$t('pipeline.composition.pattern')"
       @update:model-value="param('pattern', $event ?? '')"
     />
-    <template v-if="config.routing === 'metadata'">
-      <div
-        v-for="row in rows"
-        :key="row.id"
-        class="grid gap-3 rounded border border-border p-3"
-      >
-        <UiInput
-          v-model="row.key"
-          :label="$t('pipeline.composition.metadata_key')"
-          @update:model-value="syncConditions"
-        />
-        <UiInput
-          v-model="row.value"
-          :label="$t('pipeline.composition.expected_value')"
-          @update:model-value="syncConditions"
-        />
-        <UiButton
-          variant="ghost"
-          @click="
-            rows = rows.filter((item) => item.id !== row.id);
-            syncConditions();
-          "
-          >{{ $t("ui.actions.delete") }}</UiButton
-        >
-      </div>
-      <UiButton
-        variant="secondary"
-        :disabled="rows.length >= 16"
-        @click="addCondition"
-        >{{ $t("pipeline.composition.add_condition") }}</UiButton
-      >
-    </template>
+    <PipelineRoutingMetadataConditions
+      v-if="config.routing === 'metadata'"
+      :initial-conditions="config.params?.conditions"
+      @change="param('conditions', $event)"
+    />
     <template v-if="config.routing === 'slm'">
       <UiAlert v-if="failed" tone="danger">{{
         $t("pipeline.composition.models_unavailable")
