@@ -8,6 +8,7 @@ import os
 import re
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from faststream import FastStream
 from galadril_registry_api import RegistryClient
@@ -51,13 +52,55 @@ def discovery_tenants(value: str) -> tuple[str, ...]:
     return tenants
 
 
-async def _stop_publication(app: FastStream, task: asyncio.Task[None]) -> None:
-    """Stop the consumer and join its task even when broker shutdown fails."""
-    try:
-        await app.stop()
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+@dataclass(frozen=True, slots=True)
+class _PublicationRun:
+    """Owns the FastStream task for one set of published revisions."""
+
+    app: FastStream
+    task: asyncio.Task[None]
+    ready: asyncio.Event
+
+    @classmethod
+    def start(cls, app: FastStream) -> _PublicationRun:
+        """Starts the application and marks completed startup on its loop."""
+        ready = asyncio.Event()
+
+        async def mark_ready() -> None:
+            ready.set()
+
+        app.after_startup(mark_ready)
+        task = asyncio.create_task(app.run())
+        return cls(app, task, ready)
+
+    async def retire(self) -> None:
+        """Joins FastStream shutdown before a replacement takes ownership.
+
+        A running application handles the exit request through its shutdown
+        hooks. Cancelling an application that is still starting joins startup
+        before its lifespan releases partially acquired resources.
+
+        Raises:
+            asyncio.CancelledError: If the supervisor is cancelled after
+                requesting retirement. The application is still joined.
+            Exception: If the application fails during retirement.
+        """
+        already_finished = self.task.done()
+        if not already_finished:
+            if self.ready.is_set():
+                self.app.exit()
+            else:
+                self.task.cancel()
+
+        joined = asyncio.gather(self.task, return_exceptions=True)
+        try:
+            (outcome,) = await asyncio.shield(joined)
+        except asyncio.CancelledError:
+            # Interrupting this join would abandon the only shutdown owner.
+            await joined
+            raise
+
+        if not already_finished and isinstance(outcome, Exception):
+            raise outcome
 
 
 async def serve_publications(
@@ -65,7 +108,7 @@ async def serve_publications(
 ) -> None:
     """Reload a shared consumer only when immutable deployed revisions change."""
     client = RegistryClient(config.registry)
-    consumer: tuple[FastStream, asyncio.Task[None]] | None = None
+    consumer: _PublicationRun | None = None
     current: tuple[tuple[str, str, str], ...] = ()
     try:
         while True:
@@ -95,7 +138,7 @@ async def serve_publications(
                     for tenant, artifact in found
                 )
             )
-            task = consumer[1] if consumer is not None else None
+            task = consumer.task if consumer is not None else None
             if identities != current or task is not None and task.done():
                 if task is not None and task.done() and not task.cancelled():
                     error = task.exception()
@@ -110,12 +153,12 @@ async def serve_publications(
                 )
                 if consumer is not None:
                     previous, consumer = consumer, None
-                    await _stop_publication(*previous)
+                    await previous.retire()
                 if pipelines:
                     app = build_stream_app(
                         config, role=role, pipelines=pipelines
                     )
-                    consumer = (app, asyncio.create_task(app.run()))
+                    consumer = _PublicationRun.start(app)
                 current = identities
                 logger.info(
                     "pipeline.discovery.updated",
@@ -126,7 +169,7 @@ async def serve_publications(
     except BaseException:
         try:
             if consumer is not None:
-                await _stop_publication(*consumer)
+                await consumer.retire()
         except Exception as error:
             logger.warning(
                 "pipeline.runtime.stop_failed",

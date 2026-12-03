@@ -3,13 +3,40 @@
 from __future__ import annotations
 
 import asyncio
-from functools import partial
+from collections.abc import Awaitable, Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.main import create_app, main
 from galadril_vision.streaming.app import ServiceRole
+
+
+class _DiscoveryApp:
+    """Models a serving task that owns stop and can be joined by discovery."""
+
+    def __init__(self, *, stop_error: Exception | None = None) -> None:
+        self.started = asyncio.Event()
+        self.joined = asyncio.Event()
+        self._exit_requested = asyncio.Event()
+        self._mark_ready: Callable[[], Awaitable[None]] | None = None
+        self.stop = AsyncMock(side_effect=stop_error)
+
+    def after_startup(self, mark_ready: Callable[[], Awaitable[None]]) -> None:
+        self._mark_ready = mark_ready
+
+    def exit(self) -> None:
+        self._exit_requested.set()
+
+    async def run(self) -> None:
+        if self._mark_ready is not None:
+            await self._mark_ready()
+        self.started.set()
+        try:
+            await self._exit_requested.wait()
+            await self.stop()
+        finally:
+            self.joined.set()
 
 
 def _vision_config() -> VisionConfig:
@@ -217,14 +244,8 @@ def test_native_discovery_finds_new_tenants_and_preserves_runtime_on_outage() ->
     client.list_published_pipelines = AsyncMock(return_value=(artifact,))
     close_client = AsyncMock()
     client.close = close_client
-    app = MagicMock()
-    stop_app = AsyncMock()
-    app.stop = stop_app
-
-    async def run() -> None:
-        await asyncio.Event().wait()
-
-    app.run = run
+    app_tenant_a = _DiscoveryApp()
+    app_tenant_b = _DiscoveryApp()
     real_sleep = asyncio.sleep
     polls = 0
 
@@ -232,9 +253,10 @@ def test_native_discovery_finds_new_tenants_and_preserves_runtime_on_outage() ->
         nonlocal polls
         polls += 1
         if polls == 4:
+            await app_tenant_b.started.wait()
             raise asyncio.CancelledError
         if polls == 3:
-            stop_app.assert_not_awaited()
+            app_tenant_a.stop.assert_not_awaited()
         await real_sleep(0)
 
     with (
@@ -243,7 +265,8 @@ def test_native_discovery_finds_new_tenants_and_preserves_runtime_on_outage() ->
             "galadril_vision.main.pipeline_from_artifact", return_value=config
         ) as load,
         patch(
-            "galadril_vision.main.build_stream_app", return_value=app
+            "galadril_vision.main.build_stream_app",
+            side_effect=(app_tenant_a, app_tenant_b),
         ) as build,
         patch("galadril_vision.main.asyncio.sleep", side_effect=tick),
         pytest.raises(asyncio.CancelledError),
@@ -254,7 +277,10 @@ def test_native_discovery_finds_new_tenants_and_preserves_runtime_on_outage() ->
         "tenant_b",
     ]
     assert build.call_count == 2
-    assert stop_app.await_count == 2
+    app_tenant_a.stop.assert_awaited_once()
+    app_tenant_b.stop.assert_awaited_once()
+    assert app_tenant_a.joined.is_set()
+    assert app_tenant_b.joined.is_set()
     close_client.assert_awaited_once()
 
 
@@ -295,20 +321,8 @@ def test_discovery_joins_deactivated_consumer_before_reactivation() -> None:
                 ]
             ),
         )
-        started = (asyncio.Event(), asyncio.Event())
-        joined = (asyncio.Event(), asyncio.Event())
-
-        async def run(index: int) -> None:
-            started[index].set()
-            try:
-                await asyncio.Event().wait()
-            finally:
-                joined[index].set()
-
-        stop_original = AsyncMock()
-        stop_replacement = AsyncMock()
-        original_app = MagicMock(run=partial(run, 0), stop=stop_original)
-        replacement_app = MagicMock(run=partial(run, 1), stop=stop_replacement)
+        original_app = _DiscoveryApp()
+        replacement_app = _DiscoveryApp()
         apps = (original_app, replacement_app)
         started_revisions: list[str] = []
 
@@ -317,7 +331,7 @@ def test_discovery_joins_deactivated_consumer_before_reactivation() -> None:
             *,
             role: ServiceRole,
             pipelines: tuple[VisionConfig, ...],
-        ) -> MagicMock:
+        ) -> _DiscoveryApp:
             assert config is bootstrap
             assert role is ServiceRole.CPU
             (pipeline,) = pipelines
@@ -334,21 +348,21 @@ def test_discovery_joins_deactivated_consumer_before_reactivation() -> None:
             nonlocal polls
             polls += 1
             if polls == 1:
-                await started[0].wait()
+                await original_app.started.wait()
             elif polls == 2:
-                stop_original.assert_not_awaited()
+                original_app.stop.assert_not_awaited()
                 assert started_revisions == [
                     f"tenant/mail/{original_artifact.revision_id}"
                 ]
             elif polls == 3:
-                stop_original.assert_awaited_once()
-                assert joined[0].is_set()
+                original_app.stop.assert_awaited_once()
+                assert original_app.joined.is_set()
                 assert started_revisions == [
                     f"tenant/mail/{original_artifact.revision_id}"
                 ]
                 close.assert_not_awaited()
             else:
-                await started[1].wait()
+                await replacement_app.started.wait()
                 raise asyncio.CancelledError
 
         with (
@@ -369,9 +383,132 @@ def test_discovery_joins_deactivated_consumer_before_reactivation() -> None:
             f"tenant/mail/{original_artifact.revision_id}",
             f"tenant/mail/{replacement_artifact.revision_id}",
         ]
-        assert joined[1].is_set()
-        stop_replacement.assert_awaited_once()
+        assert replacement_app.joined.is_set()
+        replacement_app.stop.assert_awaited_once()
         close.assert_awaited_once()
+
+    asyncio.run(verify_lifecycle())
+
+
+@pytest.mark.parametrize(
+    ("retire_during_startup", "cancel_supervisor"),
+    [(False, False), (True, False), (False, True)],
+)
+def test_publication_retirement_uses_only_the_serving_task_to_close_kafka(
+    retire_during_startup: bool,
+    cancel_supervisor: bool,
+) -> None:
+    """Runs the real FastStream cycle through broker retirement races."""
+    from galadril_registry_api import PipelineArtifact
+    from galadril_vision.main import serve_publications
+    from galadril_vision.streaming.app import build_stream_app
+
+    async def verify_lifecycle() -> None:
+        phases: list[str] = []
+        startup_entered = asyncio.Event()
+        shutdown_entered = asyncio.Event()
+        revision_retired = asyncio.Event()
+        release_shutdown = asyncio.Event()
+        never_started = asyncio.Event()
+        real_sleep = asyncio.sleep
+        polls = 0
+
+        async def start_broker(_broker: object) -> None:
+            phases.append("broker starting")
+            startup_entered.set()
+            if retire_during_startup:
+                try:
+                    await never_started.wait()
+                finally:
+                    phases.append("startup interrupted")
+
+        async def stop_broker(_broker: object) -> None:
+            phases.append("broker stopped")
+            shutdown_entered.set()
+            if not retire_during_startup:
+                await release_shutdown.wait()
+
+        async def close_decoder(_decoder: object) -> None:
+            phases.append("decoder closed")
+
+        config = _vision_config()
+        (source,) = config.sources
+        source.schema_path = "schemas/avro/image.avsc"
+        app = build_stream_app(config, role=ServiceRole.INGRESS)
+        artifact = PipelineArtifact("mail", "a" * 32, b"{}")
+        listings = 0
+
+        async def list_publications(
+            _tenant: str,
+        ) -> tuple[PipelineArtifact, ...]:
+            nonlocal listings
+            listings += 1
+            if listings == 1:
+                return (artifact,)
+            revision_retired.set()
+            return ()
+
+        close_registry = AsyncMock()
+        registry = MagicMock(
+            list_published_pipelines=AsyncMock(side_effect=list_publications),
+            close=close_registry,
+        )
+
+        async def tick(delay: float) -> None:
+            nonlocal polls
+            if delay != 5:
+                await real_sleep(delay)
+                return
+            polls += 1
+            if polls == 1:
+                await startup_entered.wait()
+                if not retire_during_startup and not cancel_supervisor:
+                    app.exit()
+                    await shutdown_entered.wait()
+                return
+            raise asyncio.CancelledError
+
+        async def release_on_retirement(supervisor: asyncio.Task[None]) -> None:
+            await revision_retired.wait()
+            if cancel_supervisor:
+                await shutdown_entered.wait()
+                supervisor.cancel()
+                await real_sleep(0)
+            release_shutdown.set()
+
+        with (
+            patch("faststream.app.set_exit"),
+            patch(
+                "galadril_vision.streaming.app.KafkaBroker.start", start_broker
+            ),
+            patch(
+                "galadril_vision.streaming.app.KafkaBroker.stop", stop_broker
+            ),
+            patch(
+                "galadril_vision.streaming.app.AvroMessageDecoder.close",
+                close_decoder,
+            ),
+            patch("galadril_vision.main.RegistryClient", return_value=registry),
+            patch(
+                "galadril_vision.main.pipeline_from_artifact",
+                return_value=config,
+            ),
+            patch("galadril_vision.main.build_stream_app", return_value=app),
+            patch("galadril_vision.main.asyncio.sleep", side_effect=tick),
+        ):
+            async with asyncio.TaskGroup() as tasks:
+                supervisor = tasks.create_task(
+                    serve_publications(config, ServiceRole.INGRESS, ("tenant",))
+                )
+                _ = tasks.create_task(release_on_retirement(supervisor))
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(supervisor, timeout=5)
+
+        expected = ["broker starting", "broker stopped", "decoder closed"]
+        if retire_during_startup:
+            expected.insert(1, "startup interrupted")
+        assert phases == expected
+        close_registry.assert_awaited_once()
 
     asyncio.run(verify_lifecycle())
 
@@ -422,18 +559,10 @@ def test_discovery_joins_consumer_and_closes_registry_when_stop_fails(
     from galadril_vision.main import serve_publications
 
     async def verify_shutdown() -> None:
-        started = asyncio.Event()
-        stopped = asyncio.Event()
-
-        async def run() -> None:
-            started.set()
-            try:
-                await asyncio.Event().wait()
-            finally:
-                stopped.set()
+        app = _DiscoveryApp(stop_error=RuntimeError("stop failed"))
 
         async def tick(delay: float) -> None:
-            await started.wait()
+            await app.started.wait()
             if not fail_on_reload:
                 raise asyncio.CancelledError
 
@@ -445,11 +574,6 @@ def test_discovery_joins_consumer_and_closes_registry_when_stop_fails(
         )
         close = AsyncMock()
         client.close = close
-        app = MagicMock()
-        app.run = run
-        stop = AsyncMock(side_effect=RuntimeError("stop failed"))
-        app.stop = stop
-
         with (
             patch("galadril_vision.main.RegistryClient", return_value=client),
             patch(
@@ -464,8 +588,8 @@ def test_discovery_joins_consumer_and_closes_registry_when_stop_fails(
         ):
             await serve_publications(config, ServiceRole.ALL, ("tenant",))
 
-        assert stopped.is_set()
-        stop.assert_awaited_once()
+        assert app.joined.is_set()
+        app.stop.assert_awaited_once()
         close.assert_awaited_once()
 
     asyncio.run(verify_shutdown())
