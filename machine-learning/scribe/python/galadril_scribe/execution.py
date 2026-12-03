@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
 
 class ExecutionState(BaseModel):
+    """Checkpoint at a model frontier with a legacy-compatible web allowance."""
+
     model_config = ConfigDict(
         extra="forbid", frozen=True, hide_input_in_errors=True
     )
@@ -36,6 +38,7 @@ class ExecutionState(BaseModel):
     output_tokens: int = Field(ge=0)
     elapsed_seconds: float = Field(ge=0)
     web_closed: bool = False
+    web_remaining: int | None = Field(default=None, ge=0)
     web_requires_approval: bool = True
     team_reports: str = Field(default='{"reports":[]}', max_length=65536)
     team_report_ids: tuple[str, ...] = Field(default=(), max_length=8)

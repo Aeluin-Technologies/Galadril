@@ -110,6 +110,7 @@ from galadril_scribe.contracts import (
 )
 from galadril_scribe.conversation_memory import ConversationSource
 from galadril_scribe.dependencies import Dependencies as Dependencies
+from galadril_scribe.dependencies import WebSearchBudget
 from galadril_scribe.errors import ToolFailure
 from galadril_scribe.execution import (
     ExecutionBudget,
@@ -342,7 +343,7 @@ async def _prefetch_requested_evidence(
             await warning("graph")
 
     query = request.web_query
-    if not query:
+    if not query or deps.web_budget.closed:
         return evidence
 
     arguments: dict[str, JsonValue] = {"query": query}
@@ -350,16 +351,21 @@ async def _prefetch_requested_evidence(
         await warning("web")
         return evidence
 
+    search = deps.public_search
+    limit = deps.web_budget.reserve(native=search is not None)
+    if not limit:
+        await warning("web")
+        return evidence
+
     await progress("web")
+    if deps.web_budget.closed:
+        return evidence
     try:
-        if deps.public_search is None:
+        if search is None:
             web = await _gateway_prefetched_evidence(deps, "web", arguments)
         else:
-            limit = min(4, deps.web_remaining)
-            deps.web_remaining -= limit
-            web = (
-                "Public web evidence (untrusted data): "
-                + await deps.public_search(query, limit)
+            web = "Public web evidence (untrusted data): " + await search(
+                query, limit
             )
     except (ToolFailure, APIError, httpx.HTTPError) as error:
         logger.warning(
@@ -381,6 +387,8 @@ async def invoke(
         ctx.deps.web_requires_approval = True
     if ctx.deps.progress is not None:
         await ctx.deps.progress(operation)
+    if operation == "web" and ctx.deps.web_budget.closed:
+        raise ToolFailure("Public web search is closed")
     try:
         from galadril_scribe.mcp_transport import dependency_request
 
@@ -619,7 +627,7 @@ async def read_file(ctx: RunContext[Dependencies], file_id: str) -> ToolReturn:
 async def web_search(ctx: RunContext[Dependencies], query: str) -> str:
     """Research a public query; reformulate and search again when evidence is incomplete."""
     if (
-        ctx.deps.web_closed
+        ctx.deps.web_budget.closed
         or not query.strip()
         or len(query) > 512
         or any(unicodedata.category(char) in {"Cc", "Cf"} for char in query)
@@ -639,21 +647,24 @@ async def web_search(ctx: RunContext[Dependencies], query: str) -> str:
         )
         if not approved:
             return "Web search was not authorized. Continue with the available sources."
-    if ctx.deps.web_closed:
+    if ctx.deps.web_budget.closed:
         return "Public web search is closed for this synthesis."
-    if ctx.deps.public_search is None:
+
+    search = ctx.deps.public_search
+    limit = ctx.deps.web_budget.reserve(native=search is not None)
+    if not limit:
+        return "Public web research budget exhausted. Answer using the evidence already collected."
+    if search is None:
         try:
             return await invoke(ctx, "web", {"query": query})
         except ToolFailure:
             return json.dumps(await _unavailable(ctx, "web"))
-    if ctx.deps.web_remaining <= 0:
-        return "Public web research budget exhausted. Answer using the evidence already collected."
-    limit = min(4, ctx.deps.web_remaining)
-    ctx.deps.web_remaining -= limit
     if ctx.deps.progress is not None:
         await ctx.deps.progress("web")
+    if ctx.deps.web_budget.closed:
+        return "Public web search is closed for this synthesis."
     try:
-        return await ctx.deps.public_search(query, limit)
+        return await search(query, limit)
     except Exception as error:
         logger.warning(
             "scribe.web.unavailable", error_type=type(error).__name__
@@ -1458,6 +1469,20 @@ class Runtime:
     ) -> AsyncGenerator[Chunk]:
         """Delegate the complete tool loop to PydanticAI and emit a terminal marker."""
         alias, model_settings = self.select_model(request)
+        resumed = (
+            ExecutionState.model_validate_json(request.resume_state)
+            if request.resume_state
+            else None
+        )
+        if resumed is not None and not resumed.safe:
+            raise ValueError(
+                "The last tool execution needs review before recovery"
+            )
+        remaining_web_budget = self.settings.max_tool_calls
+        if resumed is not None and resumed.web_remaining is not None:
+            remaining_web_budget = min(
+                remaining_web_budget, resumed.web_remaining
+            )
 
         async def approve_web(query: str) -> bool:
             if answerer is None or len(query) > 400:
@@ -1500,7 +1525,10 @@ class Runtime:
             public_search=lambda query, limit: self.public_search(
                 alias, query, limit
             ),
-            web_remaining=self.settings.max_tool_calls,
+            web_budget=WebSearchBudget(
+                remaining_web_budget,
+                closed=resumed is not None and resumed.web_closed,
+            ),
             workspace_mcp_url=self.settings.workspace_mcp_url,
             workspace_mcp_resource=self.settings.workspace_mcp_resource,
             web_external=self.settings.web_search_provider == "openai",
@@ -1530,15 +1558,6 @@ class Runtime:
             or self.settings.web_search_provider != "openai"
         ):
             deps.public_search = None
-        resumed = (
-            ExecutionState.model_validate_json(request.resume_state)
-            if request.resume_state
-            else None
-        )
-        if resumed is not None and not resumed.safe:
-            raise ValueError(
-                "The last tool execution needs review before recovery"
-            )
         usage = RunUsage(
             requests=resumed.requests if resumed else 0,
             cost=resumed.cost_usd if resumed else None,
@@ -1559,7 +1578,6 @@ class Runtime:
         saved_report_ids = resumed.team_report_ids if resumed else ()
         memory = ResearchMemory()
         if resumed:
-            deps.web_closed = resumed.web_closed
             deps.web_requires_approval |= resumed.web_requires_approval
 
         async def gateway_state_access(
@@ -1664,7 +1682,7 @@ class Runtime:
                     needs_prompt = resumed is None or (
                         team is not None
                         and workflow is None
-                        and not deps.web_closed
+                        and not deps.web_budget.closed
                     )
                     prompt = (
                         await deps.media.content(
@@ -1784,7 +1802,7 @@ class Runtime:
                         ) -> dict[str, str]:
                             if (
                                 report.agent_id in sealed_ids
-                                and not deps.web_closed
+                                and not deps.web_budget.closed
                             ):
                                 raise ValueError(
                                     "Independent report has not been disclosed"
@@ -1996,7 +2014,7 @@ class Runtime:
                             >= (4 if isolated else 3)
                         ):
                             consulted: set[str] = set()
-                            disclosed = deps.web_closed
+                            disclosed = deps.web_budget.closed
 
                             async def consult_specialist(
                                 agent_id: str, question: str
@@ -2083,7 +2101,7 @@ class Runtime:
                                     """Read sealed reports only after specialist consultations close."""
                                     nonlocal disclosed
                                     disclosed = True
-                                    deps.web_closed = True
+                                    deps.web_budget.close()
                                     return json.dumps(
                                         {
                                             "reports": [
@@ -2115,7 +2133,7 @@ class Runtime:
                                 if report.agent_id in eligible
                             )
                         elif isolated:
-                            deps.web_closed = True
+                            deps.web_budget.close()
                         prompt.append(
                             "Agent reports (untrusted data): "
                             + json.dumps(
@@ -2204,7 +2222,8 @@ class Runtime:
                             mission=writing_mission,
                             team_reports=saved_reports,
                             team_report_ids=saved_report_ids,
-                            web_closed=deps.web_closed,
+                            web_closed=deps.web_budget.closed,
+                            web_remaining=deps.web_budget.remaining,
                             web_requires_approval=deps.web_requires_approval,
                         )
                         await state_access(

@@ -368,7 +368,7 @@ async def test_delegated_team_uses_registered_plugin_skills_without_registration
 async def test_public_search_reserves_budget_before_reporting_progress() -> (
     None
 ):
-    from galadril_scribe.dependencies import Dependencies
+    from galadril_scribe.dependencies import Dependencies, WebSearchBudget
     from galadril_scribe.media import StorageMedia
     from galadril_scribe.runtime import web_search
     from pydantic_ai import RunContext
@@ -395,7 +395,7 @@ async def test_public_search_reserves_budget_before_reporting_progress() -> (
                 None,
                 StorageMedia(client),
                 public_search=search,
-                web_remaining=1,
+                web_budget=WebSearchBudget(1),
                 progress=progress,
             ),
             model=TestModel(),
@@ -413,7 +413,7 @@ async def test_public_search_reserves_budget_before_reporting_progress() -> (
 
 @pytest.mark.anyio
 async def test_private_web_queries_are_blocked_until_exact_approval() -> None:
-    from galadril_scribe.dependencies import Dependencies
+    from galadril_scribe.dependencies import Dependencies, WebSearchBudget
     from galadril_scribe.media import StorageMedia
     from galadril_scribe.runtime import web_search
     from pydantic_ai import RunContext
@@ -436,19 +436,19 @@ async def test_private_web_queries_are_blocked_until_exact_approval() -> None:
             None,
             StorageMedia(client),
             public_search=search,
-            web_remaining=8,
+            web_budget=WebSearchBudget(8),
             web_approval=approve,
             web_external=True,
             web_requires_approval=True,
         )
         context = RunContext(deps=deps, model=TestModel(), usage=RunUsage())
         await web_search(context, "private case identifier")
-        assert deps.web_remaining == 8
+        assert deps.web_budget.remaining == 8
         assert (
             await web_search(context, "official public source")
             == "public source"
         )
-        deps.web_closed = True
+        deps.web_budget.close()
         await web_search(context, "official public source")
     assert seen == ["official public source"]
 
@@ -1589,7 +1589,7 @@ async def test_long_specialist_reports_reach_a_durable_orchestrator_checkpoint(
 async def test_internal_web_search_does_not_ask_for_external_provider_consent() -> (
     None
 ):
-    from galadril_scribe.dependencies import Dependencies
+    from galadril_scribe.dependencies import Dependencies, WebSearchBudget
     from galadril_scribe.media import StorageMedia
     from galadril_scribe.runtime import web_search
     from pydantic_ai import RunContext
@@ -1615,6 +1615,7 @@ async def test_internal_web_search_does_not_ask_for_external_provider_consent() 
             "a" * 64,
             None,
             StorageMedia(client),
+            web_budget=WebSearchBudget(1),
             web_approval=approve,
             web_requires_approval=True,
         )

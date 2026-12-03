@@ -17,6 +17,42 @@ if TYPE_CHECKING:
     from galadril_scribe.workflows import TaskGraph
 
 
+class WebSearchBudget:
+    """Share one event-loop-owned web allowance across all generation tasks."""
+
+    __slots__ = ("_remaining", "_closed")
+
+    def __init__(self, remaining: int = 0, *, closed: bool = False) -> None:
+        if remaining < 0:
+            raise ValueError("Web search allowance cannot be negative")
+        self._remaining = remaining
+        self._closed = closed
+
+    @property
+    def remaining(self) -> int:
+        return self._remaining
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def close(self) -> None:
+        """Permanently stop web dispatch for this generation."""
+        self._closed = True
+
+    def reserve(self, *, native: bool) -> int:
+        """Charge a delegated search or up to four provider calls before yielding.
+
+        A later failure or cancellation retains the charge because a request may
+        already have reached the provider.
+        """
+        if self._closed:
+            return 0
+        reserved = min(self._remaining, 4 if native else 1)
+        self._remaining -= reserved
+        return reserved
+
+
 @dataclass(slots=True)
 class Dependencies:
     client: httpx.AsyncClient
@@ -25,7 +61,7 @@ class Dependencies:
     sandbox: Sandbox | None
     media: StorageMedia
     public_search: Callable[[str, int], Awaitable[str]] | None = None
-    web_remaining: int = 0
+    web_budget: WebSearchBudget = field(default_factory=WebSearchBudget)
     progress: Callable[[str], Awaitable[None]] | None = None
     web_enabled: bool = False
     warning: Callable[[WarningSource], Awaitable[None]] | None = None
@@ -35,7 +71,6 @@ class Dependencies:
     web_approval: Callable[[str], Awaitable[bool]] | None = None
     web_requires_approval: bool = False
     web_external: bool = False
-    web_closed: bool = False
     tasks: TaskGraph | None = None
     workspace_mcp_url: str | None = None
     workspace_mcp_resource: str = "https://mcp.gravitalia.com/workspace/mcp"

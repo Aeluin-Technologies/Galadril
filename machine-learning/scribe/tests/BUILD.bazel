@@ -30,7 +30,7 @@ py_test(
     srcs = ["test_workflows.py"],
     main = "test_workflows.py",
     legacy_create_init = False,
-    deps = ["//machine-learning/scribe/python/galadril_scribe", "@pip//pydantic_ai_slim"],
+    deps = ["//machine-learning/scribe/python/galadril_scribe", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//pydantic_ai_slim"],
 )
 
 py_test(

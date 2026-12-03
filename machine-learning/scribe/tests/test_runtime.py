@@ -1886,6 +1886,120 @@ def test_pending_read_tools_can_be_replayed_but_unknown_effects_cannot() -> (
 
 
 @pytest.mark.anyio
+async def test_resumed_generation_does_not_restore_spent_web_capacity() -> None:
+    from galadril_scribe.contracts import GenerationRequest
+    from galadril_scribe.execution import ExecutionState
+    from pydantic_ai.messages import ModelMessage, ToolReturnPart
+    from pydantic_ai.models.function import (
+        AgentInfo,
+        DeltaToolCall,
+        FunctionModel,
+    )
+
+    stored: dict[str, JsonValue] = {}
+    searches: list[str] = []
+    stopped = asyncio.Event()
+
+    def gateway(incoming: httpx.Request) -> httpx.Response:
+        payload = _EVIDENCE_REQUEST.validate_json(incoming.content)
+        if payload["operation"] == "web":
+            query = payload["query"]
+            assert isinstance(query, str)
+            searches.append(query)
+            return httpx.Response(200, json={"results": []})
+
+        assert payload["operation"] == "agent_state"
+        key = payload["key"]
+        assert isinstance(key, str)
+        if payload["value"] is not None:
+            stored[key] = payload["value"]
+        return httpx.Response(200, content=json.dumps(stored.get(key)))
+
+    async def initial(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        if any(
+            isinstance(part, ToolReturnPart)
+            for message in messages
+            for part in message.parts
+        ):
+            stopped.set()
+            await asyncio.Event().wait()
+        yield {
+            0: DeltaToolCall(
+                name="date_interval",
+                json_args='{"start":"2026-01-01","end":"2026-01-02"}',
+            )
+        }
+
+    async def continued(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        for message in messages:
+            for part in message.parts:
+                if (
+                    isinstance(part, ToolReturnPart)
+                    and part.tool_name == "web_search"
+                ):
+                    yield part.model_response_str()
+                    return
+        yield {
+            0: DeltaToolCall(
+                name="web_search",
+                json_args='{"query":"additional public query"}',
+            )
+        }
+
+    configured = settings().model_copy(update={"max_tool_calls": 1})
+    selected = GenerationRequest(
+        id="d" * 32,
+        prompt="Research a public topic",
+        capability=SecretStr("a" * 64),
+        web_query="initial public query",
+        web_search=True,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(gateway)
+    ) as client:
+        runtime = Runtime(
+            configured, client, model=FunctionModel(stream_function=initial)
+        )
+
+        async def consume() -> None:
+            async for _chunk in runtime.stream(selected):
+                pass
+
+        task = asyncio.create_task(consume())
+        try:
+            await asyncio.wait_for(stopped.wait(), 5)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        checkpoint = stored["checkpoint"]
+        assert isinstance(checkpoint, str)
+        assert ExecutionState.model_validate_json(checkpoint).safe
+
+        restart = Runtime(
+            configured, client, model=FunctionModel(stream_function=continued)
+        )
+        recovery = selected.model_copy(
+            update={
+                "id": "e" * 32,
+                "resume_source": selected.id,
+                "resume_state": checkpoint,
+                "web_query": None,
+            }
+        )
+        chunks = [chunk async for chunk in restart.stream(recovery)]
+
+    assert chunks[-1].kind == "completed"
+    assert searches == ["initial public query"]
+    assert "budget exhausted" in "".join(
+        chunk.content for chunk in chunks if chunk.kind == "content"
+    )
+
+
+@pytest.mark.anyio
 async def test_recovery_replays_a_pending_read_tool_before_requesting_the_model() -> (
     None
 ):

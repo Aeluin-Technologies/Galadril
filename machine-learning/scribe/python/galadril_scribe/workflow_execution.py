@@ -119,7 +119,7 @@ class WorkflowExecutor:
             None,
             StorageMedia(parent.client),
             public_search=parent.public_search,
-            web_remaining=parent.web_remaining,
+            web_budget=parent.web_budget,
             progress=parent.progress,
             web_enabled=parent.web_enabled,
             warning=parent.warning,
