@@ -2,40 +2,41 @@
 
 from __future__ import annotations
 
-import json
 import unittest
 from pathlib import Path
-from typing import cast
 
-import yaml
+from infrastructure.docker.tests.configuration import (
+    load_json,
+    load_yaml,
+    mapping,
+    records,
+    sequence,
+    strings,
+    text,
+)
 
 ROOT = Path(__file__).parent.parent
 OBSERVABILITY_ROOT = ROOT.parent / "observability"
 
 
-def mapping(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise TypeError("Expected a configuration mapping")
-    return cast(dict[str, object], value)
-
-
 def services(filename: str) -> dict[str, object]:
-    return mapping(
-        mapping(yaml.safe_load((ROOT / filename).read_text()))["services"]
-    )
+    """Read the service map of a checked-in Compose fragment."""
+    return mapping(load_yaml(ROOT / filename)["services"])
 
 
 class ComposeContractTest(unittest.TestCase):
     def test_operational_dashboards_reference_provisioned_data_sources(
         self,
     ) -> None:
-        dashboards = {
-            document["title"]: document
-            for path in (OBSERVABILITY_ROOT / "dashboards/services").glob(
-                "*.json"
-            )
-            if isinstance(document := json.loads(path.read_text()), dict)
-        }
+        dashboards: dict[str, dict[str, object]] = {}
+        for path in sorted(
+            (OBSERVABILITY_ROOT / "dashboards/services").glob("*.json")
+        ):
+            document = load_json(path)
+            title = text(document["title"])
+            self.assertNotIn(title, dashboards)
+            dashboards[title] = document
+
         for title in (
             "Galadril Overview",
             "Pipeline Performance",
@@ -46,14 +47,15 @@ class ComposeContractTest(unittest.TestCase):
             "Observability Health",
             "CI Performance",
         ):
-            dashboard = dashboards[title]
-            self.assertTrue(dashboard["panels"])
-            for panel in dashboard["panels"]:
-                for target in panel.get("targets", []):
+            panels = records(dashboards[title]["panels"])
+            self.assertTrue(panels)
+            for panel in panels:
+                for target in records(panel.get("targets", [])):
+                    source = mapping(
+                        target.get("datasource", panel.get("datasource"))
+                    )
                     self.assertIn(
-                        target.get("datasource", panel.get("datasource"))[
-                            "uid"
-                        ],
+                        source["uid"],
                         {"grafana", "mimir", "loki", "tempo", "pyroscope"},
                     )
 
@@ -63,11 +65,7 @@ class ComposeContractTest(unittest.TestCase):
         self.assertEqual(
             mapping(vision["environment"])["RAY_METRICS_EXPORT_PORT"], "18089"
         )
-        config = mapping(
-            yaml.safe_load(
-                (OBSERVABILITY_ROOT / "otel-collector.yaml").read_text()
-            )
-        )
+        config = load_yaml(OBSERVABILITY_ROOT / "otel-collector.yaml")
         self.assertIn(
             "api-proxy:18089",
             str(mapping(config["receivers"])["prometheus/ray"]),
@@ -88,12 +86,12 @@ class ComposeContractTest(unittest.TestCase):
             "pyroscope",
             "grafana",
         ):
-            self.assertTrue(
-                all(
-                    str(port).startswith("127.0.0.1:")
-                    for port in mapping(telemetry[service])["ports"]
+            with self.subTest(service=service):
+                ports = strings(mapping(telemetry[service])["ports"])
+                self.assertTrue(ports)
+                self.assertTrue(
+                    all(port.startswith("127.0.0.1:") for port in ports)
                 )
-            )
 
     def test_gol_workload_key_is_private_to_gateway_and_vision(self) -> None:
         for filename, service in (
@@ -106,11 +104,11 @@ class ComposeContractTest(unittest.TestCase):
                 environment["GOL_WORKER_KEY_PATH"],
                 "/run/gol-worker-secrets/worker-key",
             )
-            mounts = configuration["volumes"]
+            mounts = sequence(configuration["volumes"])
             self.assertTrue(
                 any(
-                    isinstance(mount, dict)
-                    and mount.get("target")
+                    not isinstance(mount, str)
+                    and mapping(mount).get("target")
                     == "/run/gol-worker-secrets/worker-key"
                     for mount in mounts
                 )
@@ -136,11 +134,9 @@ class ComposeContractTest(unittest.TestCase):
                 environment["GOL_AUTHORITY_CONFIG_PATH"],
                 "/etc/galadril/gol-authorities.json",
             )
-            self.assertTrue(
-                any(
-                    "gol-authorities.json:ro" in path
-                    for path in configuration["volumes"]
-                )
+            self.assertIn(
+                "${GALADRIL_GOL_AUTHORITY_PATH:-../gol/authorities.json}:/etc/galadril/gol-authorities.json:ro",
+                sequence(configuration["volumes"]),
             )
 
     def test_mcp_image_is_published_by_the_ci_entrypoint(self) -> None:
@@ -191,13 +187,13 @@ class ComposeContractTest(unittest.TestCase):
     ) -> None:
         studio = mapping(services("nuxt-dev.yaml")["studio"])
         self.assertEqual(studio["working_dir"], "/workspace")
-        command = cast(list[str], studio["command"])
+        command = strings(studio["command"])
         self.assertIn("pnpm install --frozen-lockfile &&", command[-1])
         self.assertIn(
             "pnpm --dir dashboard dev --host 127.0.0.1 --port 3000",
             command[-1],
         )
-        self.assertIn("../../front:/workspace", studio["volumes"])
+        self.assertIn("../../front:/workspace", sequence(studio["volumes"]))
 
     def test_sso_admin_endpoints_are_private_and_secrets_are_required(
         self,
@@ -229,9 +225,7 @@ class ComposeContractTest(unittest.TestCase):
         self,
     ) -> None:
         proxy = mapping(services("proxy.yaml")["api-proxy"])
-        mounts = [
-            mapping(item) for item in cast(list[object], proxy["volumes"])
-        ]
+        mounts = records(proxy["volumes"])
         self.assertEqual(
             {mount["target"] for mount in mounts},
             {
@@ -247,20 +241,21 @@ class ComposeContractTest(unittest.TestCase):
         for mount in mounts:
             with self.subTest(target=mount["target"]):
                 self.assertEqual(mount["type"], "bind")
-                self.assertTrue(mount["read_only"])
-                self.assertFalse(mapping(mount["bind"])["create_host_path"])
+                self.assertIs(mount["read_only"], True)
+                self.assertIs(mapping(mount["bind"])["create_host_path"], False)
 
     def test_postgres_readiness_requires_the_final_tcp_server(self) -> None:
         postgres = mapping(services("database.yaml")["postgres"])
         self.assertTrue(postgres["init"])
-        self.assertIn("listen_addresses=*", postgres["command"])
+        command = strings(postgres["command"])
+        self.assertIn("listen_addresses=*", command)
         self.assertIn(
             "shared_preload_libraries=timescaledb,age,pg_cron,pg_stat_statements,pg_wait_sampling,pg_textsearch",
-            postgres["command"],
+            command,
         )
         self.assertIn(
             "--host=127.0.0.1",
-            " ".join(mapping(postgres["healthcheck"])["test"]),
+            " ".join(strings(mapping(postgres["healthcheck"])["test"])),
         )
 
     def test_s3_events_are_not_delayed_by_batching(self) -> None:
@@ -277,9 +272,7 @@ class ComposeContractTest(unittest.TestCase):
             mapping(storage["environment"])["RUSTFS_OUTBOUND_ALLOW_ORIGINS"],
             "http://s3-notifications:4195",
         )
-        config = mapping(
-            yaml.safe_load((ROOT / "s3-notifications.yaml").read_text())
-        )
+        config = load_yaml(ROOT / "s3-notifications.yaml")
         output = mapping(mapping(config["output"])["kafka_franz"])
         self.assertEqual(output["seed_brokers"], ["redpanda:9092"])
         self.assertEqual(output["topic"], "s3-notification")
@@ -366,7 +359,10 @@ class ComposeContractTest(unittest.TestCase):
             environment["REGISTRY_CONFIG_PATH"], "/connectors.yaml"
         )
         self.assertNotIn("REGISTRY_S3_ENDPOINT", environment)
-        self.assertIn("/connectors.yaml:ro", mapping(registry)["volumes"][0])
+        self.assertIn(
+            "${GALADRIL_CONNECTORS_PATH:-./connectors.yaml}:/connectors.yaml:ro",
+            sequence(registry["volumes"]),
+        )
         self.assertEqual(
             environment["REGISTRY_STORAGE_NAMESPACE"], "s3://lake/"
         )
@@ -401,11 +397,7 @@ class ComposeContractTest(unittest.TestCase):
 
     def test_tempo_configuration_matches_version_three(self) -> None:
         """Rejects configuration blocks removed by the pinned Tempo image."""
-        tempo = mapping(
-            yaml.safe_load(
-                (OBSERVABILITY_ROOT / "tempo.yaml").read_text(encoding="utf-8")
-            )
-        )
+        tempo = load_yaml(OBSERVABILITY_ROOT / "tempo.yaml")
         self.assertNotIn("ingester", tempo)
         self.assertNotIn("compactor", tempo)
         overrides = mapping(tempo["overrides"])
@@ -434,15 +426,14 @@ class ComposeContractTest(unittest.TestCase):
         )
         self.assertIn(
             "rustfs-data:/data",
-            mapping(minio)["volumes"],
+            sequence(minio["volumes"]),
         )
 
     def test_vision_discovers_pipelines_without_placeholder_tenants(
         self,
     ) -> None:
         vision = mapping(services("streaming.yaml")["vision"])
-        command = vision["command"]
-        self.assertIsInstance(command, list)
+        command = strings(vision["command"])
         self.assertNotIn("--pipeline-config", command)
         environment = mapping(vision["environment"])
         self.assertNotIn("VISION_TENANT_ID", environment)
@@ -460,7 +451,7 @@ class ComposeContractTest(unittest.TestCase):
             ("streaming.yaml", "vision"),
             ("dashboard.yaml", "gateway"),
         ):
-            volumes = mapping(services(filename)[service])["volumes"]
+            volumes = sequence(mapping(services(filename)[service])["volumes"])
             self.assertIn(
                 "${GALADRIL_CONNECTORS_PATH:-./connectors.yaml}:/connectors.yaml:ro",
                 volumes,
