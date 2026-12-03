@@ -42,12 +42,13 @@ class PipelineRouteTable:
 
     def __init__(self, config: PipelineConfig) -> None:
         """Compiles and validates streaming routes from a pipeline definition."""
-        step_by_id = {step.step: step for step in config.pipeline}
         # Lists are used only during startup compilation; runtime routes are tuples.
         mutable_downstream: dict[str, list[str]] = {
-            node: []
-            for node in (*[source.id for source in config.sources], *step_by_id)
+            source.id: [] for source in config.sources
         }
+        for step in config.pipeline:
+            mutable_downstream[step.step] = []
+
         dependencies: dict[str, tuple[str, ...]] = {}
         for step in config.pipeline:
             if step.type is StepType.PIPELINE:

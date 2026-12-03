@@ -1,5 +1,7 @@
 """Unit tests for deterministic streaming route compilation."""
 
+from itertools import permutations
+
 import pytest
 from galadril_pipeline.config import (
     PipelineConfig,
@@ -254,6 +256,60 @@ def test_explicit_union_compiles_repeated_edges_only_once(
     assert routes.entry_steps("a") == ("union",)
     assert routes.entry_steps("b") == ("union",)
     assert routes.route("union").dependencies == ("a", "b")
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "third"), list(permutations(("z", "a", "m")))
+)
+def test_union_repetition_preserves_each_first_occurrence(
+    first: str,
+    second: str,
+    third: str,
+) -> None:
+    """Check every input order against a differently ordered source catalog."""
+    config = PipelineConfig.model_validate(
+        {
+            "name": "Union",
+            "sources": [_source(name).model_dump() for name in ("a", "m", "z")],
+            "pipeline": [
+                {
+                    "step": "union",
+                    "type": "forward",
+                    "input_from": [first, second, first, third, second],
+                    "params": {"merge": "union"},
+                }
+            ],
+        }
+    )
+
+    routes = PipelineRouteTable(config)
+
+    assert routes.route("union").dependencies == (first, second, third)
+    for source in (first, second, third):
+        assert routes.entry_steps(source) == ("union",)
+
+
+def test_completed_upstream_result_has_one_successor_per_union_edge() -> None:
+    config = PipelineConfig.model_validate(
+        {
+            "name": "Union",
+            "sources": [_source().model_dump()],
+            "pipeline": [
+                {"step": "upstream", "type": "forward", "input_from": ["raw"]},
+                {
+                    "step": "union",
+                    "type": "forward",
+                    "input_from": ["upstream", "raw", "upstream"],
+                    "params": {"merge": "union"},
+                },
+            ],
+        }
+    )
+
+    routes = PipelineRouteTable(config)
+
+    assert routes.entry_steps("raw") == ("upstream", "union")
+    assert routes.successors("upstream", {}) == ("union",)
 
 
 def test_filter_must_produce_an_explicit_boolean_decision() -> None:
