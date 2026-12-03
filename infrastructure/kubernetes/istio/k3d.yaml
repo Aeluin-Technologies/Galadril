@@ -1,5 +1,7 @@
 global:
   platform: k3d
+  # The Firecracker guest cannot initialize Ambient's legacy ipset backend.
+  nativeNftables: true
 cni:
   cniBinDir: /var/lib/rancher/k3s/data/cni
   cniConfDir: /var/lib/rancher/k3s/agent/etc/cni/net.d
