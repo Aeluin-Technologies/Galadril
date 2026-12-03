@@ -68,6 +68,11 @@ struct EffectBatch<'a> {
     rechecked: BTreeSet<Dependency>,
 }
 
+enum CheckedArchive {
+    Pinned,
+    Active,
+}
+
 struct Worker {
     admission: Arc<Admission>,
     // An effect permit owns the gate after the request returns.
@@ -1939,38 +1944,16 @@ impl GolService {
         *phase = "outcome_flow";
         worker.admission.context.include_input(&outcome)?;
         for access in &checked {
-            *phase = "pinned_snapshot";
-            let prepared = snapshot::Snapshot::prepare_data(
-                snapshot::SnapshotRequest {
-                    archive: pinned,
-                    access,
-                    actor,
-                    state: Arc::clone(&worker.admission.context),
-                    facts: &worker.facts,
-                    authority: &backend.authority,
-                    context_flow: &backend.profile.context_floor,
-                },
-                snapshot::DataSnapshotEvidence::new(
-                    &worker.admission.input.revision,
-                    None,
-                )?,
+            Self::check_effect_policy(
+                batch,
+                backend,
+                pinned,
+                access,
+                CheckedArchive::Pinned,
+                relationships,
+                phase,
             )
             .await?;
-            let prepared = prepared.at_consistency(&relationships.consistency);
-            *phase = "pinned_policy";
-            if let Decision::Deny(reason) = pinned
-                .authorize_checked(access, &prepared, relationships)
-                .await?
-            {
-                tracing::warn!(
-                    event.name = "gol.worker.policy.denied",
-                    archive = "pinned",
-                    reader_live = pinned.is_live(),
-                    operation = ?access.route.operation,
-                    reason = ?reason,
-                );
-                return Err(policy_failure(reason).into());
-            }
             if same_generation {
                 continue;
             }
@@ -1990,42 +1973,16 @@ impl GolService {
                 destination: access.destination.clone(),
                 purpose: access.purpose.clone(),
             };
-            let current_snapshot = snapshot::Snapshot::prepare_data(
-                snapshot::SnapshotRequest {
-                    archive: current,
-                    access: &current_access,
-                    actor,
-                    state: Arc::clone(&worker.admission.context),
-                    facts: &worker.facts,
-                    authority: &backend.authority,
-                    context_flow: &backend.profile.context_floor,
-                },
-                snapshot::DataSnapshotEvidence::new(
-                    &worker.admission.input.revision,
-                    None,
-                )?,
+            Self::check_effect_policy(
+                batch,
+                backend,
+                current,
+                &current_access,
+                CheckedArchive::Active,
+                relationships,
+                phase,
             )
             .await?;
-            let current_snapshot =
-                current_snapshot.at_consistency(&relationships.consistency);
-            *phase = "active_policy";
-            if let Decision::Deny(reason) = current
-                .authorize_checked(
-                    &current_access,
-                    &current_snapshot,
-                    relationships,
-                )
-                .await?
-            {
-                tracing::warn!(
-                    event.name = "gol.worker.policy.denied",
-                    archive = "active",
-                    reader_live = current.is_live(),
-                    operation = ?access.route.operation,
-                    reason = ?reason,
-                );
-                return Err(policy_failure(reason).into());
-            }
         }
         *phase = "read_provenance";
         let flow = worker.admission.context.current_label()?;
@@ -2110,6 +2067,61 @@ impl GolService {
                 lineage: &lineage,
             },
         )
+    }
+
+    /// Checks one admitted concrete route against one verified policy archive.
+    async fn check_effect_policy(
+        batch: &EffectBatch<'_>,
+        backend: &super::Backend,
+        archive: &RemoteArchive,
+        access: &Access,
+        view: CheckedArchive,
+        relationships: &DecisionProvider<'_>,
+        phase: &mut &'static str,
+    ) -> Result<()> {
+        let (snapshot_phase, decision_phase, archive_name) = match view {
+            CheckedArchive::Pinned => {
+                ("pinned_snapshot", "pinned_policy", "pinned")
+            },
+            CheckedArchive::Active => {
+                ("active_snapshot", "active_policy", "active")
+            },
+        };
+        *phase = snapshot_phase;
+        let worker = batch.worker;
+        let prepared = snapshot::Snapshot::prepare_data(
+            snapshot::SnapshotRequest {
+                archive,
+                access,
+                actor: batch.actor,
+                state: Arc::clone(&worker.admission.context),
+                facts: &worker.facts,
+                authority: &backend.authority,
+                context_flow: &backend.profile.context_floor,
+            },
+            snapshot::DataSnapshotEvidence::new(
+                &worker.admission.input.revision,
+                None,
+            )?,
+        )
+        .await?
+        .at_consistency(&relationships.consistency);
+
+        *phase = decision_phase;
+        if let Decision::Deny(reason) = archive
+            .authorize_checked(access, &prepared, relationships)
+            .await?
+        {
+            tracing::warn!(
+                event.name = "gol.worker.policy.denied",
+                archive = archive_name,
+                reader_live = archive.is_live(),
+                operation = ?access.route.operation,
+                reason = ?reason,
+            );
+            return Err(policy_failure(reason).into());
+        }
+        Ok(())
     }
 
     async fn worker_boundary(
