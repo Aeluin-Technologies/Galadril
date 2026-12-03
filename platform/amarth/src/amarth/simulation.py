@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 
 import networkx as nx
@@ -58,13 +58,12 @@ class WhatIfSimulator:
         if unknown:
             raise ValueError(f"unknown intervention nodes: {sorted(unknown)}")
 
-        intervention_functions = {
-            node: (lambda _current, value=value: value)
-            for node, value in interventions.items()
-        }
         return gcm.interventional_samples(
             self._model,
-            intervention_functions,
+            {
+                node: _constant_intervention(value)
+                for node, value in interventions.items()
+            },
             num_samples_to_draw=sample_count,
         )
 
@@ -74,13 +73,12 @@ class WhatIfSimulator:
         interventions: dict[str, float],
     ) -> pd.DataFrame:
         """Replays an observed state after changing antecedent values."""
-        intervention_functions = {
-            node: (lambda _current, value=value: value)
-            for node, value in interventions.items()
-        }
         return gcm.counterfactual_samples(
             self._model,
-            intervention_functions,
+            {
+                node: _constant_intervention(value)
+                for node, value in interventions.items()
+            },
             observed_data=observation,
         )
 
@@ -98,3 +96,12 @@ class WhatIfSimulator:
         reduced_frame = frame.drop(columns=[antecedent])
         reduced_model = WhatIfSimulator.fit(reduced_frame, reduced_graph)
         return reduced_model.intervene({}, sample_count=sample_count)
+
+
+def _constant_intervention(value: float) -> Callable[[object], float]:
+    """Ignores the factual input and fixes a node to the requested value."""
+
+    def intervene(_observed: object) -> float:
+        return value
+
+    return intervene
