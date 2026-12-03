@@ -5,12 +5,14 @@ from __future__ import annotations
 import subprocess
 import time
 import unittest
-from contextlib import ExitStack
+from collections.abc import Mapping
+from contextlib import ExitStack, suppress
+from importlib import import_module
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
-import boto3
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.network import Network
 from testcontainers.core.waiting_utils import wait_for_logs
@@ -18,6 +20,61 @@ from testcontainers.core.waiting_utils import wait_for_logs
 ROOT = Path(__file__).absolute().parents[2]
 RUSTFS = "rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c"
 BENTO = "ghcr.io/warpstreamlabs/bento:1.22.0@sha256:ef674bebae45793c982c350d8f37c2c7661133c1dc65a5517fb977b36dc09841"
+
+
+@runtime_checkable
+class _S3NotificationClient(Protocol):
+    def create_bucket(self, *, Bucket: str) -> object: ...
+
+    def put_bucket_notification_configuration(
+        self, *, Bucket: str, NotificationConfiguration: Mapping[str, object]
+    ) -> object: ...
+
+    def put_object(self, *, Bucket: str, Key: str, Body: bytes) -> object: ...
+
+    def copy_object(
+        self, *, Bucket: str, Key: str, CopySource: str, IfNoneMatch: str
+    ) -> object: ...
+
+    def close(self) -> None: ...
+
+
+@runtime_checkable
+class _S3ClientFactory(Protocol):
+    def client(
+        self,
+        service: str,
+        /,
+        *,
+        endpoint_url: str,
+        aws_access_key_id: str,
+        aws_secret_access_key: str,
+        region_name: str,
+    ) -> object: ...
+
+
+def _open_s3_client(endpoint: str) -> _S3NotificationClient:
+    """Open the fixture's SDK client at the RustFS endpoint."""
+    sdk = import_module("boto3")
+    if not isinstance(sdk, _S3ClientFactory):
+        raise AssertionError("Boto3 does not expose its client factory")
+    client = sdk.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id="integration-access",
+        aws_secret_access_key="integration-secret",
+        region_name="us-east-1",
+    )
+    if not isinstance(client, _S3NotificationClient):
+        raise AssertionError("Boto3 did not open an S3 notification client")
+    return client
+
+
+def _require_container_id(value: object) -> str:
+    """Require the exact started container identity for CLI calls."""
+    if not isinstance(value, str) or not value:
+        raise AssertionError("Started Redpanda container has no ID")
+    return value
 
 
 class Bucket(BaseModel):
@@ -121,12 +178,14 @@ class S3NotificationTest(unittest.TestCase):
                 wait_for_logs(
                     broker, "Successfully started Redpanda!", timeout=60
                 )
-                wrapped = broker.get_wrapped_container()
+                broker_id = _require_container_id(
+                    broker.get_wrapped_container().id
+                )
                 created = subprocess.run(
                     [
                         "docker",
                         "exec",
-                        wrapped.id,
+                        broker_id,
                         "rpk",
                         "topic",
                         "create",
@@ -145,13 +204,7 @@ class S3NotificationTest(unittest.TestCase):
                 running.enter_context(storage)
                 endpoint = f"http://{storage.get_container_host_ip()}:{storage.get_exposed_port(9000)}"
                 self._ready(endpoint + "/health/ready")
-                client = boto3.client(
-                    "s3",
-                    endpoint_url=endpoint,
-                    aws_access_key_id="integration-access",
-                    aws_secret_access_key="integration-secret",
-                    region_name="us-east-1",
-                )
+                client = _open_s3_client(endpoint)
                 try:
                     for bucket in ("staging", "lake"):
                         client.create_bucket(Bucket=bucket)
@@ -180,7 +233,7 @@ class S3NotificationTest(unittest.TestCase):
                         [
                             "docker",
                             "exec",
-                            wrapped.id,
+                            broker_id,
                             "rpk",
                             "topic",
                             "consume",
@@ -216,15 +269,37 @@ class S3NotificationTest(unittest.TestCase):
                         ("relay", relay),
                         ("broker", broker),
                     ):
-                        print(
-                            name,
-                            container.get_wrapped_container()
-                            .logs(tail=80)
-                            .decode(errors="replace"),
-                        )
+                        # A stopped container can no longer provide diagnostics.
+                        with suppress(Exception):
+                            print(
+                                name,
+                                container.get_wrapped_container()
+                                .logs(tail=80)
+                                .decode(errors="replace"),
+                            )
                     raise
                 finally:
                     client.close()
+
+
+class NotificationContractTest(unittest.TestCase):
+    def test_requires_named_bucket_and_object_in_each_record(self) -> None:
+        with self.assertRaises(ValidationError):
+            Notification.model_validate_json(
+                '{"Records":[{"eventName":"s3:ObjectCreated:Copy",'
+                '"s3":{"bucket":{"name":"lake"},"object":{}}}]}'
+            )
+
+    def test_broker_must_report_a_non_empty_container_id(self) -> None:
+        self.assertEqual(
+            _require_container_id("broker-fixture"), "broker-fixture"
+        )
+        for value in (None, "", 42):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(AssertionError, "container has no ID"),
+            ):
+                _require_container_id(value)
 
 
 if __name__ == "__main__":

@@ -254,6 +254,18 @@ py_library(
     deps = ["//platform/pipeline/src/galadril_pipeline"],
 )
 
+py_test(
+    name = "test_transport_contracts",
+    srcs = ["test_transport_contracts.py"],
+    main = "test_transport_contracts.py",
+    deps = [
+        ":e2e_assertions",
+        ":e2e_environment",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pytest",
+    ],
+)
+
 py_library(
     name = "e2e_authentication",
     testonly = True,
@@ -296,6 +308,7 @@ py_library(
         ":e2e_assertions",
         "//infrastructure/envoy:testing",
         "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pydantic",
     ],
 )
 
@@ -575,7 +588,12 @@ py_test(
     legacy_create_init = False,
     main = "test_s3_notifications.py",
     tags = ["exclusive-if-local", "integration", "no-cache", "no-sandbox", "requires-docker"],
-    deps = ["@pip//boto3", "@pip//httpx", "@pip//pydantic", "@pip//testcontainers"],
+    deps = [
+        "@pip//boto3",  # keep: optional SDK loaded at the fixture boundary
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//testcontainers",
+    ],
 )
 
 py_library(
