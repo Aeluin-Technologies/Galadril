@@ -45,14 +45,17 @@ def _log_rpc_failure(phase: _RpcPhase, reason: str) -> None:
 
 def _response_failure(response: httpx.Response) -> GolError:
     """Reads bounded correlation fields from the authenticated worker channel."""
+    diagnostic_code = None
     occurrence_id = None
-    code = response.headers.get("x-galadril-error-code", "")
-    raw_occurrence = response.headers.get("x-galadril-error-occurrence-id", "")
-    if _DIAGNOSTIC_CODE.fullmatch(code) and len(raw_occurrence) == 36:
-        try:
+    try:
+        code = response.headers["x-galadril-error-code"]
+        raw_occurrence = response.headers["x-galadril-error-occurrence-id"]
+        if _DIAGNOSTIC_CODE.fullmatch(code) and len(raw_occurrence) == 36:
             occurrence_id = UUID(raw_occurrence)
-        except ValueError:
-            pass
+            diagnostic_code = code
+    except (KeyError, ValueError):
+        pass
+
     kind = (
         GolUnavailable
         if response.status_code >= 500 or response.status_code == 429
@@ -60,7 +63,7 @@ def _response_failure(response: httpx.Response) -> GolError:
     )
     return kind(
         "GOL operation unavailable",
-        diagnostic_code=code if occurrence_id is not None else None,
+        diagnostic_code=diagnostic_code,
         occurrence_id=occurrence_id,
     )
 

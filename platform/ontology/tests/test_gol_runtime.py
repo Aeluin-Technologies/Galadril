@@ -345,6 +345,33 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         first, second = bodies
         self.assertEqual(first, second)
 
+    async def test_gateway_error_correlates_only_valid_paired_headers(
+        self,
+    ) -> None:
+        code = "x-galadril-error-code"
+        occurrence = "x-galadril-error-occurrence-id"
+        identifier = str(uuid4())
+        cases = (
+            {code: "access_denied"},
+            {occurrence: identifier},
+            {code: "Access denied", occurrence: identifier},
+            {code: "access_denied", occurrence: "z" * 36},
+        )
+        for headers in cases:
+            with self.subTest(headers=headers):
+                async with mock_gateway(
+                    lambda _, headers=headers: httpx.Response(
+                        403, headers=headers
+                    ),
+                    worker_key_path=self.worker_key_path,
+                ) as client:
+                    with self.assertRaises(GolDenied) as failure:
+                        await client.open(
+                            WorkerCredential.request(), "private admission"
+                        )
+                self.assertIsNone(failure.exception.diagnostic_code)
+                self.assertIsNone(failure.exception.occurrence_id)
+
     async def test_new_instance_ids_are_bound_to_the_admitted_source(
         self,
     ) -> None:
