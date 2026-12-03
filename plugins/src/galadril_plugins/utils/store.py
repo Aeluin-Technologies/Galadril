@@ -373,6 +373,17 @@ class MailStore:
                 if "view" in self._rights(db, actor, row)
             ]
 
+    def require_account_right(
+        self, actor: Principal, identifier: str, right: Right
+    ) -> None:
+        """Check the actor's current mailbox right without decrypting credentials.
+
+        Raises:
+            MailError: The account is absent or the actor lacks the right.
+        """
+        with self.database() as db:
+            _ = self._account(db, actor, identifier, right)
+
     def connection(
         self, actor: Principal, identifier: str, right: Right
     ) -> tuple[ConnectionInput, Credentials]:

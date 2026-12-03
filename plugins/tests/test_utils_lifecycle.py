@@ -19,10 +19,134 @@ from socketserver import BaseRequestHandler, TCPServer
 from unittest.mock import patch
 
 import httpx
-from galadril_plugins.utils.models import Principal
-from galadril_plugins.utils.service import MailService, Worker
+from galadril_plugins.utils.contacts import ContactPage, ZimbraDirectory
+from galadril_plugins.utils.models import (
+    ConnectionInput,
+    Credentials,
+    Principal,
+)
+from galadril_plugins.utils.service import MailService, Operation, Worker
 from galadril_plugins.utils.store import MailError, MailStore
 from galadril_plugins.utils.transport import MailTransport
+
+
+class _CredentialCountingStore(MailStore):
+    def __init__(self, path: Path) -> None:
+        super().__init__(path, {"v1": b"x" * 32}, "v1")
+        self.credential_reads = 0
+
+    def decrypt(
+        self, tenant: str, identifier: str, purpose: str, value: str
+    ) -> bytes:
+        if purpose == "credentials":
+            self.credential_reads += 1
+        return super().decrypt(tenant, identifier, purpose, value)
+
+
+class _DirectoryFixture(ZimbraDirectory):
+    def __init__(self) -> None:
+        super().__init__(providers={"example.org": "directory.example.org"})
+        self.searches = 0
+
+    def search(
+        self, address: str, credentials: Credentials, query: str
+    ) -> ContactPage:
+        self.searches += 1
+        return ContactPage(items=())
+
+
+class AccountPreflight(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = _CredentialCountingStore(Path(directory.name) / "mail.db")
+        self.directory = _DirectoryFixture()
+        self.service = MailService(
+            self.store,
+            MailTransport(),
+            "k" * 48,
+            "http://scribe",
+            {},
+            contacts=self.directory,
+        )
+        self.owner = Principal(tenant="tenant", user="owner")
+        self.reader = Principal(tenant="tenant", user="reader")
+        created = self.store.create(
+            self.owner,
+            ConnectionInput(
+                name="Office",
+                address="owner@example.org",
+                imap_host="imap.example.org",
+                smtp_host="smtp.example.org",
+            ),
+            Credentials.model_validate(
+                {"username": "fixture", "password": "fixture"}
+            ),
+        )
+        account = created["id"]
+        if not isinstance(account, str):
+            self.fail("New mailbox has no account identifier")
+        self.account = account
+        self.store.grant(self.owner, self.account, self.reader.user, ("read",))
+
+    async def test_preflight_leaves_credentials_to_the_directory_operation(
+        self,
+    ) -> None:
+        drafts = Operation(operation="drafts", account=self.account)
+        outsider = Principal(tenant="other", user=self.reader.user)
+        with self.assertRaisesRegex(MailError, "^FORBIDDEN$"):
+            _ = await self.service.operate(outsider, drafts)
+        with self.assertRaisesRegex(MailError, "^FORBIDDEN$"):
+            _ = await self.service.search_contacts(
+                outsider, "Lee", self.account
+            )
+        self.assertEqual(self.store.credential_reads, 0)
+        self.assertEqual(self.directory.searches, 0)
+
+        self.assertEqual(await self.service.operate(self.reader, drafts), [])
+        before_directory = self.store.credential_reads
+        page = await self.service.search_contacts(
+            self.reader, "Lee", self.account
+        )
+        self.assertFalse(page.incomplete)
+        self.assertEqual(self.directory.searches, 1)
+        self.assertEqual(
+            (before_directory, self.store.credential_reads - before_directory),
+            (0, 1),
+        )
+
+    async def test_mailbox_revocation_is_rechecked_after_admission(
+        self,
+    ) -> None:
+        requested = asyncio.Event()
+        account_lock = self.service.lock(self.owner, self.account)
+
+        def lock(
+            _service: MailService, actor: Principal, identifier: str
+        ) -> asyncio.Lock:
+            self.assertEqual((actor, identifier), (self.reader, self.account))
+            requested.set()
+            return account_lock
+
+        async with account_lock:
+            with patch.object(MailService, "lock", new=lock):
+                retrieval = asyncio.create_task(
+                    self.service.operate(
+                        self.reader,
+                        Operation(operation="drafts", account=self.account),
+                    )
+                )
+                await asyncio.wait_for(requested.wait(), timeout=2)
+                await asyncio.to_thread(
+                    self.store.grant,
+                    self.owner,
+                    self.account,
+                    self.reader.user,
+                    (),
+                )
+        with self.assertRaisesRegex(MailError, "^FORBIDDEN$"):
+            _ = await retrieval
+        self.assertEqual(self.store.credential_reads, 0)
 
 
 def _worker_environment(directory: Path) -> dict[str, str]:

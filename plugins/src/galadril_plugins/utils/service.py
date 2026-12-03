@@ -522,7 +522,7 @@ class MailService:
                 selected.append(identifier)
         if account is not None:
             await asyncio.to_thread(
-                self.store.connection, actor, account, "read"
+                self.store.require_account_right, actor, account, "read"
             )
 
         async def lookup(identifier: str) -> ContactPage:
@@ -1500,7 +1500,7 @@ class MailService:
             "label": "edit",
         }
         await asyncio.to_thread(
-            self.store.connection,
+            self.store.require_account_right,
             actor,
             identifier,
             required.get(value.operation, "use"),

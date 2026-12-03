@@ -30,6 +30,7 @@ class ConnectionSecurity(unittest.TestCase):
     def test_malformed_persisted_grants_fail_closed(self) -> None:
         identifier = self.account_id
         self.store.grant(self.owner, identifier, self.editor.user, ("edit",))
+        self.store.require_account_right(self.editor, identifier, "edit")
         self.store.connection(self.editor, identifier, "edit")
 
         with self.store.database() as db:
@@ -38,8 +39,9 @@ class ConnectionSecurity(unittest.TestCase):
                 ('"edit"', self.owner.tenant, identifier, self.editor.user),
             )
 
-        with self.assertRaisesRegex(MailError, "FORBIDDEN"):
-            self.store.connection(self.editor, identifier, "edit")
+        for check in (self.store.require_account_right, self.store.connection):
+            with self.assertRaisesRegex(MailError, "FORBIDDEN"):
+                _ = check(self.editor, identifier, "edit")
 
     def test_default_signature_contains_no_visible_reference(self) -> None:
         from galadril_plugins.utils.models import ResponseProfile
