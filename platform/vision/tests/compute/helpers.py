@@ -5,9 +5,6 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 from galadril_vision.compute.helpers import (
-    _is_numeric_embedding,
-    _normalize_data_modality,
-    _normalize_model_key,
     build_raw_data_record,
     build_state_value,
     decode_raw_content,
@@ -41,6 +38,44 @@ def test_document_evidence_requires_explicit_immutable_source_binding() -> None:
     ):
         with pytest.raises(ValueError, match="document evidence"):
             document_evidence({"document_evidence": invalid})
+
+
+def test_document_evidence_deduplicates_bindings_in_source_order() -> None:
+    first = {"source_id": "a" * 32, "checksum": "b" * 64}
+    second = {"source_id": "a" * 32, "checksum": "c" * 64}
+    third = {"source_id": "b" * 32, "checksum": "c" * 64}
+
+    assert document_evidence(
+        {"document_evidence": [first, second, first, third]}
+    ) == [
+        first,
+        second,
+        third,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    (
+        ("source_id", 42),
+        ("source_id", "a" * 31 + "g"),
+        ("source_id", "A" * 32),
+        ("checksum", None),
+        ("checksum", "b" * 63),
+        ("checksum", "b" * 63 + "\n"),
+        ("checksum", "B" * 64),
+    ),
+)
+def test_document_evidence_rejects_noncanonical_identifiers(
+    field: str, invalid: object
+) -> None:
+    binding: dict[str, object] = {"source_id": "a" * 32, "checksum": "b" * 64}
+    binding[field] = invalid
+
+    with pytest.raises(
+        ValueError, match="Invalid document evidence identifier"
+    ):
+        document_evidence({"document_evidence": binding})
 
 
 class TestHelpersModule:
@@ -84,19 +119,20 @@ class TestHelpersModule:
 
     def test_normalize_model_key(self) -> None:
         """Ensures file paths, empty strings, and model definitions reduce to tokens."""
-        assert _normalize_model_key(None) == "default"
-        assert _normalize_model_key("   ") == "default"
-        assert _normalize_model_key("path/to/model.onnx") == "model"
-        assert _normalize_model_key("simple_model") == "simple_model"
-
-    def test_normalize_data_modality(self) -> None:
-        """Validates clean text sanitization for modality values."""
-        assert _normalize_data_modality("  IMAGE  ") == "image"
-        assert _normalize_data_modality(None, "fallback") == "fallback"
+        for value, expected in (
+            (None, "default"),
+            ("   ", "default"),
+            ("path/to/model.onnx", "model"),
+            ("simple_model", "simple_model"),
+        ):
+            (item,) = extract_embedding_items(
+                {"embedding": [0.1], "model_name": value}, "default"
+            )
+            assert item["model_name"] == expected
 
     def test_infer_modality(self) -> None:
         """Tests deduction mappings based on file suffix types or payload details."""
-        meta = {"modality": "video"}
+        meta = {"modality": "  VIDEO  "}
         assert infer_raw_modality("", {}, meta) == "video"
         assert (
             infer_raw_modality("file.png", {"modality": "audio"}, meta)
@@ -220,10 +256,15 @@ class TestHelpersModule:
 
     def test_is_numeric_embedding(self) -> None:
         """Validates data type checks for numerical vector representations."""
-        assert _is_numeric_embedding(np.array([1, 2])) is True
-        assert _is_numeric_embedding([1, 2.5]) is True
-        assert _is_numeric_embedding([]) is False
-        assert _is_numeric_embedding(["not_a_number"]) is False
+        for vector in (np.array([1, 2]), [1, 2.5]):
+            (item,) = extract_embedding_items({"embedding": vector}, "fixture")
+            assert item["embedding"] is vector
+
+        assert extract_embedding_items({"embedding": []}, "fixture") == []
+        assert (
+            extract_embedding_items({"embedding": ["not_a_number"]}, "fixture")
+            == []
+        )
 
     def test_extract_embedding_items(self) -> None:
         """Validates extraction traversals through nested dictionnary objects."""
@@ -350,6 +391,57 @@ def test_state_projection_omits_incomplete_spatial_and_scalar_evidence(
         "modality": "image",
         "model_name": "face",
         "event_id": "event",
+    }
+
+
+@pytest.mark.parametrize("latitude", [True, float("nan"), float("inf"), 91])
+def test_state_projection_preserves_valid_accuracy_without_invalid_coordinates(
+    latitude: object,
+) -> None:
+    state = build_state_value(
+        {
+            "spatial": {
+                "latitude": latitude,
+                "longitude": 180,
+                "accuracy_meters": 2,
+            }
+        },
+        modality="image",
+        model_name="face",
+        event_id="event",
+    )
+
+    assert state == {
+        "modality": "image",
+        "model_name": "face",
+        "event_id": "event",
+        "accuracy_meters": 2.0,
+    }
+
+
+@pytest.mark.parametrize("accuracy", [False, -1, float("inf"), 10**400])
+def test_state_projection_preserves_valid_coordinates_without_invalid_accuracy(
+    accuracy: object,
+) -> None:
+    state = build_state_value(
+        {
+            "spatial": {
+                "latitude": -90,
+                "longitude": 180,
+                "accuracy_meters": accuracy,
+            }
+        },
+        modality="image",
+        model_name="face",
+        event_id="event",
+    )
+
+    assert state == {
+        "modality": "image",
+        "model_name": "face",
+        "event_id": "event",
+        "lat": -90.0,
+        "lon": 180.0,
     }
 
 

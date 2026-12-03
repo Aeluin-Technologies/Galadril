@@ -368,22 +368,37 @@ async def resolve_entities_batch(
     *,
     state: PostgresRuntimeState,
     postgres_config: PostgresConnectorConfig,
-    inference_results: list[dict[str, object]],
-    tenant_ids: list[str],
+    inference_results: Sequence[Mapping[str, object]],
+    tenant_ids: Sequence[str],
     modality: str,
     threshold: float,
     resolver: IdentityResolver | None = None,
-    records: list[dict[str, object]] | None = None,
+    records: Sequence[Mapping[str, object]] | None = None,
     candidate_top_k: int = 8,
 ) -> list[list[dict[str, object]]]:
     """Resolve inference results against their admitted tenant and evidence.
 
+    Args:
+        state: Worker-owned cache for the database connection and stores.
+        postgres_config: Store settings and available candidate search slots.
+        inference_results: Read-only model results in observation order.
+        tenant_ids: Tenant owning each model result.
+        modality: Fallback modality when the model does not name one.
+        threshold: Similarity midpoint for the requested modality.
+        resolver: Native identity resolver when enabled for the pipeline.
+        records: Optional read-only source evidence aligned with the results.
+        candidate_top_k: Maximum candidates retained per model result.
+
     Returns:
-        Resolved items in input order, including empty results.
+        Resolved items in input order, including empty results. Resolution
+        fields are appended to output envelopes owned by the batch workers.
 
     Raises:
         TenantIsolationError: Input rows lack aligned tenant or source evidence.
         IdentityResolutionError: Candidate lookup or native inference failed.
+        ValueError: The similarity threshold or candidate limit is invalid.
+        asyncio.CancelledError: The batch was cancelled. Started workers are
+            joined before cancellation propagates.
     """
     if not -1.0 <= threshold <= 1.0:
         raise ValueError(
@@ -405,7 +420,7 @@ async def resolve_entities_batch(
     resolved_batch: list[list[dict[str, object]]] = []
     pending_resolutions: list[_PendingResolution] = []
 
-    aligned_records: Iterable[dict[str, object]] = (
+    aligned_records: Iterable[Mapping[str, object]] = (
         records if records is not None else repeat({}, record_count)
     )
     for inference_data, tenant_id, record in zip(

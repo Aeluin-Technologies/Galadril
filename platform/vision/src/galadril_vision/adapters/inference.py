@@ -36,7 +36,20 @@ _INFERENCE_ENGINES: dict[EngineKey, EngineEntry] = {}
 async def predict_with_admission(
     engine: InferenceEngine, request: PredictionRequest
 ) -> PredictionResult:
-    """Retain actor admission until native execution ends, even on cancellation."""
+    """Run native prediction without releasing its admission slot early.
+
+    Args:
+        engine: Actor-owned engine containing the loaded model.
+        request: Model choice and features for one admitted command.
+
+    Returns:
+        The result produced by the engine in the command's trace context.
+
+    Raises:
+        asyncio.CancelledError: If the command is cancelled. The native call
+            is drained and its result is discarded before cancellation returns.
+        Exception: If native prediction fails while the command is active.
+    """
     loop = asyncio.get_running_loop()
     invoke = partial(copy_context().run, engine.predict)
     native = loop.run_in_executor(None, invoke, request)
@@ -71,7 +84,25 @@ async def get_inference_engine(
     secret_key: str | None,
     region_name: str,
 ) -> InferenceEngine:
-    """Return the actor's shared engine without linking callers' cancellation."""
+    """Share model initialization for an exact artifact origin in this worker.
+
+    Args:
+        model_name: Model identifier in the configured registry.
+        models_bucket: Artifact bucket.
+        models_prefix: Artifact prefix within the bucket.
+        endpoint_url: Optional custom storage endpoint.
+        access_key: Optional storage access key.
+        secret_key: Optional storage secret key.
+        region_name: Artifact storage region.
+
+    Returns:
+        A ready engine shared by commands with the same model and origin.
+
+    Raises:
+        asyncio.CancelledError: If the caller is cancelled. Other commands
+            can still use the pending initialization.
+        Exception: If initialization fails. Its entry is evicted for retry.
+    """
     key = EngineKey(
         model_name=model_name,
         bucket=models_bucket,
