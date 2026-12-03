@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 from typing import Literal
 
@@ -15,7 +14,9 @@ from galadril_inference.common.types import (
 )
 from galadril_inference.models.base import BaseModel
 from pydantic import BaseModel as PayloadModel
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, JsonValue, TypeAdapter
+
+_EVIDENCE: TypeAdapter[dict[str, JsonValue]] = TypeAdapter(dict[str, JsonValue])
 
 
 class _CausalRecord(PayloadModel):
@@ -83,9 +84,9 @@ class E2EDeterministicModel(BaseModel):
         }
         confidence = 0.99
         if isinstance(content, str) and content.startswith("{"):
-            parsed = json.loads(content)
-            if not isinstance(parsed, dict):
-                raise ValueError("E2E evidence must be an object")
+            parsed = _EVIDENCE.validate_json(content)
+            if "customer_id" in parsed and "record_id" in parsed:
+                raise ValueError("Ambiguous fixture evidence identity")
             if "customer_id" in parsed:
                 retail = _RetailRecord.model_validate(parsed)
                 digest = hashlib.shake_256(

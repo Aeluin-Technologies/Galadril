@@ -114,6 +114,28 @@ def test_causal_fixture_rejects_inconsistent_decoy_claim(
         )
 
 
+def test_deterministic_fixture_rejects_mixed_retail_and_trial_identifiers(
+    tmp_path: Path,
+) -> None:
+    model = E2EDeterministicModel()
+    model.download(str(tmp_path))
+    model.load(str(tmp_path))
+    record = {
+        "customer_id": 101,
+        "source_row": 1,
+        "record_id": 201,
+        "condition": 1,
+        "units_selected": 2.0,
+    }
+    with pytest.raises(ValueError, match="Ambiguous fixture evidence identity"):
+        model.predict(
+            PredictionRequest(
+                model_name="e2e_deterministic",
+                features={"data": json.dumps(record)},
+            )
+        )
+
+
 def test_retail_identity_model_keeps_source_customer_evidence_distinct(
     tmp_path: Path,
 ) -> None:
