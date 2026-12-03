@@ -4,9 +4,11 @@ use std::future::Future;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use axum::Router;
+use axum::{Extension, Router};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+
+use super::graphql::server::WebSocketShutdown;
 
 /// Registers process signals before listeners start accepting connections.
 ///
@@ -44,8 +46,9 @@ pub(crate) fn termination_signal() -> Result<impl Future<Output = Result<()>>>
 /// Stops acceptance on both listeners and bounds the HTTP drain.
 ///
 /// Dropping the owned maintenance future stops its timers and active ticks
-/// before draining. An upgraded connection is owned by its callback task
-/// and is outside the Axum listener's HTTP drain.
+/// before draining. GraphQL callbacks receive the same shutdown notification
+/// and close their upgraded sockets independently of the listener's HTTP
+/// drain.
 ///
 /// # Errors
 ///
@@ -64,6 +67,9 @@ pub(crate) async fn serve(
         if shutdown_listener.has_changed().is_err() {
             return Ok(());
         }
+        let app = app.layer(Extension(WebSocketShutdown::from(
+            shutdown_listener.clone(),
+        )));
         if let Some((listener_for_callback, callback_app)) = callback {
             let callback_shutdown = shutdown_listener.clone();
             tokio::try_join!(
@@ -160,15 +166,34 @@ mod tests {
             get({
                 let started = Arc::clone(&started);
                 let finish = Arc::clone(&finish);
-                move || async move {
+                move |shutdown: Option<Extension<WebSocketShutdown>>| async move {
+                    let was_serving = shutdown.as_ref().is_some_and(
+                        |Extension(signal)| !signal.is_stopping(),
+                    );
                     started.notify_one();
                     finish.notified().await;
-                    "completed"
+                    if was_serving && shutdown.is_some_and(
+                        |Extension(signal)| signal.is_stopping(),
+                    ) {
+                        "completed"
+                    } else {
+                        "shutdown notification not observed"
+                    }
                 }
             }),
         );
-        let callback_app =
-            Router::new().route("/", get(|| async { "callback" }));
+        let callback_app = Router::new().route(
+            "/",
+            get(
+                |shutdown: Option<Extension<WebSocketShutdown>>| async move {
+                    if shutdown.is_some() {
+                        "unexpected GraphQL notification"
+                    } else {
+                        "callback"
+                    }
+                },
+            ),
+        );
         let (stop, signal) = oneshot::channel();
         let (exited, worker_exit) = oneshot::channel();
         let (worker_ready, worker_started) = oneshot::channel();

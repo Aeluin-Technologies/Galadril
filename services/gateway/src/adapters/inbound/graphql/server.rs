@@ -1,8 +1,9 @@
 //! Axum HTTP and WebSocket server for GraphQL.
 
 use std::collections::{HashMap, HashSet};
+use std::future::{Future, pending};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{DefaultBodyLimit, Extension, WebSocketUpgrade};
 use axum::http::{HeaderMap, Request, StatusCode, header};
@@ -23,11 +24,14 @@ use opentelemetry::metrics::{Counter, Histogram};
 use opentelemetry::propagation::Extractor;
 use opentelemetry::trace::TraceContextExt as _;
 use opentelemetry::{KeyValue, global};
+use tokio::sync::watch;
 use tracing::Instrument as _;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use crate::adapters::inbound::graphql::auth::Claims;
-use crate::adapters::inbound::graphql::context::AppContext;
+use crate::adapters::inbound::graphql::context::{
+    AppContext, remaining_authentication,
+};
 use crate::adapters::inbound::graphql::schema::{AppSchema, create_schema};
 use crate::application::usecases::authorization::QueryContext;
 use crate::application::usecases::control_plane::ControlPlaneService;
@@ -44,6 +48,26 @@ use crate::config::ServerConfig;
 struct GraphqlLimits {
     max_body_bytes: usize,
     max_depth: usize,
+}
+
+/// Carries the listener's shutdown signal into detached WebSocket upgrades.
+///
+/// The listener closes the channel to request cancellation. Upgrades own and
+/// drop their protocol futures independently of the HTTP listener's join.
+#[derive(Clone)]
+pub(crate) struct WebSocketShutdown(watch::Receiver<()>);
+
+impl From<watch::Receiver<()>> for WebSocketShutdown {
+    fn from(signal: watch::Receiver<()>) -> Self {
+        Self(signal)
+    }
+}
+
+impl WebSocketShutdown {
+    /// Reports whether the host has closed the listener shutdown channel.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.0.has_changed().is_err()
+    }
 }
 
 struct HttpMetrics {
@@ -275,17 +299,34 @@ async fn graphql_handler(
     if let Err(status) = validate_session(&services, &claims).await {
         return status.into_response();
     }
+    let context = request_context(&services, claims);
+    if context.verify_authentication().is_err() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mutates = request_mutates(&req);
+    let response = req.execute(&*schema, &context).await;
+    if mutates {
+        services.pengolo.invalidate_identity();
+    }
+    let mut response = JuniperResponse(response).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+fn request_context(services: &GatewayServices, claims: Claims) -> AppContext {
     let request_id = uuid::Uuid::new_v4().simple().to_string();
     let authz_context =
         policy_context(&claims, request_id, current_trace_id());
-    let authn_issuer = claims.iss.clone();
-    let context = AppContext {
+    AppContext {
         gol: Arc::clone(&services.gol),
         authorization: Arc::clone(&services.authorization),
         utils: services.utils.clone(),
         user_id: claims.sub,
         tenant_id: claims.tenant_id,
-        authn_issuer,
+        authn_issuer: claims.iss,
         authn_expires_at: claims.exp,
         authz_context,
         control_plane: Arc::clone(&services.control_plane),
@@ -298,19 +339,7 @@ async fn graphql_handler(
         explore: Arc::clone(&services.explore),
         search: Arc::clone(&services.search),
         uploads: Arc::clone(&services.uploads),
-    };
-
-    let mutates = request_mutates(&req);
-    let response = req.execute(&*schema, &context).await;
-    if mutates {
-        services.pengolo.invalidate_identity();
     }
-    let mut response = JuniperResponse(response).into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-store"),
-    );
-    response
 }
 
 fn request_mutates(request: &GraphQLBatchRequest) -> bool {
@@ -679,74 +708,108 @@ async fn graphql_ws(
     Extension(schema): Extension<Arc<AppSchema>>,
     Extension(services): Extension<Arc<GatewayServices>>,
     Extension(limits): Extension<GraphqlLimits>,
+    shutdown: Option<Extension<WebSocketShutdown>>,
     claims: Claims,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if let Err(status) = validate_session(&services, &claims).await {
-        return status.into_response();
-    }
-    let request_id = uuid::Uuid::new_v4().simple().to_string();
-    let authz_context =
-        policy_context(&claims, request_id, current_trace_id());
-    let authn_issuer = claims.iss.clone();
-    let context = AppContext {
-        gol: Arc::clone(&services.gol),
-        authorization: Arc::clone(&services.authorization),
-        utils: services.utils.clone(),
-        user_id: claims.sub,
-        tenant_id: claims.tenant_id,
-        authn_issuer,
-        authn_expires_at: claims.exp,
-        authz_context,
-        control_plane: Arc::clone(&services.control_plane),
-        conversations: Arc::clone(&services.conversations),
-        pengolo: Arc::clone(&services.pengolo),
-        pipelines: Arc::clone(&services.pipelines),
-        identity: Arc::clone(&services.identity),
-        iam_admin: Arc::clone(&services.iam_admin),
-        sso_admin: services.sso_admin.clone(),
-        explore: Arc::clone(&services.explore),
-        search: Arc::clone(&services.search),
-        uploads: Arc::clone(&services.uploads),
+    let shutdown = shutdown.map(|Extension(shutdown)| shutdown);
+    let deadline = match admit_websocket(
+        shutdown.as_ref(),
+        claims.exp,
+        validate_session(&services, &claims),
+    )
+    .await
+    {
+        Ok(deadline) => deadline,
+        Err(status) => return status.into_response(),
     };
+    let context = request_context(&services, claims);
+    configured_websocket(ws, limits)
+        .on_upgrade(move |socket| async move {
+            let config = websocket_connection_config(context);
+            let connection = subscriptions::serve_ws(socket, schema, config);
+            if serve_websocket_until(connection, deadline, shutdown).await ==
+                WebSocketEnd::Expired
+            {
+                tracing::info!(
+                    event.name = "authentication.websocket.expired",
+                    "closing expired authenticated connection"
+                );
+            }
+        })
+        .into_response()
+}
 
-    configured_websocket(ws, limits).on_upgrade(|socket| async move {
-        let deadline = match websocket_deadline(
-            context.authn_expires_at,
-            usize::try_from(chrono::Utc::now().timestamp())
-                .unwrap_or(usize::MAX),
-            tokio::time::Instant::now(),
-        ) {
-            Ok(deadline) => deadline,
-            Err(error) => {
-                tracing::warn!(event.name = "authentication.websocket.rejected", reason = %error,
-                    "closing connection with unrepresentable expiry");
-                return;
-            },
-        };
-        let config = ConnectionConfig::new(context).with_max_in_flight_operations(16);
-        tokio::select! {
-            () = subscriptions::serve_ws(socket, schema, config) => {},
-            () = tokio::time::sleep_until(deadline) => {
-                tracing::info!(event.name = "authentication.websocket.expired",
-                    "closing expired authenticated connection");
-            },
-        }
-    }).into_response()
+/// Admits an upgrade only while the host and the session both accept it.
+async fn admit_websocket(
+    shutdown: Option<&WebSocketShutdown>,
+    expires_at: usize,
+    validate: impl Future<Output = Result<(), StatusCode>>,
+) -> Result<tokio::time::Instant, StatusCode> {
+    let is_stopping = || shutdown.is_some_and(WebSocketShutdown::is_stopping);
+    if is_stopping() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    validate.await?;
+    if is_stopping() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let monotonic_now = tokio::time::Instant::now();
+    let epoch_now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    websocket_deadline(expires_at, epoch_now, monotonic_now).map_err(|error| {
+        tracing::warn!(event.name = "authentication.websocket.rejected", reason = %error,
+            "refusing connection with expired or unrepresentable authentication");
+        StatusCode::UNAUTHORIZED
+    })
 }
 
 /// Prevents an extreme JWT expiry from overflowing the runtime timer.
 fn websocket_deadline(
     expires_at: usize,
-    epoch_now: usize,
+    epoch_now: Duration,
     monotonic_now: tokio::time::Instant,
 ) -> anyhow::Result<tokio::time::Instant> {
-    let remaining = u64::try_from(expires_at.saturating_sub(epoch_now))?;
-    monotonic_now
-        .checked_add(std::time::Duration::from_secs(remaining))
-        .ok_or_else(|| {
-            anyhow::anyhow!("Unrepresentable authentication deadline")
-        })
+    let remaining = remaining_authentication(expires_at, epoch_now)?;
+    monotonic_now.checked_add(remaining).ok_or_else(|| {
+        anyhow::anyhow!("Unrepresentable authentication deadline")
+    })
+}
+
+fn websocket_connection_config<C>(context: C) -> ConnectionConfig<C> {
+    ConnectionConfig::new(context).with_max_in_flight_operations(16)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WebSocketEnd {
+    PeerClosed,
+    Expired,
+    HostShutdown,
+}
+
+async fn listener_stopping(shutdown: Option<WebSocketShutdown>) {
+    let Some(WebSocketShutdown(mut signal)) = shutdown else {
+        return pending().await;
+    };
+    while signal.changed().await.is_ok() {}
+}
+
+/// Stops polling the protocol before any ready message on expiry or shutdown.
+async fn serve_websocket_until(
+    connection: impl Future<Output = ()>,
+    deadline: tokio::time::Instant,
+    shutdown: Option<WebSocketShutdown>,
+) -> WebSocketEnd {
+    if deadline <= tokio::time::Instant::now() {
+        return WebSocketEnd::Expired;
+    }
+    tokio::select! {
+        biased;
+        () = listener_stopping(shutdown) => WebSocketEnd::HostShutdown,
+        () = tokio::time::sleep_until(deadline) => WebSocketEnd::Expired,
+        () = connection => WebSocketEnd::PeerClosed,
+    }
 }
 
 /// Builds trusted Cedar context only from verified claims and runtime facts.
@@ -979,12 +1042,19 @@ mod tests {
     #[test]
     fn websocket_deadline_closes_expired_identities() -> anyhow::Result<()> {
         let now = tokio::time::Instant::now();
-        assert_eq!(websocket_deadline(99, 100, now)?, now);
-        assert_eq!(websocket_deadline(100, 100, now)?, now);
+        assert!(
+            websocket_deadline(99, Duration::from_secs(100), now).is_err()
+        );
+        assert!(
+            websocket_deadline(100, Duration::from_secs(100), now).is_err()
+        );
         let expected = now
-            .checked_add(std::time::Duration::from_secs(30))
+            .checked_add(Duration::from_millis(250))
             .ok_or_else(|| anyhow::anyhow!("test deadline overflow"))?;
-        assert_eq!(websocket_deadline(130, 100, now)?, expected);
+        assert_eq!(
+            websocket_deadline(101, Duration::from_millis(100_750), now)?,
+            expected
+        );
         Ok(())
     }
 
@@ -992,9 +1062,298 @@ mod tests {
     #[test]
     fn websocket_deadline_rejects_unrepresentable_expiration() {
         assert!(
-            websocket_deadline(usize::MAX, 0, tokio::time::Instant::now())
-                .is_err()
+            websocket_deadline(
+                usize::MAX,
+                Duration::ZERO,
+                tokio::time::Instant::now()
+            )
+            .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn websocket_admission_rechecks_shutdown_after_session_validation()
+    -> anyhow::Result<()> {
+        let expiry = usize::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)?
+                .as_secs()
+                .saturating_add(60),
+        )?;
+        assert!(
+            admit_websocket(None, expiry, async { Ok(()) })
+                .await
+                .is_ok()
+        );
+        assert_eq!(
+            admit_websocket(None, expiry, async {
+                Err(StatusCode::UNAUTHORIZED)
+            })
+            .await,
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            admit_websocket(None, 0, async { Ok(()) }).await,
+            Err(StatusCode::UNAUTHORIZED)
+        );
+
+        let (sender, receiver) = watch::channel(());
+        let shutdown = WebSocketShutdown::from(receiver);
+        assert_eq!(
+            admit_websocket(Some(&shutdown), expiry, async move {
+                drop(sender);
+                tokio::task::yield_now().await;
+                Ok(())
+            })
+            .await,
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        let validated = std::cell::Cell::new(false);
+        assert_eq!(
+            admit_websocket(Some(&shutdown), expiry, async {
+                validated.set(true);
+                Ok(())
+            })
+            .await,
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        assert!(!validated.get());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expired_websocket_stops_an_active_protocol() -> anyhow::Result<()>
+    {
+        let active = std::cell::Cell::new(false);
+        let deadline = tokio::time::Instant::now()
+            .checked_add(Duration::from_millis(100))
+            .ok_or_else(|| anyhow::anyhow!("test deadline overflow"))?;
+        let protocol = async {
+            active.set(true);
+            pending().await
+        };
+        let reason = tokio::time::timeout(
+            Duration::from_secs(2),
+            serve_websocket_until(protocol, deadline, None),
+        )
+        .await?;
+        assert!(active.get());
+        assert_eq!(reason, WebSocketEnd::Expired);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn revoked_websocket_lifetime_never_polls_ready_protocol_work()
+    -> anyhow::Result<()> {
+        let polled = std::cell::Cell::new(false);
+        let now = tokio::time::Instant::now();
+        let deadline = now
+            .checked_add(Duration::from_secs(30))
+            .ok_or_else(|| anyhow::anyhow!("test deadline overflow"))?;
+        let (sender, receiver) = watch::channel(());
+        let shutdown = WebSocketShutdown::from(receiver);
+        let tracked_copy = shutdown.clone();
+        assert!(!tracked_copy.is_stopping());
+        drop(sender);
+        assert!(tracked_copy.is_stopping());
+
+        assert_eq!(
+            serve_websocket_until(async { polled.set(true) }, now, None).await,
+            WebSocketEnd::Expired
+        );
+        assert_eq!(
+            serve_websocket_until(
+                async { polled.set(true) },
+                deadline,
+                Some(shutdown),
+            )
+            .await,
+            WebSocketEnd::HostShutdown
+        );
+        assert!(!polled.get());
+        assert_eq!(
+            serve_websocket_until(async { polled.set(true) }, deadline, None)
+                .await,
+            WebSocketEnd::PeerClosed
+        );
+        assert!(polled.get());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn host_shutdown_closes_an_open_websocket_and_refuses_new_upgrades()
+    -> anyhow::Result<()> {
+        use tokio::io::AsyncReadExt as _;
+        use tokio::sync::Notify;
+
+        let entered = Arc::new(Notify::new());
+        let tracked_entry = Arc::clone(&entered);
+        let (sender, receiver) = watch::channel(());
+        let router = Router::new()
+            .route(
+                "/graphql",
+                get(
+                    move |Extension(shutdown): Extension<
+                        WebSocketShutdown,
+                    >,
+                          ws: WebSocketUpgrade| {
+                        let entered = Arc::clone(&tracked_entry);
+                        async move {
+                            if shutdown.is_stopping() {
+                                return StatusCode::SERVICE_UNAVAILABLE
+                                    .into_response();
+                            }
+                            let Some(deadline) = tokio::time::Instant::now()
+                                .checked_add(Duration::from_secs(30))
+                            else {
+                                return StatusCode::SERVICE_UNAVAILABLE
+                                    .into_response();
+                            };
+                            ws.on_upgrade(move |mut socket| async move {
+                                let connection = async move {
+                                    entered.notify_one();
+                                    drop(socket.recv().await);
+                                };
+                                let _reason = serve_websocket_until(
+                                    connection,
+                                    deadline,
+                                    Some(shutdown),
+                                )
+                                .await;
+                            })
+                        }
+                    },
+                ),
+            )
+            .layer(Extension(WebSocketShutdown::from(receiver)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}/graphql", listener.local_addr()?);
+        let server =
+            tokio::spawn(async move { axum::serve(listener, router).await });
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            let client = reqwest::Client::builder().no_proxy().build()?;
+            let upgrade = || {
+                client
+                    .get(&endpoint)
+                    .header("Connection", "Upgrade")
+                    .header("Upgrade", "websocket")
+                    .header("Sec-WebSocket-Version", "13")
+                    .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            };
+            let response = upgrade().send().await?;
+            assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+            let mut socket = response.upgrade().await?;
+            entered.notified().await;
+            drop(sender);
+
+            let mut buffer = [0];
+            assert_eq!(socket.read(&mut buffer).await?, 0);
+            assert_eq!(
+                upgrade().send().await?.status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        server.abort();
+        match server.await {
+            Ok(result) => result?,
+            Err(error) if error.is_cancelled() => {},
+            Err(error) => return Err(error.into()),
+        }
+        result?
+    }
+
+    struct AdmissionQuery;
+
+    #[juniper::graphql_object]
+    impl AdmissionQuery {
+        fn ready() -> bool {
+            true
+        }
+    }
+
+    struct AdmissionSubscriptions;
+
+    #[juniper::graphql_subscription]
+    impl AdmissionSubscriptions {
+        async fn waiting() -> futures::stream::BoxStream<'static, bool> {
+            Box::pin(futures::stream::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn websocket_releases_capacity_when_an_operation_is_cancelled()
+    -> anyhow::Result<()> {
+        use futures::{SinkExt as _, StreamExt as _};
+        use juniper_graphql_ws::graphql_transport_ws::{
+            ClientMessage, Connection, Output, ServerMessage, SubscribePayload,
+        };
+        let schema = Arc::new(juniper::RootNode::new(
+            AdmissionQuery,
+            juniper::EmptyMutation::new(),
+            AdmissionSubscriptions,
+        ));
+        let mut connection = Connection::new(
+            schema,
+            websocket_connection_config(())
+                .with_keep_alive_interval(Duration::ZERO),
+        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            connection
+                .send(ClientMessage::ConnectionInit {
+                    payload: Default::default(),
+                })
+                .await?;
+            assert!(matches!(
+                connection.next().await,
+                Some(Output::Message(ServerMessage::ConnectionAck))
+            ));
+
+            let subscribe = |id: String, query: &str| ClientMessage::Subscribe {
+                id,
+                payload: SubscribePayload {
+                    query: query.to_owned(),
+                    variables: Default::default(),
+                    operation_name: None,
+                    extensions: Default::default(),
+                },
+            };
+            for operation in 0..16 {
+                connection
+                    .send(subscribe(
+                        operation.to_string(),
+                        "subscription { waiting }",
+                    ))
+                    .await?;
+            }
+            connection
+                .send(subscribe("overflow".to_owned(), "{ ready }"))
+                .await?;
+            assert!(matches!(
+                connection.next().await,
+                Some(Output::Message(ServerMessage::Error { id, .. })) if id == "overflow"
+            ));
+            assert!(matches!(
+                connection.next().await,
+                Some(Output::Message(ServerMessage::Complete { id })) if id == "overflow"
+            ));
+            connection
+                .send(ClientMessage::Complete { id: "0".to_owned() })
+                .await?;
+            connection
+                .send(subscribe("replacement".to_owned(), "{ ready }"))
+                .await?;
+            while let Some(message) = connection.next().await {
+                match message {
+                    Output::Message(ServerMessage::Next { id, .. })
+                        if id == "replacement" => return Ok::<_, anyhow::Error>(()),
+                    Output::Message(ServerMessage::Complete { id }) if id == "0" => {},
+                    unexpected => anyhow::bail!("unexpected operation result: {unexpected:?}"),
+                }
+            }
+            anyhow::bail!("replacement operation did not start")
+        }).await?
     }
 
     #[tokio::test]
