@@ -765,33 +765,75 @@ class ServiceSecurity(unittest.TestCase):
             with self.subTest(index_documents=index_documents):
                 asyncio.run(run(index_documents))
 
-    def test_disabled_background_owner_is_rejected_before_provider_access(
+    def test_send_rechecks_the_owner_before_smtp_delivery(
         self,
     ) -> None:
+        """A revoked account owner leaves an approved draft ready to reconcile."""
+        from unittest.mock import patch
+
+        from galadril_plugins.utils.models import DraftInput
+
         async def run() -> None:
             with tempfile.TemporaryDirectory() as directory:
-                service = FixtureMailService(
-                    MailStore(
-                        Path(directory) / "mail.db", {"one": b"s" * 32}, "one"
+                store = MailStore(
+                    Path(directory) / "mail.db", {"one": b"s" * 32}, "one"
+                )
+                owner = Principal(tenant="t", user="disabled")
+                account = store.create(
+                    owner,
+                    ConnectionInput(
+                        name="Mail",
+                        address="owner@example.org",
+                        imap_host="imap.example.org",
+                        smtp_host="smtp.example.org",
                     ),
-                    MailTransport(),
-                    "k" * 48,
-                    "http://scribe",
-                    {},
+                    Credentials(
+                        username="owner", password=SecretStr("private")
+                    ),
+                )
+                account_id = json_at(account, "id", expected=str)
+                draft = store.save_draft(
+                    owner,
+                    account_id,
+                    None,
+                    None,
+                    DraftInput(
+                        to=("reader@example.org",), subject="Reply", body="Text"
+                    ),
+                )
+                draft_id = json_at(draft, "id", expected=str)
+                revision = json_at(draft, "revision", expected=int)
+                store.approve(owner, account_id, draft_id, revision)
+
+                def verify_owner(request: httpx.Request) -> httpx.Response:
+                    self.assertEqual(
+                        request.url.path, "/internal/utils/authorize"
+                    )
+                    self.assertEqual(
+                        Principal.model_validate_json(request.content), owner
+                    )
+                    return httpx.Response(403, json={"detail": "disabled"})
+
+                service = FixtureMailService(
+                    store, MailTransport(), "k" * 48, "http://scribe", {}
                 )
                 service.gateway = "http://gateway"
                 async with httpx.AsyncClient(
-                    transport=httpx.MockTransport(
-                        lambda request: httpx.Response(
-                            403, json={"detail": "disabled"}
-                        )
-                    )
+                    transport=httpx.MockTransport(verify_owner)
                 ) as client:
                     service.fixture = client
-                    with self.assertRaises(MailError):
-                        await service.authorize(
-                            Principal(tenant="t", user="disabled")
-                        )
+                    with patch.object(MailTransport, "send") as send:
+                        with self.assertRaisesRegex(
+                            MailError, "identity is no longer active"
+                        ):
+                            await service.send(
+                                owner, account_id, draft_id, revision
+                            )
+                        send.assert_not_called()
+                self.assertEqual(
+                    store.draft(owner, account_id, draft_id)["status"],
+                    "approved",
+                )
 
         asyncio.run(run())
 
