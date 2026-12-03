@@ -57,6 +57,7 @@ _CHECKPOINT_NAME: Final = "Prithvi_EO_V2_600M.pt"
 _CONFIG_NAME: Final = "config.json"
 _NO_DATA: Final = -9999.0
 _NO_DATA_NORMALIZED: Final = 0.0001
+_BANDS: Final = ("B02", "B03", "B04", "B05", "B06", "B07")
 _DEFAULT_MEAN: Final = (1087.0, 1342.0, 1433.0, 2734.0, 1958.0, 1363.0)
 _DEFAULT_STD: Final = (2248.0, 2179.0, 2178.0, 1850.0, 1242.0, 1049.0)
 
@@ -163,6 +164,14 @@ def _checkpoint_tensors(
             continue
         if not isinstance(tensor, Tensor):
             raise TypeError("Checkpoint parameter values must be tensors.")
+        if (
+            tensor.device.type != "cpu"
+            or tensor.layout != torch.strided
+            or not tensor.is_floating_point()
+        ):
+            raise TypeError(
+                "Checkpoint weights must be dense CPU floating-point tensors."
+            )
         for prefix in ("module.", "model."):
             if key.startswith(prefix):
                 key = key[len(prefix) :]
@@ -171,6 +180,13 @@ def _checkpoint_tensors(
             raise ValueError("Checkpoint contains duplicate parameter names.")
         weights[key] = tensor
     return weights
+
+
+def _numpy_output(value: Tensor) -> NDArray[np.generic]:
+    """Expose a CPU tensor to NumPy, widening bfloat16 when required."""
+    if value.dtype == torch.bfloat16:
+        value = value.float()
+    return value.numpy()
 
 
 def _weight_names(value: object) -> set[str]:
@@ -491,7 +507,8 @@ class _PrithviEncoder(nn.Module):
         )
         tokens = tokens + position[:, 1:]
         batch, length, dim = tokens.shape
-        keep_count = int(length * (1.0 - mask_ratio))
+        # Tiny positive ratios can round the visible fraction to exactly one.
+        keep_count = min(length - 1, int(length * (1.0 - mask_ratio)))
         noise = torch.rand(batch, length, device=tokens.device)
         shuffle = torch.argsort(noise, dim=1)
         restore = torch.argsort(shuffle, dim=1)
@@ -618,8 +635,8 @@ class _PrithviMAE(nn.Module):
         """Convert patch-major predictions back into BCTHW pixels."""
         temporal, height, width = self.encoder.patch_embed.patch_size
         frames, image_height, image_width = (int(item) for item in image_shape)
-        channels = self.encoder.in_chans
         batch = value.shape[0]
+        channels = value.shape[-1] // (temporal * height * width)
         value = value.reshape(
             batch,
             frames // temporal,
@@ -636,19 +653,21 @@ class _PrithviMAE(nn.Module):
     def reconstruct(
         self, value: Tensor, mask_ratio: float
     ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-        """Run masked reconstruction and return loss, patches, mask, and image."""
+        """Return patch loss, predicted patches, one-channel mask, and image."""
         latent, mask, restore = self.encoder.forward_masked(value, mask_ratio)
         prediction = _tensor_output(self.decoder, latent, restore, value.shape)
         target = self.patchify(value)
         patch_loss = (prediction - target).square().mean(dim=-1)
         loss = (patch_loss * mask).sum() / mask.sum()
-        prediction_image = self.unpatchify(prediction, value.shape[-3:])
+        image_shape = value.shape[-3:]
+        prediction_image = self.unpatchify(prediction, image_shape)
+        patch_volume = math.prod(self.encoder.patch_embed.patch_size)
         mask_image = self.unpatchify(
-            mask.unsqueeze(-1).expand(-1, -1, prediction.shape[-1]),
-            value.shape[-3:],
+            mask.bool().unsqueeze(-1).expand(-1, -1, patch_volume),
+            image_shape,
         )
-        reconstructed = torch.where(mask_image.bool(), prediction_image, value)
-        return loss, prediction, mask, reconstructed
+        reconstructed = torch.where(mask_image, prediction_image, value)
+        return loss, prediction, mask_image, reconstructed
 
 
 class PrithviEOModel(BaseModel):
@@ -660,14 +679,7 @@ class PrithviEOModel(BaseModel):
         self._dtype = torch.float32
         self._mean = torch.tensor(_DEFAULT_MEAN).view(1, 6, 1, 1, 1)
         self._std = torch.tensor(_DEFAULT_STD).view(1, 6, 1, 1, 1)
-        self._bands: tuple[str, ...] = (
-            "B02",
-            "B03",
-            "B04",
-            "B05",
-            "B06",
-            "B07",
-        )
+        self._bands: tuple[str, ...] = _BANDS
         self._depth = 32
         self._embed_dim = 1280
         self._patch_size = (1, 14, 14)
@@ -697,7 +709,17 @@ class PrithviEOModel(BaseModel):
         device: str = "auto",
         dtype: str = "auto",
     ) -> None:
-        """Load the official config and checkpoint without duplicate weight copies."""
+        """Load the official non-TL 600M architecture and memory-mapped weights.
+
+        Args:
+            artifact_path: Directory containing the config and model weights.
+            device: Torch device name or automatic accelerator selection.
+            dtype: Inference precision or the device's default precision.
+
+        Raises:
+            ModelLoadError: The artifact is missing or incompatible, or Torch
+                could not initialize the requested device and weights.
+        """
         root = Path(artifact_path)
         config_path = root / _CONFIG_NAME
         checkpoint_path = root / _CHECKPOINT_NAME
@@ -772,7 +794,17 @@ class PrithviEOModel(BaseModel):
             raise ModelLoadError(_MODEL_NAME, str(exc)) from exc
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
-        """Validate and dispatch a reconstruction or representation request."""
+        """Run reconstruction or feature inference on HLS reflectance tiles.
+
+        Unmasked reconstruction pixels retain the supplied normalized values or
+        their inverse-transformed reflectance. Array outputs use NumPy dtypes;
+        bfloat16 tensors are exposed as float32 arrays.
+
+        Raises:
+            ModelLoadError: Model weights are unavailable.
+            SchemaValidationError: The image or an action option is invalid.
+            RuntimeError: Torch could not execute the selected action.
+        """
         model = self._ensure_loaded()
         action = self._extract_action(request)
         value = self._prepare_input(request)
@@ -915,8 +947,8 @@ class PrithviEOModel(BaseModel):
 
         value = value.to(dtype=torch.float32)
         if not bool(request.features.get("normalized", False)):
-            mean = self._mean
-            std = self._std
+            mean = self._mean.to(device=value.device)
+            std = self._std.to(device=value.device)
             no_data = value == _NO_DATA
             value = (value - mean) / std
             value.masked_fill_(no_data, _NO_DATA_NORMALIZED)
@@ -935,42 +967,23 @@ class PrithviEOModel(BaseModel):
         raw: bool,
     ) -> dict[str, object]:
         """Reconstruct masked patches, using bounded-memory spatial tiling."""
-        raw_ratio = features.get("mask_ratio", 0.75)
-        if isinstance(raw_ratio, (str, Buffer, SupportsFloat, SupportsIndex)):
-            try:
-                mask_ratio = float(raw_ratio)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise SchemaValidationError(
-                    _MODEL_NAME, ["'mask_ratio' must be a number."]
-                ) from exc
-        else:
-            raise SchemaValidationError(
-                _MODEL_NAME, ["'mask_ratio' must be a number."]
-            )
-        if not 0.0 < mask_ratio < 1.0:
-            raise SchemaValidationError(
-                _MODEL_NAME, ["'mask_ratio' must be strictly between 0 and 1."]
-            )
-        windows, geometry = self._make_windows(
-            value, features.get("tile_size", 224)
-        )
+        mask_ratio = self._mask_ratio(features)
         batch_size = self._positive_batch_size(features)
+        windows, geometry = self._make_windows(
+            value, features.get("tile_size", self._tile_size)
+        )
         reconstructed_chunks: list[Tensor] = []
         prediction_chunks: list[Tensor] = []
         mask_chunks: list[Tensor] = []
         weighted_loss = torch.zeros((), device=self._device)
         sample_count = 0
         for chunk in torch.split(windows, batch_size):
-            loss, prediction, mask, reconstructed = model.reconstruct(
+            loss, prediction, mask_image, reconstructed = model.reconstruct(
                 chunk, mask_ratio
             )
             weighted_loss += loss * chunk.shape[0]
             sample_count += chunk.shape[0]
             reconstructed_chunks.append(reconstructed.cpu())
-            mask_image = model.unpatchify(
-                mask.unsqueeze(-1).expand(-1, -1, prediction.shape[-1]),
-                chunk.shape[-3:],
-            )
             mask_chunks.append(mask_image.cpu())
             if raw:
                 prediction_chunks.append(prediction.cpu())
@@ -986,14 +999,14 @@ class PrithviEOModel(BaseModel):
             if raw
             else PrithviAction.RECONSTRUCTION.value,
             "loss": float((weighted_loss / sample_count).cpu()),
-            "reconstruction": reconstructed.numpy(),
-            "mask": mask_image[:, :1].numpy().astype(np.bool_, copy=False),
+            "reconstruction": _numpy_output(reconstructed),
+            "mask": mask_image.numpy(),
             "bands": list(self._bands),
             "layout": "BCTHW",
             "normalized": return_normalized,
         }
         if raw:
-            output["prediction"] = torch.cat(prediction_chunks).numpy()
+            output["prediction"] = _numpy_output(torch.cat(prediction_chunks))
             output["prediction_layout"] = "NLP"
         return output
 
@@ -1005,58 +1018,72 @@ class PrithviEOModel(BaseModel):
         action: PrithviAction,
     ) -> dict[str, object]:
         """Extract pooled embeddings, tokens, or spatial feature maps."""
-        layers = self._extract_layers(features)
-        windows, geometry = self._make_windows(
-            value, features.get("tile_size", 224)
-        )
-        batch_size = self._positive_batch_size(features)
-        collected: dict[int, list[Tensor]] = {layer: [] for layer in layers}
-        for chunk in torch.split(windows, batch_size):
-            selected = model.encoder.forward_selected(chunk, frozenset(layers))
-            for layer in layers:
-                collected[layer].append(selected[layer].cpu())
         if action is PrithviAction.EMBEDDING:
-            last = torch.cat(collected[layers[-1]])
-            pooling = str(features.get("pooling", "mean"))
-            if pooling == "cls":
-                embeddings = last[:, 0]
-            elif pooling == "mean":
-                embeddings = last[:, 1:].mean(dim=1)
-            else:
+            representation = features.get("pooling", "mean")
+            if not isinstance(representation, str) or representation not in (
+                "cls",
+                "mean",
+            ):
                 raise SchemaValidationError(
                     _MODEL_NAME, ["'pooling' must be 'cls' or 'mean'."]
                 )
-            embeddings = embeddings.reshape(
-                geometry["batch"], geometry["rows"] * geometry["cols"], -1
-            ).mean(dim=1)
-            if bool(features.get("normalize_embedding", True)):
-                embeddings = functional.normalize(embeddings, dim=-1)
-            return {
-                "action": action.value,
-                "embedding": embeddings.numpy(),
-                "embedding_dim": embeddings.shape[-1],
-                "pooling": pooling,
-                "normalized": bool(features.get("normalize_embedding", True)),
-            }
-        feature_format = str(features.get("feature_format", "tokens"))
-        output_features: dict[str, NDArray[np.generic]] = {}
-        for layer in layers:
-            tokens = torch.cat(collected[layer])
-            if feature_format == "tokens":
-                output_features[str(layer)] = tokens.numpy()
-            elif feature_format == "maps":
-                maps = self._tokens_to_maps(tokens, geometry)
-                output_features[str(layer)] = maps.numpy()
-            else:
+        else:
+            representation = features.get("feature_format", "tokens")
+            if not isinstance(representation, str) or representation not in (
+                "tokens",
+                "maps",
+            ):
                 raise SchemaValidationError(
                     _MODEL_NAME,
                     ["'feature_format' must be 'tokens' or 'maps'."],
                 )
+
+        layers = self._extract_layers(features)
+        requested_layers = frozenset(layers)
+        batch_size = self._positive_batch_size(features)
+        windows, geometry = self._make_windows(
+            value, features.get("tile_size", self._tile_size)
+        )
+        collected: dict[int, list[Tensor]] = {layer: [] for layer in layers}
+        for chunk in torch.split(windows, batch_size):
+            selected = model.encoder.forward_selected(chunk, requested_layers)
+            for layer in layers:
+                collected[layer].append(selected[layer].cpu())
+
+        if action is PrithviAction.EMBEDDING:
+            last = torch.cat(collected[layers[-1]])
+            embeddings = (
+                last[:, 0]
+                if representation == "cls"
+                else last[:, 1:].mean(dim=1)
+            )
+            embeddings = embeddings.reshape(
+                geometry["batch"], geometry["rows"] * geometry["cols"], -1
+            ).mean(dim=1)
+            normalize = bool(features.get("normalize_embedding", True))
+            if normalize:
+                embeddings = functional.normalize(embeddings, dim=-1)
+            return {
+                "action": action.value,
+                "embedding": _numpy_output(embeddings),
+                "embedding_dim": embeddings.shape[-1],
+                "pooling": representation,
+                "normalized": normalize,
+            }
+        output_features: dict[str, NDArray[np.generic]] = {}
+        for layer in layers:
+            tokens = torch.cat(collected[layer])
+            layer_data = (
+                tokens
+                if representation == "tokens"
+                else self._tokens_to_maps(tokens, geometry)
+            )
+            output_features[str(layer)] = _numpy_output(layer_data)
         return {
             "action": action.value,
             "features": output_features,
             "layers": list(layers),
-            "format": feature_format,
+            "format": representation,
             "embedding_dim": self._embed_dim,
         }
 
@@ -1102,8 +1129,8 @@ class PrithviEOModel(BaseModel):
             value = functional.pad(value, (*spatial_pad, 0, 0), mode=mode)
         rows = padded_height // tile_height
         cols = padded_width // tile_width
-        windows = value.unfold(-2, tile_height, tile_height).unfold(
-            -1, tile_width, tile_width
+        windows = value.unfold(3, tile_height, tile_height).unfold(
+            4, tile_width, tile_width
         )
         windows = windows.permute(0, 3, 4, 1, 2, 5, 6).reshape(
             -1,
@@ -1222,6 +1249,27 @@ class PrithviEOModel(BaseModel):
         return tuple(sorted(layers))
 
     @staticmethod
+    def _mask_ratio(features: Mapping[str, object]) -> float:
+        """Validate the fraction of patch tokens reserved for reconstruction."""
+        raw_ratio = features.get("mask_ratio", 0.75)
+        if isinstance(raw_ratio, (str, Buffer, SupportsFloat, SupportsIndex)):
+            try:
+                mask_ratio = float(raw_ratio)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise SchemaValidationError(
+                    _MODEL_NAME, ["'mask_ratio' must be a number."]
+                ) from exc
+        else:
+            raise SchemaValidationError(
+                _MODEL_NAME, ["'mask_ratio' must be a number."]
+            )
+        if not 0.0 < mask_ratio < 1.0:
+            raise SchemaValidationError(
+                _MODEL_NAME, ["'mask_ratio' must be strictly between 0 and 1."]
+            )
+        return mask_ratio
+
+    @staticmethod
     def _positive_batch_size(features: Mapping[str, object]) -> int:
         """Validate the accelerator micro-batch size."""
         batch_size = features.get("batch_size", 1)
@@ -1278,7 +1326,7 @@ class PrithviEOModel(BaseModel):
 
     @staticmethod
     def _infer_layout(value: Tensor) -> str:
-        """Infer only unambiguous common channel-first or channel-last layouts."""
+        """Prefer channel-first layouts when multiple axes match the band count."""
         if value.ndim == 3:
             if value.shape[0] == 6:
                 return "CHW"
@@ -1348,10 +1396,18 @@ class PrithviEOModel(BaseModel):
     def _validate_upstream_config(config: _PrithviConfig) -> None:
         """Reject artifacts for a different Prithvi variant early."""
         expected = (
-            ("in_chans", config.in_chans, 6),
+            ("img_size", config.img_size, 224),
+            ("patch_size", _triple(config.patch_size), (1, 14, 14)),
+            ("num_frames", config.num_frames, 4),
+            ("in_chans", config.in_chans, len(_BANDS)),
             ("embed_dim", config.embed_dim, 1280),
             ("depth", config.depth, 32),
             ("num_heads", config.num_heads, 16),
+            ("mlp_ratio", config.mlp_ratio, 4.0),
+            ("decoder_embed_dim", config.decoder_embed_dim, 512),
+            ("decoder_depth", config.decoder_depth, 8),
+            ("decoder_num_heads", config.decoder_num_heads, 16),
+            ("bands", config.bands, _BANDS),
         )
         mismatches = [
             f"{name}={actual!r}, expected {wanted!r}"
