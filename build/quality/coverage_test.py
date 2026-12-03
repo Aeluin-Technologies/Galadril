@@ -111,23 +111,66 @@ class CoverageContractTest(unittest.TestCase):
         )
         self.assertEqual(sources["src/rule.py"].lines, {2: True})
 
-    def test_python_entry_arc_is_not_a_source_line(self) -> None:
+    def test_legacy_python_exit_arc_is_not_a_source_line(self) -> None:
         text = "SF:src/rule.py\nBRDA:0,1,1,1\nDA:2,0\nend_of_record\n"
         records = read_lcov(text, {"src/rule.py": 2}, ())
         self.assertEqual(records["src/rule.py"].percent(1, 2), 0.0)
 
     def test_merge_normalized_copies_by_branch_identity(self) -> None:
         text = (
-            "SF:/buildbuddy-execroot/src/rule.py\nDA:2,0\n"
+            "SF:/buildbuddy-execroot/src/rule.rs\nDA:2,0\n"
             "BRDA:2,0,0,-\nBRDA:2,0,1,1\nend_of_record\n"
-            "SF:src/rule.py\nDA:2,1\n"
+            "SF:src/rule.rs\nDA:2,1\n"
             "BRDA:2,0,0,1\nBRDA:2,0,1,0\nend_of_record\n"
         )
         records = read_lcov(
-            text, {"src/rule.py": 3}, (Path("/buildbuddy-execroot"),)
+            text, {"src/rule.rs": 3}, (Path("/buildbuddy-execroot"),)
         )
-        self.assertEqual(records["src/rule.py"].percent(2, 2), 100.0)
-        self.assertEqual(len(records["src/rule.py"].branches), 2)
+        self.assertEqual(records["src/rule.rs"].percent(2, 2), 100.0)
+        self.assertEqual(len(records["src/rule.rs"].branches), 2)
+
+    def test_python_branch_identity_is_independent_of_hits(self) -> None:
+        text = (
+            "SF:/buildbuddy-execroot/src/rule.py\n"
+            "BRDA:2,0,jump to line 4,1\n"
+            "BRDA:2,0,jump to line 5,0\n"
+            "BRDA:3,0,jump to line 4,0\nend_of_record\n"
+            "SF:src/rule.py\n"
+            "BRDA:2,0,jump to line 4,0\n"
+            "BRDA:2,0,jump to line 5,1\n"
+            "BRDA:3,0,jump to line 4,0\nend_of_record\n"
+        )
+
+        records = read_lcov(
+            text, {"src/rule.py": 5}, (Path("/buildbuddy-execroot"),)
+        )
+
+        self.assertEqual(
+            records["src/rule.py"].branches,
+            {
+                (2, "0", "jump to line 4"): True,
+                (2, "0", "jump to line 5"): True,
+                (3, "0", "jump to line 4"): False,
+            },
+        )
+
+    def test_rejects_mixed_python_branch_identity_formats(self) -> None:
+        for record_separator in ("", "end_of_record\nSF:src/rule.py\n"):
+            text = (
+                "SF:/buildbuddy-execroot/src/rule.py\n"
+                "BRDA:4,1,0,1\nBRDA:5,1,1,-\n"
+                f"{record_separator}BRDA:2,0,jump to line 4,0\n"
+                "BRDA:2,0,jump to line 5,1\nend_of_record\n"
+            )
+            with (
+                self.subTest(record_separator=record_separator),
+                self.assertRaisesRegex(
+                    ValueError, "Conflicting Python branch identity formats"
+                ),
+            ):
+                read_lcov(
+                    text, {"src/rule.py": 5}, (Path("/buildbuddy-execroot"),)
+                )
 
     def test_reject_stale_line_numbers_and_incomplete_records(self) -> None:
         for record in (
