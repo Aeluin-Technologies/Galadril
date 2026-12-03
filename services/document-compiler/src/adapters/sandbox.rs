@@ -43,9 +43,10 @@ impl Sandbox for ProcessSandbox {
     async fn compile(&self, project: Rendered) -> Result<Vec<u8>> {
         #[cfg(all(target_os = "linux", feature = "supervisor"))]
         {
-            self.supervisor
-                .compile(&serde_json::to_vec(&project)?)
-                .await
+            let frame = serde_json::to_vec(&project)?;
+            // Only the encoded frame stays alive during worker I/O.
+            drop(project);
+            self.supervisor.compile(&frame).await
         }
         #[cfg(not(all(target_os = "linux", feature = "supervisor")))]
         {
