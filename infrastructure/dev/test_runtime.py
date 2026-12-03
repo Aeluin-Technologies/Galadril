@@ -306,6 +306,34 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         issue.assert_not_called()
 
+    async def test_token_command_passes_existing_subject_and_tenant_to_the_issuer(
+        self,
+    ) -> None:
+        bootstrap = _RuntimeBootstrap()
+        args = cli.parser().parse_args(
+            [
+                "token",
+                "--subject",
+                "fixture-account",
+                "--tenant",
+                "fixture-tenant",
+                "--no-input",
+            ],
+            namespace=cli.Arguments(),
+        )
+        output = StringIO()
+        destination = bootstrap.state / "token.jwt"
+        with (
+            patch.object(cli, "Bootstrap", return_value=bootstrap),
+            patch.object(
+                _RuntimeBootstrap, "token", return_value=destination
+            ) as issue,
+        ):
+            await cli.execute(args, Console(file=output))
+
+        issue.assert_called_once_with("fixture-account", "fixture-tenant")
+        self.assertIn(str(destination), output.getvalue())
+
     async def test_readiness_uses_health_rpc_instead_of_otlp_log_output(
         self,
     ) -> None:
@@ -530,6 +558,54 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         kill.assert_called_once()
         self.assertTrue(reaped.is_set())
+
+    async def test_linux_trust_installs_only_the_public_ca_and_refreshes_the_store(
+        self,
+    ) -> None:
+        bootstrap = _RuntimeBootstrap()
+        commands: list[tuple[str, ...]] = []
+
+        async def spawn(*command: str) -> SimpleNamespace:
+            commands.append(command)
+            return SimpleNamespace(wait=AsyncMock(return_value=0))
+
+        with (
+            patch("platform.system", return_value="Linux"),
+            patch(
+                "shutil.which", return_value="/usr/sbin/update-ca-certificates"
+            ),
+            patch.object(asyncio, "create_subprocess_exec", new=spawn),
+        ):
+            await cli.runtime.trust(bootstrap)
+
+        self.assertEqual(
+            commands,
+            [
+                (
+                    "sudo",
+                    "install",
+                    "-m",
+                    "0644",
+                    str(bootstrap.state / "identity/ca.pem"),
+                    "/usr/local/share/ca-certificates/galadril-development.crt",
+                ),
+                ("sudo", "update-ca-certificates"),
+            ],
+        )
+
+    async def test_macos_trust_refusal_is_reported(self) -> None:
+        bootstrap = _RuntimeBootstrap()
+        process = SimpleNamespace(wait=AsyncMock(return_value=1))
+        with (
+            patch("platform.system", return_value="Darwin"),
+            patch.object(
+                asyncio, "create_subprocess_exec", return_value=process
+            ),
+        ):
+            with self.assertRaisesRegex(
+                BootstrapError, "trust installation was declined"
+            ):
+                await cli.runtime.trust(bootstrap)
 
     def test_trust_is_explicit_user_scoped_on_macos(self) -> None:
         command = trust_command("Darwin", "/trusted/ca.pem", "/home/test")

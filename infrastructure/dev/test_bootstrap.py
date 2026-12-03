@@ -339,6 +339,25 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((current / "ca.pem").read_bytes(), ca)
         self.assertEqual((current / "ca-key.pem").read_bytes(), key)
 
+    async def test_existing_certificate_for_a_different_ca_key_is_refused(
+        self,
+    ) -> None:
+        await self.bootstrap.initialize()
+        identity = self.bootstrap.state / "identity"
+        previous_key = (identity / "ca-key.pem").read_bytes()
+        other_identity = self.root / "other-identity"
+        await asyncio.to_thread(certificates, other_identity)
+        other_certificate = (other_identity / "ca.pem").read_bytes()
+        (identity / "ca.pem").write_bytes(other_certificate)
+
+        with self.assertRaisesRegex(
+            BootstrapError, "CA certificate does not match its key"
+        ):
+            await self.bootstrap.initialize()
+
+        self.assertEqual((identity / "ca-key.pem").read_bytes(), previous_key)
+        self.assertEqual((identity / "ca.pem").read_bytes(), other_certificate)
+
     async def test_tls_revision_changes_on_renewal_and_restarts_consumers(
         self,
     ) -> None:
