@@ -29,12 +29,14 @@ from environment import (
 )
 
 
-def _field(data: Mapping[str, object], name: str) -> dict[str, object]:
+def require_graphql_object_field(
+    data: Mapping[str, object], name: str
+) -> dict[str, object]:
     """Returns one required GraphQL object field."""
     return require_mapping(data.get(name), f"GraphQL {name}")
 
 
-def _string(data: Mapping[str, object], name: str) -> str:
+def require_nonempty_string_field(data: Mapping[str, object], name: str) -> str:
     """Returns one required string field with a precise failure."""
     value = data.get(name)
     if not isinstance(value, str) or not value:
@@ -134,7 +136,10 @@ async def provision_fixture_administrator(
         """,
         {"userId": user_id},
     )
-    assert _field(result, "administration").get("createUser") is True
+    assert (
+        require_graphql_object_field(result, "administration").get("createUser")
+        is True
+    )
     await scenario.spicedb.touch(
         RelationshipSpec("tenant", TENANT_ID, "administrator", "user", user_id)
     )
