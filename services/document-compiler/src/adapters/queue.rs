@@ -14,7 +14,7 @@ diesel::table! {
     }
 }
 use self::compilation_jobs::dsl as jobs;
-use crate::domain::{Job, NewJob};
+use crate::domain::{Job, NewJob, claim_lease_deadline};
 #[derive(Clone, Queryable, Selectable)]
 #[diesel(table_name = compilation_jobs)]
 struct QueueRow {
@@ -219,7 +219,8 @@ impl Queue {
     ///
     /// # Errors
     ///
-    /// Propagates failures while selecting, fencing, or recording a claim.
+    /// Rejects unrepresentable lease deadlines and propagates failures while
+    /// selecting, fencing, or recording a claim.
     pub fn claim(&mut self, now: i64) -> Result<Option<Job>> {
         self.transaction(|connection| {
             let eligible = jobs::status
@@ -246,6 +247,8 @@ impl Queue {
                 .execute(connection)?;
                 return Ok(None);
             }
+            let lease_until = claim_lease_deadline(now)
+                .context("Compilation lease deadline out of range")?;
             let lease = uuid::Uuid::new_v4().simple().to_string();
             let changed = diesel::update(
                 jobs::compilation_jobs
@@ -256,7 +259,7 @@ impl Queue {
             .set((
                 jobs::status.eq("running"),
                 jobs::lease.eq(&lease),
-                jobs::lease_until.eq(now + 90_000),
+                jobs::lease_until.eq(lease_until),
                 jobs::attempts.eq(candidate.attempts + 1),
             ))
             .execute(connection)?;
