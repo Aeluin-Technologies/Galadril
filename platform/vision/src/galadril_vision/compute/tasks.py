@@ -812,6 +812,43 @@ class _SinkEntityProjection:
     embedding_target: str | None
 
 
+def _parse_identity_link(
+    identity: object, version: object
+) -> tuple[int | None, int]:
+    """Validate LI-ESKG link values against PostgreSQL's bigint range.
+
+    An absent identity produces no link. Text versions are accepted for older
+    observation payloads, and an absent version defaults to zero.
+
+    Raises:
+        ValueError: The identity or its version cannot represent a stored link.
+    """
+    if identity is None:
+        return None, 0
+    if (
+        isinstance(identity, bool)
+        or not isinstance(identity, int)
+        or not 0 <= identity < 1 << 63
+    ):
+        raise ValueError("Invalid LI-ESKG identity identifier")
+
+    if version is None:
+        return identity, 0
+    if isinstance(version, str):
+        try:
+            version = int(version)
+        except ValueError:
+            raise ValueError("Invalid LI-ESKG identity version") from None
+    if (
+        isinstance(version, bool)
+        or not isinstance(version, int)
+        or not 0 <= version < 1 << 63
+    ):
+        raise ValueError("Invalid LI-ESKG identity version")
+
+    return identity, version
+
+
 def _prepare_sink_entity(
     item: dict[str, object],
     event: EventRecord,
@@ -826,7 +863,7 @@ def _prepare_sink_entity(
 
     Raises:
         GolDenied: A mandatory GOL selector or entity proposal is unavailable.
-        ValueError: The native identity reports an invalid version.
+        ValueError: The native identity or its version cannot be persisted.
     """
     entity_id = item.get("resolved_entity_id")
     if not isinstance(entity_id, str) or not entity_id:
@@ -845,8 +882,10 @@ def _prepare_sink_entity(
     observed_modality = item.get("modality")
     raw_modality = item.get("raw_modality")
     resolution_probability = item.get("resolution_probability")
-    identity = item.get("licorne_identity_id")
     raw_version = item.get("licorne_version")
+    identity, identity_version = _parse_identity_link(
+        item.get("licorne_identity_id"), raw_version
+    )
 
     vertex = GraphVertex(
         vertex_id=entity_id,
@@ -957,19 +996,13 @@ def _prepare_sink_entity(
                 embedding, entity_id, projection.embedding_target
             )
         )
-    identity_version = 0
-    if isinstance(identity, int):
-        version = raw_version or 0
-        if not isinstance(version, (str, int, float)):
-            raise ValueError("Invalid LI-ESKG identity version")
-        identity_version = int(version)
     return _SinkEntity(
         vertex,
         effect_index,
         edge,
         state_record,
         embedding,
-        identity if isinstance(identity, int) else None,
+        identity,
         identity_version,
     )
 
@@ -1101,6 +1134,7 @@ async def sink_to_db_batch(
     Raises:
         TenantIsolationError: The observations are misaligned or span tenants.
         GolDenied: An admission, selector, proposal, or write receipt is missing.
+        ValueError: An observation carries an invalid LI-ESKG identity link.
     """
     aligned_lengths = {
         len(resolved_items),

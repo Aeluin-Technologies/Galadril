@@ -1039,6 +1039,54 @@ async def test_resolution_preserves_empty_results_without_opening_postgres() -> 
             ValueError,
             "identity version",
         ),
+        (
+            {"licorne_identity_id": 41, "licorne_version": 2.5},
+            "domain::Edge",
+            ValueError,
+            "identity version",
+        ),
+        (
+            {"licorne_identity_id": 41, "licorne_version": True},
+            "domain::Edge",
+            ValueError,
+            "identity version",
+        ),
+        (
+            {"licorne_identity_id": True, "licorne_version": 2},
+            "domain::Edge",
+            ValueError,
+            "identity identifier",
+        ),
+        (
+            {"licorne_identity_id": -1, "licorne_version": 2},
+            "domain::Edge",
+            ValueError,
+            "identity identifier",
+        ),
+        (
+            {"licorne_identity_id": 1 << 63, "licorne_version": 2},
+            "domain::Edge",
+            ValueError,
+            "identity identifier",
+        ),
+        (
+            {"licorne_identity_id": 41, "licorne_version": "-1"},
+            "domain::Edge",
+            ValueError,
+            "identity version",
+        ),
+        (
+            {"licorne_identity_id": 41, "licorne_version": "draft"},
+            "domain::Edge",
+            ValueError,
+            "identity version",
+        ),
+        (
+            {"licorne_identity_id": 41, "licorne_version": 1 << 63},
+            "domain::Edge",
+            ValueError,
+            "identity version",
+        ),
     ],
 )
 async def test_sink_rejects_incomplete_entity_effects_before_write_admission(
