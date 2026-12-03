@@ -494,12 +494,28 @@ state, search results or message literals. Malformed input yields a
 bounded domain error. Tests in `test_utils_transport.py` confirm that the
 failure leaves the message consumer and durable cursor untouched. Strict
 typing removes 12 production and 72 test diagnostics. Five Bazel targets
-and scoped Gazelle passed. Recursive Gazelle still reports a pre-existing
-delta in `plugins/utils/tracker/BUILD.bazel`.
+and scoped Gazelle passed. Recursive Gazelle exposed a pre-existing
+formatting delta in `plugins/utils/tracker/BUILD.bazel`. Applying that
+formatting cleared the recursive check. The tracker Rust test and Rustdoc
+target still pass.
 [Failing regression](https://app.buildbuddy.io/invocation/07c7d265-60a1-4026-b301-14f321f623fd),
 [tests](https://app.buildbuddy.io/invocation/3657a7e6-8cac-4010-95fc-ee8fb7edcb0a),
 [typing](https://app.buildbuddy.io/invocation/82a1fec0-199b-4370-b638-3b7863eb9d06),
-[Gazelle](https://app.buildbuddy.io/invocation/50175f38-ddd9-44ca-8e2f-52f120082458).
+[Gazelle](https://app.buildbuddy.io/invocation/50175f38-ddd9-44ca-8e2f-52f120082458),
+[recursive Gazelle and tracker checks](https://app.buildbuddy.io/invocation/b55c1e91-8a6e-4d87-8b81-5e86c454782d).
+
+### Presubmit execution on BuildBuddy
+
+The initial presubmit run reached the BuildBuddy one-hour execution limit
+while `pipeline_lifecycle_test` was running. The rerun at `8375c7e7d`
+uses the same release profile, presubmit tag filter and strict lockfile.
+The three disjoint invocations cover the workspace outside `tests/e2e`,
+the other E2E tests, and `pipeline_lifecycle_test`. All three results are
+required for evidence on this snapshot.
+[Timed-out run](https://app.buildbuddy.io/invocation/8af37467-6ae9-46f2-90b5-ff205e0df1d3),
+[workspace](https://app.buildbuddy.io/invocation/cccd4903-23ae-4e31-a1b4-34fd1d8393d1),
+[E2E](https://app.buildbuddy.io/invocation/ff532a5c-03e5-469c-b177-d2bdad55976b),
+[pipeline lifecycle](https://app.buildbuddy.io/invocation/d66013d6-6460-4882-bdfd-80fce4d6a792).
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
