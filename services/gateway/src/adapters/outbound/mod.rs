@@ -1,5 +1,7 @@
 //! Outbound adapter.
 
+#![forbid(clippy::missing_errors_doc, clippy::missing_panics_doc)]
+
 pub mod access;
 pub mod database;
 pub mod document_compiler;

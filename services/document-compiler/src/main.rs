@@ -1,5 +1,12 @@
 //! One trusted API runtime owns durable admission and isolated worker
 //! supervision.
+
+#![forbid(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::missing_safety_doc
+)]
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;

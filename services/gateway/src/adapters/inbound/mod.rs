@@ -2,8 +2,11 @@
 
 pub mod chat_tools;
 pub mod document_compiler;
+#[forbid(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 pub mod gol;
+// Juniper's generated GraphQL methods set their own documentation lint levels.
 pub mod graphql;
+#[forbid(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 pub mod mcp_tools;
 pub mod pengolo;
 mod resource_policy;

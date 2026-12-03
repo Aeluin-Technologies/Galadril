@@ -60,6 +60,12 @@ pub fn authorization_object_id(value: &str) -> Cow<'_, str> {
 /// `gal.time.Instant@1.0.0` denotes four-digit calendar years, UTC, nanosecond
 /// precision and no leap-second spelling. Registration loads no Rust crate;
 /// an approved adapter remains a separate publication obligation.
+///
+/// # Errors
+///
+/// Returns an error if the built-in type, adapter, or schema identity is
+/// invalid, the schema cannot be serialized, or the descriptor cannot be
+/// registered under the approved bounds.
 pub fn registered_external_types()
 -> Result<galadril_ontology::ExternalTypeRegistry> {
     use galadril_ontology::{
@@ -109,6 +115,11 @@ pub fn registered_external_types()
 ///
 /// Profiles unable to express both the calendar format and canonical spelling
 /// reject this mapping; constraints are never dropped for compatibility.
+///
+/// # Errors
+///
+/// Returns an error if the built-in type or adapter identity is invalid,
+/// the schema cannot form an exact mapping, or registration fails.
 pub fn registered_json_mappings()
 -> Result<galadril_ontology::export::ExternalMappings> {
     use galadril_ontology::export::{
@@ -222,6 +233,13 @@ impl GolAuthorityConfig {
     ///
     /// Every exposed field receives its own route. Authorization always
     /// remains in the shared GOL gate, including for metadata descriptions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty operation or permission profile, an
+    /// invalid resource identity, duplicate projections or IFC floors,
+    /// unsupported floor targets, invalid Cedar names, or a compiled symbol
+    /// without its declaration.
     pub fn environment(
         &self,
         project: &Project,
@@ -426,6 +444,10 @@ fn scalar_value(
 /// Derives a collision-resistant host projection type from logical identity.
 ///
 /// This is an authorization adapter name, never the identity of a GOL symbol.
+///
+/// # Errors
+///
+/// Returns an error if the symbol reference cannot be serialized for hashing.
 pub fn cedar_resource_type(symbol: &SymbolRef) -> Result<String> {
     Ok(format!(
         "Gol::R_{:x}",
@@ -465,6 +487,11 @@ pub struct GolDiagnostic {
 ///
 /// Empty or invalid GOL text remains saveable. Paths and aggregate size are
 /// checked independently because draft saves must not require compilation.
+///
+/// # Errors
+///
+/// Returns an error if the package is empty, the file count or byte budget
+/// is exceeded, or a source path is invalid or repeated.
 pub fn validate_files(files: &[GolFile]) -> Result<()> {
     ensure!(
         !files.is_empty() && files.len() <= MAX_FILES,
@@ -497,6 +524,12 @@ pub fn validate_files(files: &[GolFile]) -> Result<()> {
 ///
 /// The host resolves approved dependencies into this explicit source set.
 /// Unknown imports are compiler diagnostics rather than network requests.
+///
+/// # Errors
+///
+/// Returns package diagnostics if input budgets or paths fail validation,
+/// source-localized parser diagnostics for malformed text, or semantic
+/// diagnostics if project analysis fails after parsing.
 pub fn analyze_files(
     files: &[GolFile],
     environment: &Environment<'_>,

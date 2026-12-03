@@ -1,5 +1,12 @@
 //! The isolated worker never initializes telemetry exporters or service
 //! clients.
+
+#![forbid(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::missing_safety_doc
+)]
+
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);

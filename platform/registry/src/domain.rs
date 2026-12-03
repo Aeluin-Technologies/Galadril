@@ -83,6 +83,11 @@ where
     }
 
     /// Enumerates initialized tenants for authenticated runtime discovery.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `limit` is outside `1..=100`, the optional cursor
+    /// is malformed, or storage cannot enumerate tenant markers.
     pub async fn list_tenants(
         &self,
         limit: u32,
@@ -93,6 +98,12 @@ where
     }
 
     /// Validates a bounded tenant set by checking physical S3 markers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty list, more than 100 entries, an invalid
+    /// tenant ID, or a marker lookup failure. An absent marker yields `false`
+    /// at the corresponding input position.
     pub async fn validate_tenants(
         &self,
         tenant_ids: &[String],
@@ -111,6 +122,11 @@ where
     }
 
     /// Reads one existing tenant without creating storage as a side effect.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tenant ID is invalid, the tenant is absent, or
+    /// storage cannot load its current branch snapshot.
     pub async fn tenant(&self, tenant_id: &str) -> Result<TenantView> {
         ensure!(valid_tenant(tenant_id), "invalid tenant ID");
         let snapshot = self.store.load(tenant_id, None).await?;
@@ -121,6 +137,11 @@ where
     }
 
     /// Idempotently initializes one tenant in S3 and lakeFS.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tenant ID is invalid or storage cannot
+    /// initialize or read the tenant's marker, repository, or branch head.
     pub async fn put_tenant(&self, tenant_id: &str) -> Result<TenantView> {
         ensure!(valid_tenant(tenant_id), "invalid tenant ID");
         let snapshot = self.store.ensure_tenant(tenant_id).await?;
@@ -131,6 +152,12 @@ where
     }
 
     /// Permanently purges all Registry persistence for one tenant.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tenant ID is invalid, the confirmation differs,
+    /// or storage cannot complete the purge. A storage error can occur after
+    /// some tenant data has already been removed.
     pub async fn delete_tenant(
         &self,
         tenant_id: &str,
@@ -145,6 +172,13 @@ where
     }
 
     /// Validates and commits a pipeline under optimistic concurrency.
+    /// Existing managed pipelines must use the authoring commands.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities or metadata, a create/update
+    /// mismatch, a missing or stale required revision, an invalid graph or
+    /// composition, or a storage initialization, read, or commit failure.
     pub async fn put_pipeline(
         &self,
         input: PutPipeline<'_>,
@@ -231,6 +265,11 @@ where
     }
 
     /// Loads one current non-deleted pipeline.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities, an absent or deleted
+    /// pipeline, or a failure to load the tenant's current snapshot.
     pub async fn current_pipeline(
         &self,
         tenant_id: &str,
@@ -243,6 +282,11 @@ where
 
     /// Reads authored references without exposing compiled dependency
     /// contents.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities or revision, an unreadable
+    /// snapshot, or a pipeline absent or deleted at the requested revision.
     pub async fn pipeline_revision(
         &self,
         tenant_id: &str,
@@ -256,6 +300,12 @@ where
     }
 
     /// Lists current non-deleted pipelines at one tenant branch head.
+    /// The result count is capped at 100.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tenant ID is invalid or its current snapshot
+    /// cannot be loaded.
     pub async fn list_pipelines(
         &self,
         tenant_id: &str,
@@ -277,6 +327,13 @@ where
     }
 
     /// Publishes a validated immutable pipeline revision for execution.
+    /// Managed pipelines must use explicit approval and deployment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities or revision, an unavailable or
+    /// managed pipeline, invalid bindings or composition, a changed tenant
+    /// head, or a storage read or commit failure.
     pub async fn publish_pipeline(
         &self,
         tenant_id: &str,
@@ -346,6 +403,12 @@ where
     }
 
     /// Soft-deletes a pipeline and clears its production pointer.
+    /// Its current ontology bindings are removed in the same commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities, an absent pipeline, a stale
+    /// expected tenant head, or a storage read or commit failure.
     pub async fn delete_pipeline(
         &self,
         tenant_id: &str,
@@ -380,6 +443,12 @@ where
     }
 
     /// Admits a root pipeline only at its current deployed revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities or revision, an absent or
+    /// deleted deployment, a revision that is no longer deployed, or a
+    /// storage or compilation failure for the pinned graph.
     pub async fn runtime_pipeline(
         &self,
         tenant_id: &str,
@@ -505,6 +574,11 @@ where
     }
 
     /// Resolves production pipelines to their immutable published revisions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tenant ID is invalid, its head cannot be read,
+    /// or any selected published revision cannot be loaded or compiled.
     pub async fn list_published_pipelines(
         &self,
         tenant_id: &str,

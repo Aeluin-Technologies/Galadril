@@ -7,8 +7,13 @@ use futures::StreamExt as _;
 
 pub(crate) const BATCH_SIZE: usize = 2;
 
-/// Polls every lease while keeping source buffers bounded and draining
-/// failures independently.
+/// Polls at most two document operations at once and drains the batch after
+/// individual failures. Pending futures are owned by this batch.
+///
+/// # Errors
+///
+/// Returns the first error observed in completion order after all operations
+/// have finished.
 pub(crate) async fn run<F: Future<Output = Result<()>>>(
     operations: impl IntoIterator<Item = F>,
 ) -> Result<()> {

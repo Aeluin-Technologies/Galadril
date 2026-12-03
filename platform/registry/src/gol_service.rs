@@ -54,6 +54,10 @@ pub trait MetadataProvisioner: Send + Sync {
 
 impl GolPublicationConfig {
     /// Installs explicit deployment approvals without granting runtime access.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the artifact bucket name is empty.
     pub fn new(
         client: aws_sdk_s3::Client,
         bucket: impl Into<Arc<str>>,
@@ -151,6 +155,11 @@ pub struct GolPackageOrigin {
 
 impl GolPackageOrigin {
     /// Bounds metadata before persisting it in tenant-controlled state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the plugin identity or either version is empty,
+    /// exceeds its length bound, or contains characters outside its format.
     pub fn validate(&self) -> Result<()> {
         let id = self.plugin_id.as_bytes();
         ensure!(
@@ -272,6 +281,13 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Commits raw source files, retaining invalid drafts for correction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities, author, display name, source
+    /// package, or plugin provenance. The save also fails on a missing or
+    /// stale required revision, pending deletion, an incompatible plugin
+    /// replacement, or a source storage or publication-manifest failure.
     #[tracing::instrument(skip_all, fields(operation = "gol.save"))]
     pub async fn save_gol_ontology(
         &self,
@@ -429,6 +445,12 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Reads sources at one immutable tenant revision without compilation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities, an absent or deleting
+    /// ontology, or failure to load its revision, source files, or active
+    /// publication metadata and provenance.
     pub async fn gol_workspace(
         &self,
         tenant: &str,
@@ -458,6 +480,12 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Lists catalog records; no source, property, or symbol names are sent.
+    /// An uninitialized tenant has an empty catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid tenant ID or failure to read its
+    /// tenant marker, source catalog, or active publication metadata.
     pub async fn list_gol_ontologies(
         &self,
         tenant: &str,
@@ -542,6 +570,13 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Discovers only imports of source packages already admitted by Gateway.
+    /// Source and dependency diagnostics are deferred to validation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities, revision, or approved-owner
+    /// input, an unavailable source record, or failure to encode the
+    /// immutable dependency plan.
     pub async fn preview_gol_dependencies(
         &self,
         tenant: &str,
@@ -628,6 +663,12 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Validates source, imports, and security without activating artifacts.
+    /// Compilation and approval failures appear as validation diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities or source revision, or if
+    /// the pinned source record or its files cannot be loaded.
     pub async fn validate_gol_ontology(
         &self,
         tenant: &str,
@@ -669,6 +710,13 @@ impl<S: RevisionStore> Registry<S> {
 
     /// Compiles the pinned revision and atomically activates its whole
     /// archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid input, unavailable or invalid source,
+    /// missing deployment approval, a stale dependency plan or generation,
+    /// or a publication cycle. Source rechecks, storage operations,
+    /// metadata provisioning, and conditional activation can also fail.
     #[tracing::instrument(skip_all, fields(operation = "gol.publish"))]
     pub async fn publish_gol_ontology(
         &self,
@@ -763,6 +811,14 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Fences source edits, retires the artifact, then finalizes removal.
+    /// A retry uses the original expected revision to resume fenced deletion.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities or a missing author, an
+    /// absent ontology, a stale revision or deletion fence, unresolved or
+    /// remaining source or pipeline dependencies, or storage or manifest
+    /// failures. A failure after fencing can leave deletion pending.
     pub async fn delete_gol_ontology(
         &self,
         tenant: &str,
@@ -1408,6 +1464,12 @@ impl<S: RevisionStore> Registry<S> {
 
     /// Atomically stores the selected immutable generation with pipeline
     /// state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities, a stale tenant head, a
+    /// missing pipeline or block, unavailable publication or provenance, an
+    /// invalid symbol selection, or a storage read or commit failure.
     pub async fn put_binding(
         &self,
         tenant: &str,
@@ -1457,6 +1519,12 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Lists immutable generation selections without disclosing ontology IR.
+    /// The result count is capped at 100.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid tenant ID or failure to load the
+    /// requested tenant revision or current head.
     pub async fn list_bindings(
         &self,
         tenant: &str,
@@ -1478,6 +1546,12 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Resolves a deployed root's compiled block to its owning revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the root revision cannot be admitted or compiled,
+    /// the block is absent, a linked block's compiler-provided origin is
+    /// incomplete, or the owning revision or its binding cannot be loaded.
     pub async fn gol_binding(
         &self,
         tenant: &str,

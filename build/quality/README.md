@@ -23,6 +23,11 @@ for publication, and propagates command failures. The gate tests verify named
 diagnostics so that setup failures cannot satisfy the deliberate-violation cases.
 The Clippy gate requires RFC 1574 `# Errors`, `# Panics` and `# Safety`
 sections where applicable. The negative control checks each lint by name.
+Critical crates strengthen the three documentation lints to `forbid` at a
+crate or parent module boundary. Gateway applies all three to its application,
+domain and outbound adapters. Juniper and Pest expansions keep the applicable
+repository-level `deny` where their generated attributes conflict with
+`forbid`. Intake uses the repository-level `deny` for all three lints.
 Architecture checks enforce inward imports in named domain and application
 layers, the shared UI boundary, the host/plugin checks in `//tests/architecture`,
 and Python and Vue type-suppression directives. Domain modeling, vertical separation,

@@ -241,6 +241,12 @@ impl LakeFsStore {
     }
 
     /// Validates storage configuration and builds a bounded HTTP client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid lakeFS endpoint, repository prefix,
+    /// branch, credentials, or S3 namespace or client configuration. HTTP
+    /// client construction errors are propagated.
     pub fn new(config: LakeFsConfig, s3: S3Config) -> Result<Self> {
         let endpoint = reqwest::Url::parse(&config.endpoint)?;
         ensure!(
@@ -291,6 +297,11 @@ impl LakeFsStore {
     }
 
     /// Derives an opaque repository name from a validated tenant identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `tenant_id` does not use the bounded Registry
+    /// tenant ID format.
     pub fn repository_for_tenant(&self, tenant_id: &str) -> Result<String> {
         ensure!(valid_tenant(tenant_id), "invalid tenant ID");
         let digest = Sha256::digest(tenant_id.as_bytes());
@@ -803,6 +814,12 @@ impl LakeFsStore {
 
 impl S3TenantDirectory {
     /// Builds a path-style S3 client scoped to the Registry namespace.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid endpoint, region, credentials, or S3
+    /// namespace. The namespace must identify a valid bucket and a
+    /// well-formed prefix.
     pub fn new(config: S3Config, storage_namespace: &str) -> Result<Self> {
         let S3Config {
             endpoint: endpoint_value,

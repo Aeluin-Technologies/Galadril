@@ -1,5 +1,7 @@
 //! Gateway API for Galadril.
 
+#![forbid(clippy::missing_safety_doc)]
+
 mod adapters;
 mod application;
 mod authentication;

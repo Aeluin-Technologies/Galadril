@@ -27,6 +27,9 @@
   error under `# Errors`, the conditions for a panic under `# Panics`, and the
   obligations of callers of an unsafe API under `# Safety`. Provide runnable
   `# Examples` where an example clarifies the contract.
+- Put non-overridable Rustdoc lints on the crate root where possible. In crates
+  that contain generated declarations, use the widest authored module boundary
+  supported by the generator. Descendants inherit the policy.
 - Use Google-style Python docstrings with `Args`, `Returns` and `Raises` when
   those sections add information about the contract. Document cancellation and
   resource cleanup where callers depend on them.

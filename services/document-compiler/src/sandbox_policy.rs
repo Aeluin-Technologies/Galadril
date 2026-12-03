@@ -87,6 +87,10 @@ const COMMON_SYSCALLS: &[&str] = &[
 ];
 
 /// Uses architecture-specific syscall tables without a native C resolver.
+///
+/// # Errors
+///
+/// Rejects architectures for which no worker policy has been defined.
 pub fn seccomp_policy(architecture: &str) -> Result<Value> {
     let extra: &[&str] = match architecture {
         "x86_64" => &[
@@ -127,6 +131,11 @@ pub struct WorkerPaths {
 
 impl WorkerPaths {
     /// Only trusted orchestration supplies paths; model inputs cannot.
+    ///
+    /// # Errors
+    ///
+    /// Rejects overlapping or root directories, an incomplete offline
+    /// runtime, and a nonempty workspace. Propagates file system errors.
     pub fn new(
         runtime: impl AsRef<Path>,
         workspace: impl AsRef<Path>,
@@ -161,6 +170,12 @@ impl WorkerPaths {
         })
     }
 
+    /// Loads the worker directories from the trusted process environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when either directory is missing from the environment
+    /// or the paths fail [`Self::new`] validation.
     pub fn from_environment() -> Result<Self> {
         Self::new(
             std::env::var_os("DOCUMENT_COMPILER_WORKER_ROOTFS")

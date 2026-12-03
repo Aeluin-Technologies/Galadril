@@ -212,6 +212,11 @@ pub struct Supervisor {
 
 impl Supervisor {
     /// Probes mandatory kernel restrictions before the API can become ready.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an unexpected runtime user, overlapping worker directories,
+    /// and failed or timed-out readiness probes. Propagates directory errors.
     pub async fn new(
         runtime: impl AsRef<Path>,
         state: impl AsRef<Path>,
@@ -242,6 +247,12 @@ impl Supervisor {
 
     /// Dropping this future kills and reaps its worker through the process
     /// guard.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an empty or oversized frame and requests above the active
+    /// worker limit. Reports worker startup, protocol, deadline, and cleanup
+    /// failures.
     pub async fn compile(&self, bytes: &[u8]) -> Result<Vec<u8>> {
         ensure!(
             !bytes.is_empty() && bytes.len() <= MAX_FRAME,
