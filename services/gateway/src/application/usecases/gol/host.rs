@@ -30,7 +30,7 @@ use uuid::Uuid;
 use super::admission::{Actor, Admission, VerifiedInput};
 use super::effect_scope::Permits;
 use super::receipts::{
-    Dependency, LineageOrigin, MAX_DEPENDENCIES, ReceiptScope,
+    Dependency, LineageOrigin, MAX_DEPENDENCIES, ReceiptScope, ReceiptSigner,
 };
 use super::runtime::{
     BeginEffects, EffectRequest, EffectResponse, EffectSubject,
@@ -2052,27 +2052,30 @@ impl GolService {
                 }
             }
         }
-        let mut dependencies = worker
-            .dependencies
-            .lock()
-            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-        dependencies.extend(observed);
-        *phase = "provenance_budget";
-        if dependencies.len() > MAX_DEPENDENCIES {
-            tracing::warn!(
-                event.name = "gol.worker.provenance.capacity",
-                count = dependencies.len(),
-                limit = MAX_DEPENDENCIES,
-            );
-            anyhow::bail!("GOL provenance budget exceeded");
-        }
-        *phase = "sign_receipts";
-        if !effects.iter().any(|effect| {
-            Operation::from(effect.operation) == Operation::Write ||
-                effect.handoff.is_some()
-        }) {
-            return Ok(vec![None; effects.len()]);
-        }
+        let dependencies = {
+            let mut retained = worker
+                .dependencies
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
+            retained.extend(observed);
+            *phase = "provenance_budget";
+            if retained.len() > MAX_DEPENDENCIES {
+                tracing::warn!(
+                    event.name = "gol.worker.provenance.capacity",
+                    count = retained.len(),
+                    limit = MAX_DEPENDENCIES,
+                );
+                anyhow::bail!("GOL provenance budget exceeded");
+            }
+            *phase = "sign_receipts";
+            if !effects.iter().any(|effect| {
+                Operation::from(effect.operation) == Operation::Write ||
+                    effect.handoff.is_some()
+            }) {
+                return Ok(vec![None; effects.len()]);
+            }
+            retained.clone()
+        };
         let lineage = LineageOrigin {
             issuer: actor.issuer.to_string(),
             subject_id: actor.subject_id.to_string(),
@@ -2093,49 +2096,20 @@ impl GolService {
             handoff: None,
         };
         let generation = pinned.generation().to_string();
-        effects
-            .iter()
-            .zip(root_indices)
-            .map(|(effect, root_index)| {
-                let access = checked
-                    .get(root_index)
-                    .context("GOL checked root unavailable")?;
-                let mut handoff_lineage;
-                let (value, lineage) = if let Some(handoff) = &effect.handoff {
-                    handoff_lineage = lineage.clone();
-                    handoff_lineage.handoff = Some(handoff.clone());
-                    (&serde_json::Value::Null, Some(&handoff_lineage))
-                } else if access.route.operation == Operation::Write {
-                    (
-                        effect
-                            .proposal
-                            .as_ref()
-                            .context("GOL proposal required")?,
-                        Some(&lineage),
-                    )
-                } else {
-                    return Ok(None);
-                };
-                backend
-                    .signer
-                    .as_ref()
-                    .context("GOL signing unavailable")?
-                    .issue(
-                        &ReceiptScope {
-                            tenant: &actor.tenant,
-                            target: &access.route.target,
-                            instance_id: &access.instance.id,
-                            generation: &generation,
-                            source_revision: &lease.source_revision,
-                            dependencies: &dependencies,
-                            lineage,
-                        },
-                        &flow,
-                        value,
-                    )
-                    .map(Some)
-            })
-            .collect()
+        issue_effect_receipts(
+            backend.signer.as_ref(),
+            effects,
+            &checked,
+            root_indices,
+            EffectAttestation {
+                tenant: &actor.tenant,
+                generation: &generation,
+                source_revision: &lease.source_revision,
+                flow: &flow,
+                dependencies: &dependencies,
+                lineage: &lineage,
+            },
+        )
     }
 
     async fn worker_boundary(
@@ -2156,6 +2130,68 @@ impl GolService {
             },
         }
     }
+}
+
+/// Provenance from the completed authorization pass and its retained inputs.
+struct EffectAttestation<'a> {
+    tenant: &'a str,
+    generation: &'a str,
+    source_revision: &'a str,
+    flow: &'a Flow,
+    dependencies: &'a BTreeSet<Dependency>,
+    lineage: &'a LineageOrigin,
+}
+
+/// Issues receipts for approved write and handoff roots in request order.
+fn issue_effect_receipts(
+    signer: Option<&ReceiptSigner>,
+    effects: &[RequestedEffect],
+    checked: &[Access],
+    root_indices: Vec<usize>,
+    attestation: EffectAttestation<'_>,
+) -> Result<Vec<Option<String>>> {
+    effects
+        .iter()
+        .zip(root_indices)
+        .map(|(effect, root_index)| {
+            let access = checked
+                .get(root_index)
+                .context("GOL checked root unavailable")?;
+            let mut handoff_lineage;
+            let (value, lineage) = if let Some(handoff) = &effect.handoff {
+                handoff_lineage = attestation.lineage.clone();
+                handoff_lineage.handoff = Some(handoff.clone());
+                (&serde_json::Value::Null, &handoff_lineage)
+            } else if access.route.operation == Operation::Write {
+                (
+                    effect
+                        .proposal
+                        .as_ref()
+                        .context("GOL proposal required")?,
+                    attestation.lineage,
+                )
+            } else {
+                return Ok(None);
+            };
+
+            signer
+                .context("GOL signing unavailable")?
+                .issue(
+                    &ReceiptScope {
+                        tenant: attestation.tenant,
+                        target: &access.route.target,
+                        instance_id: &access.instance.id,
+                        generation: attestation.generation,
+                        source_revision: attestation.source_revision,
+                        dependencies: attestation.dependencies,
+                        lineage: Some(lineage),
+                    },
+                    attestation.flow,
+                    value,
+                )
+                .map(Some)
+        })
+        .collect()
 }
 
 fn access_on_route(access: &Access, route: Route) -> Access {
@@ -2414,6 +2450,100 @@ mod tests {
         }
         assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
         assert!(worker.gate.try_lock().is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn approved_roots_issue_verifiable_value_and_handoff_attestations()
+    -> Result<()> {
+        use galadril_ontology::{ModuleVersion, Version};
+        use serde_json::json;
+
+        let signer = ReceiptSigner::new(&[17; 32])?;
+        let target: Reference = ModuleVersion::new(
+            "fixture.lineage".parse()?,
+            Version::new(1, 0, 0),
+        )
+        .reference("Record".parse()?)
+        .into();
+        let checked_root = |id: &str, operation| -> Result<Access> {
+            Ok(Access {
+                route: Route::new(target.clone(), operation),
+                instance: Instance {
+                    tenant: TENANT.into(),
+                    owner: owner(&target)?.clone(),
+                    id: id.into(),
+                },
+                destination: "kafka".parse()?,
+                purpose: "pipeline_dispatch".parse()?,
+            })
+        };
+        let checked = [
+            checked_root("source", Operation::Read)?,
+            checked_root("write_observation", Operation::Read)?,
+            checked_root("stored", Operation::Write)?,
+            checked_root("handoff", Operation::Transfer)?,
+        ];
+        let proposal = json!({"value": "accepted"});
+        let command = Uuid::from_u128(42);
+        let effects: Vec<RequestedEffect> = serde_json::from_value(json!([{
+            "operation": "read", "target": "fixture.lineage::Record",
+            "destination": "kafka", "purpose": "pipeline_dispatch",
+            "instanceId": "source",
+        }, {
+            "operation": "write", "target": "fixture.lineage::Record",
+            "destination": "kafka", "purpose": "pipeline_dispatch",
+            "instanceId": "stored", "proposal": proposal,
+        }, {
+            "operation": "transfer", "target": "fixture.lineage::Record",
+            "destination": "kafka", "purpose": "pipeline_dispatch",
+            "handoff": { "blockId": BLOCK, "commandId": command },
+        }]))?;
+        let origin = LineageOrigin {
+            issuer: "fixture_issuer".into(),
+            subject_id: "reader".into(),
+            source_object_id: SOURCE.into(),
+            source_revision: "fixture_etag".into(),
+            source_marker: [53; 32],
+            pipeline_id: PIPELINE.into(),
+            pipeline_revision_id: REVISION.into(),
+            pins: BTreeMap::new(),
+            handoff: None,
+        };
+        let retained = BTreeSet::from([Dependency {
+            ontology: "fixture.lineage".into(),
+            target: reference_key(&target),
+            instance_id: "source".into(),
+            revision: "fixture_etag".into(),
+            operation: Operation::Read,
+        }]);
+        let flow = Flow::new(Classification::Restricted);
+
+        let receipts = issue_effect_receipts(
+            Some(&signer),
+            &effects,
+            &checked,
+            vec![0, 2, 3],
+            EffectAttestation {
+                tenant: TENANT,
+                generation: "abcdef0123456789abcdef0123456789",
+                source_revision: "0123456789abcdef0123456789abcdef",
+                flow: &flow,
+                dependencies: &retained,
+                lineage: &origin,
+            },
+        )?;
+
+        let [None, Some(write), Some(handoff)] = receipts.as_slice() else {
+            anyhow::bail!("Expected ordered write and handoff receipts");
+        };
+        let value = signer.verify(write, TENANT, "stored", &proposal)?;
+        assert!(value.dependencies == retained);
+        assert!(value.flow == flow);
+        let command_receipt = signer
+            .verify_lineage(handoff, TENANT, SOURCE, PIPELINE, REVISION)?;
+        command_receipt.verify_command(BLOCK, command)?;
+        assert!(command_receipt.dependencies == retained);
         Ok(())
     }
 
