@@ -330,7 +330,16 @@ class GraphStore:
     async def ensure_vertex_on_connection(
         self, conn: AsyncConnection[TupleRow], vertex: GraphVertex
     ) -> None:
-        """Inserts or updates a vertex using an open connection transaction block."""
+        """Publish a vertex under the caller's tenant transaction and live permit.
+
+        The transaction lock serializes changes to one tenant-scoped vertex
+        across structural labels. A replay may update properties while keeping
+        the vertex kind and any typed business provenance identical.
+
+        Raises:
+            GraphOperationError: If the receipt, existing identity, or AGE
+                mutation does not satisfy the vertex contract.
+        """
         props = self._vertex_params(vertex)
         async with self._vertex_scope(vertex, props) as receipt:
             if not receipt:
@@ -352,6 +361,7 @@ class GraphStore:
                 FROM cypher({graph}, $$
                     MATCH (v {{tenant_id: $tenant_id, id: $id}})
                     RETURN label(v), v.ontology_ref, v.gol_value
+                    LIMIT 2
                 $$, %s::agtype) AS (kind agtype, ontology_ref agtype, gol_value agtype)
             """).format(graph=sql.Literal(self._graph_name))
             existing = await conn.execute(

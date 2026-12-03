@@ -69,18 +69,18 @@ async def test_eskg_structural_contract_on_age(
         await client.connect(initialize_database_infrastructure=True)
         async with client.tenant_connection("tenant-a") as connection:
             await connection.execute("DROP INDEX idx_eskg_document_evidence")
-        await client._init_database_infrastructure()
-        await client._init_database_infrastructure()
+        for _ in range(2):
+            await client.close()
+            await client.connect(initialize_database_infrastructure=True)
         async with client.tenant_connection("tenant-a") as connection:
             cursor = await connection.execute(
                 "SELECT indexdef FROM pg_indexes WHERE indexname='idx_eskg_document_evidence'"
             )
-            index = await cursor.fetchone()
-            assert (
-                index is not None
-                and "gin" in str(index[0])
-                and "document_evidence" in str(index[0])
-            )
+            index_row: tuple[object, ...] | None = await cursor.fetchone()
+            assert index_row is not None
+            (definition,) = index_row
+            assert isinstance(definition, str)
+            assert "gin" in definition and "document_evidence" in definition
         store = GraphStore(client, config)
         reference = GolReference(
             tenant_id="tenant-a",

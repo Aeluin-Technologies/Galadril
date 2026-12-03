@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pickle
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -59,6 +59,78 @@ async def test_vertex_identity_is_serialized_across_structural_labels(
         "tenant-a",
         "opaque",
     )
+    lookup, parameters = _executed_args(conn.execute, 1)
+    assert "LIMIT 2" in _sql_text(lookup)
+    assert _cypher_parameters(parameters) == {
+        "tenant_id": "tenant-a",
+        "id": "opaque",
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "existing",
+    [
+        [("Entity", None, None), ("Entity", None, None)],
+        [("Entity", None)],
+        [("Event", None, None)],
+    ],
+)
+async def test_conflicting_vertex_catalogue_prevents_mutation(
+    existing: list[tuple[object, ...]],
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+    conn = _ConnectionMock(rows=existing)
+
+    with pytest.raises(GraphOperationError, match="conflict"):
+        await store.ensure_vertex_on_connection(
+            conn.connection, GraphVertex("opaque", "Entity", "tenant-a")
+        )
+
+    assert conn.execute.await_count == 2
+
+
+@pytest.mark.anyio
+async def test_vertex_without_receipt_never_reaches_age(
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    @asynccontextmanager
+    async def missing_receipt(**kwargs: object) -> AsyncGenerator[None]:
+        yield None
+
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+    conn = _ConnectionMock()
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.graph.protected_gol_state_effect",
+            new=missing_receipt,
+        ),
+        pytest.raises(GraphOperationError, match="receipt unavailable"),
+    ):
+        await store.ensure_vertex_on_connection(
+            conn.connection, GraphVertex("opaque", "Entity", "tenant-a")
+        )
+
+    conn.execute.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_vertex_mutation_requires_age_to_return_a_record(
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+    conn = _ConnectionMock(row=None)
+
+    with pytest.raises(GraphOperationError, match="conflict"):
+        await store.ensure_vertex_on_connection(
+            conn.connection, GraphVertex("opaque", "Entity", "tenant-a")
+        )
+
+    assert conn.execute.await_count == 3
 
 
 @pytest.mark.anyio
@@ -146,11 +218,14 @@ class _ConnectionMock:
     """Expose query mocks independently of the connection passed to GraphStore."""
 
     def __init__(
-        self, *, row: tuple[object, ...] | None = ("graph-record",)
+        self,
+        *,
+        row: tuple[object, ...] | None = ("graph-record",),
+        rows: Sequence[tuple[object, ...]] = (),
     ) -> None:
         self.result = _QueryResult(
             fetchone=AsyncMock(return_value=row),
-            fetchall=AsyncMock(return_value=[]),
+            fetchall=AsyncMock(return_value=list(rows)),
         )
         self.execute = AsyncMock(return_value=self.result)
         self.cursor = MagicMock()
