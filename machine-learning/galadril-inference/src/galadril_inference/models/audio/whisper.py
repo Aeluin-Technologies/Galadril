@@ -187,6 +187,14 @@ class _Diarization:
     speaker: _Speaker
 
 
+@dataclass(frozen=True, slots=True)
+class _LoadedWhisper:
+    """Keep the backends of one successful load together for each prediction."""
+
+    transcriber: _Transcriber
+    diarization: _Diarization | None
+
+
 def _requested_segmentation_artifact(compute_type: str) -> str:
     if compute_type in ("float16", "fp16"):
         return "onnx/model_fp16.onnx"
@@ -473,8 +481,7 @@ class WhisperModel(BaseModel):
 
     def __init__(self) -> None:
         """Initialize an unloaded model."""
-        self._pipe: _Transcriber | None = None
-        self._diarization: _Diarization | None = None
+        self._loaded: _LoadedWhisper | None = None
 
     def meta(self) -> ModelMeta:
         """Return the immutable identity of this model."""
@@ -518,8 +525,7 @@ class WhisperModel(BaseModel):
                 if diarization is None
                 else diarization.segmentation.get_providers()
             )
-            self._pipe = transcriber
-            self._diarization = diarization
+            self._loaded = _LoadedWhisper(transcriber, diarization)
             logger.info(
                 "model_loaded",
                 model_name=_MODEL_NAME,
@@ -545,21 +551,23 @@ class WhisperModel(BaseModel):
             raise ModelLoadError(_MODEL_NAME, str(exc)) from exc
 
     def cleanup(self) -> None:
-        """Release models and memory."""
-        self._pipe = None
-        self._diarization = None
+        """Release the active backends once any in-flight call finishes."""
+        self._loaded = None
         logger.info("model_cleaned_up", model_name=_MODEL_NAME)
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
         """Run inference on a mono waveform or a sample-by-channel matrix.
+
+        Keep the selected backends alive for the duration of this call. The
+        caller must keep the waveform stable while inference reads it.
 
         Raises:
             ModelLoadError: Whisper has not been loaded.
             SchemaValidationError: The request fails the audio feature contract.
             RuntimeError: Native preprocessing, transcription or diarization fails.
         """
-        transcriber = self._pipe
-        if transcriber is None:
+        loaded = self._loaded
+        if loaded is None:
             raise ModelLoadError(_MODEL_NAME, "Model is not loaded.")
         try:
             features = _PredictionFeatures.model_validate(
@@ -580,7 +588,7 @@ class WhisperModel(BaseModel):
 
         try:
             waveform = _prepare_waveform(features.audio)
-            native_segments, info = transcriber.transcribe(
+            native_segments, info = loaded.transcriber.transcribe(
                 waveform,
                 task=features.task,
                 language=features.language,
@@ -603,7 +611,9 @@ class WhisperModel(BaseModel):
                 for segment in segments
             ]
             if features.enable_diarization and chunks:
-                self._annotate_diarization(chunks, segments, waveform)
+                self._annotate_diarization(
+                    chunks, segments, waveform, loaded.diarization
+                )
             language: object = getattr(info, "language", None)
             return PredictionResult(
                 model_name=_MODEL_NAME,
@@ -624,14 +634,14 @@ class WhisperModel(BaseModel):
         except Exception as exc:
             raise RuntimeError("Whisper inference failed.") from exc
 
+    @staticmethod
     def _annotate_diarization(
-        self,
         chunks: list[_Chunk],
         segments: list[_Segment],
         waveform: _Waveform,
+        diarization: _Diarization | None,
     ) -> None:
         """Attach cluster identities while preserving transcription and order."""
-        diarization = self._diarization
         embeddings, anchor_indices = (
             ({}, [])
             if diarization is None

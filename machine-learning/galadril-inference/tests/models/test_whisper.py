@@ -212,6 +212,40 @@ def test_download_falls_back_to_unquantized_segmentation(
     assert attempted == ["onnx/model_fp16.onnx", "onnx/model.onnx"]
 
 
+def test_inflight_prediction_keeps_its_diarization_resources(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    model: whisper.WhisperModel
+
+    def transcribe(
+        audio: NDArray[np.float32],
+        *,
+        task: str,
+        language: str | None,
+        vad_filter: bool,
+    ) -> tuple[list[_Segment], SimpleNamespace]:
+        model.cleanup()
+        return [_Segment(0.0, 2.0, " Bonjour")], SimpleNamespace(language="fr")
+
+    def extract_embedding(wav: BytesIO) -> object:
+        assert wav.read(4) == b"RIFF"
+        return [1.0, 0.0]
+
+    model = _load_model(monkeypatch, tmp_path, transcribe, extract_embedding)
+    prediction = model.predict(_request(enable_diarization=True)).prediction
+
+    assert prediction["chunks"] == [
+        {
+            "timestamp": [0.0, 2.0],
+            "text": " Bonjour",
+            "speaker": "SPEAKER_01",
+            "speaker_embedding": [1.0, 0.0],
+        }
+    ]
+    with pytest.raises(ModelLoadError, match="Model is not loaded"):
+        model.predict(_request())
+
+
 @pytest.mark.parametrize(
     "features",
     [
