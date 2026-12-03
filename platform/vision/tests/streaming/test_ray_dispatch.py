@@ -123,8 +123,9 @@ async def test_dispatch_preserves_safe_worker_failure_across_ray() -> None:
     class FailedActor:
         class Method:
             async def remote(
-                self, _command_json: bytes, _carrier: Mapping[str, str]
+                self, command_json: bytes, carrier: Mapping[str, str]
             ) -> bytes:
+                del command_json, carrier
                 raise RayTaskError(
                     "execute",
                     "private traceback",
@@ -155,8 +156,9 @@ async def test_actor_returns_safe_failing_result() -> None:
 
     class RejectingProcessor:
         async def process(
-            self, _command: PipelineCommand
+            self, command: PipelineCommand
         ) -> dict[str, JsonValue]:
+            del command
             raise cause
 
     actor = PipelineActor(RejectingProcessor())

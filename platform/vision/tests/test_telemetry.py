@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Generator
+from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -25,12 +26,11 @@ from galadril_vision.telemetry.logging import (
 )
 from galadril_vision.telemetry.metrics import PipelineMetrics
 from galadril_vision.telemetry.tracing import (
-    _MANAGER,
-    _REGISTRY,
     InstrumentRegistry,
     TelemetryManager,
     _sampler_from_environment,
     instrument,
+    shutdown_telemetry,
 )
 from opentelemetry import metrics, trace
 from opentelemetry.sdk.metrics import MeterProvider
@@ -46,6 +46,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
 from opentelemetry.sdk.trace.sampling import Decision
+from structlog.stdlib import get_logger
 
 
 def test_sampler_honors_always_on_environment() -> None:
@@ -83,31 +84,33 @@ def test_sampler_honors_parent_based_ratio_environment() -> None:
 
 @pytest.fixture(autouse=True)
 def reset_telemetry_globals() -> Generator[None, None, None]:
-    """Resets global telemetry manager and registry states before and after each test."""
-    _REGISTRY.clear()
-
+    """Releases test process telemetry and clears its cached instruments."""
     yield
 
-    _MANAGER.shutdown()
-    _REGISTRY.clear()
+    shutdown_telemetry()
     structlog.contextvars.clear_contextvars()
 
 
 @pytest.fixture
-def memory_telemetry() -> Generator[
-    tuple[InMemorySpanExporter, InMemoryMetricReader], None, None
-]:
+def memory_telemetry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[tuple[InMemorySpanExporter, InMemoryMetricReader], None, None]:
     """Sets up a pure in-memory OpenTelemetry environment for strict assertions."""
-    tracer_provider = TracerProvider()
-    span_exporter = InMemorySpanExporter()
-    tracer_provider.add_span_processor(SimpleSpanProcessor(span_exporter))
-    trace._TRACER_PROVIDER = tracer_provider
+    with ExitStack() as cleanup:
+        tracer_provider = TracerProvider(shutdown_on_exit=False)
+        cleanup.callback(tracer_provider.shutdown)
+        span_exporter = InMemorySpanExporter()
+        tracer_provider.add_span_processor(SimpleSpanProcessor(span_exporter))
+        monkeypatch.setattr(trace, "get_tracer", tracer_provider.get_tracer)
 
-    metric_reader = InMemoryMetricReader()
-    meter_provider = MeterProvider(metric_readers=[metric_reader])
-    metrics._internal._METER_PROVIDER = meter_provider
+        metric_reader = InMemoryMetricReader()
+        meter_provider = MeterProvider(
+            metric_readers=[metric_reader], shutdown_on_exit=False
+        )
+        cleanup.callback(meter_provider.shutdown)
+        monkeypatch.setattr(metrics, "get_meter", meter_provider.get_meter)
 
-    yield span_exporter, metric_reader
+        yield span_exporter, metric_reader
 
 
 def test_otlp_context_processor_injects_valid_trace_context(
@@ -149,7 +152,7 @@ def test_vision_startup_state_survives_without_otlp(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     configure_logging()
-    startup = structlog.get_logger("vision.startup.test")
+    startup = get_logger("vision.startup.test")
     startup.warning("pipeline_publication_pending")
     startup.warning("unrelated_event", reason="protected value")
     assert capsys.readouterr().err.splitlines() == [
@@ -230,6 +233,44 @@ def test_telemetry_manager_lifecycle() -> None:
     manager.shutdown()
     assert manager.state_version == 2
 
+    with pytest.raises(RuntimeError, match="Telemetry manager is shut down"):
+        manager.configure("test-service")
+
+
+@pytest.mark.parametrize(
+    "failing_resource", ["system", "tracer", "meter", "logger"]
+)
+def test_telemetry_shutdown_releases_every_provider_when_one_fails(
+    monkeypatch: pytest.MonkeyPatch, failing_resource: str
+) -> None:
+    """Releases the remaining exporters even when an SDK cleanup fails."""
+    manager = TelemetryManager()
+    released: list[str] = []
+
+    def release(name: str) -> None:
+        released.append(name)
+        if name == failing_resource:
+            raise RuntimeError("fixture cleanup failed")
+
+    class SystemMetrics:
+        def uninstrument(self) -> None:
+            release("system")
+
+    class Provider:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def shutdown(self) -> None:
+            release(self.name)
+
+    monkeypatch.setattr(manager, "_system_metrics", SystemMetrics())
+    for name in ("tracer", "meter", "logger"):
+        monkeypatch.setattr(manager, f"_{name}_provider", Provider(name))
+
+    manager.shutdown()
+
+    assert released == ["system", "tracer", "meter", "logger"]
+    assert manager.state_version == 1
     with pytest.raises(RuntimeError, match="Telemetry manager is shut down"):
         manager.configure("test-service")
 
@@ -329,7 +370,7 @@ async def test_async_instrument_decorator_success(
     memory_telemetry: tuple[InMemorySpanExporter, InMemoryMetricReader],
 ) -> None:
     """Ensures asynchronous @instrument creates spans and updates metrics properly."""
-    span_exporter, metric_reader = memory_telemetry
+    span_exporter, _ = memory_telemetry
 
     @instrument(span_name="custom_async_span")
     async def compute_async() -> str:
@@ -350,7 +391,7 @@ async def test_async_instrument_decorator_failure(
     memory_telemetry: tuple[InMemorySpanExporter, InMemoryMetricReader],
 ) -> None:
     """Ensures asynchronous @instrument logs and increments error counters on failure."""
-    span_exporter, metric_reader = memory_telemetry
+    span_exporter, _ = memory_telemetry
 
     @instrument()
     async def failing_async() -> None:

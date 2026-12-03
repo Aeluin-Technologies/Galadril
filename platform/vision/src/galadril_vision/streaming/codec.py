@@ -86,7 +86,20 @@ class AvroMessageDecoder:
         self,
         message: object,
     ) -> dict[str, JsonValue]:
-        """Returns a Pydantic-ready envelope from one Confluent-framed message."""
+        """Decodes one Confluent-framed Avro message for the ingress handler.
+
+        Args:
+            message: FastStream message with its original Kafka headers.
+
+        Returns:
+            JSON data with the immutable pipeline identity, resolved source,
+            and Avro logical timestamps normalized to strings.
+
+        Raises:
+            TypeError: If the input is not a FastStream message or is a batch.
+            ValueError: If the envelope is incomplete, the source is unknown,
+                or the deserializer returns an invalid payload.
+        """
         if not isinstance(message, StreamMessage):
             raise TypeError("Avro decoder requires a FastStream message")
         typed_message = cast(StreamMessage[Message], message)
@@ -112,10 +125,10 @@ class AvroMessageDecoder:
         if not isinstance(payload, dict):
             raise ValueError("Avro payload must decode to an object")
 
-        # Avro logical timestamps are datetime objects; normalize once at the
-        # validation boundary so all later Kafka contracts remain plain JSON.
-        json_payload = _JSON_OBJECT.validate_python(
-            orjson.loads(orjson.dumps(payload, option=orjson.OPT_NAIVE_UTC))
+        # Avro logical timestamps become strings through the same encoding
+        # step that provides the input to Pydantic's JSON validator.
+        json_payload = _JSON_OBJECT.validate_json(
+            orjson.dumps(payload, option=orjson.OPT_NAIVE_UTC)
         )
         envelope = AvroEnvelope(
             source_id=source_id,

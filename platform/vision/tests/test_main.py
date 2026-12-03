@@ -75,7 +75,8 @@ def test_create_app_configures_runtime_and_role() -> None:
 def test_main_runs_faststream_broker_lifecycle() -> None:
     """Starts FastStream directly without an embedded HTTP server."""
     app = MagicMock()
-    app.run = AsyncMock()
+    run_app = AsyncMock()
+    app.run = run_app
     config = _vision_config()
     with (
         patch.object(VisionConfig, "from_yaml", return_value=config) as load,
@@ -101,13 +102,14 @@ def test_main_runs_faststream_broker_lifecycle() -> None:
         "/deployment/connectors.yaml", "/deployment/pipeline.example.yaml"
     )
     factory.assert_called_once_with(config, role=ServiceRole.CPU)
-    app.run.assert_awaited_once_with()
+    run_app.assert_awaited_once_with()
 
 
 def test_main_loads_only_the_requested_tenant_pipeline() -> None:
     """Production startup resolves one explicitly scoped Registry pipeline."""
     app = MagicMock()
-    app.run = AsyncMock()
+    run_app = AsyncMock()
+    app.run = run_app
     bootstrap = _vision_config()
     published = _vision_config()
     published.name = "tenant_a/daily/aaaaaaaa"
@@ -152,7 +154,7 @@ def test_main_loads_only_the_requested_tenant_pipeline() -> None:
         role=ServiceRole.ALL,
         pipelines=(published,),
     )
-    app.run.assert_awaited_once_with()
+    run_app.assert_awaited_once_with()
 
 
 def test_database_preparation_does_not_require_a_published_pipeline() -> None:
@@ -212,9 +214,11 @@ def test_native_discovery_finds_new_tenants_and_preserves_runtime_on_outage() ->
         side_effect=[(), ("tenant_a",), OSError("unavailable"), ("tenant_b",)]
     )
     client.list_published_pipelines = AsyncMock(return_value=(artifact,))
-    client.close = AsyncMock()
+    close_client = AsyncMock()
+    client.close = close_client
     app = MagicMock()
-    app.stop = AsyncMock()
+    stop_app = AsyncMock()
+    app.stop = stop_app
 
     async def run() -> None:
         await asyncio.Event().wait()
@@ -229,7 +233,7 @@ def test_native_discovery_finds_new_tenants_and_preserves_runtime_on_outage() ->
         if polls == 4:
             raise asyncio.CancelledError
         if polls == 3:
-            app.stop.assert_not_awaited()
+            stop_app.assert_not_awaited()
         await real_sleep(0)
 
     with (
@@ -249,8 +253,8 @@ def test_native_discovery_finds_new_tenants_and_preserves_runtime_on_outage() ->
         "tenant_b",
     ]
     assert build.call_count == 2
-    assert app.stop.await_count == 2
-    client.close.assert_awaited_once()
+    assert stop_app.await_count == 2
+    close_client.assert_awaited_once()
 
 
 if __name__ == "__main__":
@@ -279,9 +283,11 @@ def test_discovery_reloads_changed_publications_and_stops_on_cancellation() -> (
     client.list_published_pipelines = AsyncMock(
         side_effect=[(artifact,), (artifact,), ()]
     )
-    client.close = AsyncMock()
+    close_client = AsyncMock()
+    client.close = close_client
     app = MagicMock()
-    app.stop = AsyncMock()
+    stop_app = AsyncMock()
+    app.stop = stop_app
 
     async def run() -> None:
         await asyncio.Event().wait()
@@ -312,8 +318,8 @@ def test_discovery_reloads_changed_publications_and_stops_on_cancellation() -> (
     build.assert_called_once_with(
         config, role=ServiceRole.CPU, pipelines=(config,)
     )
-    app.stop.assert_awaited_once()
-    client.close.assert_awaited_once()
+    stop_app.assert_awaited_once()
+    close_client.assert_awaited_once()
 
 
 def test_graphical_layout_is_accepted_without_changing_service_connectors() -> (

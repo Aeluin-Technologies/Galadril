@@ -169,7 +169,19 @@ class _Runtime:
         }
 
     async def start_background(self, publisher: Publisher) -> None:
-        """Starts the CPU-owned authorization outbox after Kafka is connected."""
+        """Starts the CPU outbox after Kafka connects and waits for database readiness.
+
+        Args:
+            publisher: Connected publisher used for dead-letter records.
+
+        Raises:
+            TimeoutError: If the outbox cannot open its maintenance connection
+                before the startup deadline.
+            asyncio.CancelledError: If startup is cancelled. The owned worker
+                is cancelled and joined before the exception propagates.
+            Exception: If opening the maintenance connection fails. The worker
+                is joined and the original startup exception propagates.
+        """
         if ResourceClass.CPU not in self.resources or self.postgres is None:
             return
         normalization = (
@@ -231,7 +243,15 @@ class _Runtime:
         logger.info("authz_outbox_worker_started")
 
     async def stop_background(self) -> None:
-        """Drains the authorization outbox task while Kafka is still available."""
+        """Requests cooperative outbox shutdown and joins its task.
+
+        The normal shutdown hook runs while Kafka can still publish. Exceeding
+        the drain deadline cancels the worker and waits for its cleanup.
+
+        Raises:
+            asyncio.CancelledError: If the caller cancels shutdown.
+            Exception: If the outbox worker fails during shutdown.
+        """
         self.authz_stop.set()
         if self.authz_task is None:
             return
@@ -247,7 +267,11 @@ class _Runtime:
             self.authz_task = None
 
     async def close(self) -> None:
-        """Stop owned Ray work and release the database even if Ray fails."""
+        """Stops owned Ray work and attempts PostgreSQL release on every exit.
+
+        Raises:
+            Exception: If either resource fails to close.
+        """
         try:
             if self.ray_started:
                 await asyncio.to_thread(_shutdown_ray)
@@ -343,7 +367,20 @@ def build_stream_app(
     topics: TopicLayout | None = None,
     pipelines: Sequence[VisionConfig] | None = None,
 ) -> FastStream:
-    """Builds the fully instrumented FastStream Kafka/Redpanda application."""
+    """Builds an instrumented FastStream app with an owned broker lifecycle.
+
+    Args:
+        config: Trusted connector settings and default pipeline configuration.
+        role: Deployment role that selects ingress or command consumers.
+        topics: Optional override for the durable pipeline topic layout.
+        pipelines: Published configurations served by this process.
+
+    Returns:
+        A FastStream app whose CPU outbox starts after Kafka connects and
+        drains before Kafka disconnects. An outbox startup failure attempts
+        broker shutdown and propagates the original failure. Resource cleanup
+        also runs when the app exits before its normal shutdown hooks.
+    """
     topic_layout = topics or TopicLayout()
     registry = PipelineRuntimeRegistry(pipelines or (config,))
     pipeline_metrics = PipelineMetrics()
@@ -404,24 +441,53 @@ def build_stream_app(
     for resource in resources:
         _register_command_worker(broker, config, runtime, resource)
 
+    outbox_shutdown_error: Exception | None = None
+
     @asynccontextmanager
     async def lifespan() -> AsyncGenerator[None]:
         async with AsyncExitStack() as cleanup:
-            # Drain the outbox first while its database connection is usable.
+            # Exceptional exits may bypass the broker's shutdown hooks.
             cleanup.push_async_callback(runtime.close)
             if decoder is not None:
                 cleanup.push_async_callback(decoder.close)
             cleanup.push_async_callback(runtime.stop_background)
 
             await runtime.start(publisher)
-            await runtime.start_background(publisher)
             yield
+            if outbox_shutdown_error is not None:
+                raise outbox_shutdown_error
 
     app = FastStream(
         broker,
         logger=faststream_logger,
         lifespan=lifespan,
     )
+
+    if ResourceClass.CPU in resources:
+
+        @app.after_startup
+        async def start_outbox() -> None:
+            try:
+                await runtime.start_background(publisher)
+            except BaseException:
+                # FastStream leaves the broker open when a startup hook fails.
+                try:
+                    await broker.stop()
+                except Exception as error:
+                    logger.warning(
+                        "authz_outbox_broker_cleanup_failed",
+                        error_type=type(error).__name__,
+                    )
+                raise
+
+        @app.on_shutdown
+        async def stop_outbox() -> None:
+            nonlocal outbox_shutdown_error
+            try:
+                await runtime.stop_background()
+            except Exception as error:
+                # Broker shutdown must still run before reporting this error.
+                outbox_shutdown_error = error
 
     timers = tuple(
         CronCommandPublisher(

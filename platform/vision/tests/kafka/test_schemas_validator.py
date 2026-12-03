@@ -151,49 +151,51 @@ def test_event_normalizer_rejects_forged_or_missing_security_context() -> None:
         EventNormalizer.normalize(payload, "image_source")
 
 
+_INVALID_AUTHORIZATION_FIELDS: list[tuple[str, object, str]] = [
+    ("execution_identity", "service:gateway", "execution identity"),
+    ("authentication_provenance", "", "provenance"),
+    ("delegation_id", "", "delegation"),
+    ("requested_permission", "view", "materialize permission"),
+    ("requested_resource", "raw:tenant-b/object", "tenant scoped"),
+    ("tuples", [], "relationship set"),
+    (
+        "tuples",
+        [
+            {
+                "resource": "raw:tenant-b/object",
+                "relation": "parent",
+                "subject": "tenant:tenant-b",
+            }
+        ],
+        "cross-tenant",
+    ),
+    (
+        "tuples",
+        [
+            {
+                "resource": "raw:tenant-a/object",
+                "relation": "administrator",
+                "subject": "user:mallory",
+            }
+        ],
+        "not owned by Vision",
+    ),
+    (
+        "tuples",
+        [
+            {
+                "resource": "raw:tenant-a/object",
+                "relation": [],
+                "subject": "tenant:tenant-a",
+            }
+        ],
+        "not owned by Vision",
+    ),
+]
+
+
 @pytest.mark.parametrize(
-    ("field", "value", "message"),
-    [
-        ("execution_identity", "service:gateway", "execution identity"),
-        ("authentication_provenance", "", "provenance"),
-        ("delegation_id", "", "delegation"),
-        ("requested_permission", "view", "materialize permission"),
-        ("requested_resource", "raw:tenant-b/object", "tenant scoped"),
-        ("tuples", [], "relationship set"),
-        (
-            "tuples",
-            [
-                {
-                    "resource": "raw:tenant-b/object",
-                    "relation": "parent",
-                    "subject": "tenant:tenant-b",
-                }
-            ],
-            "cross-tenant",
-        ),
-        (
-            "tuples",
-            [
-                {
-                    "resource": "raw:tenant-a/object",
-                    "relation": "administrator",
-                    "subject": "user:mallory",
-                }
-            ],
-            "not owned by Vision",
-        ),
-        (
-            "tuples",
-            [
-                {
-                    "resource": "raw:tenant-a/object",
-                    "relation": [],
-                    "subject": "tenant:tenant-a",
-                }
-            ],
-            "not owned by Vision",
-        ),
-    ],
+    ("field", "value", "message"), _INVALID_AUTHORIZATION_FIELDS
 )
 def test_event_normalizer_rejects_each_invalid_security_field(
     field: str,

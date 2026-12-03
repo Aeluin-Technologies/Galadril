@@ -19,6 +19,7 @@ from galadril_ontology import (
 )
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand, ResourceClass
+from galadril_plugins import PluginScope
 from galadril_vision.actors.processor import (
     CommandProcessingError,
     VisionCommandProcessor,
@@ -28,7 +29,7 @@ from galadril_vision.adapters.builtin import (
     BuiltinStepAdapter,
     _require_tenant_storage_key,
 )
-from galadril_vision.application.execution import PipelineExecutor
+from galadril_vision.application.execution import PipelineExecutor, StepHandler
 from galadril_vision.common.config import VisionConfig
 from pydantic import JsonValue
 
@@ -629,7 +630,8 @@ def test_processor_sanitizes_failed_gpu_command_without_closing_licorne() -> (
 ):
     """Vision cleanup preserves LI-ESKG's isolated multi-tenant runtime."""
     adapter = BuiltinStepAdapter(_config())
-    identity_runtime = MagicMock()
+    close_identity_runtime = MagicMock()
+    identity_runtime = MagicMock(close=close_identity_runtime)
     adapter._identity_state.runtime = identity_runtime
     processor = VisionCommandProcessor(
         _config(),
@@ -649,7 +651,8 @@ def test_processor_sanitizes_failed_gpu_command_without_closing_licorne() -> (
         step_type=StepType.DBT,
         resource_class=ResourceClass.GPU,
     )
-    torch = MagicMock()
+    empty_gpu_cache = MagicMock()
+    torch = MagicMock(cuda=MagicMock(empty_cache=empty_gpu_cache))
 
     async def scenario() -> None:
         structlog.contextvars.bind_contextvars(tenant_id="tenant_a")
@@ -665,10 +668,10 @@ def test_processor_sanitizes_failed_gpu_command_without_closing_licorne() -> (
     ):
         asyncio.run(scenario())
 
-    identity_runtime.close.assert_not_called()
+    close_identity_runtime.assert_not_called()
     assert adapter._identity_state.runtime is identity_runtime
     collect.assert_called_once_with()
-    torch.cuda.empty_cache.assert_called_once_with()
+    empty_gpu_cache.assert_called_once_with()
 
 
 def test_processor_sanitizes_successful_cpu_command() -> None:
@@ -690,7 +693,8 @@ def test_processor_sanitizes_successful_cpu_command() -> None:
         resource_class=ResourceClass.CPU,
     )
     completed = {"status": "complete"}
-    torch = MagicMock()
+    empty_gpu_cache = MagicMock()
+    torch = MagicMock(cuda=MagicMock(empty_cache=empty_gpu_cache))
 
     async def complete(
         current: PipelineExecutor, received: PipelineCommand
@@ -712,7 +716,7 @@ def test_processor_sanitizes_successful_cpu_command() -> None:
 
     assert result == completed
     collect.assert_called_once_with()
-    torch.cuda.empty_cache.assert_not_called()
+    empty_gpu_cache.assert_not_called()
 
 
 def test_storage_keys_are_partitioned_by_exact_tenant() -> None:
@@ -721,8 +725,8 @@ def test_storage_keys_are_partitioned_by_exact_tenant() -> None:
 
 
 def test_processor_injects_route_handlers_after_admission() -> None:
-    handler = MagicMock()
-    handler.execute = AsyncMock(return_value={"backend": "custom"})
+    execute = AsyncMock(return_value={"backend": "custom"})
+    handler = MagicMock(execute=execute)
     factory = MagicMock(return_value={"transform": handler})
     config = _config()
     config.runtime_tenant_id = "tenant_a"
@@ -751,7 +755,7 @@ def test_processor_injects_route_handlers_after_admission() -> None:
             )
         )
     factory.assert_called_once()
-    handler.execute.assert_awaited_once()
+    execute.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -902,9 +906,10 @@ def test_raw_storage_key_rejects_layer_first_layout() -> None:
         _require_tenant_storage_key("raw/TENANT_A/camera/frame.jpg", "tenant_a")
 
 
-def test_linked_plugin_scope_uses_trusted_block_origin_with_root_execution() -> (
-    None
-):
+@pytest.mark.parametrize("linked", [False, True])
+def test_plugin_scope_uses_trusted_block_origin_with_root_execution(
+    linked: bool,
+) -> None:
     config = _config()
     data = config.model_dump()
     data.update(
@@ -912,29 +917,63 @@ def test_linked_plugin_scope_uses_trusted_block_origin_with_root_execution() -> 
         runtime_pipeline_id="root",
         runtime_revision_id="a" * 32,
     )
-    data["pipeline"] = [
-        {
-            "step": "linked_count",
-            "type": "algorithm",
-            "input_from": ["source"],
-            "capability_id": "fixture.algorithm.count",
-            "origin": {
-                "pipeline_id": "child",
-                "revision_id": "b" * 32,
-                "block_id": "count",
-            },
+    step: dict[str, object] = {
+        "step": "count",
+        "type": "algorithm",
+        "input_from": ["source"],
+        "capability_id": "fixture.algorithm.count",
+    }
+    if linked:
+        step["origin"] = {
+            "pipeline_id": "child",
+            "revision_id": "b" * 32,
+            "block_id": "count",
         }
-    ]
+    data["pipeline"] = [step]
     config = VisionConfig.model_validate(data)
-    registry = MagicMock()
+    scopes: list[PluginScope] = []
+
+    def build_handler(
+        scope: PluginScope,
+        block: PipelineStep,
+        *,
+        selected_ids: tuple[str, ...],
+    ) -> StepHandler:
+        assert block.step == "count"
+        assert selected_ids == ("fixture.algorithm.count",)
+        scopes.append(scope)
+        return MagicMock()
+
+    registry = MagicMock(handler=build_handler)
     VisionCommandProcessor(
         config, plugins=registry, ontology_runtime=_admitted_runtime()
     )
-    scope = registry.handler.call_args.args[0]
+    (scope,) = scopes
     assert scope.tenant_id == "tenant"
-    assert scope.pipeline_id == "child"
-    assert scope.revision_id == "b" * 32
+    assert scope.pipeline_id == ("child" if linked else "root")
+    assert scope.revision_id == ("b" if linked else "a") * 32
     assert scope.execution_id == config.name
+
+
+def test_processor_rejects_a_plugin_without_a_trusted_tenant() -> None:
+    """Rejects an unscoped route before requesting its plugin handler."""
+    data = _config().model_dump()
+    data["pipeline"] = [
+        {
+            "step": "count",
+            "type": "algorithm",
+            "input_from": ["source"],
+            "capability_id": "fixture.algorithm.count",
+        }
+    ]
+    config = VisionConfig.model_validate(data)
+    build_handler = MagicMock()
+    registry = MagicMock(handler=build_handler)
+
+    with pytest.raises(ValueError, match="require a trusted tenant identity"):
+        VisionCommandProcessor(config, plugins=registry)
+
+    build_handler.assert_not_called()
 
 
 if __name__ == "__main__":

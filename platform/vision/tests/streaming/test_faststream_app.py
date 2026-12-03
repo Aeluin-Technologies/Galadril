@@ -7,14 +7,15 @@ import logging
 import os
 import subprocess
 import sys
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Protocol
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from confluent_kafka import Message
 from confluent_kafka.schema_registry import AsyncSchemaRegistryClient
+from faststream.confluent import KafkaBroker
 from faststream.message import StreamMessage
 from galadril_pipeline.events import ResourceClass
 from galadril_vision.common.config import VisionConfig
@@ -27,20 +28,15 @@ from galadril_vision.streaming.app import (
     build_stream_app,
     faststream_logger,
 )
-from galadril_vision.streaming.codec import (
-    AvroMessageDecoder,
-    _pipeline_identity,
-)
+from galadril_vision.streaming.codec import AvroMessageDecoder
 
 
-class _Registry:
-    """Records Schema Registry lifecycle calls for the decoder."""
+class _AppLifecycle(Protocol):
+    def lifespan_context(self) -> AbstractAsyncContextManager[None]: ...
 
-    def __init__(self) -> None:
-        self.closed = False
 
-    async def close(self) -> None:
-        self.closed = True
+def _app_lifespan(app: _AppLifecycle) -> AbstractAsyncContextManager[None]:
+    return app.lifespan_context()
 
 
 def test_runtime_platform_module_is_not_the_repository_namespace() -> None:
@@ -60,15 +56,18 @@ class _Resolver:
     """Resolves every test schema to one configured source."""
 
     def __init__(self) -> None:
-        self.registry = _Registry()
-        self.registry_client = cast(AsyncSchemaRegistryClient, self.registry)
+        self.registry_client = AsyncSchemaRegistryClient(
+            {"url": "http://unused"}
+        )
+        self.closed = False
 
     async def resolve_event_type(self, raw_bytes: bytes) -> str:
         assert raw_bytes == b"avro-wire"
         return "image_source"
 
     async def close(self) -> None:
-        await self.registry.close()
+        await self.registry_client.aclose()
+        self.closed = True
 
 
 class _Deserializer:
@@ -80,28 +79,21 @@ class _Deserializer:
         return {
             "id": "record-1",
             "timestamp": datetime(2026, 1, 1, tzinfo=UTC),
+            "observations": [
+                {"timestamp": datetime(2026, 1, 2), "value": None},
+                {"timestamp": None, "value": 0.125},
+            ],
         }
 
 
 class _RawMessage:
-    """Provides the raw topic method used by the Confluent decoder."""
-
-    def topic(self) -> str:
-        return "raw"
-
-    def headers(self) -> list[tuple[str, bytes]]:
-        return [
-            ("galadril-tenant-id", b"tenant_a"),
-            ("galadril-pipeline-id", b"daily"),
-            ("galadril-pipeline-revision", b"revision_a"),
-        ]
-
-
-class _HeadersMessage:
-    """Provides caller-selected Kafka headers for fail-closed tests."""
+    """Supplies one Kafka topic and its wire-format headers."""
 
     def __init__(self, headers: list[tuple[str, bytes | None]]) -> None:
         self._headers = headers
+
+    def topic(self) -> str:
+        return "raw"
 
     def headers(self) -> list[tuple[str, bytes | None]]:
         return self._headers
@@ -174,7 +166,13 @@ async def test_avro_decoder_normalizes_logical_types_once() -> None:
         deserializer_factory=_deserializer_factory,
     )
     message = StreamMessage(
-        raw_message=_RawMessage(),
+        raw_message=_RawMessage(
+            [
+                ("galadril-tenant-id", b"tenant_a"),
+                ("galadril-pipeline-id", b"daily"),
+                ("galadril-pipeline-revision", b"revision_a"),
+            ]
+        ),
         body=b"avro-wire",
     )
 
@@ -188,9 +186,14 @@ async def test_avro_decoder_normalizes_logical_types_once() -> None:
     payload = decoded["payload"]
     assert isinstance(payload, dict)
     assert payload["timestamp"] == "2026-01-01T00:00:00+00:00"
-    assert resolver.registry.closed is True
+    assert payload["observations"] == [
+        {"timestamp": "2026-01-02T00:00:00+00:00", "value": None},
+        {"timestamp": None, "value": 0.125},
+    ]
+    assert resolver.closed is True
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "headers, message",
     [
@@ -222,14 +225,25 @@ async def test_avro_decoder_normalizes_logical_types_once() -> None:
         ),
     ],
 )
-def test_pipeline_identity_headers_fail_closed(
+async def test_pipeline_identity_headers_fail_closed(
     headers: list[tuple[str, bytes | None]], message: str
 ) -> None:
     """Rejects incomplete, ambiguous, or malformed immutable identities."""
-    raw_message = cast(Message, _HeadersMessage(headers))
+    decoder = AvroMessageDecoder(
+        sources=[],
+        schema_registry_url="http://unused",
+        resolver=_Resolver(),
+        deserializer_factory=_deserializer_factory,
+    )
+    stream_message = StreamMessage(
+        raw_message=_RawMessage(headers), body=b"avro-wire"
+    )
 
-    with pytest.raises(ValueError, match=message):
-        _pipeline_identity(raw_message)
+    try:
+        with pytest.raises(ValueError, match=message):
+            await decoder(stream_message)
+    finally:
+        await decoder.close()
 
 
 def test_app_registers_role_specific_and_unified_subscribers() -> None:
@@ -258,31 +272,58 @@ def test_app_registers_role_specific_and_unified_subscribers() -> None:
 
 
 @pytest.mark.anyio
-async def test_app_lifespan_owns_authz_worker_lifecycle() -> None:
-    """Keeps outbox startup on the lifecycle path used by FastStream run()."""
-    start = AsyncMock()
-    start_background = AsyncMock()
-    stop_background = AsyncMock()
-    close = AsyncMock()
+async def test_app_lifespan_owns_authz_worker_lifecycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keeps the outbox between broker startup and broker shutdown."""
+    phases: list[str] = []
 
-    with (
-        patch.object(_Runtime, "start", start),
-        patch.object(_Runtime, "start_background", start_background),
-        patch.object(_Runtime, "stop_background", stop_background),
-        patch.object(_Runtime, "close", close),
-    ):
-        app = build_stream_app(_config(), role=ServiceRole.CPU)
-        async with app.lifespan_context():
-            start.assert_awaited_once()
-            start_background.assert_awaited_once()
+    async def start_runtime(_runtime: object, _publisher: object) -> None:
+        phases.append("runtime started")
 
-    stop_background.assert_awaited_once_with()
-    close.assert_awaited_once_with()
+    async def start_broker(_broker: object) -> None:
+        phases.append("broker started")
+
+    async def start_outbox(_runtime: object, _publisher: object) -> None:
+        phases.append("outbox started")
+
+    async def stop_outbox(_runtime: object) -> None:
+        if "outbox stopped" not in phases:
+            phases.append("outbox stopped")
+
+    async def stop_broker(_broker: object) -> None:
+        phases.append("broker stopped")
+
+    async def close_runtime(_runtime: object) -> None:
+        phases.append("runtime closed")
+
+    monkeypatch.setattr(_Runtime, "start", start_runtime)
+    monkeypatch.setattr(KafkaBroker, "start", start_broker)
+    monkeypatch.setattr(_Runtime, "start_background", start_outbox)
+    monkeypatch.setattr(_Runtime, "stop_background", stop_outbox)
+    monkeypatch.setattr(KafkaBroker, "stop", stop_broker)
+    monkeypatch.setattr(_Runtime, "close", close_runtime)
+
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
+    async with _app_lifespan(app):
+        await app.start()
+        await app.stop()
+
+    assert phases == [
+        "runtime started",
+        "broker started",
+        "outbox started",
+        "outbox stopped",
+        "broker stopped",
+        "runtime closed",
+    ]
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("broker_started", [False, True])
 async def test_app_lifespan_releases_resources_when_outbox_shutdown_fails(
     monkeypatch: pytest.MonkeyPatch,
+    broker_started: bool,
 ) -> None:
     shutdown: list[str] = []
 
@@ -290,8 +331,15 @@ async def test_app_lifespan_releases_resources_when_outbox_shutdown_fails(
         return None
 
     async def stop_outbox(_runtime: object) -> None:
-        shutdown.append("outbox")
-        raise RuntimeError("fixture outbox failed")
+        if "outbox" not in shutdown:
+            shutdown.append("outbox")
+            raise RuntimeError("fixture outbox failed")
+
+    async def start_broker(_broker: object) -> None:
+        return None
+
+    async def stop_broker(_broker: object) -> None:
+        shutdown.append("broker")
 
     async def close_decoder(_decoder: object) -> None:
         shutdown.append("decoder")
@@ -304,13 +352,53 @@ async def test_app_lifespan_releases_resources_when_outbox_shutdown_fails(
     monkeypatch.setattr(_Runtime, "stop_background", stop_outbox)
     monkeypatch.setattr(AvroMessageDecoder, "close", close_decoder)
     monkeypatch.setattr(_Runtime, "close", close_runtime)
+    monkeypatch.setattr(KafkaBroker, "start", start_broker)
+    monkeypatch.setattr(KafkaBroker, "stop", stop_broker)
 
     app = build_stream_app(_config(), role=ServiceRole.ALL)
     with pytest.raises(RuntimeError, match="fixture outbox failed"):
-        async with app.lifespan_context():
-            assert shutdown == []
+        async with _app_lifespan(app):
+            if broker_started:
+                await app.start()
+                await app.stop()
 
-    assert shutdown == ["outbox", "decoder", "runtime"]
+    assert shutdown == (
+        ["outbox", "broker", "decoder", "runtime"]
+        if broker_started
+        else ["outbox", "decoder", "runtime"]
+    )
+
+
+@pytest.mark.anyio
+async def test_app_closes_started_broker_when_outbox_startup_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    phases: list[str] = []
+
+    async def start_runtime(_runtime: object, _broker: object) -> None:
+        return None
+
+    async def start_broker(_broker: object) -> None:
+        phases.append("broker started")
+
+    async def start_outbox(_runtime: object, _broker: object) -> None:
+        raise RuntimeError("fixture outbox startup failed")
+
+    async def stop_broker(_broker: object) -> None:
+        phases.append("broker stopped")
+        raise RuntimeError("fixture broker cleanup failed")
+
+    monkeypatch.setattr(_Runtime, "start", start_runtime)
+    monkeypatch.setattr(_Runtime, "start_background", start_outbox)
+    monkeypatch.setattr(KafkaBroker, "start", start_broker)
+    monkeypatch.setattr(KafkaBroker, "stop", stop_broker)
+
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
+    with pytest.raises(RuntimeError, match="fixture outbox startup failed"):
+        async with _app_lifespan(app):
+            await app.start()
+
+    assert phases == ["broker started", "broker stopped"]
 
 
 @pytest.mark.anyio
@@ -349,8 +437,10 @@ def test_ray_initializes_process_local_runtime_without_dashboard(
     metrics_port: str | None,
 ) -> None:
     """Starts embedded Ray when neither environment nor YAML has an address."""
-    ray_module = MagicMock()
-    ray_module.is_initialized.return_value = False
+    initialize = MagicMock()
+    ray_module = MagicMock(
+        init=initialize, is_initialized=MagicMock(return_value=False)
+    )
     monkeypatch.delenv("RAY_ADDRESS", raising=False)
     if metrics_port:
         monkeypatch.setenv("RAY_METRICS_EXPORT_PORT", metrics_port)
@@ -361,7 +451,7 @@ def test_ray_initializes_process_local_runtime_without_dashboard(
         started = _initialize_ray(_config())
 
     assert started is True
-    ray_module.init.assert_called_once_with(
+    initialize.assert_called_once_with(
         address=None,
         num_cpus=None,
         num_gpus=None,
@@ -378,8 +468,9 @@ def test_ray_probe_failure_releases_new_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     shutdown = MagicMock()
-    ray_module = MagicMock(shutdown=shutdown)
-    ray_module.is_initialized.return_value = False
+    ray_module = MagicMock(
+        shutdown=shutdown, is_initialized=MagicMock(return_value=False)
+    )
     monkeypatch.delenv("RAY_ADDRESS", raising=False)
     monkeypatch.delenv("RAY_METRICS_EXPORT_PORT", raising=False)
 
@@ -398,16 +489,17 @@ def test_ray_probe_failure_releases_new_runtime(
 
 def test_ray_readiness_requires_two_successful_driver_probes() -> None:
     """Prevents a newly started raylet from exposing broker consumers early."""
-    ray_module = MagicMock()
-    ray_module.remote.return_value.remote.side_effect = ("first", "second")
-    ray_module.get.side_effect = (True, True)
+    schedule_probe = MagicMock(side_effect=("first", "second"))
+    bind_probe = MagicMock(return_value=MagicMock(remote=schedule_probe))
+    get_result = MagicMock(side_effect=(True, True))
+    ray_module = MagicMock(remote=bind_probe, get=get_result)
 
     with patch("galadril_vision.streaming.app.time.sleep") as sleep:
         _verify_ray_runtime(ray_module)
 
-    assert ray_module.remote.call_count == 2
-    assert ray_module.remote.return_value.remote.call_count == 2
-    assert ray_module.get.call_args_list == [
+    assert bind_probe.call_count == 2
+    assert schedule_probe.call_count == 2
+    assert get_result.call_args_list == [
         (("first",), {}),
         (("second",), {}),
     ]
@@ -461,12 +553,13 @@ async def test_authz_worker_acquires_maintenance_connection_before_ready() -> (
         metrics=MagicMock(),
     )
     connection = MagicMock()
-    connection_context = MagicMock()
-    connection_context.__aenter__ = AsyncMock(return_value=connection)
-    connection_context.__aexit__ = AsyncMock(return_value=None)
-    postgres = MagicMock()
-    postgres.maintenance_connection.return_value = connection_context
-    runtime.postgres = postgres
+    open_connection = AsyncMock(return_value=connection)
+    close_connection = AsyncMock(return_value=None)
+    connection_context = MagicMock(
+        __aenter__=open_connection, __aexit__=close_connection
+    )
+    maintenance_connection = MagicMock(return_value=connection_context)
+    runtime.postgres = MagicMock(maintenance_connection=maintenance_connection)
 
     async def run_until_stopped(
         *, conn: object, stop_event: asyncio.Event
@@ -474,25 +567,25 @@ async def test_authz_worker_acquires_maintenance_connection_before_ready() -> (
         assert conn is connection
         await stop_event.wait()
 
-    flusher = MagicMock()
-    flusher.run_forever = AsyncMock(side_effect=run_until_stopped)
+    run_forever = AsyncMock(side_effect=run_until_stopped)
+    flusher = MagicMock(run_forever=run_forever)
 
     with patch(
         "galadril_vision.streaming.app.AuthzOutboxFlusher",
         return_value=flusher,
     ):
         await runtime.start_background(MagicMock())
-        postgres.maintenance_connection.assert_called_once_with()
-        connection_context.__aenter__.assert_awaited_once_with()
+        maintenance_connection.assert_called_once_with()
+        open_connection.assert_awaited_once_with()
         assert runtime.authz_task is not None
         assert not runtime.authz_task.done()
         await runtime.stop_background()
 
-    flusher.run_forever.assert_awaited_once_with(
+    run_forever.assert_awaited_once_with(
         conn=connection,
         stop_event=runtime.authz_stop,
     )
-    connection_context.__aexit__.assert_awaited_once()
+    close_connection.assert_awaited_once()
 
 
 @pytest.mark.anyio
@@ -515,9 +608,9 @@ async def test_cancelled_authz_startup_stops_background_worker() -> None:
 
     connection_context.__aenter__ = AsyncMock(side_effect=wait_for_connection)
     connection_context.__aexit__ = AsyncMock(return_value=None)
-    postgres = MagicMock()
-    postgres.maintenance_connection.return_value = connection_context
-    runtime.postgres = postgres
+    runtime.postgres = MagicMock(
+        maintenance_connection=MagicMock(return_value=connection_context)
+    )
 
     with patch("galadril_vision.streaming.app.AuthzOutboxFlusher"):
         startup = asyncio.create_task(runtime.start_background(MagicMock()))
@@ -539,7 +632,6 @@ async def test_authz_startup_preserves_cancellation_on_cleanup_error() -> None:
         metrics=MagicMock(),
     )
     entered = asyncio.Event()
-    postgres = MagicMock()
 
     async def open_connection() -> object:
         entered.set()
@@ -550,8 +642,9 @@ async def test_authz_startup_preserves_cancellation_on_cleanup_error() -> None:
 
     connection_context = MagicMock()
     connection_context.__aenter__ = AsyncMock(side_effect=open_connection)
-    postgres.maintenance_connection.return_value = connection_context
-    runtime.postgres = postgres
+    runtime.postgres = MagicMock(
+        maintenance_connection=MagicMock(return_value=connection_context)
+    )
 
     with patch("galadril_vision.streaming.app.AuthzOutboxFlusher"):
         startup = asyncio.create_task(runtime.start_background(MagicMock()))
@@ -567,15 +660,17 @@ def test_ray_connects_to_environment_cluster_without_local_resources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Uses the KubeRay endpoint without starting local workers or dashboard."""
-    ray_module = MagicMock()
-    ray_module.is_initialized.return_value = False
+    initialize = MagicMock()
+    ray_module = MagicMock(
+        init=initialize, is_initialized=MagicMock(return_value=False)
+    )
     monkeypatch.setenv("RAY_ADDRESS", "ray://vision-ray-head-svc:10001")
 
     with patch.dict(sys.modules, {"ray": ray_module}):
         started = _initialize_ray(_config())
 
     assert started is True
-    ray_module.init.assert_called_once_with(
+    initialize.assert_called_once_with(
         address="ray://vision-ray-head-svc:10001",
         namespace="galadril",
         ignore_reinit_error=True,
@@ -587,8 +682,10 @@ def test_empty_environment_uses_configured_cluster_address(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Treats an empty Compose variable as absent instead of disabling YAML."""
-    ray_module = MagicMock()
-    ray_module.is_initialized.return_value = False
+    initialize = MagicMock()
+    ray_module = MagicMock(
+        init=initialize, is_initialized=MagicMock(return_value=False)
+    )
     config = _config()
     config.ray.address = "ray://configured-ray-head-svc:10001"
     monkeypatch.setenv("RAY_ADDRESS", "")
@@ -597,7 +694,7 @@ def test_empty_environment_uses_configured_cluster_address(
         started = _initialize_ray(config)
 
     assert started is True
-    ray_module.init.assert_called_once_with(
+    initialize.assert_called_once_with(
         address="ray://configured-ray-head-svc:10001",
         namespace="galadril",
         ignore_reinit_error=True,
@@ -609,8 +706,9 @@ def test_local_gpu_actor_uses_cpu_when_ray_detects_no_gpu(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Keeps the single Compose worker runnable on CPU-only small systems."""
-    ray_module = MagicMock()
-    ray_module.cluster_resources.return_value = {"CPU": 4.0}
+    ray_module = MagicMock(
+        cluster_resources=MagicMock(return_value={"CPU": 4.0})
+    )
     monkeypatch.delenv("RAY_ADDRESS", raising=False)
 
     with patch.dict(sys.modules, {"ray": ray_module}):
