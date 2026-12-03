@@ -1121,7 +1121,10 @@ test("saved policies discard denied and superseded scope data", async ({
   ).toBeHidden();
 });
 
-const mockPermissionImport = async (page: Page) => {
+const mockPermissionImport = async (
+  page: Page,
+  importsEnabled: () => boolean = () => true,
+) => {
   await mockDashboard(page);
   await page.route("**/graphql", (route) => {
     const { query } = graphQL(route.request().postDataJSON());
@@ -1134,7 +1137,7 @@ const mockPermissionImport = async (page: Page) => {
             ssoSettings: {
               organization_name: "Galadril",
               passkey_mfa: false,
-              permission_import: true,
+              permission_import: importsEnabled(),
               connections: [
                 {
                   connection_id: "research",
@@ -1378,6 +1381,217 @@ test("permission import leaves an invalidated configuration and forgets its prev
   await enter.click();
   await code.click();
   await expect(manifest).toHaveValue("");
+});
+
+const configurationDirectory = {
+  roleSyncConfigurations: [],
+  roles: {
+    items: [{ roleName: "analyst", displayName: "Analyst" }],
+    after: null,
+  },
+  users: {
+    items: [{ userId: "alex", displayName: "Alex Fixture", isActive: true }],
+    after: "more-import-people",
+  },
+};
+
+test("permission import preserves its visual draft on a transient directory error and closes it on refusal", async ({
+  page,
+}) => {
+  await mockPermissionImport(page);
+  const cursors: unknown[] = [];
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("roleSyncConfigurations"))
+      return route.fulfill({
+        json: { data: { administration: configurationDirectory } },
+      });
+    if (!query.includes("users(search:") || !variables.after)
+      return route.fallback();
+
+    cursors.push(variables.after);
+    return route.fulfill({
+      json: {
+        errors: [
+          {
+            extensions: {
+              code: cursors.length === 1 ? "UNAVAILABLE" : "FORBIDDEN",
+            },
+          },
+        ],
+      },
+    });
+  });
+
+  await openPermissionImport(page);
+  const morePeople = page.getByRole("button", { name: "Load more people" });
+  await expect(morePeople).toBeVisible();
+  await page.getByRole("button", { name: /Assign a role/ }).click();
+  const person = page.getByRole("combobox", { name: "Person" });
+  await person.click();
+  await page.getByRole("option", { name: "Alex Fixture" }).click();
+  const role = page.getByRole("combobox", { name: "Role", exact: true });
+  await role.click();
+  await page.getByRole("option", { name: "Analyst" }).click();
+  await expect(
+    page.getByRole("button", { name: "Review changes" }),
+  ).toBeEnabled();
+
+  const feedback = page.getByRole("alert", { name: "Feedback" });
+  await morePeople.click();
+  await expect(feedback).toHaveText("More people could not be loaded.");
+  await expect(person).toContainText("Alex Fixture");
+  await expect(role).toContainText("Analyst");
+  await expect(morePeople).toBeVisible();
+
+  await morePeople.click();
+  await expect(feedback).toContainText(
+    "Your administrator access does not allow this change.",
+  );
+  const enter = page.getByRole("button", {
+    name: /Import permissions automatically/,
+  });
+  await expect(enter).toBeVisible({ timeout: 1_000 });
+  await expect(person).toBeHidden();
+  expect(cursors).toEqual(["more-import-people", "more-import-people"]);
+
+  await enter.click();
+  await expect(morePeople).toBeVisible();
+  await expect(person).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Review changes" }),
+  ).toBeDisabled();
+});
+
+test("permission import sends a reviewed manifest only on confirmation and offers a retry after transport failure", async ({
+  page,
+}) => {
+  await mockPermissionImport(page);
+  const writes: unknown[] = [];
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("roleSyncConfigurations"))
+      return route.fulfill({
+        json: { data: { administration: configurationDirectory } },
+      });
+    if (!query.includes("importPermissions(manifest:")) return route.fallback();
+
+    writes.push(variables.manifest);
+    return writes.length === 1
+      ? route.fulfill({ status: 503 })
+      : route.fulfill({
+          json: {
+            data: {
+              administration: {
+                importPermissions: {
+                  applied: 1,
+                  complete: true,
+                  failedAt: null,
+                },
+              },
+            },
+          },
+        });
+  });
+
+  await openPermissionImport(page);
+  await page.getByRole("button", { name: "Code", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Permission manifest" });
+  const review = page.getByRole("button", { name: "Review changes" });
+  await editor.fill('{"version":2,"operations":[]}');
+  await review.click();
+  await expect(page.getByRole("alert", { name: "Feedback" })).toContainText(
+    "Complete each permission change or correct the configuration",
+  );
+  expect(writes).toEqual([]);
+
+  const roleAssignment = { user: "alex", role: "analyst", enabled: true };
+  const manifest = JSON.stringify({
+    version: 1,
+    operations: [{ kind: "role_assignment", ...roleAssignment }],
+  });
+  const dialog = page.getByRole("dialog", {
+    name: "Apply these access changes?",
+  });
+  await editor.fill(manifest);
+  await review.click();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(editor).toHaveValue(manifest);
+  expect(writes).toEqual([]);
+
+  const approved = { version: 1, operations: [{ roleAssignment }] };
+  await review.click();
+  const confirm = dialog.getByRole("button", { name: "Confirm" });
+  await confirm.click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "The permission configuration could not be imported.",
+    { timeout: 3_000 },
+  );
+  await expect(dialog).toBeVisible();
+  expect(writes).toEqual([approved]);
+
+  await confirm.click();
+  await expect(dialog).toBeHidden();
+  await expect(
+    page.getByRole("status", { name: "Administration feedback" }),
+  ).toHaveText("1 access changes applied.");
+  expect(writes).toEqual([approved, approved]);
+});
+
+test("permission import settings change only after confirmation and refresh from the server", async ({
+  page,
+}) => {
+  let enabled = true;
+  await mockPermissionImport(page, () => enabled);
+  const writes: unknown[] = [];
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("roleSyncConfigurations"))
+      return route.fulfill({
+        json: { data: { administration: configurationDirectory } },
+      });
+    if (!query.includes("setPermissionImport(")) return route.fallback();
+
+    writes.push(variables.enabled);
+    enabled = variables.enabled === true;
+    return route.fulfill({
+      json: { data: { administration: { setPermissionImport: true } } },
+    });
+  });
+
+  await openPermissionImport(page);
+  const allow = page.getByRole("checkbox", {
+    name: "Allow permission imports",
+  });
+  await expect(allow).toBeChecked();
+  await allow.click();
+  const disable = page.getByRole("dialog", {
+    name: "Turn off permission imports?",
+  });
+  await disable.getByRole("button", { name: "Cancel" }).click();
+  await expect(allow).toBeChecked();
+  expect(writes).toEqual([]);
+
+  await allow.click();
+  await disable.getByRole("button", { name: "Confirm" }).click();
+  await expect(allow).not.toBeChecked();
+  await expect(
+    page.getByRole("status", { name: "Administration feedback" }),
+  ).toContainText(
+    "Permission import disabled. Existing access stays in place.",
+  );
+
+  await allow.click();
+  const enable = page.getByRole("dialog", {
+    name: "Allow permission imports?",
+  });
+  await enable.getByRole("button", { name: "Confirm" }).click();
+  await expect(allow).toBeChecked();
+  await expect(
+    page.getByRole("status", { name: "Administration feedback" }),
+  ).toContainText("Permission import enabled for your organization.");
+  expect(writes).toEqual([false, true]);
 });
 
 test("Pengolo row actions, project editing and tool menus preserve their contracts", async ({

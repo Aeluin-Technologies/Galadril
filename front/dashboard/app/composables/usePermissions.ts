@@ -166,6 +166,7 @@ type RunPermissionAction = (
   success: string,
   fallback: string,
   scope?: AbortSignal,
+  onFailure?: PermissionEvents["failure"],
 ) => Promise<boolean>;
 
 /** Owns directory suggestions, configuration drafts and reviewed imports for one view activation. */
@@ -183,6 +184,7 @@ const usePermissionImport = (
   const syncStep = ref(1);
   const manifest = ref("");
   const reviewImport = ref(false);
+  const importReviewError = ref("");
   const confirmImportSettings = ref(false);
   let reviewedManifest: ReturnType<typeof permissionImportInput> | undefined;
   let scope = new AbortController();
@@ -203,6 +205,7 @@ const usePermissionImport = (
     syncStep.value = 1;
     manifest.value = "";
     reviewImport.value = false;
+    importReviewError.value = "";
     confirmImportSettings.value = false;
     reviewedManifest = undefined;
   };
@@ -353,6 +356,7 @@ const usePermissionImport = (
         version: 1,
         operations: permissionBlocks(manifest.value),
       });
+      importReviewError.value = "";
       reviewImport.value = true;
     } catch {
       events.failure(
@@ -370,6 +374,7 @@ const usePermissionImport = (
     const { signal } = scope;
     await perform(
       async () => {
+        importReviewError.value = "";
         const data = await props.request<{
           importPermissions: {
             applied: number;
@@ -406,6 +411,9 @@ const usePermissionImport = (
         "administration.copy.the_permission_configuration_could_not_be_imported_review",
       ),
       signal,
+      (message) => {
+        importReviewError.value = message;
+      },
     );
   };
 
@@ -421,6 +429,7 @@ const usePermissionImport = (
     workflow: {
       manifest,
       reviewImport,
+      importReviewError,
       confirmImportSettings,
       synchronization,
       syncStep,
@@ -817,11 +826,30 @@ export function usePermissions(
     }
   };
 
+  const reportPermissionFailure = (
+    error: unknown,
+    fallback: string,
+    onFailure = events.failure,
+  ) => {
+    const message = formatFailure(error, fallback);
+    if (!accessDenied(error)) {
+      onFailure(message);
+      return;
+    }
+
+    // Revoking an import also unmounts the visual editor and its local draft.
+    if (mode.value === "sync") revokePermissionView();
+    if (mode.value === "rules") discardRuleView();
+    if (mode.value === "roles") discardGraph();
+    events.failure(message);
+  };
+
   async function perform(
     action: () => Promise<void>,
     success: string,
     fallback: string,
     scope?: AbortSignal,
+    onFailure?: PermissionEvents["failure"],
   ) {
     if (busy.value) return false;
     const signal = scope ?? currentViewSignal();
@@ -833,12 +861,7 @@ export function usePermissions(
       return true;
     } catch (error) {
       if (signal?.aborted) return false;
-      if (accessDenied(error)) {
-        if (mode.value === "sync") permissionImport.discard();
-        if (mode.value === "rules") discardRuleView();
-        if (mode.value === "roles") discardGraph();
-      }
-      events.failure(formatFailure(error, fallback));
+      reportPermissionFailure(error, fallback, onFailure);
       return false;
     } finally {
       busy.value = false;
@@ -975,14 +998,9 @@ export function usePermissions(
 
     return loadGraph(signal).catch((error) => {
       if (!current()) return;
-      if (accessDenied(error)) discardGraph();
-      events.failure(
-        formatFailure(
-          error,
-          t(
-            "administration.copy.your_search_could_not_be_completed_use_reload",
-          ),
-        ),
+      reportPermissionFailure(
+        error,
+        t("administration.copy.your_search_could_not_be_completed_use_reload"),
       );
     });
   }, 250);
@@ -1000,17 +1018,9 @@ export function usePermissions(
       if (!current()) return;
       return loadRuleRoles().catch((error: unknown) => {
         if (!current()) return;
-        if (accessDenied(error)) {
-          if (view === "sync") permissionImport.discard();
-          else discardRuleView();
-        }
-        events.failure(
-          formatFailure(
-            error,
-            t(
-              "administration.copy.roles_could_not_be_searched_clear_the_search",
-            ),
-          ),
+        reportPermissionFailure(
+          error,
+          t("administration.copy.roles_could_not_be_searched_clear_the_search"),
         );
       });
     },
