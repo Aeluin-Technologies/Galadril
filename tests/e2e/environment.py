@@ -22,7 +22,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
-from typing import NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 from uuid import UUID, uuid4
 
 from assertions import is_json_object, iter_json_objects, require_mapping
@@ -74,6 +74,34 @@ _CONFIG_CATEGORIES = (
 CONFIGURATION_IMAGE = (
     "busybox:1.37.0-musl@sha256:"
     "f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478"
+)
+
+
+type _ProxyOperation = Literal["up", "port", "logs"]
+
+_PROXY_COMPOSE_COMMANDS: Mapping[_ProxyOperation, tuple[str, ...]] = {
+    "up": ("up", "--detach", "--wait", "--no-deps", "api-proxy"),
+    "port": ("port", "api-proxy", "8080"),
+    "logs": ("logs", "--tail", "80", "api-proxy"),
+}
+_PROXY_PORT_OVERRIDE = (
+    b"services:\n  api-proxy:\n    ports: !override\n      - 127.0.0.1::8080\n"
+)
+_PROXY_CONFIGURATION_MOUNTS = (
+    "application",
+    "observability",
+    "database",
+    "proxy",
+)
+_PROXY_CONFIGURATION_PROBE = (
+    "test -s /config/application/connectors.yaml; "
+    "test -s /config/observability/otel-collector.yaml; "
+    "test -x /config/database/003-install-extensions.sh; "
+    "test -s /config/proxy/envoy.yaml; "
+    "test -s /config/proxy/identity/key.pem; "
+    "test -s /config/proxy/public/key.pem; "
+    'test -z "$(find /config/application /config/observability '
+    '/config/database -name key.pem)"'
 )
 
 
@@ -528,6 +556,68 @@ class ComposeEnvironment:
                     service in self._images for service in ("vision", "intake")
                 )
             ),
+        )
+
+    async def run_compose(
+        self, operation: _ProxyOperation, *, override: Path | None = None
+    ) -> str:
+        """Run the isolated proxy startup fixture's fixed Compose operations.
+
+        Startup and port discovery require the fixture's loopback-only file.
+        Logs always use the project's base configuration and tolerate failure.
+
+        Raises:
+            ValueError: The operation or override violates the fixture contract.
+            OSError: The fixture override could not be opened.
+            CommandFailure: Startup or port discovery failed.
+        """
+        try:
+            arguments = _PROXY_COMPOSE_COMMANDS[operation]
+        except KeyError:
+            raise ValueError("Unsupported proxy Compose operation") from None
+
+        options: tuple[str, ...] = ()
+        if operation == "logs":
+            if override is not None:
+                raise ValueError(
+                    "Proxy diagnostics use only the base configuration"
+                )
+        else:
+            if override is None or not override.is_file():
+                raise ValueError("A local loopback port override is required")
+            with override.open("rb") as source:
+                candidate = source.read(len(_PROXY_PORT_OVERRIDE) + 1)
+            if candidate != _PROXY_PORT_OVERRIDE:
+                raise ValueError("Unexpected proxy port override")
+            options = ("--file", str(override))
+
+        return await _run(
+            (*self._command, *options, *arguments),
+            environment=self._environment,
+            check=operation != "logs",
+        )
+
+    async def assert_proxy_configuration(self) -> None:
+        """Verify the prepared proxy volumes are readable with read-only mounts."""
+        mounts = tuple(
+            argument
+            for category in _PROXY_CONFIGURATION_MOUNTS
+            for argument in (
+                "--volume",
+                f"{self._config_volume}-{category}:/config/{category}:ro",
+            )
+        )
+        await _run(
+            (
+                "docker",
+                "run",
+                "--rm",
+                *mounts,
+                CONFIGURATION_IMAGE,
+                "sh",
+                "-ec",
+                _PROXY_CONFIGURATION_PROBE,
+            )
         )
 
     async def start_core(self) -> None:
