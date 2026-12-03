@@ -839,6 +839,58 @@ test("paged search ignores stale replies and clears prior results after access f
   assert.equal(required(state).failed, false);
 });
 
+test("paged search keeps a cursor with the request that owns it", async () => {
+  const { createPagedSearch } = await import("../app/utils/paged-search.ts");
+  const calls: [query: string, after: string | null][] = [];
+  let replacement: Promise<void> | undefined;
+  let state: SearchState<string> | undefined;
+
+  const pager = createPagedSearch<string>(
+    async (query, after) => {
+      calls.push([query, after]);
+      return { items: [query], after: "next" };
+    },
+    (value): void => {
+      state = value;
+      if (value.loading && value.after === "next")
+        replacement = pager.search("replacement");
+    },
+  );
+
+  await pager.search("original");
+  await pager.more();
+  await required(replacement);
+
+  assert.deepEqual(calls, [
+    ["original", null],
+    ["replacement", null],
+  ]);
+  assert.deepEqual(required(state).items, ["replacement"]);
+});
+
+test("paged search clears invalid pages and their continuations", async () => {
+  const { createPagedSearch } = await import("../app/utils/paged-search.ts");
+  let state: SearchState<number> | undefined;
+  const pager = createPagedSearch<number>(
+    async (query, after) => ({
+      items: query === "oversized" ? Array.from({ length: 21 }, () => 1) : [1],
+      after: after ?? "next",
+    }),
+    (value) => {
+      state = value;
+    },
+  );
+
+  const failed = { items: [], after: null, loading: false, failed: true };
+  await pager.search("oversized");
+  assert.deepEqual(state, failed);
+
+  await pager.search("valid");
+  assert.deepEqual(required(state).items, [1]);
+  await pager.more();
+  assert.deepEqual(state, failed);
+});
+
 test("paged search cancels superseded requests and bounds retained results", async () => {
   const { createPagedSearch } = await import("../app/utils/paged-search.ts");
   const signals: AbortSignal[] = [];
@@ -861,8 +913,8 @@ test("paged search cancels superseded requests and bounds retained results", asy
           release = resolve;
         });
       return {
-        items: Array.from({ length: 20 }, (_, index) => ({
-          id: page * 20 + index,
+        items: Array.from({ length: 17 }, (_, index) => ({
+          id: page * 17 + index,
         })),
         after: String(++page),
       };
@@ -880,7 +932,7 @@ test("paged search cancels superseded requests and bounds retained results", asy
   for (let index = 0; index < 10; index++) await pager.more();
   assert.equal(required(state).items.length, 100);
   assert.equal(required(state).after, null);
-  assert.equal(signals.length, 6);
+  assert.equal(signals.length, 7);
   required(release)({ items: [{ id: "private" }], after: "old" });
   await stale;
   assert.equal(required(state).items.length, 100);
