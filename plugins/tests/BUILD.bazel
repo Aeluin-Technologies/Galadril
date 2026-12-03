@@ -115,6 +115,20 @@ py_test(
 )
 
 py_test(
+    name = "plugin_registry_test",
+    srcs = ["test_plugin_registry.py"],
+    main = "test_plugin_registry.py",
+    legacy_create_init = False,
+    deps = [
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "//plugins:galadril_plugins",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
     name = "ingestion_test",
     srcs = ["test_ingestion.py"],
     legacy_create_init = False,

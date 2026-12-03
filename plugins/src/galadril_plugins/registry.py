@@ -6,6 +6,7 @@ import importlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.resources import files
+from importlib.resources.abc import Traversable
 from os import environ
 from types import MappingProxyType
 from typing import Literal, Protocol, cast
@@ -29,6 +30,9 @@ from galadril_plugins.ontologies import GolPackageManifest
 from galadril_plugins.validation import compile_parameters, validate_parameters
 
 logger = get_logger(__name__)
+
+_MAX_DEPLOYED_PLUGINS = 32
+_MAX_MANIFEST_BYTES = 256 * 1024
 
 
 class PluginExecutionError(RuntimeError):
@@ -284,6 +288,66 @@ def _load(path: str) -> Callable[..., object]:
     return value
 
 
+def _deployment_selection(selection: str) -> set[str] | None:
+    if selection == "*":
+        return None
+    if len(selection) > _MAX_DEPLOYED_PLUGINS * 65:
+        raise ValueError("Plugin deployment allowlist exceeds limit")
+    names = selection.split(",") if selection else []
+    enabled = set(names)
+    if len(enabled) != len(names) or len(enabled) > _MAX_DEPLOYED_PLUGINS:
+        raise ValueError("Invalid plugin deployment allowlist")
+    return enabled
+
+
+def _read_manifest(resource: Traversable, plugin: str) -> PluginManifest:
+    """Checks the byte budget and package ownership before validating schemas."""
+    with resource.open("rb") as stream:
+        data = stream.read(_MAX_MANIFEST_BYTES + 1)
+    if len(data) > _MAX_MANIFEST_BYTES:
+        raise ValueError("Plugin manifest exceeds limit")
+    manifest = PluginManifest.model_validate_json(data)
+    if manifest.id != plugin:
+        raise ValueError("Plugin package and manifest identity disagree")
+    for capability in manifest.capabilities:
+        compile_parameters(capability.parameters_schema)
+    return manifest
+
+
+def _resolve_deployment(
+    manifests: Mapping[str, PluginManifest],
+    unavailable: dict[str, UnavailablePlugin],
+) -> tuple[PluginManifest, ...]:
+    """Admits version-matched dependencies before their dependents."""
+    installed = dict(manifests)
+    pending = dict(manifests)
+    ready: dict[str, PluginManifest] = {}
+    while pending:
+        pending_count = len(pending)
+        for identifier, manifest in tuple(pending.items()):
+            if any(
+                (dependency_manifest := installed.get(dependency)) is None
+                or dependency_manifest.version != version
+                for dependency, version in manifest.requires.items()
+            ):
+                unavailable[identifier] = UnavailablePlugin(
+                    "dependency", "DependencyUnavailable"
+                )
+                del installed[identifier]
+            elif manifest.requires.keys() <= ready.keys():
+                ready[identifier] = manifest
+            else:
+                continue
+            del pending[identifier]
+        if len(pending) == pending_count:
+            for identifier in pending:
+                unavailable[identifier] = UnavailablePlugin(
+                    "dependency", "DependencyCycle"
+                )
+            break
+    return tuple(ready.values())
+
+
 class PluginRegistry:
     """Snapshots one reviewed deployment bundle for constant-time execution lookup."""
 
@@ -301,7 +365,10 @@ class PluginRegistry:
         self._unavailable: dict[str, UnavailablePlugin] = {}
         manifests = tuple(item.model_copy(deep=True) for item in manifests)
         self._manifests = {item.id: item for item in manifests}
-        if len(self._manifests) != len(manifests) or len(manifests) > 32:
+        if (
+            len(self._manifests) != len(manifests)
+            or len(manifests) > _MAX_DEPLOYED_PLUGINS
+        ):
             raise ValueError("Plugin identities must be bounded and unique")
         for manifest in manifests:
             for dependency, version in manifest.requires.items():
@@ -356,74 +423,34 @@ class PluginRegistry:
 
     @classmethod
     def discover(cls) -> PluginRegistry:
+        """Loads explicitly deployed packages and quarantines unreadable dependencies."""
+        enabled = _deployment_selection(
+            environ.get("GALADRIL_PLUGIN_ALLOWLIST", "*")
+        )
         manifests: dict[str, PluginManifest] = {}
         unavailable: dict[str, UnavailablePlugin] = {}
         root = files("galadril_plugins")
-        selection = environ.get("GALADRIL_PLUGIN_ALLOWLIST", "*")
-        enabled: set[str] | None = None
-        if selection != "*":
-            if len(selection) > 32 * 65:
-                raise ValueError("Plugin deployment allowlist exceeds limit")
-            names = selection.split(",") if selection else []
-            enabled = set(names)
-            if len(enabled) != len(names) or len(enabled) > 32:
-                raise ValueError("Invalid plugin deployment allowlist")
         for directory in sorted(root.iterdir(), key=lambda path: path.name):
-            if enabled is not None and directory.name not in enabled:
+            identifier = directory.name
+            if enabled is not None and identifier not in enabled:
                 continue
             resource = directory.joinpath("plugin.json")
-            if directory.is_dir() and resource.is_file():
-                try:
-                    data = resource.read_bytes()
-                    if len(data) > 262144:
-                        raise ValueError("Plugin manifest exceeds limit")
-                    manifest = PluginManifest.model_validate_json(data)
-                    if manifest.id != directory.name:
-                        raise ValueError(
-                            "Plugin package and manifest identity disagree"
-                        )
-                    for capability in manifest.capabilities:
-                        compile_parameters(capability.parameters_schema)
-                    manifests[manifest.id] = manifest
-                except Exception as error:
-                    unavailable[directory.name] = UnavailablePlugin(
-                        "manifest", type(error).__name__
-                    )
+            if not directory.is_dir() or not resource.is_file():
+                continue
+            if len(manifests) + len(unavailable) >= _MAX_DEPLOYED_PLUGINS:
+                raise ValueError("Plugin inventory exceeds limit")
+            try:
+                manifests[identifier] = _read_manifest(resource, identifier)
+            except Exception as error:
+                unavailable[identifier] = UnavailablePlugin(
+                    "manifest", type(error).__name__
+                )
         if enabled is not None and enabled.difference(manifests, unavailable):
             raise ValueError(
                 "Plugin deployment allowlist names unavailable packages"
             )
-        if len(manifests) + len(unavailable) > 32:
-            raise ValueError("Plugin inventory exceeds limit")
-        installed = dict(manifests)
-        ready: dict[str, PluginManifest] = {}
-        while manifests:
-            progressed = False
-            for identifier, manifest in tuple(manifests.items()):
-                if any(
-                    (dependency_manifest := installed.get(dependency)) is None
-                    or dependency_manifest.version != version
-                    for dependency, version in manifest.requires.items()
-                ):
-                    unavailable[identifier] = UnavailablePlugin(
-                        "dependency", "DependencyUnavailable"
-                    )
-                    del installed[identifier]
-                elif all(
-                    dependency in ready for dependency in manifest.requires
-                ):
-                    ready[identifier] = manifest
-                else:
-                    continue
-                del manifests[identifier]
-                progressed = True
-            if not progressed:
-                for identifier in manifests:
-                    unavailable[identifier] = UnavailablePlugin(
-                        "dependency", "DependencyCycle"
-                    )
-                break
-        registry = cls(tuple(ready.values()))
+
+        registry = cls(_resolve_deployment(manifests, unavailable))
         for identifier, fault in unavailable.items():
             registry.mark_unavailable(
                 identifier, stage=fault.stage, error_type=fault.error_type
