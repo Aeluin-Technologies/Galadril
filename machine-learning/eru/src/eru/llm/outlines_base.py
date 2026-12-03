@@ -2,15 +2,29 @@
 
 from __future__ import annotations
 
-from typing import Any, TypeVar
+from typing import Protocol
 
 from pydantic import BaseModel, ValidationError
 from structlog.stdlib import get_logger
 
 from eru.common.exceptions import ReasoningError
 
-T = TypeVar("T", bound=BaseModel)
 logger = get_logger(__name__)
+
+
+class StructuredBackend(Protocol):
+    """Produce a payload for a caller-supplied schema and generation budget."""
+
+    def __call__(
+        self,
+        prompt: str,
+        schema: type[BaseModel],
+        /,
+        *,
+        max_new_tokens: int,
+    ) -> object:
+        """Return a payload that the caller can validate against the schema."""
+        ...
 
 
 class OutlinesGenerator:
@@ -21,8 +35,10 @@ class OutlinesGenerator:
         max_new_tokens: The upper token threshold cap allocated per target completion.
     """
 
-    def __init__(self, model: Any, max_new_tokens: int = 1024):
-        """Initializes the base structural inference client generator."""
+    def __init__(
+        self, model: StructuredBackend, max_new_tokens: int = 1024
+    ) -> None:
+        """Bind a backend and the token limit for every generation request."""
         self.model = model
         self.max_new_tokens = max_new_tokens
         logger.info(
@@ -31,15 +47,17 @@ class OutlinesGenerator:
             max_new_tokens=max_new_tokens,
         )
 
-    def generate(self, prompt: str, schema: type[T]) -> T:
-        """Invokes the model and parses its response into a validated Pydantic schema instance.
+    def generate[T: BaseModel](self, prompt: str, schema: type[T]) -> T:
+        """Generate and validate one response against the requested schema.
 
         Args:
             prompt: The full structured input prompt text block.
             schema: The target Pydantic model class definition to validate against.
 
         Returns:
-            An instantiated, strongly-typed instance of the requested schema.
+            An instance of the requested schema. JSON text is parsed as JSON,
+            backend models are revalidated from their fields, and other
+            Python values are validated directly.
 
         Raises:
             ReasoningError: If validation checks fail or generation crashes.
@@ -66,9 +84,6 @@ class OutlinesGenerator:
             if isinstance(result, str):
                 return schema.model_validate_json(result)
 
-            if isinstance(result, dict):
-                return schema.model_validate(result)
-
             if isinstance(result, BaseModel):
                 return schema.model_validate(result.model_dump())
 
@@ -94,7 +109,8 @@ class OutlinesGenerator:
             user: Runtime textual data payload configurations.
 
         Returns:
-            A sanitized prompt containing complete chat sequence markup blocks.
+            The two text blocks with surrounding whitespace stripped and
+            wrapped in ChatML role delimiters.
         """
         logger.debug(
             "formatting_chatml_prompt",

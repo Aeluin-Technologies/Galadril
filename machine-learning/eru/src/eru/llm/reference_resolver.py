@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from structlog.stdlib import get_logger
 
@@ -14,16 +13,7 @@ logger = get_logger(__name__)
 
 
 class OutlinesReferenceResolver(OutlinesGenerator):
-    """Uses LLM-guided generation via Outlines to perform coreference resolution.
-
-    Attributes:
-        model: The structural backend LLM instance.
-        max_new_tokens: Maximum number of tokens permitted for each completion.
-    """
-
-    def __init__(self, model: Any, max_new_tokens: int = 1024):
-        """Initializes the coreference resolver backend."""
-        super().__init__(model=model, max_new_tokens=max_new_tokens)
+    """Ask a structured backend to group mentions of the same entity."""
 
     def resolve(
         self,
