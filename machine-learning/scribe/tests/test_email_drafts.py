@@ -939,6 +939,67 @@ class EmailDrafting(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_draft_retries_transient_model_failure_but_respects_access_denial(
+        self,
+    ) -> None:
+        from pydantic_ai.exceptions import ModelHTTPError
+        from pydantic_ai.messages import ModelMessage, ModelResponse
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+        async def run() -> None:
+            request = DraftRequest(
+                model="primary", prompt="Reply", message="Question"
+            )
+            model_settings = Settings(
+                gateway_tools_url="http://gateway/tools",
+                models={
+                    "primary": ModelConfig(
+                        model="primary", base_url="http://primary/v1"
+                    ),
+                    "backup": ModelConfig(
+                        model="backup", base_url="http://backup/v1"
+                    ),
+                },
+                default_model="primary",
+            )
+            async with httpx.AsyncClient() as client:
+                runtime = Runtime(
+                    model_settings,
+                    client,
+                    model=TestModel(
+                        custom_output_args={
+                            "body": "Reply from backup",
+                            "summary": "Question",
+                            "category": "mail",
+                        }
+                    ),
+                )
+                for status in (429, 403):
+                    with self.subTest(provider_status=status):
+
+                        async def rejected(
+                            messages: list[ModelMessage],
+                            info: AgentInfo,
+                            status: int = status,
+                        ) -> ModelResponse:
+                            raise ModelHTTPError(
+                                status_code=status, model_name="primary"
+                            )
+
+                        runtime.models["primary"] = FunctionModel(rejected)
+                        if status == 429:
+                            result = await generate_draft(runtime, request)
+                            self.assertEqual(result.model, "backup")
+                            self.assertEqual(result.body, "Reply from backup")
+                        else:
+                            with self.assertRaisesRegex(
+                                ValueError, "Email model access rejected"
+                            ):
+                                await generate_draft(runtime, request)
+                        self.assertEqual(runtime.active, 0)
+
+        asyncio.run(run())
+
     def test_draft_never_loads_workflow_skills(self) -> None:
         async def run() -> None:
             async with httpx.AsyncClient() as client:
