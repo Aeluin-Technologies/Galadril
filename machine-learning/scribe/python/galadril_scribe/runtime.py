@@ -1574,10 +1574,12 @@ class Runtime:
                         if team is not None
                         else None
                     )
-                    # A resumed team can still request follow-ups from specialists
-                    # that share the current prompt.
+                    # The restored history supplies synthesis. Only an open team
+                    # consultation can need current evidence during recovery.
                     needs_prompt = resumed is None or (
-                        team is not None and workflow is None
+                        team is not None
+                        and workflow is None
+                        and not deps.web_closed
                     )
                     prompt = (
                         await deps.media.content(
@@ -1732,10 +1734,7 @@ class Runtime:
                                     ),
                                 )
                             )
-                            if any(
-                                self.teams.sealed_member(member)
-                                for member in team.agents
-                            )
+                            if resumed is None and sealed_ids
                             else ()
                         )
                         slots = len(team.agents) + 1
@@ -1917,7 +1916,7 @@ class Runtime:
                         eligible = {
                             member.id: (index, member)
                             for index, member in enumerate(team.agents)
-                            if not self.teams.sealed_member(member)
+                            if member.id not in sealed_ids
                         }
                         isolated = tuple(
                             report

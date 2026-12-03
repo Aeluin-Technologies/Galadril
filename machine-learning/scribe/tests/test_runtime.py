@@ -1168,7 +1168,7 @@ async def test_background_batches_small_deltas_and_flushes_before_terminal() -> 
     class FastRuntime(Runtime):
         __slots__ = ()
 
-        async def stream(self, incoming: RunRequest) -> AsyncIterator[Chunk]:
+        async def stream(self, request: RunRequest) -> AsyncGenerator[Chunk]:
             for _ in range(100):
                 yield Chunk(kind="content", content="word ")
             yield Chunk(kind="completed")
@@ -1876,6 +1876,93 @@ async def test_recovery_replays_a_pending_read_tool_before_requesting_the_model(
     assert discarded_inputs == []
     assert "Verified two days." == "".join(
         chunk.content for chunk in chunks if chunk.kind == "content"
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("web_closed", [False, True])
+async def test_resumed_team_only_fetches_evidence_for_open_consultations(
+    web_closed: bool,
+) -> None:
+    from galadril_scribe.contracts import (
+        Attachment,
+        GenerationRequest,
+        GraphContext,
+    )
+    from galadril_scribe.execution import ExecutionState, pack_text
+    from galadril_scribe.teams import AgentDefinition, TeamDefinition
+    from pydantic_ai.messages import (
+        ModelMessagesTypeAdapter,
+        ModelRequest,
+        UserPromptPart,
+    )
+
+    permitted_reads = [f"/library/exhibit-{index}.pdf" for index in range(8)]
+    evidence_reads: list[str] = []
+    state = ExecutionState(
+        messages=pack_text(
+            ModelMessagesTypeAdapter.dump_json(
+                [
+                    ModelRequest(
+                        parts=[UserPromptPart("Continue from the checkpoint")]
+                    )
+                ]
+            ).decode()
+        ),
+        requests=1,
+        tool_calls=0,
+        input_tokens=8,
+        output_tokens=2,
+        elapsed_seconds=1,
+        web_closed=web_closed,
+        safe=True,
+        mission="Complete the synthesis",
+    )
+
+    def gateway(incoming: httpx.Request) -> httpx.Response:
+        if incoming.method == "GET":
+            evidence_reads.append(incoming.url.path)
+            return httpx.Response(200, content=b"%PDF-1.7\nfixture")
+        operation = _EVIDENCE_REQUEST.validate_json(incoming.content)[
+            "operation"
+        ]
+        if operation == "context":
+            evidence_reads.append(operation)
+            return httpx.Response(200, json={"evidence": []})
+        assert operation == "agent_state"
+        return httpx.Response(200, content="null")
+
+    selected = GenerationRequest(
+        id="d" * 32,
+        prompt="Continue the research",
+        capability="a" * 64,
+        resume_state=state.model_dump_json(),
+        resume_source="b" * 32,
+        attachments=[
+            Attachment(
+                kind="document",
+                url=f"http://127.0.0.1{path}",
+                media_type="application/pdf",
+                trusted_storage=True,
+            )
+            for path in permitted_reads
+        ],
+        graph_context=GraphContext(kind="entity", id="authorized-entity"),
+        team=TeamDefinition(
+            id="user.team.research",
+            name="Research",
+            agents=(AgentDefinition(id="reviewer", mission="Verify evidence"),),
+        ),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(gateway)
+    ) as client:
+        runtime = Runtime(settings(), client, model=TestModel(call_tools=[]))
+        chunks = [chunk async for chunk in runtime.stream(selected)]
+
+    assert chunks[-1].kind == "completed"
+    assert evidence_reads == (
+        [] if web_closed else [*permitted_reads, "context"]
     )
 
 
