@@ -844,6 +844,10 @@ HTTP endpoint before sending the traced payloads. Its uncached Collector run
 passes with the presubmit profile. The consolidated core, coverage, and strict
 typing reruns use `f35539f3a`. Its strict report records 2,271 errors across
 554 files, 64 fewer occurrences and zero new signatures since `0e267c2a6`.
+Its 305-target core and 308-target coverage lanes pass. The coverage records
+436 scores above 30, 1,198 in the review band and 312 missing measurements.
+The two new misses were the Collector readiness helper and regression test.
+The coverage query now explicitly selects the Collector integration target.
 [Typing](https://app.buildbuddy.io/invocation/9fda78b1-2174-42dc-826b-7dd3dea114da)
 · [Complete coverage and CRAP](https://app.buildbuddy.io/invocation/f1a18afa-0290-4ffc-b846-5c6735045ce8)
 · [Core](https://app.buildbuddy.io/invocation/656e9ffe-fad0-4ff0-b27d-115f5b2d6389)
@@ -851,6 +855,14 @@ typing reruns use `f35539f3a`. Its strict report records 2,271 errors across
 · [Core rerun](https://app.buildbuddy.io/invocation/47c85bea-af00-462a-9eca-8c0e6e43bbc2)
 · [Coverage rerun](https://app.buildbuddy.io/invocation/6e447ef7-2f99-4688-9887-fe7b8a7e0782)
 · [Typing rerun](https://app.buildbuddy.io/invocation/4dc6b867-1d1a-4d12-8c75-5abacdef0a35).
+
+At `c585a3a40`, the strict report records 1,389 errors across 561 files, 882
+fewer occurrences and zero new signatures since `f35539f3a`. The core,
+four presubmit E2E shards and lifecycle have passing evidence across the
+earlier checkpoints. The 14 OCI builds pass at `78eae9623`. The strict
+typing and CRAP gates remain open at the consolidated level.
+[Typing](https://app.buildbuddy.io/invocation/e9e32bb1-58ca-4bdc-b21a-a5cab96a6403)
+· [OCI builds](https://app.buildbuddy.io/invocation/3147de48-693b-470a-b005-e847b3dd0a09).
 
 Scribe redaction enforces the 128-page PDF limit before page editing, checks
 parser page-count agreement, and reports malformed UTF-8 and RE2 values without
@@ -925,6 +937,14 @@ or runtime primitives. This is a worklist for reviewing ownership and lifetimes.
 Benchmarks compare identical loads and tests cover cancellation, replay,
 saturation, shutdown and tenant invariants as applicable. Shared primitives
 with demonstrated independent owners retain their existing semantics.
+
+| Concurrency decision | Evidence on the qualified scope |
+| --- | --- |
+| Registry mutation and GOL cache | LakeFS owns 64 bucket mutexes directly and releases them before cleaning up its private stage. A stale replay takes 0.79 ms instead of 124.03 ms on a loopback fixture with a 120 ms cleanup delay. Eight real simultaneous GOL reads now issue one S3 versioning probe. Cancellation hands admission to a follower; other tenant and package keys remain independent. [Replay before](https://app.buildbuddy.io/invocation/21a38ad0-0fa3-4f6e-a39c-1f0b1869863c) · [Replay after](https://app.buildbuddy.io/invocation/9046d249-c086-4ac0-8682-63bd20433f8f) · [Cold reads](https://app.buildbuddy.io/invocation/5c7325b3-bf90-47aa-9727-3157df5237ec). |
+| Compiler queue | A two-reader WAL pool improves the 32-producer read-heavy fixture but does not consistently improve the write-heavy fixture. The shipped queue retains its mutex. Return the updated cancellation row directly and configure `busy_timeout` before WAL; the pinned libSQL probe changes 48 checkpoint-overlap reopen failures to zero. [Architecture comparison](https://app.buildbuddy.io/invocation/ee796163-4beb-4a2a-b761-5d5339acb19b) · [Reopen probe](https://app.buildbuddy.io/invocation/b6f9a318-aa5f-4115-945f-96951f905be2) · [Strict tests](https://app.buildbuddy.io/invocation/fe8c86d9-0d5f-44c8-b01c-07a7347e8ea5). |
+| Compiler worker lifecycle | A native worker has one blocking owner from spawn through reap. A one-slot request channel transfers the wait request, and the admission permit outlives native cleanup. Firecracker confirms the real 60-second watchdog across the Tokio idle window. The rootfs installer stages and verifies bytes and modes before publishing while holding a volume lock, and moves from CRAP 210 to 12. [Watchdog](https://app.buildbuddy.io/invocation/5201f43f-1bbe-4610-8758-bdcad39009ba) · [Installer](https://app.buildbuddy.io/invocation/17daabca-cde2-4e4d-b1eb-92adb49fb273). |
+| Gateway streaming and PostgreSQL | The 256-item conversation queue stays bounded. Active readers receive complete synthetic bursts (384 instead of 256 items), while detached readers recover through replay. Timer and capacity contracts move `ask` to 26.18 and persistence to 23.32. Pengolo avoids an extra SELECT under lock. IAM database-only changes use transaction locks, keeping the session lock for ordered external projections. [Streaming](https://app.buildbuddy.io/invocation/ff21c525-b2fe-4760-993f-6dff01bea6b5) · [Pengolo](https://app.buildbuddy.io/invocation/f58136a3-a446-4c40-b0cf-49f45733ff8c) · [IAM](https://app.buildbuddy.io/invocation/f5bddf6c-28d6-4539-8f7a-114a851a78b3). |
+| GOL storage | A disk cache admits at most eight blocking operations and retains each permit until the I/O resolves. Under synthetic cancellation, 128 requested writes produce eight jobs and median drain falls from 25.54 to 1.78 ms. RustFS publication reuses one post-listing manifest snapshot and makes five reads into one for the fixture; provenance and CAS checks pass. [Disk cache](https://app.buildbuddy.io/invocation/61682465-aadc-468e-86fd-920fb70b1330) · [Publication](https://app.buildbuddy.io/invocation/9965b352-169d-47b8-9191-96fcb08996f1). |
 
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
