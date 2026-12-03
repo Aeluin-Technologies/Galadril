@@ -344,6 +344,45 @@ def test_scribe_decision_limit_applies_across_response_chunks() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("cut", [1, 2048, 4095])
+def test_exact_limit_keeps_the_same_decision_across_response_chunks(
+    cut: int,
+) -> None:
+    """Accept an exact-limit decision independent of transport chunk sizes."""
+    expected = {"branch": "legal", "model_alias": "api", "fallback": True}
+    body = json.dumps(expected).encode().ljust(4096, b" ")
+
+    class BoundedDecision(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self) -> AsyncGenerator[bytes]:
+            yield body[:cut]
+            yield body[cut:]
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    async def run() -> None:
+        stream = BoundedDecision()
+
+        def respond(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=stream)
+
+        definition = step("slm")
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as client:
+            response = await SlmRouter(
+                definition, "http://scribe", client=client
+            ).execute(command(), definition)
+            assert response["branch"] == "legal"
+            assert response["routing_model"] == "api"
+            assert response["routing_fallback"] is True
+            assert stream.closed
+
+    asyncio.run(run())
+
+
 def test_business_conditions_require_both_recipient_and_subject_without_payload_paths() -> (
     None
 ):
