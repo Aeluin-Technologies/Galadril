@@ -96,6 +96,45 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 }
             )
 
+    async def test_public_origin_cannot_change_the_routed_namespace_path(
+        self,
+    ) -> None:
+        from galadril_mcp_service.server import serve
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "MCP_PUBLIC_ORIGIN": "https://mcp.example:8443/",
+                    "MCP_NAMESPACES": (
+                        '[{"provider":"unified","path":"/",'
+                        '"capability_id":"fixture.workspace","scopes":["workspace:use"]},'
+                        '{"provider":"workspace","path":"/workspace/mcp",'
+                        '"capability_id":"fixture.workspace","scopes":["workspace:use"]}]'
+                    ),
+                    "MCP_OAUTH_ISSUER": "https://issuer.example/",
+                    "MCP_JWKS_URL": "https://issuer.example/jwks",
+                    "MCP_GATEWAY_TOOLS_URL": "http://gateway/internal/chat/tools",
+                    "MCP_TLS_CA_FILE": "",
+                },
+            ),
+            patch(
+                "galadril_mcp_service.server.uvicorn.Server", autospec=True
+            ) as server,
+        ):
+            with (
+                patch.dict(
+                    os.environ,
+                    {"MCP_PUBLIC_ORIGIN": "https://mcp.example:8443/prefix/"},
+                ),
+                self.assertRaisesRegex(ValueError, "MCP public origin"),
+            ):
+                await serve()
+
+            server.assert_not_called()
+            await serve()
+            server.assert_called_once()
+
     def test_invalid_hosted_metadata_keeps_the_existing_archive(self) -> None:
         from galadril_mcp_service.package_plugin import package_plugin
 

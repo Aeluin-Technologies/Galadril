@@ -264,6 +264,11 @@ async def serve() -> None:
                 scopes=namespace.scopes,
                 clients=namespace.clients,
             )
+            if urlsplit(settings.resource).path != namespace.path:
+                raise ValueError(
+                    "MCP public origin must not prefix the namespace path"
+                )
+
             verifier = GatewayVerifier(
                 settings,
                 http,
