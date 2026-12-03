@@ -259,6 +259,34 @@ diagnostics were resolved in the local check. Live PostgreSQL/GOL and the
 workspace coverage gate remain open.
 [Vision coverage](https://app.buildbuddy.io/invocation/248a4560-c6cd-4b94-824a-66dbd379ec56).
 
+### Compiler callback and Scribe document tools
+
+Gateway's `adapters/inbound/document_compiler.rs` requires a single binding
+header on bind requests. The existing bearer and delegation checks retain
+their order. The new regression exercises missing, single and duplicate
+headers, including duplicates with identical values. Clippy and Rustfmt
+passed. The callback end-to-end scenario was outside these targeted runs.
+[Failing regression](https://app.buildbuddy.io/invocation/deddd579-6f09-4d1d-9d37-af7281d1f018),
+[passing regression](https://app.buildbuddy.io/invocation/07b345cc-9645-4e03-bf6c-4d2903fb513f),
+[strict lint](https://app.buildbuddy.io/invocation/be0cfd47-6b06-4abc-9047-d9971235d17b).
+
+Scribe's `document_tools.py` validates compiler submission identifiers and
+job statuses at the wire boundary. Invalid responses enter the existing
+recoverable tool path and cannot trigger publication. `test_document_tools.py`
+exercises the SDK context, malformed statuses, lifecycle actions and versioned
+reads. `tests/BUILD.bazel` declares those SDK dependencies. Strict BasedPyright
+reports three fewer production and 22 fewer test diagnostics, leaving zero in
+the two Python files. Registration CRAP drops from 233.68 to 1. All eight
+production functions have measurements. `compile_document` (15.76) and
+`document_templates` (12.52) retain cohesive workflows. The sixteen test
+functions score below 10. Ruff, Gazelle, architecture and three consumer
+targets passed with the strict lockfile.
+[Typing](https://app.buildbuddy.io/invocation/6de2d60c-52f9-4c1f-a916-d7e945121f87),
+[coverage](https://app.buildbuddy.io/invocation/85906ee0-7ebf-4ac9-87af-84b199737106),
+[consumer tests](https://app.buildbuddy.io/invocation/361bd325-2ddc-4ba8-bc91-1a6799c332a7),
+[Gazelle](https://app.buildbuddy.io/invocation/7f558ac2-66f1-4a7b-a432-7e3777801f61),
+[architecture](https://app.buildbuddy.io/invocation/96bbf50b-c3fe-486d-a0bd-857327b9d9e7).
+
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |
