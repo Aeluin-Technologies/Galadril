@@ -5,22 +5,28 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack
 from contextvars import copy_context
+from functools import partial
 from pathlib import Path
-from typing import Protocol
+from typing import Annotated, Protocol
+from uuid import UUID
 
 from galadril_inference.core.engine import InferenceEngine
 from galadril_ontology import GatewayGolClient, GolRuntimeManager
 from galadril_ontology.runtime import RuntimeGateway
 from galadril_pipeline.config import StepType
-from galadril_pipeline.events import PipelineCommand
-from galadril_pipeline.telemetry_contract import VisionPhase
+from galadril_pipeline.events import Failure, PipelineCommand
+from galadril_pipeline.telemetry_contract import ErrorCode, VisionPhase
 from galadril_plugins import PluginRegistry
 from galadril_vision.adapters.builtin import BuiltinStepAdapter
 from galadril_vision.application.errors import execution_failure
 from galadril_vision.application.execution import execute_bound_step
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.common.pipelines import load_published_pipeline
-from pydantic import JsonValue
+from galadril_vision.connectors.postgres.fence import (
+    ExecutionFence,
+    ExecutionFenceLost,
+)
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from structlog.contextvars import bound_contextvars
 
 from galadril_scientific_worker.profiles import WorkerProfile
@@ -32,7 +38,6 @@ _SUPPORTED = frozenset(
         StepType.INFERENCE,
         StepType.RESOLVE,
         StepType.SINK,
-        StepType.CAUSAL,
     }
 )
 
@@ -45,6 +50,29 @@ class WorkerGateway(RuntimeGateway, Protocol):
     """Gateway capabilities and transport lifetime for one worker process."""
 
     async def close(self) -> None: ...
+
+
+class _TransportFence(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, strict=True, hide_input_in_errors=True
+    )
+
+    lease_token: Annotated[
+        str,
+        Field(
+            repr=False,
+            pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+
+
+class _SinkInput(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, strict=True, hide_input_in_errors=True
+    )
+
+    command: PipelineCommand
+    execution_fence: _TransportFence = Field(repr=False)
 
 
 class PublishedWorker:
@@ -158,7 +186,16 @@ class PublishedWorker:
             raise WorkerBindingError(
                 "Entrypoint is outside the loaded capability"
             )
-        command = PipelineCommand.model_validate(payload)
+        fenced = (
+            _SinkInput.model_validate(payload)
+            if self._step.type is StepType.SINK
+            else None
+        )
+        command = (
+            fenced.command
+            if fenced
+            else PipelineCommand.model_validate(payload)
+        )
         if (
             command.tenant_id != self._profile.tenant_id
             or command.pipeline != self._profile.execution_id
@@ -167,6 +204,27 @@ class PublishedWorker:
         ):
             raise WorkerBindingError(
                 "Command scope does not match the capability"
+            )
+
+        invoke = self._adapter.execute
+        if fenced is not None:
+            if command.admission is None:
+                raise WorkerBindingError(
+                    "Sink command has no Gateway admission"
+                )
+
+            execution_fence = ExecutionFence.for_command(
+                tenant_id=self._profile.tenant_id,
+                pipeline_identity=self._profile.execution_id,
+                publication_revision=self._profile.revision_id,
+                step=self._profile.step_id,
+                command_id=command.event_id,
+                attempt=command.attempt,
+                lease_token=UUID(fenced.execution_fence.lease_token),
+                admission=command.admission,
+            )
+            invoke = partial(
+                self._adapter.execute, execution_fence=execution_fence
             )
 
         with bound_contextvars(
@@ -179,7 +237,7 @@ class PublishedWorker:
                     execute_bound_step(
                         command,
                         step=self._step,
-                        handler=self._adapter,
+                        invoke=invoke,
                         ontology=self._ontology,
                         pipeline_id=self._profile.pipeline_id,
                         revision_id=self._profile.revision_id,
@@ -187,7 +245,14 @@ class PublishedWorker:
                     context=copy_context(),
                 )
             except Exception as error:
-                failure = execution_failure(error, VisionPhase.EXECUTE)
+                failure = (
+                    Failure(
+                        code=ErrorCode.CONCURRENT_CONFLICT,
+                        phase=VisionPhase.HANDLER,
+                    )
+                    if isinstance(error, ExecutionFenceLost)
+                    else execution_failure(error, VisionPhase.EXECUTE)
+                )
                 return {
                     "type": "failed",
                     "failure": {

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import orjson
 from galadril_inference.common.types import PredictionRequest
@@ -44,6 +44,9 @@ from galadril_vision.compute.tasks import (
 )
 from galadril_vision.connectors.s3.client import S3Client
 from galadril_vision.identity.licorne import LicorneActorRuntime
+
+if TYPE_CHECKING:
+    from galadril_vision.connectors.postgres.fence import ExecutionFence
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
@@ -130,8 +133,10 @@ class BuiltinStepAdapter:
         self,
         command: PipelineCommand,
         step: PipelineStep,
+        *,
+        execution_fence: ExecutionFence | None = None,
     ) -> dict[str, JsonValue]:
-        """Dispatches only after the tenant ontology context has been bound."""
+        """Run an admitted step, with the Rust fence for native sink writes."""
         config = self._config
         match step.type:
             case StepType.INFERENCE:
@@ -139,7 +144,9 @@ class BuiltinStepAdapter:
             case StepType.RESOLVE:
                 return await self._process_resolve(command, step, config)
             case StepType.SINK:
-                return await self._process_sink(command, step, config)
+                return await self._process_sink(
+                    command, step, config, execution_fence
+                )
             case StepType.CAUSAL:
                 return await self._process_causal(command, step, config)
             case StepType.DBT:
@@ -353,6 +360,7 @@ class BuiltinStepAdapter:
         command: PipelineCommand,
         step: PipelineStep,
         config: VisionConfig,
+        execution_fence: ExecutionFence | None,
     ) -> dict[str, JsonValue]:
         """Persists one resolved record in a database transaction."""
         record = _required_object(command.payload, "record")
@@ -394,6 +402,7 @@ class BuiltinStepAdapter:
                 params, "gol_embedding_symbol_key"
             ),
             event_values=[_required_object(record, "gol_value")],
+            execution_fence=execution_fence,
         )
         return _json_object(
             {"record": record, "data": {"persisted": success[0]}}

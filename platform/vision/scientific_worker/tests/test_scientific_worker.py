@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Never
-from uuid import uuid4
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
 
 import pytest
 import torch
@@ -17,16 +18,29 @@ from galadril_inference.common.types import (
 )
 from galadril_inference.loading.loader import ArtifactLoader
 from galadril_inference.models.base import BaseModel
-from galadril_ontology import GolDenied, GolLease, GolRequest
+from galadril_ontology import GolDenied, GolLease, GolRequest, active_gol_lease
 from galadril_pipeline.config import StepType
 from galadril_pipeline.events import PipelineCommand, ResourceClass
 from galadril_scientific_worker.profiles import WorkerProfile
 from galadril_scientific_worker.worker import (
+    NO_MODEL,
     PublishedWorker,
     WorkerBindingError,
 )
-from galadril_vision.adapters import inference
+from galadril_vision.adapters import builtin, inference
 from galadril_vision.common.config import VisionConfig
+from galadril_vision.compute import tasks
+from galadril_vision.compute.tasks import PostgresStores
+from galadril_vision.connectors.postgres.client import PostgresClient
+from galadril_vision.connectors.postgres.fence import (
+    ExecutionFence,
+    ExecutionFenceLost,
+)
+from galadril_vision.connectors.postgres.graph import GraphStore
+from galadril_vision.connectors.postgres.vector import (
+    IdentityCandidate,
+    VectorStore,
+)
 from pydantic import JsonValue, TypeAdapter
 
 _PROFILE = WorkerProfile(
@@ -133,13 +147,14 @@ class _Gateway:
         self.closed = True
 
 
-def _config() -> VisionConfig:
+def _config(step_type: StepType = StepType.INFERENCE) -> VisionConfig:
     return VisionConfig.model_validate(
         {
             "name": _PROFILE.execution_id,
             "runtime_tenant_id": _PROFILE.tenant_id,
             "runtime_pipeline_id": _PROFILE.pipeline_id,
             "runtime_revision_id": _PROFILE.revision_id,
+            "identity_resolution": {"enabled": False},
             "connectors": {
                 "kafka": {
                     "brokers": ["localhost:9092"],
@@ -175,8 +190,10 @@ def _config() -> VisionConfig:
             "pipeline": [
                 {
                     "step": "embed",
-                    "type": "inference",
-                    "model": _MODEL_NAME,
+                    "type": step_type.value,
+                    "model": _MODEL_NAME
+                    if step_type is StepType.INFERENCE
+                    else None,
                     "input_from": ["source"],
                 },
             ],
@@ -188,21 +205,25 @@ def _command(
     *,
     tenant_id: str = _PROFILE.tenant_id,
     execution_id: str = _PROFILE.execution_id,
-    admission: str = "accepted",
+    admission: str | None = "accepted",
+    step_type: StepType = StepType.INFERENCE,
+    data: JsonValue = None,
 ) -> dict[str, JsonValue]:
     command = PipelineCommand(
         correlation_id=uuid4(),
         tenant_id=tenant_id,
         pipeline=execution_id,
         step=_PROFILE.step_id,
-        step_type=StepType.INFERENCE,
+        step_type=step_type,
         resource_class=ResourceClass.CPU,
         admission=admission,
         payload={
             "record": {
                 "storage_path": "s3://raw/tenant_a/raw/source.txt",
                 "raw_payload": {"content": "hello"},
-            }
+                "gol_value": {},
+            },
+            "data": data,
         },
     )
     return _JSON_OBJECT.validate_json(command.model_dump_json())
@@ -287,6 +308,165 @@ def test_worker_rejects_rebinding_and_authorizes_before_prediction(
     assert failure["phase"] == "runtime_open"
     assert len(gateway.requests) == 1
     assert _FixtureModel.predictions == 0
+
+
+def test_sink_requires_the_controller_fence_before_opening_gateway() -> None:
+    gateway = _Gateway()
+    worker = PublishedWorker(_PROFILE, _config(StepType.SINK), gateway)
+    worker.load(NO_MODEL)
+    command = _command(step_type=StepType.SINK)
+    try:
+        with pytest.raises(ValueError):
+            worker.execute("embed", command)
+        with pytest.raises(ValueError):
+            worker.execute(
+                "embed",
+                {
+                    "command": command,
+                    "execution_fence": {"lease_token": str(uuid4()).upper()},
+                },
+            )
+        with pytest.raises(WorkerBindingError, match="Gateway admission"):
+            worker.execute(
+                "embed",
+                {
+                    "command": _command(
+                        step_type=StepType.SINK, admission=None
+                    ),
+                    "execution_fence": {"lease_token": str(uuid4())},
+                },
+            )
+        assert not gateway.requests
+    finally:
+        worker.drain()
+
+
+def test_sink_uses_only_the_transport_fence_in_the_pinned_gateway_calculation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway = _Gateway()
+    worker = PublishedWorker(_PROFILE, _config(StepType.SINK), gateway)
+    worker.load(NO_MODEL)
+    command = _command(step_type=StepType.SINK, data=[{}])
+    event_id = command["event_id"]
+    assert isinstance(event_id, str)
+    token = uuid4()
+    expected = ExecutionFence.for_command(
+        tenant_id=_PROFILE.tenant_id,
+        pipeline_identity=_PROFILE.execution_id,
+        publication_revision=_PROFILE.revision_id,
+        step=_PROFILE.step_id,
+        command_id=UUID(event_id),
+        attempt=0,
+        lease_token=token,
+        admission="accepted",
+    )
+    persist_calls = 0
+
+    async def persist(
+        *, execution_fence: ExecutionFence | None, **_fields: object
+    ) -> list[bool]:
+        nonlocal persist_calls
+        lease = active_gol_lease()
+        assert lease is not None and lease.tenant_id == _PROFILE.tenant_id
+        assert execution_fence == expected
+        persist_calls += 1
+        if persist_calls == 2:
+            raise ExecutionFenceLost()
+        return [True]
+
+    monkeypatch.setattr(builtin, "sink_to_db_batch", persist)
+    request: dict[str, JsonValue] = {
+        "command": command,
+        "execution_fence": {"lease_token": str(token)},
+    }
+    try:
+        completed = worker.execute("embed", request)
+        assert completed["type"] == "completed"
+        assert len(gateway.requests) == 1
+        assert gateway.requests[0].pipeline_revision_id == _PROFILE.revision_id
+
+        failure = worker.execute("embed", request)["failure"]
+        assert isinstance(failure, dict)
+        assert failure["code"] == "concurrent_conflict"
+        assert failure["phase"] == "handler"
+    finally:
+        worker.drain()
+
+
+def test_identity_disabled_resolution_uses_scoped_read_only_candidate_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(StepType.RESOLVE)
+    gateway = _Gateway()
+    client = PostgresClient(config.postgres)
+    vectors = VectorStore(client, config.postgres)
+    graph = GraphStore(client, config.postgres)
+    lookups: list[str] = []
+
+    async def find(
+        _store: VectorStore,
+        *,
+        embedding: list[float],
+        modality: str,
+        tenant_id: str,
+        top_k: int,
+    ) -> list[IdentityCandidate]:
+        lease = active_gol_lease()
+        assert lease is not None and lease.tenant_id == tenant_id
+        assert len(embedding) == 1024
+        assert modality == "text"
+        assert top_k == config.identity_resolution.candidate_top_k
+        lookups.append(tenant_id)
+        return [IdentityCandidate("existing-entity", 0.99, modality)]
+
+    monkeypatch.setattr(VectorStore, "find_resolution_candidates", find)
+    monkeypatch.setattr(
+        tasks,
+        "get_pg_stores",
+        AsyncMock(return_value=PostgresStores(client, vectors, graph)),
+    )
+    worker = PublishedWorker(_PROFILE, config, gateway)
+    worker.load(NO_MODEL)
+    try:
+        result = worker.execute(
+            "embed",
+            _command(
+                step_type=StepType.RESOLVE,
+                data=_JSON_OBJECT.validate_python(
+                    {
+                        "model_name": "text",
+                        "prediction": {"embedding": [0.1] * 1024},
+                    }
+                ),
+            ),
+        )
+        output = result["output"]
+        assert isinstance(output, dict)
+        resolved = output["data"]
+        assert isinstance(resolved, list)
+        (entity,) = resolved
+        assert isinstance(entity, dict)
+        assert entity["resolved_entity_id"] == "existing-entity"
+        assert entity["resolution_action"] == "assign_legacy"
+        assert lookups == [_PROFILE.tenant_id]
+        assert len(gateway.requests) == 1
+    finally:
+        worker.drain()
+
+
+def test_resolution_profiles_cannot_allocate_li_eskg_ownership() -> None:
+    config = _config(StepType.RESOLVE)
+    config.identity_resolution = config.identity_resolution.model_copy(
+        update={"enabled": True}
+    )
+    with pytest.raises(WorkerBindingError, match="tenant identity owner"):
+        PublishedWorker(_PROFILE, config, _Gateway())
+
+
+def test_causal_profile_requires_fenced_edge_and_cache_commits() -> None:
+    with pytest.raises(WorkerBindingError):
+        PublishedWorker(_PROFILE, _config(StepType.CAUSAL), _Gateway())
 
 
 if __name__ == "__main__":

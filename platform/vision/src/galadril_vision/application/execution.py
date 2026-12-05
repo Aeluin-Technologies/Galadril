@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
@@ -97,7 +97,9 @@ async def execute_bound_step(
     command: PipelineCommand,
     *,
     step: PipelineStep,
-    handler: StepHandler,
+    invoke: Callable[
+        [PipelineCommand, PipelineStep], Awaitable[dict[str, JsonValue]]
+    ],
     ontology: OntologyAdmission,
     pipeline_id: str,
     revision_id: str,
@@ -131,7 +133,7 @@ async def execute_bound_step(
             admission=command.admission,
         ):
             phase = VisionPhase.HANDLER
-            return await handler.execute(command, step)
+            return await invoke(command, step)
     except GolError as error:
         failure = _gol_failure(error, phase)
         raise CommandProcessingError(
@@ -204,7 +206,7 @@ class PipelineExecutor:
         return await execute_bound_step(
             command,
             step=binding.step,
-            handler=binding.handler,
+            invoke=binding.handler.execute,
             ontology=self._ontology_runtime,
             pipeline_id=route.pipeline_id,
             revision_id=route.revision_id,

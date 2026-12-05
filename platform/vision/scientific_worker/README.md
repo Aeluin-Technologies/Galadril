@@ -31,8 +31,32 @@ must open the corresponding Gateway calculation.
 Set `start.profile` to the profile key and `execute.entrypoint` to the pinned
 step ID. The load operation accepts the exact published model ID for inference
 and the reserved `no-model` ID for other supported steps. The execute input
-is a `PipelineCommand` object with the resumed GOL admission. The worker
-returns one of these objects in the transport result.
+for inference and Resolve is a `PipelineCommand` object with the resumed
+GOL admission. Sink input has an additional private execution fence from the
+Rust ledger.
+
+```json
+{
+  "command": {
+    "step": "persist",
+    "step_type": "sink"
+  },
+  "execution_fence": {
+    "lease_token": "00000000-0000-0000-0000-000000000001"
+  }
+}
+```
+
+The example omits the remaining required fields of `PipelineCommand`. The
+worker derives the ledger scope from the validated command and provisioned
+publication. The sink locks the active execution row inside the same tenant
+transaction as the graph, vector and authorization outbox writes. It binds
+the claim to the exact Gateway admission and commits an effect marker with
+those writes. It retains the existing GOL write permits through commit.
+A stale or mismatched claim fails before writing. A committed marker prevents
+replaying the graph and outbox writes if the controller loses the response.
+
+The worker returns one of these objects in the transport result.
 
 ```json
 {"type":"completed","output":{"data":{}}}
@@ -71,19 +95,30 @@ reuses physical capacity. If drain fails, callers can retry destroy or
 observe the generation as unknown. Execute stays closed during drain. Unknown
 IDs never prove termination.
 
-Supported step kinds are built-in inference, database sinks, causal analysis
-and entity resolution with LI-ESKG disabled. LI-ESKG requires a tenant-wide
-owner across revisions. It stays closed in this adapter until that owner can
-be proved by the controller. Plugin step handlers and the HippoRAG memory sink
-retain their existing Python Vision entries. Routing and forwarding belong to
-Vision. The current monorepo lock does not specify a TensorFlow Vision runtime.
+Supported step kinds are built-in inference, fenced database sinks and
+read-only entity resolution with LI-ESKG disabled. Set
+`identity_resolution.enabled: false` in the operator's connector settings
+for read-only Resolve. It ranks candidates using the existing signed evidence path. LI-ESKG needs a tenant-wide
+allocation owner across revisions and writes an identity prototype in a
+separate confirmation transaction. The native worker rejects LI-ESKG profiles
+until that ownership and confirmation path are enforced.
+
+Amarth remains on the existing Python Vision path. Its causal runner commits
+edges individually and separately records successful, skipped and failed
+runs in the causal cache. The native worker rejects a causal profile until
+both write paths participate in its lease. Plugin step handlers and the
+HippoRAG memory sink also retain their Python Vision entries. Routing and
+forwarding belong to Vision. The current monorepo lock does not specify a
+TensorFlow Vision runtime.
 
 The worker test uses a deterministic PyTorch model with local fixture weights
 and a Gateway transport fixture. It exercises the real inference engine,
 warm reuse, scoped GOL binding, typed denial and cleanup. The local session
-test covers closed-loop framing and failed drain recovery. Real CUDA, a
-live Registry/Gateway chain and distributed worker packaging require separate
-validation.
+test covers closed-loop framing and failed drain recovery. The PostgreSQL
+sink regression exercises a stale token, lease-row locking, cancellation
+rollback and idempotent replay with both Rust-fenced and legacy writes.
+Real CUDA, a live Registry/Gateway chain and distributed worker packaging
+require separate validation.
 
 ```sh
 bazel test --config=ci --config=ci-test --lockfile_mode=error \

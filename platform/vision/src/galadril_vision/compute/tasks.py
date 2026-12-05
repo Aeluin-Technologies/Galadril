@@ -8,7 +8,14 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import repeat
-from typing import Literal, NamedTuple, NotRequired, TypedDict, cast
+from typing import (
+    TYPE_CHECKING,
+    Literal,
+    NamedTuple,
+    NotRequired,
+    TypedDict,
+    cast,
+)
 
 import orjson
 from galadril_ontology import GolDenied, GolEffect
@@ -63,6 +70,9 @@ from galadril_vision.identity.contracts import (
     ResolutionRequest,
     SpatialEvidence,
 )
+
+if TYPE_CHECKING:
+    from galadril_vision.connectors.postgres.fence import ExecutionFence
 
 logger = get_logger(__name__)
 _GOL_VALUE = TypeAdapter(dict[str, JsonValue])
@@ -1139,6 +1149,7 @@ async def _write_authorized_observations(
     edge_target: str | None,
     state_target: str | None,
     embedding_target: str | None,
+    execution_fence: ExecutionFence | None,
 ) -> None:
     """Persist the authorized write plan in one tenant transaction.
 
@@ -1152,10 +1163,14 @@ async def _write_authorized_observations(
     states: list[EntityStateRecord] = []
     business_values: list[tuple[dict[str, JsonValue], str]] = []
     embeddings: list[tuple[EntityEmbedding, str]] = []
-    async with (
-        pg_client.tenant_connection(tenant_id) as conn,
-        conn.transaction(),
-    ):
+    connection = (
+        pg_client.tenant_connection(tenant_id)
+        if execution_fence is None
+        else pg_client.tenant_connection(
+            tenant_id, execution_fence=execution_fence
+        )
+    )
+    async with connection as conn, conn.transaction():
         for observation in observations:
             event = observation.event
             event.properties["gol_receipt"] = receipts[observation.effect_index]
@@ -1221,6 +1236,7 @@ async def sink_to_db_batch(
     gol_entity_state_symbol_key: str | None = None,
     gol_embedding_symbol_key: str | None = None,
     event_values: list[dict[str, JsonValue]] | None = None,
+    execution_fence: ExecutionFence | None = None,
 ) -> list[bool]:
     """Persist a single tenant's resolved observations under GOL write permits.
 
@@ -1249,6 +1265,7 @@ async def sink_to_db_batch(
         gol_entity_state_symbol_key: Selector for the persisted state.
         gol_embedding_symbol_key: Selector for the persisted vector.
         event_values: Business values included in each event proposal.
+        execution_fence: Rust claim verified in the graph and outbox transaction.
 
     Returns:
         Success flags in source record order.
@@ -1369,5 +1386,6 @@ async def sink_to_db_batch(
             edge_target=gol_edge_symbol_key,
             state_target=gol_entity_state_symbol_key,
             embedding_target=gol_embedding_symbol_key,
+            execution_fence=execution_fence,
         )
     return [True] * len(resolved_items)

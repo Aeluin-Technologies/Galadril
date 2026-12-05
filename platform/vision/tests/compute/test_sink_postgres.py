@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
+from hashlib import sha256
+from importlib.resources import files
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID, uuid4
 
 import pytest
 from galadril_ontology import GolEffect
@@ -17,10 +20,15 @@ from galadril_vision.compute.tasks import (
     sink_to_db_batch,
 )
 from galadril_vision.connectors.postgres.client import PostgresClient
+from galadril_vision.connectors.postgres.fence import (
+    ExecutionFence,
+    ExecutionFenceLost,
+)
 from galadril_vision.connectors.postgres.graph import GraphStore
 from galadril_vision.connectors.postgres.models import Base
 from galadril_vision.connectors.postgres.vector import VectorStore
 from psycopg import AsyncConnection
+from psycopg.errors import LockNotAvailable
 from psycopg.rows import TupleRow
 from sqlalchemy.ext.asyncio import create_async_engine
 from testcontainers.community.postgres import PostgresContainer
@@ -28,9 +36,13 @@ from testcontainers.community.postgres import PostgresContainer
 _TENANT = "sink-test"
 _RECORD = "object"
 _SOURCE = f"raw:{_TENANT}/{_RECORD}"
+_REVISION = "a" * 32
+_PIPELINE = f"{_TENANT}/profile/{_REVISION}"
+_STEP = "persist"
+_ADMISSION = "fixture-admission"
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def postgres() -> Iterator[tuple[str, PostgresConnectorConfig]]:
     with PostgresContainer(
         "postgres:18.6-alpine",
@@ -59,7 +71,7 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-async def _prepare_schema(dsn: str) -> None:
+async def _prepare_schema(dsn: str, *, fenced: bool) -> None:
     engine = create_async_engine(
         dsn.replace("postgresql://", "postgresql+psycopg://", 1)
     )
@@ -86,6 +98,15 @@ async def _prepare_schema(dsn: str) -> None:
                 "CREATE POLICY sink_tenant ON authz_outbox TO sink_worker "
                 "USING (tenant_id = current_setting('app.tenant_id', true))"
             )
+            if fenced:
+                await conn.exec_driver_sql("CREATE ROLE galadril_app NOLOGIN")
+                await conn.exec_driver_sql("GRANT galadril_app TO sink_worker")
+                migration = (
+                    files("galadril_vision.connectors.postgres")
+                    .joinpath("sql/005_execution_lease_fence.sql")
+                    .read_text(encoding="utf-8")
+                )
+                await conn.exec_driver_sql(migration)
     finally:
         await engine.dispose()
 
@@ -101,11 +122,29 @@ async def _read_committed_rows(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("fenced", [False, True], ids=["legacy", "rust_lease"])
 async def test_sink_cancellation_rolls_back_outbox_and_replay_is_idempotent(
     postgres: tuple[str, PostgresConnectorConfig],
+    fenced: bool,
 ) -> None:
     admin_dsn, config = postgres
-    await _prepare_schema(admin_dsn)
+    await _prepare_schema(admin_dsn, fenced=fenced)
+
+    command_id = uuid4()
+    key = f"vision/1/{_PIPELINE}/{command_id}/{_STEP}"
+    current_token = uuid4()
+
+    def fence(token: UUID, admission: str = _ADMISSION) -> ExecutionFence:
+        return ExecutionFence.for_command(
+            tenant_id=_TENANT,
+            pipeline_identity=_PIPELINE,
+            publication_revision=_REVISION,
+            step=_STEP,
+            command_id=command_id,
+            attempt=0,
+            lease_token=token,
+            admission=admission,
+        )
 
     writes_started = asyncio.Event()
     release = asyncio.Event()
@@ -161,7 +200,7 @@ async def test_sink_cancellation_rolls_back_outbox_and_replay_is_idempotent(
     )
     state = PostgresRuntimeState(stores=PostgresStores(client, vector, graph))
 
-    async def deliver() -> list[bool]:
+    async def deliver(execution_fence: ExecutionFence | None) -> list[bool]:
         return await sink_to_db_batch(
             state=state,
             postgres_config=config,
@@ -192,13 +231,47 @@ async def test_sink_cancellation_rolls_back_outbox_and_replay_is_idempotent(
             gol_symbol_key="domain::Entity",
             gol_event_symbol_key="domain::Observation",
             event_values=[{"source_id": _RECORD}],
+            execution_fence=execution_fence,
         )
+
+    async def effect_committed(observer: AsyncConnection[TupleRow]) -> bool:
+        cursor = await observer.execute(
+            "SELECT sink_effect_committed FROM pipeline_executions WHERE idempotency_key = %s",
+            (key,),
+        )
+        return await cursor.fetchone() == (True,)
 
     await client.connect()
     try:
         async with await AsyncConnection.connect(
             admin_dsn, autocommit=True
         ) as observer:
+            current_fence = None
+            if fenced:
+                await observer.execute(
+                    """
+                    INSERT INTO pipeline_executions (
+                        idempotency_key, tenant_id, pipeline, command_id,
+                        correlation_id, step, status, attempt, publication_revision,
+                        lease_expires_at, lease_token, sink_admission_sha256
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s, 'running', 0, %s,
+                        pg_catalog.clock_timestamp() + INTERVAL '60 seconds', %s, %s
+                    )
+                    """,
+                    (
+                        key,
+                        _TENANT,
+                        _PIPELINE,
+                        str(command_id),
+                        str(uuid4()),
+                        _STEP,
+                        _REVISION,
+                        current_token,
+                        sha256(_ADMISSION.encode()).digest(),
+                    ),
+                )
+                current_fence = fence(current_token)
             with (
                 patch(
                     "galadril_ontology.protected_gol_effects", new=retain_permit
@@ -216,25 +289,51 @@ async def test_sink_cancellation_rolls_back_outbox_and_replay_is_idempotent(
                     return_value=None,
                 ),
             ):
+                if fenced:
+                    with pytest.raises(ExecutionFenceLost):
+                        await deliver(fence(uuid4()))
+                    with pytest.raises(ExecutionFenceLost):
+                        await deliver(fence(current_token, "another-admission"))
+                    assert not await effect_committed(observer)
+                    assert await _read_committed_rows(observer) == ([], [])
+                    assert not event_ids
+                    assert not permit_held
+
                 async with asyncio.TaskGroup() as group:
-                    delivery = group.create_task(deliver())
+                    delivery = group.create_task(deliver(current_fence))
                     async with asyncio.timeout(10):
                         await writes_started.wait()
                     assert await _read_committed_rows(observer) == ([], [])
+                    if fenced:
+                        assert not await effect_committed(observer)
+                        with pytest.raises(LockNotAvailable):
+                            await observer.execute(
+                                "SELECT idempotency_key FROM pipeline_executions "
+                                "WHERE idempotency_key = %s FOR UPDATE NOWAIT",
+                                (key,),
+                            )
                     delivery.cancel()
 
                 assert delivery.cancelled()
                 assert await _read_committed_rows(observer) == ([], [])
                 assert not permit_held
+                if fenced:
+                    assert not await effect_committed(observer)
 
                 release.set()
-                assert await deliver() == [True]
+                assert await deliver(current_fence) == [True]
                 committed = await _read_committed_rows(observer)
-                assert await deliver() == [True]
+                if fenced:
+                    assert await effect_committed(observer)
+                    with pytest.raises(ExecutionFenceLost):
+                        await deliver(current_fence)
+                else:
+                    assert await deliver(current_fence) == [True]
                 assert await _read_committed_rows(observer) == committed
 
-        event_id, same_id_on_retry, same_id_on_replay = event_ids
-        assert event_id == same_id_on_retry == same_id_on_replay
+        event_id = event_ids[0]
+        assert len(event_ids) == (2 if fenced else 3)
+        assert set(event_ids) == {event_id}
         assert committed == (
             [(event_id, _TENANT)],
             [
