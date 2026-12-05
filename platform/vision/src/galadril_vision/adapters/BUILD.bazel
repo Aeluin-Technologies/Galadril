@@ -9,6 +9,7 @@ py_library(
     ],
     imports = ["../.."],
     visibility = [
+        "//platform/vision/scientific_worker:__pkg__",
         "//platform/vision/src:__subpackages__",
         "//platform/vision/tests:__subpackages__",
     ],

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import cast
 
 import orjson
 from galadril_inference.common.types import PredictionRequest
+from galadril_inference.core.engine import InferenceEngine
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand
 from pydantic import JsonValue, TypeAdapter
@@ -155,6 +157,34 @@ class BuiltinStepAdapter:
                     f"Unsupported step type: {step.type}"
                 )
 
+    async def close(self) -> None:
+        """Close connections after the owning worker has joined its work."""
+        async with AsyncExitStack() as stack:
+            if self._s3_client is not None:
+                stack.push_async_callback(self._s3_client.close)
+            if (stores := self._postgres_state.stores) is not None:
+                stack.push_async_callback(stores.client.close)
+
+    async def prepare_inference_model(
+        self, step: PipelineStep
+    ) -> InferenceEngine:
+        """Load the selected model from this route's trusted artifact store."""
+        if step.type is not StepType.INFERENCE or step.model is None:
+            raise CommandProcessingError(
+                "Step does not bind an inference model"
+            )
+
+        models_store = self._config.models_store
+        return await get_inference_engine(
+            model_name=step.model,
+            models_bucket=models_store.bucket,
+            models_prefix=models_store.prefix,
+            endpoint_url=models_store.endpoint_url,
+            access_key=models_store.access_key,
+            secret_key=models_store.secret_key,
+            region_name=models_store.region_name,
+        )
+
     async def _process_inference(
         self,
         command: PipelineCommand,
@@ -170,16 +200,7 @@ class BuiltinStepAdapter:
         raw_data = await self._load_raw_data(record, config, command.tenant_id)
         params = step.params.model_extra or {}
         action = str(params.get("action") or "embed")
-        models_store = config.models_store
-        engine = await get_inference_engine(
-            model_name=step.model,
-            models_bucket=models_store.bucket,
-            models_prefix=models_store.prefix,
-            endpoint_url=models_store.endpoint_url,
-            access_key=models_store.access_key,
-            secret_key=models_store.secret_key,
-            region_name=models_store.region_name,
-        )
+        engine = await self.prepare_inference_model(step)
         modality = raw_data["modality"]
         data = raw_data["data"]
         features: dict[str, object] = {

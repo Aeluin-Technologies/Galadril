@@ -93,6 +93,52 @@ def _gol_failure(error: GolError, phase: VisionPhase) -> Failure:
     return Failure(code=code, phase=phase, occurrence_id=occurrence_id)
 
 
+async def execute_bound_step(
+    command: PipelineCommand,
+    *,
+    step: PipelineStep,
+    handler: StepHandler,
+    ontology: OntologyAdmission,
+    pipeline_id: str,
+    revision_id: str,
+) -> dict[str, JsonValue]:
+    """Run an admitted step in its live Gateway-backed ontology scope.
+
+    The caller owns tenant, execution identity, step and resource admission.
+    The immutable publication supplies the handler and the ontology identity.
+    """
+    record = command.payload.get("record")
+    if not isinstance(record, dict):
+        raise CommandProcessingError("GOL source object unavailable")
+    try:
+        source_scope = source_object_id(
+            record.get("storage_path"), command.tenant_id
+        )
+    except ValueError:
+        raise CommandProcessingError("GOL source object unavailable") from None
+    request = GolRequest(
+        tenantId=command.tenant_id,
+        sourceObjectId=source_scope,
+        pipelineId=pipeline_id,
+        pipelineRevisionId=revision_id,
+        blockId=command.step,
+    )
+    phase = VisionPhase.RUNTIME_OPEN
+    try:
+        async with ontology.bind(
+            request,
+            ontology_contract(step),
+            admission=command.admission,
+        ):
+            phase = VisionPhase.HANDLER
+            return await handler.execute(command, step)
+    except GolError as error:
+        failure = _gol_failure(error, phase)
+        raise CommandProcessingError(
+            failure.code.value, failure=failure
+        ) from error
+
+
 class PipelineExecutor:
     """Compiles admission once so commands use constant-time lookups."""
 
@@ -155,35 +201,11 @@ class PipelineExecutor:
                 code=ErrorCode.UNAVAILABLE,
                 phase=VisionPhase.RUNTIME_OPEN,
             )
-        record = command.payload.get("record")
-        if not isinstance(record, dict):
-            raise CommandProcessingError("GOL source object unavailable")
-        try:
-            source_scope = source_object_id(
-                record.get("storage_path"), command.tenant_id
-            )
-        except ValueError:
-            raise CommandProcessingError(
-                "GOL source object unavailable"
-            ) from None
-        request = GolRequest(
-            tenantId=command.tenant_id,
-            sourceObjectId=source_scope,
-            pipelineId=route.pipeline_id,
-            pipelineRevisionId=route.revision_id,
-            blockId=command.step,
+        return await execute_bound_step(
+            command,
+            step=binding.step,
+            handler=binding.handler,
+            ontology=self._ontology_runtime,
+            pipeline_id=route.pipeline_id,
+            revision_id=route.revision_id,
         )
-        phase = VisionPhase.RUNTIME_OPEN
-        try:
-            async with self._ontology_runtime.bind(
-                request,
-                ontology_contract(binding.step),
-                admission=command.admission,
-            ):
-                phase = VisionPhase.HANDLER
-                return await binding.handler.execute(command, binding.step)
-        except GolError as error:
-            failure = _gol_failure(error, phase)
-            raise CommandProcessingError(
-                failure.code.value, failure=failure
-            ) from error
