@@ -14,6 +14,9 @@ use crate::worker_service::tests::{
     command, observation, published_catalogue,
 };
 
+#[path = "worker_service_kafka_flow_tests.rs"]
+mod kafka;
+
 const TEST_ADMISSION: &str = "0123456789abcdef0123456789abcdef";
 type TestError = Box<dyn Error + Send + Sync>;
 
