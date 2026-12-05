@@ -31,9 +31,9 @@ must open the corresponding Gateway calculation.
 Set `start.profile` to the profile key and `execute.entrypoint` to the pinned
 step ID. The load operation accepts the exact published model ID for inference
 and the reserved `no-model` ID for other supported steps. The execute input
-for inference and Resolve is a `PipelineCommand` object with the resumed
-GOL admission. Sink input has an additional private execution fence from the
-Rust ledger.
+for inference, Regex and Resolve is a `PipelineCommand` object with the
+resumed GOL admission. Sink input has an additional private execution fence
+from the Rust ledger.
 
 ```json
 {
@@ -73,6 +73,18 @@ The worker returns one of these objects in the transport result.
 {"type":"failed","failure":{"code":"access_denied","phase":"runtime_open","occurrence_id":"00000000-0000-0000-0000-000000000001"}}
 ```
 
+A Regex profile pins a published `route` step with `routing: regex`.
+It uses `no-model` and compiles the existing Python matcher once per worker,
+preserving its grammar, capture groups, input limits and search timeout.
+The successful output carries only a branch proposal and string or null
+captures. Vision validates the proposed label against the immutable graph
+and attaches the captures to the preserved command payload before releasing
+authorized successors.
+
+```json
+{"type":"completed","output":{"branch":"legal","extractions":{"case_id":"REQ","section":null}}}
+```
+
 ## Environments
 
 - Build `//platform/vision/scientific_worker:local_worker` for the CPU Local
@@ -105,8 +117,9 @@ reuses physical capacity. If drain fails, callers can retry destroy or
 observe the generation as unknown. Execute stays closed during drain. Unknown
 IDs never prove termination.
 
-Supported step kinds are built-in inference, fenced database sinks and
-read-only entity resolution with LI-ESKG disabled. Set
+Supported step kinds are built-in inference, fenced database sinks,
+read-only Regex classification and read-only entity resolution with LI-ESKG
+disabled. Set
 `identity_resolution.enabled: false` in the operator's connector settings
 for read-only Resolve. It ranks candidates using the existing signed evidence path. LI-ESKG needs a tenant-wide
 allocation owner across revisions and writes an identity prototype in a
@@ -117,8 +130,10 @@ Amarth remains on the existing Python Vision path. Its causal runner commits
 edges individually and separately records successful, skipped and failed
 runs in the causal cache. The native worker rejects a causal profile until
 both write paths participate in its lease. Plugin step handlers and the
-HippoRAG memory sink also retain their Python Vision entries. Routing and
-forwarding belong to Vision. The current monorepo lock does not specify a
+HippoRAG memory sink also retain their Python Vision entries. Scribe
+classification retains its existing external-transfer path. Its GOL permit
+lifetime and provider-call recovery need a native execution contract.
+Vision owns successor selection and forwarding. The current monorepo lock does not specify a
 TensorFlow Vision runtime.
 
 The worker test uses a deterministic PyTorch model with local fixture weights

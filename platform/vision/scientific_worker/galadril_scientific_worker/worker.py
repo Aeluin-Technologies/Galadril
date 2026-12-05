@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from contextvars import copy_context
 from functools import partial
@@ -13,7 +14,7 @@ from uuid import UUID
 from galadril_inference.core.engine import InferenceEngine
 from galadril_ontology import GatewayGolClient, GolRuntimeManager
 from galadril_ontology.runtime import RuntimeGateway
-from galadril_pipeline.config import StepType
+from galadril_pipeline.config import PipelineStep, RoutingStrategy, StepType
 from galadril_pipeline.events import Failure, PipelineCommand
 from galadril_pipeline.telemetry_contract import ErrorCode, VisionPhase
 from galadril_plugins import PluginRegistry
@@ -30,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from structlog.contextvars import bound_contextvars
 
 from galadril_scientific_worker.profiles import WorkerProfile
+from galadril_scientific_worker.regex_branch import RegexBranchClassifier
 
 NO_MODEL = "no-model"
 
@@ -37,6 +39,7 @@ _SUPPORTED = frozenset(
     {
         StepType.INFERENCE,
         StepType.RESOLVE,
+        StepType.ROUTE,
         StepType.SINK,
     }
 )
@@ -106,6 +109,11 @@ class PublishedWorker:
         )
         if step is None or step.type not in _SUPPORTED:
             raise WorkerBindingError("Profile step is unsupported")
+        if (
+            step.type is StepType.ROUTE
+            and step.routing is not RoutingStrategy.REGEX
+        ):
+            raise WorkerBindingError("Profile route is unsupported")
         if step.capability_id is not None and not (
             step.capability_id.startswith("core.")
             and PluginRegistry.discover().validate_builtin(step)
@@ -121,7 +129,11 @@ class PublishedWorker:
         self._step = step
         self._gateway = gateway
         self._ontology = GolRuntimeManager(gateway)
-        self._adapter = BuiltinStepAdapter(config)
+        self._adapter = (
+            RegexBranchClassifier(step)
+            if step.type is StepType.ROUTE
+            else BuiltinStepAdapter(config)
+        )
         self._runner = asyncio.Runner()
         self._engine: InferenceEngine | None = None
         self._loaded = False
@@ -168,7 +180,9 @@ class PublishedWorker:
         if self._loaded:
             return
 
-        if self._step.type is StepType.INFERENCE:
+        if self._step.type is StepType.INFERENCE and isinstance(
+            self._adapter, BuiltinStepAdapter
+        ):
             self._engine = self._runner.run(
                 self._adapter.prepare_inference_model(self._step)
             )
@@ -206,8 +220,14 @@ class PublishedWorker:
                 "Command scope does not match the capability"
             )
 
-        invoke = self._adapter.execute
+        invoke: Callable[
+            [PipelineCommand, PipelineStep], Awaitable[dict[str, JsonValue]]
+        ] = self._adapter.execute
         if fenced is not None:
+            if not isinstance(self._adapter, BuiltinStepAdapter):
+                raise WorkerBindingError(
+                    "Sink capability requires a database adapter"
+                )
             if command.admission is None:
                 raise WorkerBindingError(
                     "Sink command has no Gateway admission"
@@ -276,7 +296,8 @@ class PublishedWorker:
         # Keep draining on a later request if any resource failed to close.
         async with AsyncExitStack() as stack:
             stack.push_async_callback(self._gateway.close)
-            stack.push_async_callback(self._adapter.close)
+            if isinstance(self._adapter, BuiltinStepAdapter):
+                stack.push_async_callback(self._adapter.close)
             if self._engine is not None and self._step.model is not None:
                 await asyncio.to_thread(
                     self._engine.unload_model, self._step.model

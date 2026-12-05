@@ -19,7 +19,7 @@ from galadril_inference.common.types import (
 from galadril_inference.loading.loader import ArtifactLoader
 from galadril_inference.models.base import BaseModel
 from galadril_ontology import GolDenied, GolLease, GolRequest, active_gol_lease
-from galadril_pipeline.config import StepType
+from galadril_pipeline.config import RoutingStrategy, StepType
 from galadril_pipeline.events import PipelineCommand, ResourceClass
 from galadril_scientific_worker.profiles import WorkerProfile
 from galadril_scientific_worker.worker import (
@@ -27,8 +27,8 @@ from galadril_scientific_worker.worker import (
     PublishedWorker,
     WorkerBindingError,
 )
-from galadril_vision.adapters import builtin, inference
-from galadril_vision.common.config import VisionConfig
+from galadril_vision.adapters import builtin, inference, routing
+from galadril_vision.common.config import PipelineStepConfig, VisionConfig
 from galadril_vision.compute import tasks
 from galadril_vision.compute.tasks import PostgresStores
 from galadril_vision.connectors.postgres.client import PostgresClient
@@ -467,6 +467,130 @@ def test_resolution_profiles_cannot_allocate_li_eskg_ownership() -> None:
 def test_causal_profile_requires_fenced_edge_and_cache_commits() -> None:
     with pytest.raises(WorkerBindingError):
         PublishedWorker(_PROFILE, _config(StepType.CAUSAL), _Gateway())
+
+
+_ROUTE_PATTERN = (
+    r"(?<=dossier\s+)(?P<case_id>[A-Z]+)-(?P=case_id)(?:/(?P<section>\d+))?"
+)
+
+
+def _route_config(
+    strategy: RoutingStrategy = RoutingStrategy.REGEX,
+) -> VisionConfig:
+    config = _config()
+    params = {
+        "pattern": _ROUTE_PATTERN,
+        "match_branch": "legal",
+        "default_branch": "archive",
+        "timeout_seconds": 0.01,
+        "max_characters": 256,
+    }
+    config.pipeline = [
+        PipelineStepConfig.model_validate(
+            {
+                "step": _PROFILE.step_id,
+                "type": "route",
+                "routing": strategy.value,
+                "input_from": ["source"],
+                "branches": {
+                    "legal": ["legal-next"],
+                    "archive": ["archive-next"],
+                },
+                "params": params,
+            }
+        ),
+        PipelineStepConfig(
+            step="legal-next",
+            type=StepType.FORWARD,
+            input_from=[_PROFILE.step_id],
+        ),
+        PipelineStepConfig(
+            step="archive-next",
+            type=StepType.FORWARD,
+            input_from=[_PROFILE.step_id],
+        ),
+    ]
+    return config
+
+
+def _route_command(text: JsonValue) -> dict[str, JsonValue]:
+    command = _command(step_type=StepType.ROUTE)
+    payload = command["payload"]
+    assert isinstance(payload, dict)
+    record = payload["record"]
+    assert isinstance(record, dict)
+    record["raw_payload"] = {"content": text}
+    payload["branch"] = "caller-selected"
+    payload["successors"] = ["caller-selected"]
+    return command
+
+
+def test_regex_worker_returns_only_the_proposed_full_grammar_decision() -> None:
+    gateway = _Gateway()
+    worker = PublishedWorker(_PROFILE, _route_config(), gateway)
+    worker.load(NO_MODEL)
+    try:
+        assert worker.execute("embed", _route_command("dossier  REQ-REQ")) == {
+            "type": "completed",
+            "output": {
+                "branch": "legal",
+                "extractions": {"case_id": "REQ", "section": None},
+            },
+        }
+        assert worker.execute("embed", _route_command("dossier  REQ-ABC")) == {
+            "type": "completed",
+            "output": {"branch": "archive", "extractions": {}},
+        }
+        assert len(gateway.requests) == 2
+        assert {request.block_id for request in gateway.requests} == {
+            _PROFILE.step_id
+        }
+
+        for invalid in (7, "x" * 257):
+            failure = worker.execute("embed", _route_command(invalid))
+            assert failure["type"] == "failed"
+            assert "output" not in failure
+    finally:
+        worker.drain()
+
+
+def test_regex_worker_keeps_native_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[float] = []
+
+    class TimedPattern:
+        groups = 0
+
+        def search(self, subject: str, *, timeout: float) -> None:
+            assert subject == "text"
+            seen.append(timeout)
+            raise TimeoutError("fixture timeout")
+
+    def compile_pattern(pattern: str) -> TimedPattern:
+        assert pattern == _ROUTE_PATTERN
+        return TimedPattern()
+
+    monkeypatch.setattr(routing.regex, "compile", compile_pattern)
+    worker = PublishedWorker(_PROFILE, _route_config(), _Gateway())
+    worker.load(NO_MODEL)
+    try:
+        failed = worker.execute("embed", _route_command("text"))
+        assert failed["type"] == "failed"
+        assert "output" not in failed
+        assert seen == [0.01]
+    finally:
+        worker.drain()
+
+
+@pytest.mark.parametrize(
+    "strategy", [RoutingStrategy.METADATA, RoutingStrategy.SLM]
+)
+def test_worker_rejects_non_regex_router_profiles(
+    strategy: RoutingStrategy,
+) -> None:
+    with pytest.raises(WorkerBindingError):
+        PublishedWorker(_PROFILE, _route_config(strategy), _Gateway())
 
 
 if __name__ == "__main__":
