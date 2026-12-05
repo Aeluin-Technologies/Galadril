@@ -26,7 +26,18 @@ ALTER TABLE public.pipeline_executions
         CHECK (octet_length(sink_admission_sha256) = 32),
     ADD COLUMN IF NOT EXISTS sink_payload_sha256 BYTEA
         CHECK (octet_length(sink_payload_sha256) = 32),
-    ADD COLUMN IF NOT EXISTS sink_effect_committed BOOLEAN NOT NULL DEFAULT FALSE;
+    ADD COLUMN IF NOT EXISTS sink_effect_committed BOOLEAN NOT NULL DEFAULT FALSE,
+    -- This stores the Rust wire representation needed for typed replay.
+    -- Validate its Kafka message limit and compatibility with the JSONB audit.
+    ADD COLUMN IF NOT EXISTS result_wire TEXT
+        CHECK (
+            result_wire IS NULL OR (
+                status = 'completed'
+                AND octet_length(result_wire) BETWEEN 1 AND 1048576
+                AND result IS NOT NULL
+                AND result_wire::JSONB = result
+            )
+        );
 
 CREATE INDEX IF NOT EXISTS idx_pipeline_executions_correlation
     ON public.pipeline_executions (tenant_id, correlation_id);

@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use galadril_telemetry::contract::{ErrorCode, VisionPhase};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres as Database, Transaction};
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::ImageExt as _;
@@ -169,7 +169,85 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
         Err(LedgerError::ScopeConflict)
     ));
     verify_sink_crash_recovery(&admin, &restarted).await?;
+    verify_numeric_wire_recovery(&admin, &restarted).await?;
     Ok(())
+}
+
+async fn verify_numeric_wire_recovery(
+    admin: &PgPool,
+    ledger: &PostgresExecutionLedger,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for (tenant, scalar, expects_float) in
+        [("wire-float", "1e0", true), ("wire-integer", "1", false)]
+    {
+        let command = command_for(tenant, 0)?;
+        let Claim::Acquired(lease) = ledger.claim(&command).await? else {
+            return Err("result requires a fresh lease".into());
+        };
+        let mut completed = result(&command);
+        let output = completed
+            .get_mut("output")
+            .and_then(Value::as_object_mut)
+            .ok_or("missing output fixture")?;
+        output.insert("metadata".to_owned(), serde_json::from_str(scalar)?);
+
+        ledger.complete(lease, &completed).await?;
+        let Claim::Completed(replayed) = ledger.claim(&command).await? else {
+            return Err("completed result should replay".into());
+        };
+        assert_eq!(replayed, completed);
+        assert_eq!(
+            metadata_number(&replayed)?
+                .as_str()
+                .contains(['.', 'e', 'E']),
+            expects_float,
+        );
+
+        let audit: Value = sqlx::query_scalar(
+            "SELECT result FROM public.pipeline_executions
+             WHERE idempotency_key = $1 AND tenant_id = $2",
+        )
+        .bind(command.idempotency_key())
+        .bind(tenant)
+        .fetch_one(admin)
+        .await?;
+        assert_eq!(metadata_number(&audit)?.as_i64(), Some(1));
+
+        let invalid = sqlx::query(
+            "UPDATE public.pipeline_executions SET result_wire = '{'
+             WHERE idempotency_key = $1 AND tenant_id = $2",
+        )
+        .bind(command.idempotency_key())
+        .bind(tenant)
+        .execute(admin)
+        .await;
+        assert!(invalid.is_err());
+
+        sqlx::query(
+            "UPDATE public.pipeline_executions SET result_wire = NULL
+             WHERE idempotency_key = $1 AND tenant_id = $2",
+        )
+        .bind(command.idempotency_key())
+        .bind(tenant)
+        .execute(admin)
+        .await?;
+        assert!(matches!(
+            ledger.claim(&command).await?,
+            Claim::Completed(legacy) if legacy == audit
+        ));
+    }
+
+    Ok(())
+}
+
+fn metadata_number(
+    value: &Value,
+) -> Result<&serde_json::Number, &'static str> {
+    value
+        .get("output")
+        .and_then(|output| output.get("metadata"))
+        .and_then(Value::as_number)
+        .ok_or("missing numeric metadata")
 }
 
 async fn verify_sink_crash_recovery(

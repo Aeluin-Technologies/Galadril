@@ -18,6 +18,9 @@ pub const EXECUTION_SCHEMA_SQL: &str = include_str!(
     "../../src/galadril_vision/connectors/postgres/sql/005_execution_lease_fence.sql"
 );
 
+// Keep durable result frames within the Kafka publisher's message limit.
+const RESULT_WIRE_BYTES: usize = 1_048_576;
+
 const CLAIM: &str = r#"
     INSERT INTO public.pipeline_executions AS execution (
         idempotency_key, command_id, correlation_id, tenant_id, pipeline, step,
@@ -158,7 +161,8 @@ impl PostgresExecutionLedger {
     ) -> Result<Claim, LedgerError> {
         let publication = command.publication();
         let row = sqlx::query(
-            "SELECT status, attempt, retry_pending, result, error
+            "SELECT status, attempt, retry_pending, result_wire, error,
+                    CASE WHEN result_wire IS NULL THEN result END AS result
              FROM public.pipeline_executions
              WHERE idempotency_key = $1 AND tenant_id = $2
                AND publication_revision = $3 AND command_id = $4
@@ -204,8 +208,17 @@ impl PostgresExecutionLedger {
         match row.try_get::<&str, _>("status")? {
             "running" => Ok(Claim::InProgress),
             "completed" => {
-                let result: Option<Value> = row.try_get("result")?;
-                let result = result.ok_or(LedgerError::InvalidState)?;
+                let result =
+                    match row.try_get::<Option<&str>, _>("result_wire")? {
+                        Some(wire) if wire.len() <= RESULT_WIRE_BYTES => {
+                            serde_json::from_str(wire)
+                                .map_err(|_| LedgerError::InvalidState)?
+                        },
+                        Some(_) => return Err(LedgerError::InvalidState),
+                        None => row
+                            .try_get::<Option<Value>, _>("result")?
+                            .ok_or(LedgerError::InvalidState)?,
+                    };
                 command.verify_result(&result, attempt)?;
                 Ok(Claim::Completed(result))
             },
@@ -323,16 +336,23 @@ impl ExecutionLedger for PostgresExecutionLedger {
     ) -> Result<(), LedgerError> {
         let command = lease.command();
         command.verify_result(result, command.attempt())?;
+        let wire = serde_json::to_string(result)
+            .map_err(|_| LedgerError::InvalidResult)?;
+        if wire.len() > RESULT_WIRE_BYTES {
+            return Err(LedgerError::InvalidResult);
+        }
+
         let mut transaction = self.effect_transaction(&lease).await?;
         sqlx::query(
             "UPDATE public.pipeline_executions
-             SET status = 'completed', result = $3, error = NULL,
+             SET status = 'completed', result_wire = $3,
+                 result = ($3::text)::jsonb, error = NULL,
                  updated_at = pg_catalog.clock_timestamp()
              WHERE idempotency_key = $1 AND tenant_id = $2",
         )
         .bind(command.idempotency_key())
         .bind(command.publication().tenant_id())
-        .bind(result)
+        .bind(wire)
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
