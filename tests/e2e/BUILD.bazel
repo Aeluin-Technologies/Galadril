@@ -458,6 +458,20 @@ py_library(
 )
 
 py_library(
+    name = "pipeline_timing",
+    testonly = True,
+    srcs = ["pipeline_timing.py"],
+    imports = ["."],
+)
+
+py_test(
+    name = "pipeline_timing_test",
+    srcs = ["test_pipeline_timing.py"],
+    main = "test_pipeline_timing.py",
+    deps = [":pipeline_timing", "@pip//pytest"],
+)
+
+py_library(
     name = "empirical_lifecycle_support",
     testonly = True,
     srcs = [
@@ -472,6 +486,7 @@ py_library(
         ":e2e_environment",
         ":empirical_data_support",
         ":empirical_scenario_support",
+        ":pipeline_timing",
         "//platform/amarth/src/amarth",
         "@pip//networkx",
         "@pip//pandas",
@@ -716,6 +731,7 @@ py_library(
         ":e2e_authentication",
         ":empirical_lifecycle_support",
         ":gateway_scenario",
+        ":pipeline_timing",
         ":retrieval_benchmark",
         ":retrieval_support",
     ],

@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import sys
+from pathlib import Path
+from time import monotonic
 
 import pytest
 from chatbot import exercise_chatbot
@@ -38,13 +42,16 @@ def anyio_backend() -> str:
 
 
 async def _run_complete_lifecycle() -> None:
+    started = monotonic()
     async with gateway_scenario(
         tenant_aliases=("isolated_e2e_tenant", "other_tenant"), models=True
     ) as scenario:
         await exercise_gateway_authorization(scenario)
+        publication_started = monotonic()
         head = await start_streaming_pipeline(
             scenario, review=exercise_pipeline_authoring
         )
+        publication_ready_seconds = monotonic() - publication_started
         state, object_key, source_raw_id = await ingest_record(
             scenario, check_upload_boundaries=True
         )
@@ -54,7 +61,7 @@ async def _run_complete_lifecycle() -> None:
         await exercise_causal_branch(
             scenario.gateway, scenario.spicedb, scenario.uploader_token
         )
-        await run_empirical_scenarios(scenario, full=True)
+        retail, trial = await run_empirical_scenarios(scenario, full=True)
         await exercise_revoked_administrator(scenario, ADMIN)
         await assert_ingestion_access(
             scenario, state, object_key, source_raw_id
@@ -63,6 +70,22 @@ async def _run_complete_lifecycle() -> None:
         await exercise_chatbot(scenario.gateway, scenario.spicedb, state)
         await exercise_pengolo(scenario.gateway, state, administrator=ADMIN)
         await retire_pipeline(scenario, head)
+
+    report = json.dumps(
+        {
+            "schema_version": 1,
+            "lifecycle_seconds": monotonic() - started,
+            "publication_ready_seconds": publication_ready_seconds,
+            "retail": retail.report(),
+            "trial": trial.report(),
+        },
+        sort_keys=True,
+    )
+    print(f"Vision lifecycle benchmark: {report}", flush=True)
+    if output := os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR"):
+        (Path(output) / "vision-lifecycle-benchmark.json").write_text(
+            report + "\n", encoding="utf-8"
+        )
 
 
 async def test_complete_pipeline_lifecycle() -> None:

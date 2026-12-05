@@ -10,16 +10,17 @@ from clients import (
 from empirical_causal import exercise_empirical_causal
 from empirical_pipeline import exercise_empirical_pipeline
 from gateway_scenario import GatewayScenario
+from pipeline_timing import CohortTiming
 from retrieval_benchmark import load_benchmark
 from retrieval_lifecycle import exercise_retrieval
 
 
 async def run_empirical_scenarios(
     scenario: GatewayScenario, *, full: bool
-) -> None:
+) -> tuple[CohortTiming, CohortTiming]:
     """Materializes the retail identities consumed by the retrieval oracle."""
     retrieval = load_benchmark()
-    await exercise_empirical_pipeline(
+    retail = await exercise_empirical_pipeline(
         scenario.gateway,
         scenario.spicedb,
         full=full,
@@ -28,10 +29,11 @@ async def run_empirical_scenarios(
             for document in retrieval.documents
         },
     )
-    await exercise_empirical_causal(
+    trial = await exercise_empirical_causal(
         scenario.gateway, scenario.spicedb, full=full
     )
     # Empirical waits can outlast the Gateway session.
     await login_user(UPLOADER_ID)
     await login_user(OUTSIDER_ID)
     await exercise_retrieval(scenario.gateway, retrieval)
+    return retail, trial
