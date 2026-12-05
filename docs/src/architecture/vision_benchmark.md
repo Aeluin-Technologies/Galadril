@@ -44,6 +44,48 @@ The benchmark fixture uses an in-process authorization decision. Kafka,
 Ray, PostgreSQL, scientific inference and GPU execution are outside this
 measurement. Comparison requires the same command, machine and workload.
 
+## Paired Python and Rust command codec
+
+The paired run uses the same content with a 20-character revision acceptable
+to the native publication contract. Both decoders receive the exact same
+9,200-byte command with SHA-256
+`4989b861c94a1830d951896f9e90735319e8047a7608a670065f14d43a7e5614`.
+The benchmark checks that the Rust encoder returns an equivalent JSON value.
+The two serialized representations have the same size.
+
+```sh
+VISION_BENCHMARK_COMMAND="$(mktemp)"
+export VISION_BENCHMARK_COMMAND
+bazel run --lockfile_mode=error //platform/vision/tests/application:admission_benchmark -- \
+  --revision aaaaaaaaaaaaaaaaaaaa --command-output "$VISION_BENCHMARK_COMMAND"
+cargo test --locked --release -p galadril-vision --test admission_benchmark -- \
+  --ignored --nocapture
+```
+
+The following rows report medians across three paired runs on the same
+machine and with the same warmup and sample count as the Python baseline.
+The Rust compiler was 1.99.0 with release optimization and LTO. To fit the
+available disk, the local Rust executable linked the current `admission.rs`,
+`publication.rs` and Registry graph validator verbatim, using the matching
+Registry block limit and locked direct dependencies. It omitted the other
+Vision service libraries. The full Cargo target remains to be verified.
+
+| Phase | Runtime | p50 (µs) | p95 (µs) | p99 (µs) | Operations/s |
+|---|---|---:|---:|---:|---:|
+| JSON encode | Python | 42.08 | 45.38 | 72.92 | 23,127 |
+| JSON encode | Rust | 28.29 | 29.75 | 42.79 | 34,673 |
+| JSON decode | Python | 36.46 | 41.92 | 59.17 | 26,630 |
+| JSON decode | Rust | 19.54 | 25.79 | 33.33 | 47,708 |
+
+The native route check had a median p50 of 42 ns and a median p95 and p99
+of 84 ns, at the clock's measurement granularity. This pre-GOL check runs
+tenant, publication, kind, lane, retry and record-tenant validation on an
+already decoded command. The Python application p50 of 7.63 µs includes
+source parsing, construction of the GOL request, the fixture admission
+context and a mock sink invocation. Those two phases have different work
+and do not support a direct speedup ratio. The codec comparison covers only
+one payload shape and does not establish pipeline throughput.
+
 ## Service lifecycle baseline
 
 Use the existing unmodified pipeline assertions for every deployment mode.

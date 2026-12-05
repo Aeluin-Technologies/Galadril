@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+from pathlib import Path
 
 import pytest
 from admission_benchmark import run_benchmark, summarize_latency
@@ -26,6 +27,20 @@ def test_benchmark_measures_admission_and_serialization_separately() -> None:
     for phase in ("application", "encode", "decode"):
         assert report[phase]["samples"] == 10
         assert report[phase]["p99_ns"] >= report[phase]["p50_ns"] > 0
+
+
+def test_benchmark_exports_the_exact_timed_command(tmp_path: Path) -> None:
+    output = tmp_path / "command.json"
+    revision = "a" * 20
+    report = asyncio.run(
+        run_benchmark(
+            iterations=10, warmup=2, revision=revision, command_output=output
+        )
+    )
+
+    wire = output.read_bytes()
+    assert len(wire) == report["command_bytes"] == 9200
+    assert f'"pipeline":"benchmark/retail/{revision}"'.encode() in wire
 
 
 if __name__ == "__main__":

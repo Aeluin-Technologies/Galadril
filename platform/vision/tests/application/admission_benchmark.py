@@ -10,6 +10,7 @@ import resource
 import sys
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
+from pathlib import Path
 from time import perf_counter_ns, process_time_ns
 from typing import TypedDict
 
@@ -22,7 +23,7 @@ from galadril_vision.application.execution import (
 )
 from pydantic import JsonValue
 
-_ROUTE = "benchmark/retail/rev1"
+_ROUTE = "benchmark/retail"
 _SOURCE = "benchmark/raw/sales/row-1"
 _ADMISSION = "benchmark-handle"
 _RECEIPT: dict[str, JsonValue] = {"stored": True}
@@ -55,6 +56,9 @@ class AdmissionReport(TypedDict):
 
 
 class _Admission:
+    def __init__(self, revision: str) -> None:
+        self._revision = revision
+
     @asynccontextmanager
     async def bind(
         self,
@@ -65,7 +69,7 @@ class _Admission:
     ) -> AsyncGenerator[None]:
         if (
             request.source_object_id != f"raw:{_SOURCE}"
-            or request.pipeline_revision_id != "rev1"
+            or request.pipeline_revision_id != self._revision
             or admission != _ADMISSION
         ):
             raise ValueError("Benchmark admission scope changed")
@@ -79,14 +83,14 @@ class _Sink:
         return _RECEIPT
 
 
-def _command() -> PipelineCommand:
+def _command(revision: str) -> PipelineCommand:
     return PipelineCommand.model_validate(
         {
             "event_id": "00000000-0000-4000-8000-000000000001",
             "correlation_id": "00000000-0000-4000-8000-000000000002",
             "occurred_at": "2026-01-01T00:00:00Z",
             "tenant_id": "benchmark",
-            "pipeline": _ROUTE,
+            "pipeline": f"{_ROUTE}/{revision}",
             "step": "store",
             "step_type": "sink",
             "resource_class": "cpu",
@@ -99,14 +103,14 @@ def _command() -> PipelineCommand:
     )
 
 
-def _executor() -> PipelineExecutor:
+def _executor(revision: str) -> PipelineExecutor:
     return PipelineExecutor(
         (
             ExecutionRoute(
-                execution_id=_ROUTE,
+                execution_id=f"{_ROUTE}/{revision}",
                 tenant_id="benchmark",
                 pipeline_id="retail",
-                revision_id="rev1",
+                revision_id=revision,
                 steps=(
                     PipelineStep.model_validate(
                         {
@@ -119,7 +123,7 @@ def _executor() -> PipelineExecutor:
                 handlers={"store": _Sink()},
             ),
         ),
-        ontology_runtime=_Admission(),
+        ontology_runtime=_Admission(revision),
     )
 
 
@@ -162,7 +166,13 @@ def _measure(operation: Callable[[], object], iterations: int) -> LatencyReport:
     )
 
 
-async def run_benchmark(*, iterations: int, warmup: int) -> AdmissionReport:
+async def run_benchmark(
+    *,
+    iterations: int,
+    warmup: int,
+    revision: str = "rev1",
+    command_output: Path | None = None,
+) -> AdmissionReport:
     """Measures warm application, encode and decode on one prebuilt command.
 
     A local admission fixture and mock sink preserve the production application
@@ -174,9 +184,9 @@ async def run_benchmark(*, iterations: int, warmup: int) -> AdmissionReport:
             "Run requires 1–1,000,000 iterations and bounded warmup"
         )
 
-    command = _command()
+    command = _command(revision)
     started = perf_counter_ns()
-    executor = _executor()
+    executor = _executor(revision)
     result = await executor.process(command)
     cold_application_ns = perf_counter_ns() - started
     if result != _RECEIPT:
@@ -186,6 +196,8 @@ async def run_benchmark(*, iterations: int, warmup: int) -> AdmissionReport:
         return command.model_dump_json().encode("utf-8")
 
     encoded = encode()
+    if command_output is not None:
+        command_output.write_bytes(encoded)
 
     def decode() -> PipelineCommand:
         return PipelineCommand.model_validate_json(encoded)
@@ -226,19 +238,26 @@ async def run_benchmark(*, iterations: int, warmup: int) -> AdmissionReport:
 class _Options(argparse.Namespace):
     iterations: int = 20_000
     warmup: int = 1_000
+    revision: str = "rev1"
+    command_output: Path | None = None
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--warmup", type=int)
+    parser.add_argument("--revision")
+    parser.add_argument("--command-output", type=Path)
     options = _Options()
     parser.parse_args(namespace=options)
     print(
         json.dumps(
             asyncio.run(
                 run_benchmark(
-                    iterations=options.iterations, warmup=options.warmup
+                    iterations=options.iterations,
+                    warmup=options.warmup,
+                    revision=options.revision,
+                    command_output=options.command_output,
                 )
             )
         )
