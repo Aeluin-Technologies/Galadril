@@ -113,22 +113,17 @@ impl PostgresExecutionLedger {
         let command = lease.command();
         let tenant = command.publication().tenant_id();
         let mut transaction = self.tenant_transaction(tenant).await?;
-        let authorized = sqlx::query_scalar(
-            "SELECT lease_expires_at > pg_catalog.clock_timestamp()
-             FROM (
-                 SELECT lease_expires_at
-                 FROM public.pipeline_executions
-                 WHERE idempotency_key = $1 AND tenant_id = $2
-                   AND lease_token = $3 AND status = 'running'
-                 FOR UPDATE
-             ) AS fenced",
+        let authorized: bool = sqlx::query_scalar(
+            "SELECT public.vision_lock_execution_fence($1, $2, $3, $4, $5)",
         )
         .bind(command.idempotency_key())
+        .bind(lease.dispatch_token())
         .bind(tenant)
-        .bind(lease.token)
-        .fetch_optional(&mut *transaction)
+        .bind(command.publication().revision_id())
+        .bind(command.attempt())
+        .fetch_one(&mut *transaction)
         .await?;
-        if authorized != Some(true) {
+        if !authorized {
             return Err(LedgerError::LeaseLost);
         }
 

@@ -16,11 +16,13 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from structlog.stdlib import get_logger
 
 from galadril_vision.common.types import normalize_tenant_id
+from galadril_vision.connectors.postgres.fence import ExecutionFenceLost
 from galadril_vision.connectors.postgres.models import EMBEDDING_DIM, Base
 from galadril_vision.connectors.postgres.schema import vision_schema_sql
 
 if TYPE_CHECKING:
     from galadril_vision.common.config import PostgresConnectorConfig
+    from galadril_vision.connectors.postgres.fence import ExecutionFence
 
 logger = get_logger(__name__)
 
@@ -168,23 +170,31 @@ class PostgresClient:
 
     @asynccontextmanager
     async def tenant_connection(
-        self, tenant_id: str
+        self, tenant_id: str, *, execution_fence: ExecutionFence | None = None
     ) -> AsyncGenerator[AsyncConnection[TupleRow]]:
-        """Yields a transaction after installing fail-closed RLS context.
+        """Yield a tenant transaction with the optional native execution fence.
 
         Raises:
             RuntimeError: If the connection pool has not been initialized.
+            ExecutionFenceLost: If the native claim no longer owns writes.
         """
         if self._pool is None:
             raise RuntimeError("Pool not initialized. Call connect() first.")
 
         tenant_id_val = normalize_tenant_id(tenant_id)
+        if execution_fence is not None and (
+            execution_fence.tenant_id != tenant_id_val
+        ):
+            raise ExecutionFenceLost()
+
         async with self._pool.connection() as conn:
             async with conn.transaction():
                 await conn.execute(
                     "SELECT set_config('app.tenant_id', %s, true)",
                     (tenant_id_val,),
                 )
+                if execution_fence is not None:
+                    await execution_fence.lock(conn)
                 yield conn
 
     @asynccontextmanager

@@ -205,6 +205,11 @@ impl ExecutionLease {
     pub const fn command(&self) -> &ExecutionCommand {
         &self.command
     }
+
+    /// Returns the claim capability for a trusted sink's private request.
+    pub(crate) const fn dispatch_token(&self) -> Uuid {
+        self.token
+    }
 }
 
 /// Durable outcome of a claim made after live GOL admission.

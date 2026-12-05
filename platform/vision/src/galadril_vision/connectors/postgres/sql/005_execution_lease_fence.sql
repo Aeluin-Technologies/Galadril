@@ -37,3 +37,43 @@ CREATE POLICY tenant_isolation ON public.pipeline_executions FOR ALL
 REVOKE ALL ON public.pipeline_executions FROM PUBLIC;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.pipeline_executions
     TO galadril_app;
+
+-- Rust and trusted scientific sinks lock the same execution row until commit.
+CREATE OR REPLACE FUNCTION public.vision_lock_execution_fence(
+    expected_key TEXT,
+    expected_token UUID,
+    expected_tenant_id TEXT,
+    expected_revision TEXT,
+    expected_attempt INTEGER
+)
+RETURNS BOOLEAN
+LANGUAGE SQL
+VOLATILE
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $execution_fence$
+    SELECT COALESCE((
+        SELECT lease_expires_at > pg_catalog.clock_timestamp()
+        FROM (
+            SELECT lease_expires_at
+            FROM public.pipeline_executions
+            WHERE idempotency_key = expected_key
+              AND lease_token = expected_token
+              AND tenant_id = expected_tenant_id
+              AND publication_revision = expected_revision
+              AND attempt = expected_attempt
+              AND status = 'running'
+              AND tenant_id = NULLIF(
+                  pg_catalog.current_setting('app.tenant_id', TRUE), ''
+              )
+            FOR UPDATE
+        ) AS active_execution
+    ), FALSE);
+$execution_fence$;
+
+REVOKE ALL ON FUNCTION public.vision_lock_execution_fence(
+    TEXT, UUID, TEXT, TEXT, INTEGER
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.vision_lock_execution_fence(
+    TEXT, UUID, TEXT, TEXT, INTEGER
+) TO galadril_app;
