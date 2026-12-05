@@ -506,6 +506,7 @@ def test_authentication_login_observes_every_auth_response_and_never_retries_429
         "mfa_generation": 0,
         "iss": "https://aeluin.gravitalia.com",
         "aud": "galadril",
+        "exp": 2_000_000_000,
     }
     token = (
         "header."
@@ -579,7 +580,8 @@ def test_authentication_login_observes_every_auth_response_and_never_retries_429
             with pytest.raises(AssertionError, match="HTTP 429"):
                 await session.login("actor", "tenant")
         else:
-            assert await session.login("actor", "tenant") == token
+            login = await session.login("actor", "tenant")
+            assert login.token == token
 
     asyncio.run(exercise())
     assert requests == (
