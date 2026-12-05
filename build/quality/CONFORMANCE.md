@@ -81,6 +81,43 @@ identities. Work interrupted by the agent quota before completion remains in
 its original local worktree. The older findings for Tectonic's ZIP branch
 and libSQL's rustls-webpki branch remain open.
 
+The consolidated release test fixture now includes the required expiration
+claim and compares the issued value from the login result. On `359920270`,
+the complete E2E support target and all 335 targets selected by workspace
+coverage pass. The coverage receipt records Bazel 9.3.0 and exit 0. The CRAP
+gate returned exit 1 with 312 scores above 30, 1,148 review warnings, and 266
+unmeasured functions. The largest unmeasured groups are E2E and other tests
+(104), platform (64), frontend (31), and service code (31).
+[Support test](https://app.buildbuddy.io/invocation/22349827-eb62-49fc-8ddc-b33ae5585a47) ·
+[Workspace coverage and CRAP](https://app.buildbuddy.io/invocation/de77c08c-d87a-4808-86cf-cd2ac1fcb175).
+
+| Largest residual CRAP scores | Score |
+| --- | ---: |
+| Dashboard `usePermissions` | 3,703.81 |
+| Dashboard `useCommandBarLogic` | 2,793.93 |
+| Dashboard `useAdministration` | 2,556.09 |
+| Gateway `dispatch_tool` | 2,401.87 |
+| Gateway `authorize_effects` | 1,963.03 |
+
+On the initial published revision `7c7164b66`, the advisory Python gate and
+Ruff passed. The full strict report contains 175 diagnostics across 583
+analyzed files. Rust formatting, Clippy, compilation, Rustdoc, the intentional
+Rust violation controls and the frontend gates passed. The architecture gate
+reported eight outward adapter imports in Gateway's ChatTools test code.
+[Python](https://app.buildbuddy.io/invocation/753ed1dd-6e24-4f4a-9e4a-02d7d6ada155) ·
+[Rust](https://app.buildbuddy.io/invocation/947442cf-70cd-4aae-8345-977c0f237610) ·
+[Rustdoc](https://app.buildbuddy.io/invocation/02bba1c0-bab0-4a39-a03d-b75aa031aeec) ·
+[Frontend](https://app.buildbuddy.io/invocation/85aa646b-1801-46a8-9b27-f8a35dc5722a) ·
+[Architecture](https://app.buildbuddy.io/invocation/917278e4-453a-4b4a-b8a4-9640f60c908b).
+
+GitHub Actions confirms the same source fingerprint, 312 blocking scores and
+266 unmeasured functions. Its Python step passes with 175 BasedPyright
+diagnostics and the full report uploaded. Architecture and CRAP account for
+the observed engineering and coverage failures. The database image,
+compilation, Ruff, Rustfmt, Clippy, Rustdoc and negative Rust controls pass.
+[GitHub CI](https://github.com/Aeluin-Technologies/Galadril/actions/runs/47539122520) ·
+[GitHub coverage artifact](https://github.com/Aeluin-Technologies/Galadril/actions/runs/47539122520/artifacts/15941276037).
+
 ### Documentation gates and scope
 
 The workspace Rust engineering configuration denies `missing_errors_doc`,
