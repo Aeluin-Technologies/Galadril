@@ -16,28 +16,40 @@ use super::{ExecutionError, LocalOrchestrator, LocalPolicy, LocalProfile};
 use crate::supervisor::{Affinity, LifecycleError, Supervisor};
 use crate::wire::{Requirements, ResourceVector, RuntimeName};
 
+// Reply to each line before the controller sends the next request or closes stdin.
 const FIXTURE: &str = r#"
-    {
-        match($0, /"id":[0-9]+/)
-        id = substr($0, RSTART + 5, RLENGTH - 5)
-        match($0, /"worker":"[[:xdigit:]-]+"/)
-        worker = substr($0, RSTART + 10, RLENGTH - 11)
-        outcome = "{\"type\":\"ack\"}"
-        if ($0 ~ /"type":"execute"/) {
-            if ($0 ~ /"slow":true/) {
-                marker = ENVIRON["VISION_MARKER"]
-                gate = ENVIRON["VISION_GATE"]
-                print "active" > marker
-                close(marker)
-                while ((getline token < gate) != 1) close(gate)
-                close(gate)
-            }
-            outcome = "{\"type\":\"result\",\"output\":{\"id\":" id ",\"worker\":\"" worker "\",\"explicit\":\"" ENVIRON["VISION_FIXTURE"] "\",\"ambient_path\":\"" (("PATH" in ENVIRON) ? "inherited" : "absent") "\"}}"
-        }
-        if ($0 ~ /"entrypoint":"malformed"/) id++
-        print "{\"version\":1,\"id\":" id ",\"outcome\":" outcome "}"
-        fflush()
-    }
+    case "$(export -p)" in
+        *' PATH='*) ambient_path=inherited ;;
+        *) ambient_path=absent ;;
+    esac
+
+    while IFS= read -r frame; do
+        id=${frame#*'"id":'}
+        id=${id%%,*}
+        worker=${frame#*'"worker":"'}
+        worker=${worker%%'"'*}
+        case "$id" in ''|*[!0-9]*) exit 2 ;; esac
+        case "$worker" in ''|*[!0-9a-f-]*) exit 2 ;; esac
+
+        case "$frame" in
+            *'"type":"execute"'*)
+                case "$frame" in
+                    *'"slow":true'*)
+                        printf '%s\n' active > "$VISION_MARKER"
+                        while [ ! -s "$VISION_GATE" ]; do :; done
+                        ;;
+                esac
+                case "$frame" in
+                    *'"entrypoint":"malformed"'*) id=$((id + 1)) ;;
+                esac
+                printf '{"version":1,"id":%s,"outcome":{"type":"result","output":{"id":%s,"worker":"%s","explicit":"%s","ambient_path":"%s"}}}\n' \
+                    "$id" "$id" "$worker" "$VISION_FIXTURE" "$ambient_path"
+                ;;
+            *)
+                printf '{"version":1,"id":%s,"outcome":{"type":"ack"}}\n' "$id"
+                ;;
+        esac
+    done
 "#;
 
 fn affinity() -> Result<Affinity, Box<dyn Error>> {
@@ -50,7 +62,7 @@ fn affinity() -> Result<Affinity, Box<dyn Error>> {
 }
 
 fn start(idle_timeout: Duration) -> Result<LocalOrchestrator, Box<dyn Error>> {
-    start_with(idle_timeout, 1, None, "/usr/bin/awk")
+    start_with(idle_timeout, 1, None, "/bin/sh")
 }
 
 fn start_with(
@@ -80,7 +92,7 @@ fn start_with(
 
     let profile = LocalProfile::new(
         PathBuf::from(executable),
-        vec![OsString::from(FIXTURE)],
+        vec![OsString::from("-c"), OsString::from(FIXTURE)],
         environment,
     )?;
     let profiles =
@@ -206,7 +218,7 @@ async fn cancelled_caller_holds_capacity_until_native_execution_settles()
 -> Result<(), Box<dyn Error>> {
     let gate = Gate::new()?;
     let mut pool =
-        start_with(Duration::from_secs(5), 1, Some(&gate), "/usr/bin/awk")?;
+        start_with(Duration::from_secs(5), 1, Some(&gate), "/bin/sh")?;
     let requirements =
         Requirements::try_from(ResourceVector::new(1_000, 1_024, 0, 0))?;
     let entrypoint = RuntimeName::try_from("run")?;
@@ -263,7 +275,7 @@ async fn independent_workers_execute_in_parallel_within_capacity()
 -> Result<(), Box<dyn Error>> {
     let gate = Gate::new()?;
     let mut pool =
-        start_with(Duration::from_secs(5), 2, Some(&gate), "/usr/bin/awk")?;
+        start_with(Duration::from_secs(5), 2, Some(&gate), "/bin/sh")?;
     let requirements =
         Requirements::try_from(ResourceVector::new(1_000, 1_024, 0, 0))?;
     let entrypoint = RuntimeName::try_from("run")?;
@@ -396,7 +408,7 @@ async fn shutdown_drains_an_active_execution_after_the_caller_leaves()
 -> Result<(), Box<dyn Error>> {
     let gate = Gate::new()?;
     let mut pool =
-        start_with(Duration::from_secs(5), 1, Some(&gate), "/usr/bin/awk")?;
+        start_with(Duration::from_secs(5), 1, Some(&gate), "/bin/sh")?;
     let requirements =
         Requirements::try_from(ResourceVector::new(1_000, 1_024, 0, 0))?;
     let entrypoint = RuntimeName::try_from("run")?;

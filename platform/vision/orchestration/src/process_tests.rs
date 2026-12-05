@@ -171,8 +171,11 @@ async fn response_framing_distinguishes_invalid_and_truncated_frames()
 #[tokio::test]
 async fn malformed_worker_reply_terminates_session_and_requires_replacement()
 -> Result<(), Box<dyn Error>> {
-    let mut command = Command::new("awk");
-    command.arg(r#"{ print "123456789"; fflush() }"#);
+    let mut command = Command::new("/bin/sh");
+    command.args([
+        "-c",
+        "while IFS= read -r frame; do printf '%s\\n' 123456789; done",
+    ]);
     let mut process = Process::spawn(command, limit())?;
 
     assert!(matches!(
