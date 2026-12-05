@@ -1,4 +1,4 @@
-//! Native forward and filter steps bound to one immutable publication.
+//! Native forwarding, filtering and routing for one immutable publication.
 
 use std::sync::Arc;
 
@@ -6,11 +6,33 @@ use serde_json::{Map, Value};
 
 use super::WorkerServiceError;
 use crate::admission::AdmittedCommand;
-use crate::publication::{Publication, PublicationId, StepKind};
+use crate::publication::{
+    Publication, PublicationId, RoutingStrategy, StepDecision, StepKind,
+};
 
 #[path = "worker_service_filter.rs"]
 mod filter;
 use filter::Filter;
+
+#[path = "worker_service_metadata.rs"]
+mod metadata;
+use metadata::Metadata;
+
+const GOL_PARAMETERS: &[&str] = &[
+    "gol_transfer_symbol_key",
+    "gol_state_symbol_key",
+    "gol_derived_symbol_key",
+    "gol_required_symbols",
+    "gol_allowed_kinds",
+];
+
+fn business_parameters(
+    parameters: &Map<String, Value>,
+) -> impl Iterator<Item = (&String, &Value)> {
+    parameters
+        .iter()
+        .filter(|(key, _)| !GOL_PARAMETERS.contains(&key.as_str()))
+}
 
 /// A compiled operator-selected step requiring no scientific runtime.
 pub struct NativeBinding {
@@ -22,15 +44,17 @@ pub struct NativeBinding {
 enum Operation {
     Forward,
     Filter(Arc<Filter>),
+    Metadata(Metadata),
 }
 
 impl NativeBinding {
-    /// Compiles a native forward or filter step from the exact published
-    /// graph.
+    /// Compiles a forward, filter or metadata route from the published graph.
     ///
     /// # Errors
     ///
-    /// Rejects unknown steps, invalid filter conditions and plugin bindings.
+    /// Rejects unsupported strategies, invalid predicates and plugin bindings.
+    /// The Registry route contract currently publishes metadata, regex and
+    /// Scribe. Regex and Scribe require their existing execution adapters.
     pub fn compile(
         publication: &Publication,
         step: &str,
@@ -48,6 +72,18 @@ impl NativeBinding {
                 let filter = Filter::compile(route.parameters())
                     .map_err(|_| WorkerServiceError::InvalidNativeFilter)?;
                 Operation::Filter(Arc::new(filter))
+            },
+            StepKind::Route
+                if route.routing() == Some(RoutingStrategy::Metadata) =>
+            {
+                let metadata = Metadata::compile(route.parameters())
+                    .map_err(|_| WorkerServiceError::InvalidNativeRoute)?;
+                for branch in metadata.labels() {
+                    route
+                        .successors(StepDecision::Branch(branch))
+                        .map_err(|_| WorkerServiceError::InvalidNativeRoute)?;
+                }
+                Operation::Metadata(metadata)
             },
             _ => return Err(WorkerServiceError::UnsupportedStep),
         };
@@ -76,17 +112,27 @@ impl NativeBinding {
         &self,
         payload: &Map<String, Value>,
     ) -> Result<Map<String, Value>, WorkerServiceError> {
-        let output = payload.clone();
-        let Operation::Filter(filter) = &self.operation else {
-            return Ok(output);
-        };
-        let filter = Arc::clone(filter);
+        let mut output = payload.clone();
+        match &self.operation {
+            Operation::Forward => Ok(output),
+            Operation::Metadata(metadata) => {
+                let branch = metadata.branch(payload);
+                output.insert(
+                    "branch".to_owned(),
+                    Value::String(branch.to_owned()),
+                );
+                Ok(output)
+            },
+            Operation::Filter(filter) => {
+                let filter = Arc::clone(filter);
 
-        // A caller can stop waiting, but an independent blocking task owns the
-        // immutable predicate and input until the pure computation finishes.
-        tokio::task::spawn_blocking(move || evaluate(&filter, output))
-            .await
-            .map_err(|_| WorkerServiceError::NativeTask)
+                // The blocking task owns the predicate and payload through
+                // completion.
+                tokio::task::spawn_blocking(move || evaluate(&filter, output))
+                    .await
+                    .map_err(|_| WorkerServiceError::NativeTask)
+            },
+        }
     }
 }
 
@@ -98,3 +144,7 @@ fn evaluate(
     output.insert("filter_accepted".to_owned(), Value::Bool(accepted));
     output
 }
+
+#[cfg(test)]
+#[path = "worker_service_native_routing_tests.rs"]
+mod tests;

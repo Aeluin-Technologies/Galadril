@@ -4,17 +4,12 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+use super::business_parameters;
+
 #[path = "worker_service_casefold_data.rs"]
 mod casefold_data;
 
 const FILTER_CHARACTER_LIMIT: usize = 65_536;
-const GOL_PARAMETERS: &[&str] = &[
-    "gol_transfer_symbol_key",
-    "gol_state_symbol_key",
-    "gol_derived_symbol_key",
-    "gol_required_symbols",
-    "gol_allowed_kinds",
-];
 
 #[derive(Debug, Error)]
 #[error("invalid published native filter")]
@@ -28,9 +23,7 @@ impl Filter {
     pub(super) fn compile(
         parameters: &Map<String, Value>,
     ) -> Result<Self, InvalidFilter> {
-        let options = parameters
-            .iter()
-            .filter(|(key, _)| !GOL_PARAMETERS.contains(&key.as_str()))
+        let options = business_parameters(parameters)
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
 

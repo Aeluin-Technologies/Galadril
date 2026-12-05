@@ -349,6 +349,9 @@ pub enum WorkerServiceError {
     /// The published filter does not satisfy the native predicate schema.
     #[error("invalid published native filter")]
     InvalidNativeFilter,
+    /// The published route has invalid metadata predicates or branch labels.
+    #[error("invalid published native route")]
+    InvalidNativeRoute,
     /// The native filter task did not return a result.
     #[error("native filter task failed")]
     NativeTask,
@@ -447,7 +450,9 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
     /// On cancellation the broker delivery remains pending. The runtime
     /// adapter retains its reservation until native work settles. Only the
     /// active ledger fence can commit an outcome, and each actual broker send
-    /// holds a fresh Gateway permit for the same calculation.
+    /// holds a fresh Gateway permit for the same calculation. A cached result
+    /// requires the original Gateway admission. Loss of that calculation
+    /// during a Gateway restart fails replay closed.
     ///
     /// # Errors
     ///
