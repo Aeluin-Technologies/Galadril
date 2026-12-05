@@ -3,7 +3,7 @@
 use serde_json::{Map, Number, Value};
 use thiserror::Error;
 
-use super::business_parameters;
+use super::{business_parameters, value_at};
 
 #[derive(Debug, Error)]
 #[error("invalid published metadata route")]
@@ -75,17 +75,6 @@ fn label<'a>(
         .and_then(Value::as_str)
         .filter(|value| (1..=128).contains(&value.chars().take(129).count()))
         .ok_or(InvalidMetadata)
-}
-
-fn value_at<'a>(
-    payload: &'a Map<String, Value>,
-    path: &[Box<str>],
-) -> Option<&'a Value> {
-    let (first, rest) = path.split_first()?;
-    rest.iter()
-        .try_fold(payload.get(first.as_ref())?, |value, key| {
-            value.as_object()?.get(key.as_ref())
-        })
 }
 
 enum Scalar {

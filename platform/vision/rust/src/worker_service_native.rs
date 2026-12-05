@@ -136,6 +136,17 @@ impl NativeBinding {
     }
 }
 
+pub(super) fn value_at<'a>(
+    payload: &'a Map<String, Value>,
+    path: &[Box<str>],
+) -> Option<&'a Value> {
+    let (first, rest) = path.split_first()?;
+    rest.iter()
+        .try_fold(payload.get(first.as_ref())?, |value, key| {
+            value.as_object()?.get(key.as_ref())
+        })
+}
+
 fn evaluate(
     filter: &Filter,
     mut output: Map<String, Value>,

@@ -28,13 +28,17 @@ use crate::ledger::{
     PersistedFailure,
 };
 use crate::publication::{
-    Publication, PublicationCatalog, PublicationId, ResourceClass, StepKind,
-    StepRoute,
+    Publication, PublicationCatalog, PublicationId, ResourceClass,
+    RoutingStrategy, StepKind, StepRoute,
 };
 
 #[path = "worker_service_native.rs"]
 mod native;
 pub use native::NativeBinding;
+
+#[path = "worker_service_regex.rs"]
+mod regex;
+use regex::RegexAuthority;
 
 #[path = "worker_service_wire.rs"]
 mod wire;
@@ -53,6 +57,7 @@ enum ScientificStep {
     Inference,
     ReadOnlyResolution,
     TransactionalSink,
+    RegexRoute(RegexAuthority),
 }
 
 impl ScientificBinding {
@@ -114,6 +119,65 @@ impl ScientificBinding {
         }
     }
 
+    /// Binds the approved Python regex classifier to a published route.
+    ///
+    /// The worker executes the pinned pattern. Rust validates and applies
+    /// its decision using the original admitted command.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unsupported strategies, plugin capabilities, or invalid
+    /// configured branch labels and input fields.
+    pub fn regex_route(
+        publication: &Publication,
+        step: RuntimeName,
+        profile: RuntimeName,
+        requirements: Requirements,
+    ) -> Result<Self, WorkerServiceError> {
+        let route = publication
+            .step(step.as_str())
+            .filter(|route| {
+                route.kind() == StepKind::Route &&
+                    route.routing() == Some(RoutingStrategy::Regex) &&
+                    route.capability_id().is_none()
+            })
+            .ok_or(WorkerServiceError::UnsupportedStep)?;
+        let authority = RegexAuthority::compile(route)
+            .map_err(|_| WorkerServiceError::InvalidNativeRoute)?;
+
+        Ok(Self {
+            publication: publication.identity().clone(),
+            step,
+            profile,
+            requirements,
+            kind: ScientificStep::RegexRoute(authority),
+        })
+    }
+
+    fn decode_result(
+        &self,
+        original: &Map<String, Value>,
+        reply: Map<String, Value>,
+    ) -> ScientificOutcome {
+        let invalid = || {
+            ScientificOutcome::diagnostic(
+                ErrorCode::InvalidResult,
+                VisionPhase::Result,
+            )
+        };
+        match (&self.kind, serde_json::from_value(Value::Object(reply))) {
+            (
+                ScientificStep::RegexRoute(authority),
+                Ok(ScientificOutcome::Completed { output }),
+            ) => authority
+                .project(original, output)
+                .map(|output| ScientificOutcome::Completed { output })
+                .unwrap_or_else(|_| invalid()),
+            (_, Ok(outcome)) => outcome,
+            (_, Err(_)) => invalid(),
+        }
+    }
+
     fn is_sink(&self) -> bool {
         matches!(self.kind, ScientificStep::TransactionalSink)
     }
@@ -136,6 +200,12 @@ impl ScientificBinding {
             (ScientificStep::ReadOnlyResolution, StepKind::Resolve) |
             (ScientificStep::TransactionalSink, StepKind::Sink)
                 if step.capability_id().is_none() =>
+            {
+                "no-model"
+            },
+            (ScientificStep::RegexRoute(_), StepKind::Route)
+                if step.routing() == Some(RoutingStrategy::Regex) &&
+                    step.capability_id().is_none() =>
             {
                 "no-model"
             },
@@ -349,7 +419,7 @@ pub enum WorkerServiceError {
     /// The published filter does not satisfy the native predicate schema.
     #[error("invalid published native filter")]
     InvalidNativeFilter,
-    /// The published route has invalid metadata predicates or branch labels.
+    /// The published route has invalid parameters or branch labels.
     #[error("invalid published native route")]
     InvalidNativeRoute,
     /// The native filter task did not return a result.
@@ -691,13 +761,9 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         };
 
         match output {
-            Ok(object) => Ok(serde_json::from_value(Value::Object(object))
-                .unwrap_or_else(|_| {
-                    ScientificOutcome::diagnostic(
-                        ErrorCode::InvalidResult,
-                        VisionPhase::Result,
-                    )
-                })),
+            Ok(object) => {
+                Ok(binding.decode_result(delivery.command().payload(), object))
+            },
             Err(RuntimeDispatchError::Backpressure) => {
                 Err(WorkerServiceError::Backpressure)
             },
