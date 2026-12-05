@@ -304,6 +304,17 @@ class WireTest(unittest.TestCase):
             b'{"version":1,"id":3,"outcome":{"type":"status","state":"unknown"}}\n',
         )
 
+    def test_wire_version_requires_an_integer_one(self) -> None:
+        for version in (b"true", b"1.0", b"2"):
+            frame = (
+                b'{"version":'
+                + version
+                + b',"id":7,"operation":{"type":"status","worker":"w1"}}\n'
+            )
+            with self.subTest(version=version):
+                with self.assertRaises(WireError):
+                    serve(io.BytesIO(frame), io.BytesIO(), lambda _: Ack())
+
     def test_unframed_or_unrecognizable_request_closes_the_session(
         self,
     ) -> None:

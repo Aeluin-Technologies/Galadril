@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 DEFAULT_FRAME_BYTES = 1024 * 1024
 
 type Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:/-]{1,128}$")]
+type VersionOne = Annotated[int, Field(ge=1, le=1)]
 type UInt64 = Annotated[int, Field(ge=0, le=2**64 - 1)]
 type PositiveUInt64 = Annotated[int, Field(gt=0, le=2**64 - 1)]
 type ErrorCode = Literal[
@@ -90,7 +91,7 @@ type Operation = Annotated[
 class _Header(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, extra="ignore")
 
-    version: Literal[1]
+    version: VersionOne
     id: UInt64
 
 
