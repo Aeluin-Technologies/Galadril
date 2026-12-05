@@ -125,6 +125,17 @@ Missing measurements, invalid receipts and failures during collection still
 block the coverage job. Older results below show the policy used when those
 runs took place. Local `crap` remains strict by default.
 
+The first advisory run completed coverage with exit 0. Its 308 scores
+above 30 are warnings, and 268 missing measurements keep the gate red.
+[Advisory coverage](https://app.buildbuddy.io/invocation/03dc5d57-bf49-47c9-b2e2-c7f4ec2b815c).
+
+An earlier presubmit reported all 352 tests passing, but Bazel rejected two
+actions that produced identical bytecode paths for the authorization test
+entry point. The live Docker target now owns that output. The lightweight
+contract target uses the same source and retains its pytest selection.
+[Presubmit diagnostic](https://app.buildbuddy.io/invocation/d588484a-d306-4e5b-9273-5a256a0218c1) ·
+[Joint replay](https://app.buildbuddy.io/invocation/83b23f99-c859-4eba-8fe6-b7ca2fa69386).
+
 #### Targeted follow-up on high-CRAP paths
 
 The command palette obtains upload tickets through the Dashboard's same-origin

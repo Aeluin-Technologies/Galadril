@@ -537,6 +537,8 @@ py_test(
     srcs = ["test_pipeline_authorization.py"],
     main = "test_pipeline_authorization.py",
     args = ["-k", "contract"],
+    # The live Docker target owns the bytecode output for this shared entry point.
+    precompile = "disabled",
     deps = [":e2e_authentication", ":empirical_scenario_support", ":gateway_scenario", ":pipeline_authorization", "@pip//httpx", "@pip//pytest"],
 )
 
