@@ -73,6 +73,12 @@ impl RuntimeName {
     }
 }
 
+impl std::borrow::Borrow<str> for RuntimeName {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl TryFrom<String> for RuntimeName {
     type Error = WireError;
 

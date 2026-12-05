@@ -36,7 +36,7 @@ use crate::ingress::{DispatchError, entry_commands};
 use crate::ingress_observation::{NormalizationError, normalize_intake};
 use crate::kafka::{BrokerError, BrokerTarget, KafkaPublisher, trace_context};
 use crate::publication::{
-    Publication, PublicationCatalog, ResourceClass, StepKind,
+    Publication, PublicationCatalog, PublicationId, ResourceClass, StepKind,
 };
 
 const MAX_RECORD_BYTES: usize = 1_048_576;
@@ -204,12 +204,7 @@ impl IngressDecoder {
         message: &BorrowedMessage<'_>,
         occurred_at: DateTime<Utc>,
     ) -> Result<Vec<PipelineCommand>, IngressError> {
-        let headers = message
-            .headers()
-            .into_iter()
-            .flat_map(Headers::iter)
-            .map(|header| (header.key, header.value));
-        let identity = parse_publication_headers(headers)?;
+        let identity = source_identity(message)?;
         let publication = catalogue
             .get(&identity)
             .ok_or(AdmissionError::UnknownPublication)?;
@@ -301,6 +296,30 @@ pub struct IngressKafka {
 
 /// A broker-owned raw record whose offset has not advanced.
 pub struct SourceDelivery<'a>(BorrowedMessage<'a>);
+
+impl SourceDelivery<'_> {
+    /// Returns the immutable source publication declared by Intake's headers.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing or inconsistent publication headers.
+    pub fn publication_identity(
+        &self,
+    ) -> Result<PublicationId, AdmissionError> {
+        source_identity(&self.0)
+    }
+}
+
+fn source_identity(
+    message: &BorrowedMessage<'_>,
+) -> Result<PublicationId, AdmissionError> {
+    let headers = message
+        .headers()
+        .into_iter()
+        .flat_map(Headers::iter)
+        .map(|header| (header.key, header.value));
+    parse_publication_headers(headers)
+}
 
 impl IngressKafka {
     /// Creates a source consumer and a bounded, single-flight schema cache.

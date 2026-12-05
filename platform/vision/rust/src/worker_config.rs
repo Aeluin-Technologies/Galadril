@@ -5,7 +5,9 @@ use std::num::{NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use galadril_vision::publication::{PublicationError, PublicationId};
+use galadril_vision::publication::{
+    PublicationError, PublicationId, ResourceClass,
+};
 use serde::Deserialize;
 use thiserror::Error;
 use vision_orchestration::pool::{LocalPolicy, LocalProfile, ProfileError};
@@ -23,7 +25,8 @@ pub(crate) struct WorkerConfig {
     pub(crate) gateway_key_file: PathBuf,
     pub(crate) brokers: String,
     pub(crate) consumer_group: String,
-    pub(crate) publication: PublicationConfig,
+    pub(crate) lane: ResourceClass,
+    pub(crate) publications: Vec<PublicationConfig>,
     pub(crate) runtime: Option<RuntimeConfig>,
     pub(crate) database_connections: NonZeroU32,
     pub(crate) lease_seconds: NonZeroU64,
@@ -162,6 +165,8 @@ pub(crate) enum ConfigurationError {
         "the configured Registry revision or supported step is not published"
     )]
     Publication,
+    #[error("the worker lane needs at least one unique matching step binding")]
+    Binding,
     #[error(
         "the scientific route requires a runtime, profile and resource reservation"
     )]

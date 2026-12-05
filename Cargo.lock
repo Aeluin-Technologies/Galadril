@@ -2930,6 +2930,7 @@ dependencies = [
  "schema_registry_converter",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "testcontainers-modules",
  "thiserror 2.0.21",

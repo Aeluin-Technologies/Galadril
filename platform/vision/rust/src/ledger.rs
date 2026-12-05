@@ -151,9 +151,9 @@ impl ExecutionCommand {
         admission: &str,
         payload: &Map<String, Value>,
     ) -> Result<Self, LedgerError> {
-        if admission.is_empty()
-            || admission.trim() != admission
-            || admission.chars().count() > 4096
+        if admission.is_empty() ||
+            admission.trim() != admission ||
+            admission.chars().count() > 4096
         {
             return Err(LedgerError::InvalidCommand);
         }

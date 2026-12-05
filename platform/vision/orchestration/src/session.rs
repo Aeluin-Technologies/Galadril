@@ -23,6 +23,7 @@ use crate::wire::{
 /// keep their reserved work in the direct process, including its threads.
 /// Resources delegated to subprocesses or external executors require a backend
 /// with separate termination evidence.
+#[derive(Clone)]
 pub struct LocalProfile {
     program: PathBuf,
     args: Vec<OsString>,

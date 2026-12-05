@@ -129,8 +129,8 @@ impl Transport {
             Self::Local(pool) => pool.shutdown().await?,
             Self::Ray(driver) => {
                 let report = driver.shutdown().await?;
-                if !report.unconfirmed_workers().is_empty()
-                    || report.driver_exit() != DriverExit::Graceful
+                if !report.unconfirmed_workers().is_empty() ||
+                    report.driver_exit() != DriverExit::Graceful
                 {
                     return Err(
                         "Ray benchmark did not confirm worker and driver exit"

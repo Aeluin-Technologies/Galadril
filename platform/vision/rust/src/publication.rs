@@ -500,7 +500,7 @@ impl Publication {
             .map_err(|_| PublicationError::InvalidDefinition)?;
         validate_pipeline_structure(&value)
             .map_err(|_| PublicationError::InvalidDefinition)?;
-        let definition: Definition = serde_json::from_value(value)
+        let definition: Definition = serde_json::from_slice(definition)
             .map_err(|_| PublicationError::InvalidDefinition)?;
 
         Self::compile(identity, definition)
