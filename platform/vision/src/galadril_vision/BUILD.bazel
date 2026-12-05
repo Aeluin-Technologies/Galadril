@@ -126,6 +126,7 @@ py_layer_tier(
         "@pip//triton:triton": "triton",
         "@pip//uvloop:uvloop": "uvloop",
     },
+    visibility = ["//platform/vision/rust:__pkg__"],
 )
 
 py_image_layer(

@@ -1,6 +1,7 @@
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load(":images.bzl", "vision_images")
 
 rust_library(
     name = "vision",
@@ -46,3 +47,5 @@ rust_test(
 )
 
 engineering_rust_docs(["vision", "worker"])
+
+vision_images()
