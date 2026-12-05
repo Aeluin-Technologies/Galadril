@@ -1,0 +1,370 @@
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use serde_json::{Value, json};
+
+use super::*;
+
+type Exchange = (Rpc, Value, Result<Value, GolError>);
+
+struct Script {
+    calls: Mutex<VecDeque<Exchange>>,
+}
+
+impl Script {
+    fn new<const N: usize>(calls: [Exchange; N]) -> Self {
+        Self {
+            calls: Mutex::new(VecDeque::from(calls)),
+        }
+    }
+
+    fn remaining(&self) -> Result<usize, GolError> {
+        self.calls
+            .lock()
+            .map(|calls| calls.len())
+            .map_err(|_| GolError::Unavailable)
+    }
+}
+
+impl Transport for Script {
+    async fn post<P: Serialize + Sync, R: DeserializeOwned>(
+        &self,
+        rpc: Rpc,
+        payload: &P,
+    ) -> Result<R, GolError> {
+        let (expected, fields, response) = self
+            .calls
+            .lock()
+            .map_err(|_| GolError::Unavailable)?
+            .pop_front()
+            .ok_or(GolError::Unavailable)?;
+        assert_eq!(rpc, expected);
+        let wire =
+            serde_json::to_value(payload).map_err(|_| GolError::Invalid)?;
+        if let Some(fields) = fields.as_object() {
+            for (name, value) in fields {
+                assert_eq!(wire.get(name), Some(value));
+            }
+        }
+        if rpc == Rpc::Resume {
+            assert_eq!(wire.get("metadataTarget"), None);
+            assert_eq!(wire.get("admission"), None);
+        }
+        serde_json::from_value(response?).map_err(|_| GolError::Unavailable)
+    }
+}
+
+const ADMISSION: &str = "0123456789abcdef0123456789abcdef";
+const AUTH: CommandAdmission<'_> = CommandAdmission::Admission(ADMISSION);
+
+fn scope(block: &str, path: &str) -> Result<GolTransferScope, GolError> {
+    GolTransferScope::new(
+        "tenant",
+        "pipeline",
+        "revision",
+        block,
+        path,
+        "archive::Document",
+    )
+}
+
+fn source() -> Result<GolTransferScope, GolError> {
+    scope("extract", "s3://raw/tenant/unicode%2Fname/../value")
+}
+
+fn lease(tenant: &str) -> Value {
+    json!({
+        "contextId": "context",
+        "generationId": "generation",
+        "tenantId": tenant,
+        "symbols": [{"key":"archive::Document", "kind":"entity"}]
+    })
+}
+
+fn open() -> Exchange {
+    (
+        Rpc::Open,
+        json!({
+            "tenantId": "tenant",
+            "pipelineId": "pipeline",
+            "pipelineRevisionId": "revision",
+            "blockId": "extract",
+            "sourceObjectId": "raw:tenant/unicode%2Fname/../value",
+            "admission": ADMISSION,
+            "metadataTarget": "archive::Document"
+        }),
+        Ok(lease("tenant")),
+    )
+}
+
+fn begin(command_id: Uuid, receipt: Value) -> Exchange {
+    (
+        Rpc::Begin,
+        json!({
+            "contextId": "context",
+            "generationId": "generation",
+            "effects": [{
+                "operation":"transfer", "target":"archive::Document",
+                "destination":"kafka", "purpose":"pipeline_dispatch",
+                "handoff":{"blockId":"sink", "commandId": command_id}
+            }]
+        }),
+        Ok(json!({"allowed":true, "permit":"permit", "receipts":receipt})),
+    )
+}
+
+fn finish(succeeded: bool) -> Exchange {
+    (
+        Rpc::Finish,
+        json!({
+            "contextId": "context",
+            "generationId": "generation",
+            "completion": "permit",
+            "succeeded": succeeded
+        }),
+        Ok(json!({"allowed":true, "permit":null, "receipts":[]})),
+    )
+}
+
+#[test]
+fn rejects_cross_tenant_uri_and_preserves_exact_source_key()
+-> Result<(), GolError> {
+    for suspect in [
+        "s3://raw/another/object",
+        "s3://raw@other/tenant/object",
+        "s3://raw/tenant/object#fragment",
+        "s3://raw/tenant/object?query",
+    ] {
+        assert!(scope("extract", suspect).is_err());
+    }
+    assert_eq!(
+        source()?.resource.source_object_id.as_ref(),
+        "raw:tenant/unicode%2Fname/../value"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn signed_lineage_is_resumed_then_opened_before_claim()
+-> Result<(), GolError> {
+    let command_id = Uuid::from_u128(42);
+    let gateway = Script::new([
+        (
+            Rpc::Resume,
+            json!({
+                "commandId": command_id, "lineage": "signed-proof",
+                "pipelineRevisionId": "revision"
+            }),
+            Ok(json!({"admission":ADMISSION})),
+        ),
+        open(),
+    ]);
+    authorize(
+        &gateway,
+        source()?,
+        CommandAdmission::Lineage {
+            proof: "signed-proof",
+            command_id,
+        },
+    )
+    .await?;
+    assert_eq!(gateway.remaining()?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lease_for_a_different_tenant_never_admits_claim()
+-> Result<(), GolError> {
+    let gateway = Script::new([(Rpc::Open, json!({}), Ok(lease("another")))]);
+    assert!(matches!(
+        authorize(&gateway, source()?, AUTH).await,
+        Err(GolError::Denied)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn broker_send_occurs_between_fresh_permit_and_completion()
+-> Result<(), GolError> {
+    let command_id = Uuid::from_u128(42);
+    let gateway = Script::new([
+        open(),
+        open(),
+        begin(command_id, json!(["signed-handoff"])),
+        finish(true),
+    ]);
+    let command = authorize(&gateway, source()?, AUTH).await?;
+    let sink = scope("sink", "s3://raw/tenant/unicode%2Fname/../value")?;
+    let script = &gateway;
+    let value = publish(
+        &gateway,
+        &command,
+        Some(GolHandoff::new(&sink, command_id)),
+        |proof| async move {
+            assert_eq!(script.remaining()?, 1);
+            assert_eq!(
+                proof.as_ref().map(GolLineage::as_str),
+                Some("signed-handoff")
+            );
+            Ok::<_, GolError>(42)
+        },
+    )
+    .await;
+
+    assert_eq!(value.ok(), Some(42));
+    assert_eq!(gateway.remaining()?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_signed_handoff_finishes_failed_without_touching_broker()
+-> Result<(), GolError> {
+    let command_id = Uuid::from_u128(42);
+    let gateway = Script::new([
+        open(),
+        open(),
+        begin(command_id, json!([null])),
+        finish(false),
+    ]);
+    let command = authorize(&gateway, source()?, AUTH).await?;
+    let sink = scope("sink", "s3://raw/tenant/unicode%2Fname/../value")?;
+    let result = publish(
+        &gateway,
+        &command,
+        Some(GolHandoff::new(&sink, command_id)),
+        |_| async { Err::<(), _>("broker called") },
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(GolPublishError::Authorization(GolError::Denied))
+    ));
+    assert_eq!(gateway.remaining()?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn execution_requirements_follow_published_selectors_and_kinds()
+-> Result<(), GolError> {
+    let contract = GolExecutionContract::from_parameters(
+        json!({
+            "gol_required_symbols":["archive::State"],
+            "gol_state_symbol_key":"archive::State",
+            "gol_transfer_symbol_key":"archive::Document",
+            "gol_allowed_kinds":["entity", "attribute"]
+        })
+        .as_object()
+        .ok_or(GolError::Invalid)?,
+    )?;
+    let projection = |kind: &str| {
+        json!({
+            "contextId": "context",
+            "generationId": "generation",
+            "tenantId": "tenant",
+            "symbols": [
+                {"key": "archive::State", "kind": kind},
+                {"key": "archive::Document", "kind": "entity"}
+            ]
+        })
+    };
+    let requests = Script::new([
+        open(),
+        (Rpc::Open, json!({}), Ok(projection("attribute"))),
+        (Rpc::Open, json!({}), Ok(projection("action"))),
+        (Rpc::Open, json!({}), Ok(lease("tenant"))),
+    ]);
+    let command = authorize(&requests, source()?, AUTH).await?;
+    authorize_execution(&requests, &command, &contract).await?;
+    for _ in 0..2 {
+        assert!(matches!(
+            authorize_execution(&requests, &command, &contract).await,
+            Err(GolError::Denied)
+        ));
+    }
+    assert_eq!(requests.remaining()?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn revoked_replayed_command_cannot_publish() -> Result<(), GolError> {
+    let gateway =
+        Script::new([open(), (Rpc::Open, json!({}), Err(GolError::Denied))]);
+    let command = authorize(&gateway, source()?, AUTH).await?;
+    let result = publish(&gateway, &command, None, |_| async {
+        Err::<(), _>("broker called")
+    })
+    .await;
+    assert!(matches!(
+        result,
+        Err(GolPublishError::Authorization(GolError::Denied))
+    ));
+    assert_eq!(gateway.remaining()?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn delivery_ack_and_completion_failure_remain_distinct()
+-> Result<(), GolError> {
+    let command_id = Uuid::from_u128(42);
+    let gateway = Script::new([
+        open(),
+        open(),
+        begin(command_id, json!(["signed-handoff"])),
+        (
+            Rpc::Finish,
+            json!({"succeeded":true}),
+            Err(GolError::Unavailable),
+        ),
+    ]);
+    let command = authorize(&gateway, source()?, AUTH).await?;
+    let sink = scope("sink", "s3://raw/tenant/unicode%2Fname/../value")?;
+    let result = publish(
+        &gateway,
+        &command,
+        Some(GolHandoff::new(&sink, command_id)),
+        |_| async { Ok::<_, GolError>(42) },
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(GolPublishError::Completion(GolError::Unavailable))
+    ));
+    assert_eq!(gateway.remaining()?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unconfirmed_delivery_cancellation_leaves_the_host_permit_held()
+-> Result<(), GolError> {
+    let command_id = Uuid::from_u128(42);
+    let gateway = Script::new([
+        open(),
+        open(),
+        begin(command_id, json!(["signed-handoff"])),
+    ]);
+    let command = authorize(&gateway, source()?, AUTH).await?;
+    let sink = scope("sink", "s3://raw/tenant/unicode%2Fname/../value")?;
+    let (sending, started) = tokio::sync::oneshot::channel();
+    {
+        let operation = publish(
+            &gateway,
+            &command,
+            Some(GolHandoff::new(&sink, command_id)),
+            |_| async {
+                sending.send(()).map_err(|_| GolError::Unavailable)?;
+                std::future::pending::<Result<(), GolError>>().await
+            },
+        );
+        tokio::pin!(operation);
+        tokio::select! {
+            result = &mut operation => {
+                let _ = result;
+                return Err(GolError::Invalid);
+            },
+            result = started => result.map_err(|_| GolError::Unavailable)?,
+        }
+    }
+    assert_eq!(gateway.remaining()?, 0);
+    Ok(())
+}
