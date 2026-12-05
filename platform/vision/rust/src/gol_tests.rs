@@ -358,10 +358,7 @@ async fn unconfirmed_delivery_cancellation_leaves_the_host_permit_held()
         );
         tokio::pin!(operation);
         tokio::select! {
-            result = &mut operation => {
-                let _ = result;
-                return Err(GolError::Invalid);
-            },
+            _ = &mut operation => return Err(GolError::Invalid),
             result = started => result.map_err(|_| GolError::Unavailable)?,
         }
     }
