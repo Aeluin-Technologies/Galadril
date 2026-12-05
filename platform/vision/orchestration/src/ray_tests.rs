@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::fs;
 use std::future::ready;
+use std::net::{SocketAddr, TcpStream};
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -347,40 +348,53 @@ async fn dropping_a_caller_does_not_cancel_native_work_or_relaunch_the_driver()
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "requires an installed Ray 2.59 environment and local loopback sockets"]
-async fn rust_drives_the_managed_cpu_ray_actor_to_confirmed_exit()
--> Result<(), Box<dyn Error>> {
+fn ray_fixture_command() -> Result<Command, Box<dyn Error>> {
     let interpreter = std::env::var_os("VISION_RAY_TEST_PYTHON").ok_or(
         "set VISION_RAY_TEST_PYTHON to the locked Python interpreter",
     )?;
-    let adapter =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../execution_adapter");
+    let manifest = option_env!("CARGO_MANIFEST_DIR")
+        .ok_or("the fixture must run from the orchestration Cargo target")?;
+    let adapter = Path::new(manifest).join("../execution_adapter");
     let mut command = Command::new(interpreter);
     command
         .arg(adapter.join("tests/test_managed_ray.py"))
-        .arg("--run-managed-ray")
         .env("PYTHONPATH", &adapter)
         .env("RAY_AUTH_MODE", "token")
-        .env("RAY_AUTH_TOKEN", Uuid::new_v4().to_string())
         .env("RAY_USAGE_STATS_ENABLED", "0")
         .env("RAY_ENABLE_UV_RUN_RUNTIME_ENV", "0");
 
-    let capacity = ResourceVector::new(100, 1024, 0, 0);
-    let limits = RayLimits {
+    Ok(command)
+}
+
+fn ray_fixture_limits(
+    workers: NonZeroUsize,
+) -> Result<RayLimits, Box<dyn Error>> {
+    let capacity = ResourceVector::new(200, 2048, 0, 0);
+    Ok(RayLimits {
         capacity,
         tenant_capacity: capacity,
-        worker_limit: NonZeroUsize::MIN,
+        worker_limit: workers,
         queue_capacity: NonZeroU16::MIN,
         max_frame_bytes: NonZeroUsize::try_from(1024 * 1024)?,
         idle_timeout: Duration::from_secs(60),
         operation_timeout: Duration::from_secs(60),
-    };
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires an installed Ray 2.59 environment and local loopback sockets"]
+async fn rust_drives_the_managed_cpu_ray_actor_to_confirmed_exit()
+-> Result<(), Box<dyn Error>> {
+    let mut command = ray_fixture_command()?;
+    command
+        .arg("--run-managed-ray")
+        .env("RAY_AUTH_TOKEN", Uuid::new_v4().to_string());
+    let limits = ray_fixture_limits(NonZeroUsize::MIN)?;
     let mut driver = RayOrchestrator::spawn(command, limits)?;
     let output = driver
         .execute(
             affinity("tenant-a")?,
-            Requirements::try_from(capacity)?,
+            Requirements::try_from(ResourceVector::new(100, 1024, 0, 0))?,
             RuntimeName::try_from("predict")?,
             Map::from_iter([("batch".to_owned(), Value::from(1))]),
         )
@@ -392,6 +406,70 @@ async fn rust_drives_the_managed_cpu_ray_actor_to_confirmed_exit()
     let report = driver.shutdown().await?;
     assert!(report.unconfirmed_workers().is_empty());
     assert_eq!(report.driver_exit(), DriverExit::Graceful);
+
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated external Ray 2.59 head"]
+async fn rust_drives_external_cpu_ray_actors_without_stopping_the_head()
+-> Result<(), Box<dyn Error>> {
+    let address = std::env::var("VISION_RAY_TEST_ADDRESS")?;
+    let endpoint: SocketAddr = address.trim_start_matches("ray://").parse()?;
+    let gcs: SocketAddr =
+        std::env::var("VISION_RAY_TEST_GCS_ENDPOINT")?.parse()?;
+    if !endpoint.ip().is_loopback() || !gcs.ip().is_loopback() {
+        return Err(
+            "the external Ray fixture must use loopback endpoints".into()
+        );
+    }
+
+    let mut command = ray_fixture_command()?;
+    command.arg("--run-distributed-ray").arg(address);
+    let worker_count = NonZeroUsize::try_from(2)?;
+    let mut driver =
+        RayOrchestrator::spawn(command, ray_fixture_limits(worker_count)?)?;
+    let requirements =
+        Requirements::try_from(ResourceVector::new(100, 1024, 0, 0))?;
+    let entrypoint = RuntimeName::try_from("predict")?;
+    let input =
+        Map::from_iter([("check_affinity".to_owned(), Value::Bool(true))]);
+    let first = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            input.clone(),
+        )
+        .await?;
+    let warm = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            input.clone(),
+        )
+        .await?;
+    let isolated = driver
+        .execute(affinity("tenant-b")?, requirements, entrypoint, input)
+        .await?;
+
+    assert_eq!(first.get("model"), Some(&Value::from("model-1")));
+    let instance = first
+        .get("instance_id")
+        .ok_or("missing initial actor identity")?;
+    assert_eq!(warm.get("instance_id"), Some(instance));
+    assert_ne!(
+        isolated
+            .get("instance_id")
+            .ok_or("missing isolated actor identity")?,
+        instance
+    );
+    let report = driver.shutdown().await?;
+    assert!(report.unconfirmed_workers().is_empty());
+    assert_eq!(report.driver_exit(), DriverExit::Graceful);
+
+    let _alive = TcpStream::connect_timeout(&gcs, Duration::from_secs(2))?;
 
     Ok(())
 }

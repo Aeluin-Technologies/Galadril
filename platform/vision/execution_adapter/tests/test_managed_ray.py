@@ -28,6 +28,7 @@ from galadril_execution_adapter.wire import (
 from pydantic import JsonValue
 
 _FIXTURE = "--run-managed-ray"
+_DISTRIBUTED_FIXTURE = "--run-distributed-ray"
 
 
 class FixtureWorker:
@@ -35,6 +36,7 @@ class FixtureWorker:
 
     def __init__(self) -> None:
         self._model: str | None = None
+        self._instance_id = str(uuid4())
 
     def load(self, model: str) -> None:
         self._model = model
@@ -42,7 +44,14 @@ class FixtureWorker:
     def execute(
         self, entrypoint: str, payload: dict[str, JsonValue]
     ) -> dict[str, JsonValue]:
-        return {"entrypoint": entrypoint, "model": self._model, **payload}
+        result: dict[str, JsonValue] = {
+            "entrypoint": entrypoint,
+            "model": self._model,
+            **payload,
+        }
+        if payload.get("check_affinity") is True:
+            result["instance_id"] = self._instance_id
+        return result
 
     def drain(self) -> None:
         self._model = None
@@ -127,6 +136,16 @@ if __name__ == "__main__":
     if sys.argv[1:] == [_FIXTURE]:
         run_ray_bridge(
             RaySettings(mode="managed", call_timeout_seconds=20, max_workers=1),
+            {"fixture": FixtureWorker},
+        )
+    elif len(sys.argv) == 3 and sys.argv[1] == _DISTRIBUTED_FIXTURE:
+        run_ray_bridge(
+            RaySettings(
+                mode="distributed",
+                address=sys.argv[2],
+                call_timeout_seconds=20,
+                max_workers=2,
+            ),
             {"fixture": FixtureWorker},
         )
     else:
