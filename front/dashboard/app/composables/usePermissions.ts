@@ -519,6 +519,9 @@ export function usePermissions(
     );
     const node = selectedNode.value;
     if (!node) return;
+
+    targetResource.value = "";
+    access.value = "";
     editorOpen.value = true;
     if (node.data.kind === "user" || node.data.kind === "role") {
       subject.value = `${node.data.kind}:${node.data.resourceId}`;
@@ -542,16 +545,10 @@ export function usePermissions(
       else parentRole.value = target.data.resourceId;
     } else if (resourceAccessOptions(target.data.kind).length) {
       targetResource.value = target.id;
-      const { signal } = graphScope;
-      nextTick(() => {
-        if (signal.aborted) return;
-        access.value =
-          edge.data.relations.find((relation: string) =>
-            canSetResourceAccess(target.data.kind, relation),
-          ) ??
-          resourcePermissions.value[0]?.value ??
-          "";
-      });
+      access.value =
+        edge.data.relations.find((relation: string) =>
+          canSetResourceAccess(target.data.kind, relation),
+        ) ?? access.value;
     }
   }
   async function editSelectedRules() {
@@ -714,9 +711,13 @@ export function usePermissions(
   const resourceAccessReady = computed(() =>
     canSetResourceAccess(selectedResource.value?.data.kind, access.value),
   );
-  watch(selectedResource, () => {
-    access.value = resourcePermissions.value[0]?.value ?? "";
-  });
+  watch(
+    selectedResource,
+    () => {
+      access.value = resourcePermissions.value[0]?.value ?? "";
+    },
+    { flush: "sync" },
+  );
   const resourceLabels = computed<Record<string, string>>(() => ({
     user: t("administration.copy.person"),
     role: t("storage.permissions.role"),

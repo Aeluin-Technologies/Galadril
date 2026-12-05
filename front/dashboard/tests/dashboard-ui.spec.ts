@@ -828,6 +828,44 @@ test("access map connections expose names and actions to keyboard users", async 
   ).toBeVisible();
 });
 
+test("access map does not reuse a data grant when selecting another subject", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  await page.goto("/settings/sso#permissions");
+  await page.getByRole("button", { name: /Manage roles and people/ }).click();
+
+  const map = page.getByRole("region", { name: "Access map" });
+  await map
+    .getByRole("group", {
+      name: "From Role: analyst to Document: Quarterly report. 2 permissions.",
+      exact: true,
+    })
+    .press("Enter");
+  const analyst = page.getByRole("dialog", { name: "Access for analyst" });
+  await expect(
+    analyst.getByRole("combobox", { name: "Data resource" }),
+  ).toContainText("Quarterly report");
+  await analyst.getByRole("button", { name: "Close access editor" }).click();
+
+  await map
+    .getByRole("group", {
+      name: "From User: Alex to Role: analyst. Has role.",
+      exact: true,
+    })
+    .press("Enter");
+  const alex = page.getByRole("dialog", { name: "Access for Alex" });
+  await expect(
+    alex.getByRole("combobox", { name: "Role to assign" }),
+  ).toContainText("analyst");
+  await expect(
+    alex.getByRole("combobox", { name: "Data resource" }),
+  ).toContainText("Choose a visible resource");
+  await expect(
+    alex.getByRole("button", { name: "Grant data access" }),
+  ).toBeDisabled();
+});
+
 test("access map pagination uses the cursor returned for the current search", async ({
   page,
 }) => {
