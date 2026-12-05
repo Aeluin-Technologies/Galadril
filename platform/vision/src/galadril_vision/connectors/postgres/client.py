@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from psycopg import AsyncConnection
+from psycopg.errors import LockNotAvailable, TransactionTimeout
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
 from sqlalchemy import text
@@ -16,13 +17,37 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from structlog.stdlib import get_logger
 
 from galadril_vision.common.types import normalize_tenant_id
+from galadril_vision.connectors.postgres.fence import ExecutionFenceLost
 from galadril_vision.connectors.postgres.models import EMBEDDING_DIM, Base
 from galadril_vision.connectors.postgres.schema import vision_schema_sql
 
 if TYPE_CHECKING:
     from galadril_vision.common.config import PostgresConnectorConfig
+    from galadril_vision.connectors.postgres.fence import ExecutionFence
 
 logger = get_logger(__name__)
+
+
+async def _limit_effect_transaction(
+    conn: AsyncConnection[TupleRow], deadline: float
+) -> None:
+    """Apply the remaining monotonic time budget before attempting any write."""
+    remaining_ms = int((deadline - asyncio.get_running_loop().time()) * 1000)
+    if remaining_ms <= 0:
+        raise TimeoutError("Sink effect deadline exceeded")
+
+    limits = await conn.execute(
+        """
+        SELECT pg_catalog.set_config(
+            name, LEAST(%s, NULLIF(setting::integer, 0))::text, true
+        )
+        FROM pg_catalog.pg_settings
+        WHERE name IN ('lock_timeout', 'transaction_timeout')
+        """,
+        (remaining_ms,),
+    )
+    if limits.rowcount != 2:
+        raise RuntimeError("PostgreSQL transaction timeout is unavailable")
 
 
 class PostgresClient:
@@ -168,24 +193,46 @@ class PostgresClient:
 
     @asynccontextmanager
     async def tenant_connection(
-        self, tenant_id: str
+        self,
+        tenant_id: str,
+        *,
+        execution_fence: ExecutionFence | None = None,
+        effect_deadline: float | None = None,
     ) -> AsyncGenerator[AsyncConnection[TupleRow]]:
-        """Yields a transaction after installing fail-closed RLS context.
+        """Yield a tenant transaction with the optional native execution fence.
+
+        An effect deadline uses the owning event loop's monotonic clock.
+        PostgreSQL retains any stricter transaction or lock timeout.
 
         Raises:
             RuntimeError: If the connection pool has not been initialized.
+            ExecutionFenceLost: If the native claim no longer owns writes.
+            TimeoutError: If the effect deadline or bounded lock wait expires.
         """
         if self._pool is None:
             raise RuntimeError("Pool not initialized. Call connect() first.")
 
         tenant_id_val = normalize_tenant_id(tenant_id)
-        async with self._pool.connection() as conn:
-            async with conn.transaction():
+        if execution_fence is not None and (
+            execution_fence.tenant_id != tenant_id_val
+        ):
+            raise ExecutionFenceLost()
+
+        try:
+            async with self._pool.connection() as conn, conn.transaction():
+                if effect_deadline is not None:
+                    await _limit_effect_transaction(conn, effect_deadline)
                 await conn.execute(
                     "SELECT set_config('app.tenant_id', %s, true)",
                     (tenant_id_val,),
                 )
+                if execution_fence is not None:
+                    await execution_fence.lock(conn)
                 yield conn
+        except (LockNotAvailable, TransactionTimeout) as error:
+            if effect_deadline is None:
+                raise
+            raise TimeoutError("Sink effect deadline exceeded") from error
 
     @asynccontextmanager
     async def maintenance_connection(

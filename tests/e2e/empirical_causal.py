@@ -24,13 +24,14 @@ from clients import (
 )
 from empirical_data import load_trial_rows, trial_estimate
 from environment import EMPIRICAL_STATE_TIMEOUT_SECONDS
+from pipeline_timing import CohortTiming
 from scenario import ADMIN, encode_trial_rows
 
 
 async def exercise_empirical_causal(
     gateway: GatewayClient, spicedb: SpiceDBProbe, *, full: bool
-) -> None:
-    """Runs Amarth over the exact persisted assignment and outcome observations."""
+) -> CohortTiming:
+    """Runs Amarth over the persisted evidence and records both milestones."""
     print("E2E stage: uploading randomized-trial observations", flush=True)
     started = monotonic()
     token = await login_user(ADMIN)
@@ -72,6 +73,7 @@ async def exercise_empirical_causal(
         description=f"{len(rows)} randomized-trial Vision states and drained authz outbox",
         abort_on=(PipelineExecutionError,),
     )
+    durable = monotonic()
     expected = {row.record_id: row for row in rows}
     observed: dict[int, tuple[float, float]] = {}
     event_ids: set[str] = set()
@@ -118,7 +120,9 @@ async def exercise_empirical_causal(
     assert estimate.ate == pytest.approx(independent.difference, abs=0.01)
     if full:
         assert independent.lower < 0 < independent.upper
+    verified = monotonic()
     print(
-        f"E2E trial: {len(rows)} observations and causal estimate in {monotonic() - started:.1f}s",
+        f"E2E trial: {len(rows)} observations and causal estimate in {verified - started:.1f}s",
         flush=True,
     )
+    return CohortTiming(len(persisted), started, durable, verified)

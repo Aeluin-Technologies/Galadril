@@ -2914,6 +2914,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "galadril-vision"
+version = "0.1.0"
+dependencies = [
+ "apache-avro",
+ "chrono",
+ "galadril-registry",
+ "galadril-telemetry",
+ "hex",
+ "libc",
+ "moka",
+ "opentelemetry",
+ "rdkafka",
+ "reqwest 0.13.5",
+ "schema_registry_converter",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "testcontainers-modules",
+ "thiserror 2.0.21",
+ "tokio",
+ "tonic 0.14.7",
+ "tracing",
+ "tracing-opentelemetry",
+ "uuid",
+ "vision-orchestration",
+]
+
+[[package]]
 name = "gateway"
 version = "0.1.0"
 dependencies = [
@@ -7158,6 +7187,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
+ "uuid",
  "webpki-roots 1.0.11",
 ]
 
@@ -7226,6 +7256,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -7262,6 +7293,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tracing",
+ "uuid",
  "whoami",
 ]
 
@@ -7289,6 +7321,7 @@ dependencies = [
  "time",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -8798,6 +8831,17 @@ name = "virtue"
 version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "051eb1abcf10076295e815102942cc58f9d5e3b4560e46e53c21e8ff6f3af7b1"
+
+[[package]]
+name = "vision-orchestration"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "void"

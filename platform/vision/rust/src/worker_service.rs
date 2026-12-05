@@ -1,0 +1,941 @@
+//! Owns the admitted inference command lifecycle across Gateway, ledger and
+//! runtime.
+
+use std::future::Future;
+use std::time::Duration;
+
+use chrono::Utc;
+use galadril_telemetry::contract::{ErrorCode, VisionPhase};
+use serde_json::{Map, Value};
+use thiserror::Error;
+use tokio::time::{Instant, sleep};
+use uuid::Uuid;
+use vision_orchestration::pool::{ExecutionError, LocalOrchestrator};
+use vision_orchestration::supervisor::{Affinity, LifecycleError};
+use vision_orchestration::wire::{Requirements, RuntimeName, WireError};
+
+use crate::admission::{
+    AdmissionError, AdmittedCommand, PipelineCommand, admit_command,
+};
+use crate::gol::{
+    AdmittedGolCommand, CommandAdmission, GolError, GolExecutionContract,
+    GolHandoff, GolPublicationGate, GolPublishError, GolTransferScope,
+};
+use crate::ingress::DispatchError;
+use crate::ledger::{
+    Claim, ExecutionCommand, ExecutionDiagnostic, ExecutionLease,
+    ExecutionLedger, FailureDisposition, LeaseDuration, LedgerError,
+    PersistedFailure,
+};
+use crate::publication::{
+    Publication, PublicationCatalog, PublicationId, ResourceClass, StepKind,
+    StepRoute,
+};
+
+#[path = "worker_service_native.rs"]
+mod native;
+pub use native::NativeBinding;
+
+#[path = "worker_service_wire.rs"]
+mod wire;
+use wire::{ResultEvent, ScientificOutcome, command_payload, lineage_event};
+
+/// A worker profile pinned by the operator to one scientific step.
+pub struct ScientificBinding {
+    publication: PublicationId,
+    step: RuntimeName,
+    profile: RuntimeName,
+    requirements: Requirements,
+    kind: ScientificStep,
+}
+
+enum ScientificStep {
+    Inference,
+    ReadOnlyResolution,
+    TransactionalSink,
+}
+
+impl ScientificBinding {
+    /// Associates an inference profile with one immutable route and
+    /// allocation.
+    #[must_use]
+    pub const fn new(
+        publication: PublicationId,
+        step: RuntimeName,
+        profile: RuntimeName,
+        requirements: Requirements,
+    ) -> Self {
+        Self {
+            publication,
+            step,
+            profile,
+            requirements,
+            kind: ScientificStep::Inference,
+        }
+    }
+
+    /// Associates a profile with built-in vector resolution.
+    ///
+    /// The scientific worker independently verifies that the pinned
+    /// configuration disables LI-ESKG before preparing the profile.
+    #[must_use]
+    pub const fn read_only_resolution(
+        publication: PublicationId,
+        step: RuntimeName,
+        profile: RuntimeName,
+        requirements: Requirements,
+    ) -> Self {
+        Self {
+            publication,
+            step,
+            profile,
+            requirements,
+            kind: ScientificStep::ReadOnlyResolution,
+        }
+    }
+
+    /// Associates a profile with built-in, transaction-fenced persistence.
+    ///
+    /// The runtime must use the active Rust lease capability in the same
+    /// transaction as the graph, vector, and outbox writes.
+    #[must_use]
+    pub const fn transactional_sink(
+        publication: PublicationId,
+        step: RuntimeName,
+        profile: RuntimeName,
+        requirements: Requirements,
+    ) -> Self {
+        Self {
+            publication,
+            step,
+            profile,
+            requirements,
+            kind: ScientificStep::TransactionalSink,
+        }
+    }
+
+    fn is_sink(&self) -> bool {
+        matches!(self.kind, ScientificStep::TransactionalSink)
+    }
+
+    fn affinity(
+        &self,
+        admitted: &AdmittedCommand<'_>,
+    ) -> Result<Affinity, WorkerServiceError> {
+        let publication = admitted.publication().identity();
+        let step = admitted.step();
+        if publication != &self.publication || step.id() != self.step.as_str()
+        {
+            return Err(WorkerServiceError::UnsupportedStep);
+        }
+
+        let model = match (&self.kind, step.kind()) {
+            (ScientificStep::Inference, StepKind::Inference) => {
+                step.model().ok_or(WorkerServiceError::UnsupportedStep)?
+            },
+            (ScientificStep::ReadOnlyResolution, StepKind::Resolve) |
+            (ScientificStep::TransactionalSink, StepKind::Sink)
+                if step.capability_id().is_none() =>
+            {
+                "no-model"
+            },
+            _ => return Err(WorkerServiceError::UnsupportedStep),
+        };
+        let route =
+            format!("{}/{}", publication.execution_identity(), step.id());
+        let binding = Uuid::new_v5(&Uuid::NAMESPACE_OID, route.as_bytes());
+        Ok(Affinity::new(
+            RuntimeName::try_from(publication.tenant_id())?,
+            RuntimeName::try_from(binding.to_string())?,
+            self.profile.clone(),
+            RuntimeName::try_from(model)?,
+        ))
+    }
+}
+
+/// Operator-selected execution limited to an exact published step.
+#[derive(Clone, Copy)]
+pub enum WorkerBinding<'a> {
+    /// An admitted runtime and allocation for a scientific step.
+    Scientific(&'a ScientificBinding),
+    /// A compiled native step requiring no scientific runtime.
+    Native(&'a NativeBinding),
+}
+
+impl<'a> From<&'a ScientificBinding> for WorkerBinding<'a> {
+    fn from(binding: &'a ScientificBinding) -> Self {
+        Self::Scientific(binding)
+    }
+}
+
+impl<'a> From<&'a NativeBinding> for WorkerBinding<'a> {
+    fn from(binding: &'a NativeBinding) -> Self {
+        Self::Native(binding)
+    }
+}
+
+impl<'a> WorkerBinding<'a> {
+    fn select(
+        self,
+        admitted: &AdmittedCommand<'_>,
+    ) -> Result<Work<'a>, WorkerServiceError> {
+        match self {
+            Self::Scientific(binding) => Ok(Work::Scientific {
+                affinity: binding.affinity(admitted)?,
+                binding,
+            }),
+            Self::Native(binding) => {
+                binding.check(admitted)?;
+                Ok(Work::Native(binding))
+            },
+        }
+    }
+}
+
+enum Work<'a> {
+    Scientific {
+        binding: &'a ScientificBinding,
+        affinity: Affinity,
+    },
+    Native(&'a NativeBinding),
+}
+
+impl Work<'_> {
+    fn is_sink(&self) -> bool {
+        matches!(self, Self::Scientific { binding, .. } if binding.is_sink())
+    }
+}
+
+/// Evidence about a failed runtime dispatch.
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+pub enum RuntimeDispatchError {
+    /// No reservation was admitted because the queue or budget was full.
+    #[error("scientific runtime is saturated")]
+    Backpressure,
+    /// The runtime rejected admission or has confirmed the operation ceased.
+    #[error("scientific runtime unavailable")]
+    Unavailable,
+    /// The deadline elapsed and the runtime confirmed execution ceased.
+    #[error("scientific execution deadline exceeded")]
+    DeadlineExceeded,
+    /// A runtime failure leaves the operation's physical state unknown.
+    #[error("scientific execution cessation is unconfirmed")]
+    CessationUnconfirmed,
+}
+
+/// Host-owned port for executing an admitted scientific invocation.
+///
+/// Cancelling the caller must retain the runtime's reservation until native
+/// work settles or the runtime obtains generation-specific cessation evidence.
+pub trait ScientificRuntime: Send + Sync {
+    /// Submits an admitted invocation according to the host's runtime binding.
+    ///
+    /// # Errors
+    ///
+    /// Reports whether a failed execution is known to have ceased. Unknown
+    /// executions are left to reconciliation and are ineligible for a retry
+    /// here.
+    fn execute(
+        &self,
+        affinity: Affinity,
+        requirements: Requirements,
+        entrypoint: RuntimeName,
+        input: Map<String, Value>,
+    ) -> impl Future<Output = Result<Map<String, Value>, RuntimeDispatchError>> + Send;
+}
+
+impl ScientificRuntime for LocalOrchestrator {
+    async fn execute(
+        &self,
+        affinity: Affinity,
+        requirements: Requirements,
+        entrypoint: RuntimeName,
+        input: Map<String, Value>,
+    ) -> Result<Map<String, Value>, RuntimeDispatchError> {
+        Self::execute(self, affinity, requirements, entrypoint, input)
+            .await
+            .map_err(|error| match error {
+                ExecutionError::Saturated |
+                ExecutionError::Admission(
+                    LifecycleError::GlobalBudget |
+                    LifecycleError::TenantBudget |
+                    LifecycleError::WorkerLimit,
+                ) => RuntimeDispatchError::Backpressure,
+                other if other.deadline_exceeded() => {
+                    RuntimeDispatchError::DeadlineExceeded
+                },
+                other if other.cessation_confirmed() => {
+                    RuntimeDispatchError::Unavailable
+                },
+                _ => RuntimeDispatchError::CessationUnconfirmed,
+            })
+    }
+}
+
+/// Destination selected by orchestration policy for a durable event.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkerDestination {
+    /// An inference result.
+    Results,
+    /// A deterministic processing transition.
+    Lineage,
+    /// The result of a permanently failed attempt.
+    DeadLetter,
+    /// A routed successor or the next bounded attempt.
+    Commands(ResourceClass),
+}
+
+/// Broker event metadata owned by the controller.
+pub struct WorkerPublication {
+    /// The topic family and, for commands, its resource lane.
+    pub destination: WorkerDestination,
+    /// Stable broker key used to correlate replays.
+    pub key: Uuid,
+    /// The original causal correlation.
+    pub correlation_id: Uuid,
+    /// The existing pipeline event encoded as JSON.
+    pub payload: Value,
+}
+
+/// Whether the broker confirmed failure or delivery could have occurred.
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+pub enum BrokerFailure {
+    /// The broker rejected delivery.
+    #[error("worker event delivery rejected")]
+    Rejected,
+    /// The broker did not confirm delivery before the configured deadline.
+    #[error("worker event delivery is unconfirmed")]
+    Unconfirmed,
+}
+
+/// Host-owned publication port. Implementations retain the broker send
+/// through its completion and apply the trusted publication headers.
+pub trait CommandPublisher: Send + Sync {
+    /// Publishes an event under an already-held GOL permit.
+    ///
+    /// # Errors
+    ///
+    /// Reports rejected or unconfirmed sends without returning event contents.
+    /// The configured confirmation deadline must fit Gateway's permit
+    /// lifetime.
+    fn publish(
+        &self,
+        scope: &PublicationId,
+        event: WorkerPublication,
+    ) -> impl Future<Output = Result<(), BrokerFailure>> + Send;
+}
+
+/// The broker may acknowledge a command only after its publications settle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeliveryOutcome {
+    /// A newly computed result and its associated publications completed.
+    Completed,
+    /// A previously committed result and associated publications were
+    /// replayed.
+    Replayed,
+    /// The durable retry or terminal failure publications completed.
+    FailurePublished,
+}
+
+/// Failure of one admitted command delivery, with no private event data.
+#[derive(Debug, Error)]
+pub enum WorkerServiceError {
+    /// The lease renewal interval must be smaller than the lease duration.
+    #[error("invalid worker service renewal interval")]
+    InvalidRenewal,
+    /// No approved native or scientific binding matches this step.
+    #[error("worker service does not support this step")]
+    UnsupportedStep,
+    /// The published filter does not satisfy the native predicate schema.
+    #[error("invalid published native filter")]
+    InvalidNativeFilter,
+    /// The published route has invalid metadata predicates or branch labels.
+    #[error("invalid published native route")]
+    InvalidNativeRoute,
+    /// The native filter task did not return a result.
+    #[error("native filter task failed")]
+    NativeTask,
+    /// The command conflicts with the trusted broker coordinates or snapshot.
+    #[error(transparent)]
+    Admission(#[from] AdmissionError),
+    /// The exact route could not be authorized to access the ledger.
+    #[error(transparent)]
+    Authorization(#[from] GolError),
+    /// The claim or fenced write did not complete.
+    #[error(transparent)]
+    Ledger(#[from] LedgerError),
+    /// A runtime name could not be derived from the trusted binding.
+    #[error(transparent)]
+    Wire(#[from] WireError),
+    /// The publication graph could not route the result.
+    #[error(transparent)]
+    Routing(#[from] DispatchError),
+    /// Another worker holds a live lease for this command.
+    #[error("command execution already in progress")]
+    InProgress,
+    /// The result did not match the admitted scope or worker result schema.
+    #[error("invalid scientific result")]
+    InvalidResult,
+    /// A persisted retry could not be matched to the published policy.
+    #[error("invalid durable retry decision")]
+    InvalidRetry,
+    /// Admission was deferred without consuming a business attempt.
+    #[error("scientific runtime is saturated")]
+    Backpressure,
+    /// Runtime work may still be active and cannot be retried immediately.
+    #[error("scientific execution cessation is unconfirmed")]
+    CessationUnconfirmed,
+    /// The sink returned without a confirmed disposition of its database
+    /// writes.
+    #[error("sink effect commit is unconfirmed")]
+    SinkCommitUnconfirmed,
+    /// A fresh Gateway permit or confirmed broker publication was unavailable.
+    #[error(transparent)]
+    Publish(#[from] GolPublishError<BrokerFailure>),
+}
+
+/// Coordinates native steps, scientific execution and fenced persistence.
+///
+/// The caller owns command acknowledgement. Partial publication can be
+/// replayed from the ledger with stable event IDs and fresh GOL permits.
+pub struct WorkerService<L, R, P> {
+    ledger: L,
+    runtime: R,
+    publisher: P,
+    gate: GolPublicationGate,
+    renew_every: Duration,
+}
+
+impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
+    WorkerService<L, R, P>
+{
+    /// Configures the service using the same lease duration as the ledger.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a zero interval or one exceeding half of the configured lease.
+    pub fn new(
+        ledger: L,
+        runtime: R,
+        publisher: P,
+        gate: GolPublicationGate,
+        lease_duration: LeaseDuration,
+        renew_every: Duration,
+    ) -> Result<Self, WorkerServiceError> {
+        let lease = Duration::from_secs(
+            lease_duration.seconds().unsigned_abs().into(),
+        );
+        if renew_every.is_zero() || renew_every > lease / 2 {
+            return Err(WorkerServiceError::InvalidRenewal);
+        }
+
+        Ok(Self {
+            ledger,
+            runtime,
+            publisher,
+            gate,
+            renew_every,
+        })
+    }
+
+    /// Returns the runtime so its owner can join workers during shutdown.
+    #[must_use]
+    pub fn into_runtime(self) -> R {
+        self.runtime
+    }
+
+    /// Processes one broker command admitted to the exact publication and
+    /// lane.
+    ///
+    /// On cancellation the broker delivery remains pending. The runtime
+    /// adapter retains its reservation until native work settles. Only the
+    /// active ledger fence can commit an outcome, and each actual broker send
+    /// holds a fresh Gateway permit for the same calculation. A cached result
+    /// requires the original Gateway admission. Loss of that calculation
+    /// during a Gateway restart fails replay closed.
+    ///
+    /// # Errors
+    ///
+    /// Live admission, ownership, result validation, or release can fail.
+    /// In these cases the caller retains delivery for recovery.
+    #[tracing::instrument(name = "vision.command.handle", skip_all, fields(resource_class = ?lane))]
+    pub async fn handle<'binding>(
+        &self,
+        catalogue: &PublicationCatalog,
+        lane: ResourceClass,
+        command: PipelineCommand,
+        binding: impl Into<WorkerBinding<'binding>> + Send,
+    ) -> Result<DeliveryOutcome, WorkerServiceError> {
+        let admitted = admit_command(catalogue, &command, lane)?;
+        let work = binding.into().select(&admitted)?;
+        let scope =
+            transfer_scope(admitted.publication(), admitted.step(), &command)?;
+        let admission = match (command.lineage(), command.admission()) {
+            (Some(proof), _) => CommandAdmission::Lineage {
+                proof,
+                command_id: command.event_id(),
+            },
+            (None, Some(handle)) => CommandAdmission::Admission(handle),
+            (None, None) => return Err(GolError::Denied.into()),
+        };
+        let gol = self.gate.authorize_before_claim(scope, admission).await?;
+
+        let execution = ExecutionCommand::new(
+            command.identity().clone(),
+            command.event_id(),
+            command.correlation_id(),
+            command.step_id(),
+            command.attempt(),
+        )?;
+        let execution = if work.is_sink() {
+            execution.with_sink_scope(gol.admission(), command.payload())?
+        } else {
+            execution
+        };
+        let delivery = Delivery { admitted, gol };
+        match self.ledger.claim(&execution).await? {
+            Claim::InProgress => Err(WorkerServiceError::InProgress),
+            Claim::Completed(body) => {
+                let result = ResultEvent::replay(
+                    &delivery.admitted,
+                    delivery.gol.admission(),
+                    body,
+                )?;
+                let successors = result.successors(&delivery.admitted)?;
+                self.publish_result(&delivery, result, successors).await?;
+                Ok(DeliveryOutcome::Replayed)
+            },
+            Claim::Failed(failure) => {
+                let attempt = u32::try_from(failure.attempt())
+                    .map_err(|_| WorkerServiceError::InvalidRetry)?;
+                self.replay_failure(&delivery, failure, attempt).await?;
+                Ok(DeliveryOutcome::FailurePublished)
+            },
+            Claim::Acquired(lease) => {
+                self.execute_claim(&delivery, lease, work).await
+            },
+        }
+    }
+
+    async fn execute_claim(
+        &self,
+        delivery: &Delivery<'_>,
+        lease: ExecutionLease,
+        work: Work<'_>,
+    ) -> Result<DeliveryOutcome, WorkerServiceError> {
+        if let Err(error) = self.start_execution(delivery).await {
+            let code = if matches!(
+                error,
+                WorkerServiceError::Authorization(GolError::Denied)
+            ) {
+                ErrorCode::AccessDenied
+            } else {
+                ErrorCode::Unavailable
+            };
+            let diagnostic =
+                ExecutionDiagnostic::new(code, VisionPhase::RunningLineage);
+            if !lease.sink_effect_was_committed() {
+                self.ledger.defer(lease, diagnostic).await?;
+            }
+            return Err(error);
+        }
+
+        self.ledger.renew(&lease).await?;
+        let started = Instant::now();
+        let outcome = match work {
+            Work::Scientific { binding, affinity } if binding.is_sink() => {
+                self.run_sink(delivery, binding, affinity, &lease).await
+            },
+            Work::Scientific { binding, affinity } => {
+                self.run_scientific(delivery, binding, affinity, &lease)
+                    .await
+            },
+            Work::Native(binding) => binding
+                .execute(delivery.command().payload())
+                .await
+                .map(|output| ScientificOutcome::Completed { output }),
+        };
+        let result = match outcome {
+            Err(WorkerServiceError::Backpressure) => {
+                let diagnostic = ExecutionDiagnostic::new(
+                    ErrorCode::Unavailable,
+                    VisionPhase::Dispatch,
+                );
+                self.ledger.defer(lease, diagnostic).await?;
+                return Err(WorkerServiceError::Backpressure);
+            },
+            Err(error) => return Err(error),
+
+            Ok(ScientificOutcome::Completed { output }) => {
+                match ResultEvent::completed(
+                    delivery.command(),
+                    delivery.gol.admission(),
+                    started.elapsed(),
+                    output,
+                ) {
+                    Ok(result) => result,
+                    Err(WorkerServiceError::InvalidResult) => {
+                        let diagnostic = ExecutionDiagnostic::new(
+                            ErrorCode::InvalidResult,
+                            VisionPhase::Result,
+                        );
+                        return self
+                            .record_failure(
+                                delivery,
+                                lease,
+                                ErrorCode::InvalidResult,
+                                diagnostic,
+                            )
+                            .await;
+                    },
+                    Err(error) => return Err(error),
+                }
+            },
+            Ok(ScientificOutcome::Failed { failure }) => {
+                return self
+                    .record_failure(
+                        delivery,
+                        lease,
+                        failure.code(),
+                        failure.diagnostic(),
+                    )
+                    .await;
+            },
+        };
+
+        let successors = result.successors(&delivery.admitted)?;
+        self.ledger.complete(lease, result.body()).await?;
+        self.publish_result(delivery, result, successors).await?;
+        Ok(DeliveryOutcome::Completed)
+    }
+
+    async fn start_execution(
+        &self,
+        delivery: &Delivery<'_>,
+    ) -> Result<(), WorkerServiceError> {
+        let contract = GolExecutionContract::from_parameters(
+            delivery.admitted.step().parameters(),
+        )?;
+        self.gate
+            .authorize_execution(&delivery.gol, &contract)
+            .await?;
+        self.release(
+            delivery,
+            lineage_event(
+                delivery.command(),
+                "running",
+                delivery.command().attempt(),
+                None,
+            ),
+        )
+        .await
+    }
+
+    async fn run_sink(
+        &self,
+        delivery: &Delivery<'_>,
+        binding: &ScientificBinding,
+        affinity: Affinity,
+        lease: &ExecutionLease,
+    ) -> Result<ScientificOutcome, WorkerServiceError> {
+        if lease.sink_effect_was_committed() {
+            return wire::committed_sink_outcome(delivery.command());
+        }
+
+        let outcome = self
+            .run_scientific(delivery, binding, affinity, lease)
+            .await;
+        if matches!(
+            outcome,
+            Err(WorkerServiceError::Ledger(_) |
+                WorkerServiceError::Backpressure)
+        ) {
+            return outcome;
+        }
+
+        let committed = self.ledger.sink_effect_committed(lease).await?;
+        wire::sink_outcome(delivery.command(), outcome, committed)
+    }
+
+    async fn run_scientific(
+        &self,
+        delivery: &Delivery<'_>,
+        binding: &ScientificBinding,
+        affinity: Affinity,
+        lease: &ExecutionLease,
+    ) -> Result<ScientificOutcome, WorkerServiceError> {
+        let input = if binding.is_sink() {
+            wire::fenced_command_payload(delivery, lease)?
+        } else {
+            command_payload(delivery)?
+        };
+        let execution = self.runtime.execute(
+            affinity,
+            binding.requirements,
+            binding.step.clone(),
+            input,
+        );
+        tokio::pin!(execution);
+
+        let output = loop {
+            tokio::select! {
+                result = &mut execution => break result,
+                () = sleep(self.renew_every) => {
+                    if let Err(error) = self.ledger.renew(lease).await {
+                        // The lease only fences writes; it cannot end native work.
+                        let _settled = execution.await;
+                        return Err(error.into());
+                    }
+                }
+            }
+        };
+
+        match output {
+            Ok(object) => Ok(serde_json::from_value(Value::Object(object))
+                .unwrap_or_else(|_| {
+                    ScientificOutcome::diagnostic(
+                        ErrorCode::InvalidResult,
+                        VisionPhase::Result,
+                    )
+                })),
+            Err(RuntimeDispatchError::Backpressure) => {
+                Err(WorkerServiceError::Backpressure)
+            },
+            Err(RuntimeDispatchError::Unavailable) => {
+                Ok(ScientificOutcome::diagnostic(
+                    ErrorCode::Unavailable,
+                    VisionPhase::Dispatch,
+                ))
+            },
+            Err(RuntimeDispatchError::DeadlineExceeded) => {
+                Ok(ScientificOutcome::diagnostic(
+                    ErrorCode::DeadlineExceeded,
+                    VisionPhase::Dispatch,
+                ))
+            },
+            Err(RuntimeDispatchError::CessationUnconfirmed) => {
+                Err(WorkerServiceError::CessationUnconfirmed)
+            },
+        }
+    }
+
+    async fn record_failure(
+        &self,
+        delivery: &Delivery<'_>,
+        lease: ExecutionLease,
+        code: ErrorCode,
+        diagnostic: ExecutionDiagnostic,
+    ) -> Result<DeliveryOutcome, WorkerServiceError> {
+        let attempt = delivery.command().attempt();
+        let disposition =
+            disposition(code, attempt, delivery.admitted.step().max_retries());
+        let failure = diagnostic.wire_value();
+        self.ledger.fail(lease, diagnostic, disposition).await?;
+        self.publish_failure(delivery, attempt, disposition, failure)
+            .await?;
+        Ok(DeliveryOutcome::FailurePublished)
+    }
+
+    async fn replay_failure(
+        &self,
+        delivery: &Delivery<'_>,
+        persisted: PersistedFailure,
+        attempt: u32,
+    ) -> Result<(), WorkerServiceError> {
+        let failure = wire::decode_diagnostic(persisted.diagnostic().clone())?;
+        let disposition = disposition(
+            failure.code(),
+            attempt,
+            delivery.admitted.step().max_retries(),
+        );
+        let next = match disposition {
+            FailureDisposition::Retry => attempt
+                .checked_add(1)
+                .and_then(|next| i32::try_from(next).ok()),
+            FailureDisposition::Terminal => None,
+        };
+        if persisted.next_attempt() != next ||
+            attempt < delivery.command().attempt()
+        {
+            return Err(WorkerServiceError::InvalidRetry);
+        }
+
+        self.publish_failure(
+            delivery,
+            attempt,
+            disposition,
+            persisted.diagnostic().clone(),
+        )
+        .await
+    }
+
+    async fn publish_failure(
+        &self,
+        delivery: &Delivery<'_>,
+        attempt: u32,
+        disposition: FailureDisposition,
+        diagnostic: Value,
+    ) -> Result<(), WorkerServiceError> {
+        let result_id = match disposition {
+            FailureDisposition::Terminal => {
+                let result = ResultEvent::failed(
+                    delivery.command(),
+                    attempt,
+                    diagnostic,
+                );
+                let result_id = result.event_id();
+                self.release(
+                    delivery,
+                    result.into_publication(
+                        delivery.command(),
+                        WorkerDestination::DeadLetter,
+                    ),
+                )
+                .await?;
+                Some(result_id)
+            },
+            FailureDisposition::Retry => {
+                sleep(delivery.admitted.step().retry_delay()).await;
+                let retry = delivery
+                    .admitted
+                    .retry_after(attempt, Utc::now())
+                    .ok_or(WorkerServiceError::InvalidRetry)?;
+                if retry.lineage().is_some() {
+                    let event = wire::command_publication(&retry)?;
+                    self.release(delivery, event).await?;
+                } else {
+                    self.release_command(delivery, retry).await?;
+                }
+                None
+            },
+        };
+
+        self.release(
+            delivery,
+            lineage_event(delivery.command(), "failed", attempt, result_id),
+        )
+        .await
+    }
+
+    async fn publish_result(
+        &self,
+        delivery: &Delivery<'_>,
+        result: ResultEvent,
+        successors: Vec<PipelineCommand>,
+    ) -> Result<(), WorkerServiceError> {
+        let command = delivery.command();
+        let result_id = result.event_id();
+        let attempt = result.attempt();
+        self.release(
+            delivery,
+            result.into_publication(command, WorkerDestination::Results),
+        )
+        .await?;
+        self.release(
+            delivery,
+            lineage_event(command, "completed", attempt, Some(result_id)),
+        )
+        .await?;
+
+        for successor in successors {
+            self.release_command(delivery, successor).await?;
+        }
+        Ok(())
+    }
+
+    async fn release(
+        &self,
+        delivery: &Delivery<'_>,
+        event: WorkerPublication,
+    ) -> Result<(), WorkerServiceError> {
+        self.gate
+            .publish(&delivery.gol, None, |_| {
+                self.publisher.publish(delivery.command().identity(), event)
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn release_command(
+        &self,
+        delivery: &Delivery<'_>,
+        mut recipient: PipelineCommand,
+    ) -> Result<(), WorkerServiceError> {
+        let publication = delivery.admitted.publication();
+        let step = publication
+            .step(recipient.step_id())
+            .ok_or(WorkerServiceError::InvalidResult)?;
+        let scope = transfer_scope(publication, step, &recipient)?;
+        let handoff = GolHandoff::new(&scope, recipient.event_id());
+
+        self.gate
+            .publish(&delivery.gol, Some(handoff), |receipt| async {
+                let receipt = receipt.ok_or(BrokerFailure::Rejected)?;
+                recipient
+                    .release(receipt.as_str().to_owned())
+                    .map_err(|_| BrokerFailure::Rejected)?;
+                let event = wire::command_publication(&recipient)
+                    .map_err(|_| BrokerFailure::Rejected)?;
+                self.publisher.publish(recipient.identity(), event).await
+            })
+            .await?;
+
+        Ok(())
+    }
+}
+
+struct Delivery<'a> {
+    admitted: AdmittedCommand<'a>,
+    gol: AdmittedGolCommand,
+}
+
+impl Delivery<'_> {
+    fn command(&self) -> &PipelineCommand {
+        self.admitted.command()
+    }
+}
+
+fn transfer_scope(
+    publication: &Publication,
+    step: &StepRoute,
+    command: &PipelineCommand,
+) -> Result<GolTransferScope, GolError> {
+    let identity = publication.identity();
+    let transfer = step
+        .parameters()
+        .get("gol_transfer_symbol_key")
+        .and_then(Value::as_str)
+        .ok_or(GolError::Denied)?;
+    let source = command.storage_path().ok_or(GolError::Denied)?;
+
+    GolTransferScope::new(
+        identity.tenant_id(),
+        identity.pipeline_id(),
+        identity.revision_id(),
+        step.id(),
+        source,
+        transfer,
+    )
+}
+
+fn disposition(
+    code: ErrorCode,
+    attempt: u32,
+    max_retries: u32,
+) -> FailureDisposition {
+    if matches!(code, ErrorCode::Unavailable | ErrorCode::DeadlineExceeded) &&
+        attempt < max_retries
+    {
+        FailureDisposition::Retry
+    } else {
+        FailureDisposition::Terminal
+    }
+}
+
+#[cfg(test)]
+#[path = "worker_service_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "worker_service_flow_tests.rs"]
+mod flow_tests;

@@ -1,0 +1,152 @@
+"""Integration check for bounded lifecycle calls against a real Ray cluster."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from uuid import uuid4
+
+from galadril_execution_adapter.ray_backend import RaySettings, run_ray_bridge
+from galadril_execution_adapter.wire import (
+    Ack,
+    Destroy,
+    Execute,
+    Load,
+    Operation,
+    Outcome,
+    Request,
+    Resources,
+    Response,
+    Result,
+    Start,
+    Status,
+    StatusResult,
+)
+from pydantic import JsonValue
+
+_FIXTURE = "--run-managed-ray"
+_DISTRIBUTED_FIXTURE = "--run-distributed-ray"
+
+
+class FixtureWorker:
+    """A CPU-only scientific fixture with actor-local state."""
+
+    def __init__(self) -> None:
+        self._model: str | None = None
+        self._instance_id = str(uuid4())
+
+    def load(self, model: str) -> None:
+        self._model = model
+
+    def execute(
+        self, entrypoint: str, payload: dict[str, JsonValue]
+    ) -> dict[str, JsonValue]:
+        result: dict[str, JsonValue] = {
+            "entrypoint": entrypoint,
+            "model": self._model,
+            **payload,
+        }
+        if payload.get("check_affinity") is True:
+            result["instance_id"] = self._instance_id
+        return result
+
+    def drain(self) -> None:
+        self._model = None
+
+
+def _requests(operations: list[Operation]) -> bytes:
+    return b"".join(
+        Request(version=1, id=request_id, operation=operation)
+        .model_dump_json()
+        .encode("utf-8")
+        + b"\n"
+        for request_id, operation in enumerate(operations)
+    )
+
+
+class ManagedRayTest(unittest.TestCase):
+    def test_scientific_work_and_confirmed_actor_exit(self) -> None:
+        operations: list[Operation] = [
+            Start(
+                type="start",
+                worker="fixture-1",
+                profile="fixture",
+                resources=Resources(
+                    cpu_millis=100,
+                    memory_bytes=1024,
+                    gpu_millis=0,
+                    vram_bytes=0,
+                ),
+            ),
+            Load(type="load", worker="fixture-1", model="model.v1"),
+            Execute(
+                type="execute",
+                worker="fixture-1",
+                entrypoint="predict",
+                input={"batch": 1},
+            ),
+            Destroy(type="destroy", worker="fixture-1"),
+            Status(type="status", worker="fixture-1"),
+        ]
+        expected: list[Outcome] = [
+            Ack(),
+            Ack(),
+            Result(
+                output={
+                    "entrypoint": "predict",
+                    "model": "model.v1",
+                    "batch": 1,
+                }
+            ),
+            Ack(),
+            StatusResult(state="absent"),
+        ]
+        environment = dict(os.environ)
+        environment.update(
+            PYTHONPATH=os.pathsep.join(sys.path),
+            RAY_AUTH_MODE="token",
+            RAY_AUTH_TOKEN=str(uuid4()),
+            RAY_USAGE_STATS_ENABLED="0",
+            RAY_ENABLE_UV_RUN_RUNTIME_ENV="0",
+        )
+
+        process = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), _FIXTURE],
+            input=_requests(operations),
+            capture_output=True,
+            env=environment,
+            check=False,
+            timeout=120,
+        )
+        self.assertEqual(process.returncode, 0)
+        replies = [
+            Response.model_validate_json(frame)
+            for frame in process.stdout.splitlines()
+        ]
+        self.assertEqual(
+            [reply.id for reply in replies], list(range(len(operations)))
+        )
+        self.assertEqual([reply.outcome for reply in replies], expected)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == [_FIXTURE]:
+        run_ray_bridge(
+            RaySettings(mode="managed", call_timeout_seconds=20, max_workers=1),
+            {"fixture": FixtureWorker},
+        )
+    elif len(sys.argv) == 3 and sys.argv[1] == _DISTRIBUTED_FIXTURE:
+        run_ray_bridge(
+            RaySettings(
+                mode="distributed",
+                address=sys.argv[2],
+                call_timeout_seconds=20,
+                max_workers=2,
+            ),
+            {"fixture": FixtureWorker},
+        )
+    else:
+        unittest.main()

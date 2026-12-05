@@ -1,0 +1,156 @@
+# Vision execution deployments
+
+The current Vision Deployment and OCI image still start the Python service.
+This overlay renders the namespace and policies for the candidate distributed
+deployment. The suspended `ray-cluster.yaml` template is rendered separately with
+site-specific image digests, credentials and network routes.
+
+## Runtime placement
+
+| Mode | Vision process topology | Execution environment |
+| --- | --- | --- |
+| Local | The Rust controller starts and reaps a scientific child process with private stdin/stdout pipes. | A locked scientific environment for the selected profile. The Local process does not import or start Ray. |
+| Ray Managed | The Rust controller starts a bridge child. The bridge starts a private local Ray runtime using the public API. | The bridge and actor processes have matching Ray, Python and approved scientific packages. Allow private temporary storage and size the shared-memory object store inside the container budget. |
+| Distributed | The Rust controller starts a bridge child. The bridge connects to the private KubeRay head using Ray Client, and actor compute runs on dedicated worker Pods. | The bridge and compute images agree on Python 3.13 and Ray 2.59.0. Worker images contain the trusted worker package and the locked profile dependencies before startup. |
+
+The initial transport uses inherited stdio, so the Rust controller and its
+immediate child run in the same container. A separate sidecar needs an explicit
+authenticated IPC transport and independently verified shutdown semantics.
+Reserve stdout for worker protocol frames and send logs to stderr. Mount trusted
+bootstrap connectors and profile bindings read-only. Published commands select
+approved profile IDs. Deployment configuration supplies their actual handler and
+dependency bindings.
+
+## Controller OCI candidates
+
+Build the appropriate image index from the locked Bazel configuration.
+
+| Target | Contents |
+| --- | --- |
+| `//platform/vision/rust:ingress_images` | Native Vision ingress on the pinned C/C++ runtime base. |
+| `//platform/vision/rust:local_images` | Native Vision and the Ray-free `local_worker` launcher on the pinned Python base. This launcher currently serves CPU profiles. |
+| `//platform/vision/rust:ray_images` | Native Vision and the scientific `worker` launcher for Ray Managed and Distributed. |
+
+Each image starts `/usr/local/bin/worker` as UID and GID 1000 and passes
+`/etc/galadril/vision.json` as its sole argument. Mount the JSON read-only.
+Use the `ingress` role for the ingress image and the `worker` role for the
+other two. The worker configuration is pinned to one published inference step.
+Install its separate scientific profile JSON and connector YAML at the paths
+supplied to the launcher. Keep DB connection credentials and Gateway keys in
+their existing secret scopes.
+
+Set `runtime.program` to `/app` in the worker images. Put the trusted launcher
+arguments `--profiles /etc/galadril/profiles.json --connectors
+/etc/galadril/connectors.yaml` in `runtime.args`. Rust appends the mode flag to
+the Ray launcher. For Distributed, include the private Ray address using
+`--address`. Define the child's explicit `runtime.environment` with
+`PYTHONPATH=/site-packages`, a runtime `PATH`, the necessary connector settings
+and a writable `HOME` and `TMPDIR`. The process supervisor clears the inherited
+environment. Add bounded writable temporary storage and size `/dev/shm` for the
+Ray Managed object store. Supply the managed Ray driver's token through a
+mounted secret path with `RAY_AUTH_TOKEN_PATH` when using a read-only home.
+Build targets assemble images only. Publication and switching workloads are
+separate release actions.
+
+## Distributed network
+
+The candidate operator pin is KubeRay `1.7.2`, paired with Ray `2.59.0` from
+`uv.lock`. The `ray-cluster.yaml` template defines the CPU `RayCluster`
+named `vision` in the `vision-ray` namespace. Replace each placeholder image
+with the digest of a Ray node image that includes the approved scientific
+package and Ray CLI. KubeRay launch and health commands need a compatible
+shell and tooling in that image. Install dependencies before startup. The
+controller image targets above package the bridge and its scientific closure.
+The checked-in policies use KubeRay's generated pod labels. The controller should
+carry `app.kubernetes.io/name=vision` and
+`app.kubernetes.io/component=controller` in namespace `galadril`. It connects to
+`ray://vision-head-svc.vision-ray.svc.cluster.local:10001` on an internal
+`ClusterIP`. Adapt the domain if the cluster uses a different DNS suffix.
+Restrict workload and pod-label administration in these namespaces. The policies
+require enforcement by the installed CNI and combine additively with other
+policies selecting the same pods. [KubeRay release][kuberay-release],
+[KubeRay labels][kuberay-labels], [Kubernetes NetworkPolicy][network-policy].
+
+Ray peers can connect inside the dedicated cluster and resolve DNS. The head
+accepts controller traffic only on the Ray Client port. Keep the dashboard,
+Jobs API, Serve and GCS off external proxies and ingress. Vision's side of the
+connection needs matching egress authorization if the controller namespace
+applies egress restrictions. Native Ray does not use this one-port arrangement
+and needs separately verified connectivity and identities. [RayCluster
+configuration][ray-config], [Ray Client][ray-client].
+
+The template uses `authOptions.mode: token` with a site-provisioned
+`vision-ray-token` Secret and enables `tlsOptions`. Automated Ray-node
+certificate provisioning requires cert-manager and the alpha
+`RayClusterMTLS` feature gate in KubeRay 1.7.2. Verify certificates cover the
+accepting service and pod addresses. Provision a separate client certificate
+and mount its key, certificate, cluster CA and token file read-only for the
+controller's bridge. Set `RAY_USE_TLS=1`, `RAY_TLS_SERVER_CERT`,
+`RAY_TLS_SERVER_KEY`, `RAY_TLS_CA_CERT`, `RAY_AUTH_MODE=token` and
+`RAY_AUTH_TOKEN_PATH` in the bridge's explicit environment. Enable compute only
+once credential and network policy requirements are verified.
+[Ray token authentication][ray-auth], [Ray Client TLS wiring][ray-client-tls],
+[Ray TLS guides][ray-tls], [KubeRay mTLS status][kuberay-mtls].
+
+The template disables automatic API-token mounts. The autoscaler alone mounts
+a projected token for the head's ServiceAccount. Add site-specific head egress
+to the Kubernetes API and verify the operator-created namespace-scoped RBAC. Add narrowly scoped connector egress for individual
+worker roles once their runtime needs and workload identities are known.
+The current Istio policy permits the existing Vision identity to contact
+Gateway and Scribe. Per-worker access must preserve those workload boundaries
+as well as the per-command authorization rules. A Ray cluster is one trusted
+compute domain. Treat its network policy and TLS as workload-level controls
+while maintaining GOL scope, RLS and tenant-qualified model state at the
+application boundary.
+
+## Capacity and validation
+
+Set zero schedulable CPU and GPU capacity on the head and keep its Pod running
+for the cluster lifetime. Start worker groups at zero replicas where the first
+workload tolerates provision time. Set finite per-group maxima, request and
+limit resources against measured profiles, and include object-store memory and
+temporary storage in worker sizing. Kubernetes CPU and RAM limits bound the
+pod. Ray's resource requests guide placement. GPU allocation comes from the
+device plugin, and physical VRAM isolation requires a validated device partition
+or an exclusive device. [KubeRay autoscaling][ray-autoscaling],
+[Ray logical resources][ray-resources].
+
+Idle scale-down depends on Vision draining and destroying actors and releasing
+Ray object references. Ray Client reconnect behavior and a lost worker lease
+are separate from proof that scientific code stopped. Retain the reservation
+through fenced reconciliation instead of admitting replacement work against
+unverified capacity. Record cold start, head and bridge resource floor, worker
+scale-out and scale-in, and resource release after actor termination.
+
+Offline rendering and the deployment contract test exercise the isolation
+configuration. The CPU template also passed validation against the KubeRay
+1.7.2 `ray.io/v1` CRD schema. The schema file SHA-256 was
+`c44704442eef0c6721ad40c1d66782c8bd3fdab9d3344306a5820910a679baa1`.
+These commands validate configuration without starting a cluster.
+
+```sh
+kubectl kustomize infrastructure/kubernetes-overlays/vision-ray
+bazel test --config=ci --lockfile_mode=error //infrastructure/docker/tests:test_vision_runtime_deployment
+bazel test --config=ci --lockfile_mode=error //platform/vision/rust:ingress_multiarch_index_test //platform/vision/rust:local_multiarch_index_test //platform/vision/rust:ray_multiarch_index_test
+```
+
+Distributed activation still requires an end-to-end KubeRay run with the actual
+controller and scientific images. Exercise controller access, blocked access
+from unrelated pods, denied untrusted credentials, authenticated actor startup,
+interrupted execution, worker drain and return to zero worker replicas. Run
+CPU and GPU profiles separately on compatible nodes. Repeat the Local and Ray
+Managed tests with durable Kafka and PostgreSQL state across controller
+restarts. Use the resulting parity evidence before switching the existing
+deployment.
+
+[kuberay-release]: https://github.com/kuberay-project/kuberay/releases/tag/v1.7.2
+[kuberay-labels]: https://github.com/kuberay-project/kuberay/blob/v1.7.2/ray-operator/controllers/ray/utils/constant.go#L17-L19
+[network-policy]: https://kubernetes.io/docs/concepts/services-networking/network-policies/
+[ray-config]: https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/cluster/kubernetes/user-guides/config.md
+[ray-client]: https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/cluster/running-applications/job-submission/ray-client.rst
+[ray-auth]: https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/cluster/kubernetes/user-guides/kuberay-auth.md
+[ray-client-tls]: https://github.com/ray-project/ray/blob/ray-2.59.0/python/ray/util/client/worker.py#L170-L173
+[ray-tls]: https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/cluster/kubernetes/user-guides/tls.md
+[kuberay-mtls]: https://github.com/kuberay-project/kuberay/releases/tag/v1.7.0
+[ray-autoscaling]: https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/cluster/kubernetes/user-guides/configuring-autoscaling.md
+[ray-resources]: https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/ray-core/scheduling/resources.rst

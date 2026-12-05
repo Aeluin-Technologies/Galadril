@@ -1,0 +1,681 @@
+//! Vision dispatcher authorization and live broker release scopes.
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[path = "gol_contract.rs"]
+mod contract;
+pub use contract::GolExecutionContract;
+use contract::SymbolKind;
+
+#[path = "gol_gateway.rs"]
+mod gateway;
+pub use gateway::GatewayGolClient;
+
+#[cfg(test)]
+#[path = "gol_tests.rs"]
+mod tests;
+
+const MAX_LINEAGE_BYTES: usize = 65_536;
+const MAX_PERMIT_BYTES: usize = 4_096;
+
+/// A payload-free error at the GOL workload boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum GolError {
+    /// Locally invalid route, source, selector, or handle.
+    #[error("invalid GOL request")]
+    Invalid,
+    /// Gateway refused the request or returned an unusable permission.
+    #[error("GOL operation denied")]
+    Denied,
+    /// Gateway could not be contacted or could not resolve the operation.
+    #[error("GOL operation unavailable")]
+    Unavailable,
+}
+
+/// A publication failure distinguishes broker delivery from GOL completion.
+#[derive(Debug, thiserror::Error)]
+pub enum GolPublishError<E> {
+    /// A valid release scope could not be established. The broker was not
+    /// called.
+    #[error("GOL release authorization failed")]
+    Authorization(GolError),
+    /// The broker returned a failure while holding the permit.
+    #[error("broker delivery failed")]
+    Broker {
+        /// The broker delivery error.
+        error: E,
+        /// A secondary error finalizing the failed permit.
+        completion: Option<GolError>,
+    },
+    /// The broker confirmed delivery, but Gateway did not confirm completion.
+    #[error("GOL completion failed after broker delivery")]
+    Completion(GolError),
+}
+
+/// Immutable Registry scope and exact Gateway-bound source for one transfer.
+pub struct GolTransferScope {
+    resource: Resource,
+    target: Box<str>,
+}
+
+impl GolTransferScope {
+    /// Binds the canonical Registry pipeline, revision, block and transfer
+    /// selector.
+    ///
+    /// The caller supplies identifiers and the selector from its admitted
+    /// publication. The storage URI may come from the command. Its key
+    /// spelling is retained because Gateway binds an exact opaque source.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid identifiers, selectors, URI syntax and foreign sources.
+    pub fn new(
+        tenant: &str,
+        pipeline: &str,
+        revision: &str,
+        block: &str,
+        storage_uri: &str,
+        transfer_target: &str,
+    ) -> Result<Self, GolError> {
+        if ![pipeline, revision, block]
+            .iter()
+            .all(|id| valid_bounded_text(id, 128)) ||
+            !valid_selector(transfer_target)
+        {
+            return Err(GolError::Invalid);
+        }
+
+        Ok(Self {
+            resource: Resource {
+                tenant_id: tenant.into(),
+                pipeline_id: pipeline.into(),
+                pipeline_revision_id: revision.into(),
+                block_id: block.into(),
+                source_object_id: source_object_id(storage_uri, tenant)?
+                    .into(),
+            },
+            target: transfer_target.into(),
+        })
+    }
+}
+
+/// One of the two sources of an opaque Gateway admission.
+#[derive(Clone, Copy)]
+pub enum CommandAdmission<'a> {
+    /// Admission conveyed by trusted ingestion.
+    Admission(&'a str),
+    /// Signed parent handoff bound to this command ID.
+    Lineage {
+        /// Opaque proof issued by Gateway.
+        proof: &'a str,
+        /// Exact command that the proof authorizes.
+        command_id: Uuid,
+    },
+}
+
+/// A command that passed Gateway's live check for ledger admission.
+///
+/// Every release opens a fresh scope and obtains a new permit.
+pub struct AdmittedGolCommand {
+    scope: GolTransferScope,
+    admission: Admission,
+}
+
+impl AdmittedGolCommand {
+    /// Borrows the admission for another trusted Gateway runtime consumer.
+    ///
+    /// The opaque value is excluded from logs and broker handoffs.
+    #[must_use]
+    pub fn admission(&self) -> &str {
+        &self.admission.0
+    }
+}
+
+/// A downstream handoff declared by an already resolved publication route.
+pub struct GolHandoff<'a> {
+    recipient: &'a GolTransferScope,
+    command_id: Uuid,
+}
+
+impl<'a> GolHandoff<'a> {
+    /// Identifies the immutable recipient and command for a signed handoff.
+    #[must_use]
+    pub fn new(recipient: &'a GolTransferScope, command_id: Uuid) -> Self {
+        Self {
+            recipient,
+            command_id,
+        }
+    }
+
+    fn bind(
+        &self,
+        parent: &GolTransferScope,
+    ) -> Result<HandoffBody<'_>, GolError> {
+        let recipient = &self.recipient.resource;
+        let parent = &parent.resource;
+        if self.command_id.is_nil() ||
+            recipient.tenant_id != parent.tenant_id ||
+            recipient.pipeline_id != parent.pipeline_id ||
+            recipient.pipeline_revision_id != parent.pipeline_revision_id ||
+            recipient.source_object_id != parent.source_object_id
+        {
+            return Err(GolError::Denied);
+        }
+
+        Ok(HandoffBody {
+            block_id: &recipient.block_id,
+            command_id: self.command_id,
+        })
+    }
+}
+
+/// An opaque, Gateway-signed provenance handoff for one exact command.
+pub struct GolLineage(String);
+
+impl GolLineage {
+    /// Borrows the proof for serialization into the addressed Kafka command.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Uses Gateway as the authority for live ledger admission and broker release.
+pub struct GolPublicationGate {
+    gateway: GatewayGolClient,
+}
+
+impl GolPublicationGate {
+    /// Owns the client for the authenticated private Gateway endpoint.
+    #[must_use]
+    pub fn new(gateway: GatewayGolClient) -> Self {
+        Self { gateway }
+    }
+
+    /// Authorizes the command's exact route before any ledger access.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid credentials, scopes, projections, and a denied or
+    /// unavailable Gateway. A signed handoff is resumed before the live check.
+    pub async fn authorize_before_claim(
+        &self,
+        scope: GolTransferScope,
+        input: CommandAdmission<'_>,
+    ) -> Result<AdmittedGolCommand, GolError> {
+        authorize(&self.gateway, scope, input).await
+    }
+
+    /// Checks the published GOL block requirements before worker dispatch.
+    ///
+    /// The worker must still bind the same admission when using Gateway
+    /// effects. This projection conveys no permission to release data.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing or disallowed symbol projections and denied or
+    /// unavailable Gateway requests.
+    pub async fn authorize_execution(
+        &self,
+        command: &AdmittedGolCommand,
+        contract: &GolExecutionContract,
+    ) -> Result<(), GolError> {
+        authorize_execution(&self.gateway, command, contract).await
+    }
+
+    /// Holds a fresh Gateway permit while the provided broker send settles.
+    ///
+    /// The owning task must supervise the operation through delivery and
+    /// permit completion. Dropping this future leaves completion to the
+    /// Gateway expiry boundary, and conveys no successful publication. The
+    /// broker must bound its delivery deadline by the host permit
+    /// lifetime.
+    ///
+    /// # Errors
+    ///
+    /// Reports admission or permit denial before invoking the sender. Reports
+    /// delivery and completion failures separately for durable replay.
+    pub async fn publish<T, E, SendFuture>(
+        &self,
+        command: &AdmittedGolCommand,
+        handoff: Option<GolHandoff<'_>>,
+        send: impl FnOnce(Option<GolLineage>) -> SendFuture,
+    ) -> Result<T, GolPublishError<E>>
+    where
+        SendFuture: Future<Output = Result<T, E>>,
+    {
+        publish(&self.gateway, command, handoff, send).await
+    }
+}
+
+fn valid_bounded_text(value: &str, max: usize) -> bool {
+    !value.is_empty() &&
+        value.len() <= max &&
+        !value.chars().any(char::is_control)
+}
+
+fn valid_tenant(tenant: &str) -> bool {
+    tenant.len() <= 128 &&
+        tenant
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric) &&
+        tenant.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() ||
+                matches!(byte, b'_' | b'.' | b':' | b'-')
+        })
+}
+
+fn valid_selector(value: &str) -> bool {
+    fn identifier(part: &str) -> bool {
+        part.as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_') &&
+            part.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    }
+
+    value.len() <= 512 &&
+        value.split_once("::").is_some_and(|(module, symbol)| {
+            module.split('.').all(identifier) &&
+                symbol.split('.').all(identifier) &&
+                symbol.split('.').count() <= 2
+        })
+}
+
+/// Extracts an exact Gateway-bound raw key from a tenant-scoped S3 URI.
+///
+/// URI parsing checks authority syntax, and the original source spelling
+/// supplies the key. Percent escapes and dot segments remain part of the key.
+///
+/// # Errors
+///
+/// Rejects invalid tenant IDs, malformed URIs, foreign keys and oversized
+/// keys.
+pub fn source_object_id(uri: &str, tenant: &str) -> Result<String, GolError> {
+    if !valid_tenant(tenant) ||
+        !valid_bounded_text(uri, 4096) ||
+        uri.contains(['?', '#'])
+    {
+        return Err(GolError::Invalid);
+    }
+
+    let parsed = reqwest::Url::parse(uri).map_err(|_| GolError::Invalid)?;
+    let (_, address) = uri.split_once("://").ok_or(GolError::Invalid)?;
+    let (authority, key) = address.split_once('/').ok_or(GolError::Invalid)?;
+    if parsed.scheme() != "s3" ||
+        parsed.host_str().is_none() ||
+        authority.is_empty() ||
+        authority.contains('@') ||
+        key.len() > 1020 ||
+        !key.strip_prefix(tenant)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+    {
+        return Err(GolError::Invalid);
+    }
+
+    Ok(format!("raw:{key}"))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Resource {
+    tenant_id: Box<str>,
+    pipeline_id: Box<str>,
+    pipeline_revision_id: Box<str>,
+    block_id: Box<str>,
+    source_object_id: Box<str>,
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+struct Admission(Box<str>);
+
+impl Admission {
+    fn parse(value: &str) -> Result<Self, GolError> {
+        if value.len() == 32 &&
+            value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            Ok(Self(value.into()))
+        } else {
+            Err(GolError::Invalid)
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenBody<'a> {
+    #[serde(flatten)]
+    resource: &'a Resource,
+    admission: &'a Admission,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata_target: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResumeBody<'a> {
+    #[serde(flatten)]
+    resource: &'a Resource,
+    lineage: &'a str,
+    command_id: Uuid,
+}
+
+#[derive(Deserialize)]
+struct ResumedAdmission {
+    admission: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Lease {
+    tenant_id: String,
+    context_id: String,
+    generation_id: String,
+    symbols: Vec<Symbol>,
+}
+
+#[derive(Deserialize)]
+struct Symbol {
+    key: String,
+    kind: SymbolKind,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Calculation<'a> {
+    #[serde(flatten)]
+    resource: &'a Resource,
+    admission: &'a Admission,
+    context_id: &'a str,
+    generation_id: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HandoffBody<'a> {
+    block_id: &'a str,
+    command_id: Uuid,
+}
+
+#[derive(Serialize)]
+struct Effect<'a> {
+    operation: &'static str,
+    target: &'a str,
+    destination: &'static str,
+    purpose: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handoff: Option<HandoffBody<'a>>,
+}
+
+#[derive(Serialize)]
+struct Begin<'a> {
+    #[serde(flatten)]
+    calculation: &'a Calculation<'a>,
+    effects: [Effect<'a>; 1],
+}
+
+#[derive(Deserialize)]
+struct PermitResponse {
+    allowed: bool,
+    permit: Option<String>,
+    receipts: Option<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct Finish<'a> {
+    #[serde(flatten)]
+    calculation: &'a Calculation<'a>,
+    completion: &'a str,
+    succeeded: bool,
+}
+
+#[derive(Deserialize)]
+struct Completed {
+    allowed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Rpc {
+    Open,
+    Resume,
+    Begin,
+    Finish,
+}
+
+impl Rpc {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Open | Self::Resume => "/internal/gol/runtime",
+            Self::Begin | Self::Finish => "/internal/gol/effect",
+        }
+    }
+
+    fn request_limit(self) -> usize {
+        match self {
+            Self::Open | Self::Resume => 72 * 1024,
+            Self::Begin | Self::Finish => 160 * 1024,
+        }
+    }
+}
+
+trait Transport {
+    fn post<P: Serialize + Sync, R: DeserializeOwned>(
+        &self,
+        rpc: Rpc,
+        payload: &P,
+    ) -> impl Future<Output = Result<R, GolError>> + Send;
+}
+
+async fn authorize(
+    gateway: &impl Transport,
+    scope: GolTransferScope,
+    input: CommandAdmission<'_>,
+) -> Result<AdmittedGolCommand, GolError> {
+    let admission = match input {
+        CommandAdmission::Admission(value) => Admission::parse(value)?,
+        CommandAdmission::Lineage { proof, command_id } => {
+            if command_id.is_nil() ||
+                !valid_bounded_text(proof, MAX_LINEAGE_BYTES)
+            {
+                return Err(GolError::Invalid);
+            }
+
+            let result: ResumedAdmission = gateway
+                .post(
+                    Rpc::Resume,
+                    &ResumeBody {
+                        resource: &scope.resource,
+                        lineage: proof,
+                        command_id,
+                    },
+                )
+                .await?;
+            Admission::parse(&result.admission)
+                .map_err(|_| GolError::Unavailable)?
+        },
+    };
+
+    let _lease =
+        open(gateway, &scope, &admission, Some(&scope.target)).await?;
+    Ok(AdmittedGolCommand { scope, admission })
+}
+
+async fn authorize_execution(
+    gateway: &impl Transport,
+    command: &AdmittedGolCommand,
+    contract: &GolExecutionContract,
+) -> Result<(), GolError> {
+    let lease =
+        open(gateway, &command.scope, &command.admission, None).await?;
+    contract.check(&lease.symbols)
+}
+
+async fn open(
+    gateway: &impl Transport,
+    scope: &GolTransferScope,
+    admission: &Admission,
+    target: Option<&str>,
+) -> Result<Lease, GolError> {
+    let request = OpenBody {
+        resource: &scope.resource,
+        admission,
+        metadata_target: target,
+    };
+    let lease: Lease = tokio::time::timeout(Duration::from_secs(35), async {
+        match gateway.post(Rpc::Open, &request).await {
+            Err(GolError::Unavailable) => {
+                gateway.post(Rpc::Open, &request).await
+            },
+            result => result,
+        }
+    })
+    .await
+    .map_err(|_| GolError::Unavailable)??;
+    if lease.tenant_id != scope.resource.tenant_id.as_ref() ||
+        !valid_bounded_text(&lease.context_id, 256) ||
+        !valid_bounded_text(&lease.generation_id, 128) ||
+        lease.symbols.len() > 4096
+    {
+        return Err(GolError::Denied);
+    }
+    let mut keys = BTreeSet::new();
+    if lease.symbols.iter().any(|symbol| {
+        !valid_selector(&symbol.key) || !keys.insert(symbol.key.as_str())
+    }) || target.is_some_and(|target| !keys.contains(target))
+    {
+        return Err(GolError::Denied);
+    }
+
+    Ok(lease)
+}
+
+async fn publish<T, E, SendFuture>(
+    gateway: &impl Transport,
+    command: &AdmittedGolCommand,
+    handoff: Option<GolHandoff<'_>>,
+    send: impl FnOnce(Option<GolLineage>) -> SendFuture,
+) -> Result<T, GolPublishError<E>>
+where
+    SendFuture: Future<Output = Result<T, E>>,
+{
+    let bound_handoff = handoff
+        .as_ref()
+        .map(|recipient| recipient.bind(&command.scope))
+        .transpose()
+        .map_err(GolPublishError::Authorization)?;
+    let requires_receipt = bound_handoff.is_some();
+    let lease = open(
+        gateway,
+        &command.scope,
+        &command.admission,
+        Some(&command.scope.target),
+    )
+    .await
+    .map_err(GolPublishError::Authorization)?;
+    let calculation = Calculation {
+        resource: &command.scope.resource,
+        admission: &command.admission,
+        context_id: &lease.context_id,
+        generation_id: &lease.generation_id,
+    };
+    let mut decision: PermitResponse = gateway
+        .post(
+            Rpc::Begin,
+            &Begin {
+                calculation: &calculation,
+                effects: [Effect {
+                    operation: "transfer",
+                    target: &command.scope.target,
+                    destination: "kafka",
+                    purpose: "pipeline_dispatch",
+                    handoff: bound_handoff,
+                }],
+            },
+        )
+        .await
+        .map_err(GolPublishError::Authorization)?;
+    let permit = decision
+        .permit
+        .as_deref()
+        .filter(|value| {
+            decision.allowed && valid_bounded_text(value, MAX_PERMIT_BYTES)
+        })
+        .ok_or(GolPublishError::Authorization(GolError::Denied))?;
+    let proof = take_receipt(decision.receipts.take(), requires_receipt);
+
+    let proof = match proof {
+        Ok(proof) => proof,
+        Err(error) => {
+            let completion =
+                finish(gateway, &calculation, permit, false).await;
+            return Err(GolPublishError::Authorization(
+                completion.err().unwrap_or(error),
+            ));
+        },
+    };
+    let delivered = send(proof).await;
+    let completion =
+        finish(gateway, &calculation, permit, delivered.is_ok()).await;
+
+    match delivered {
+        Ok(value) => completion
+            .map(|()| value)
+            .map_err(GolPublishError::Completion),
+        Err(error) => Err(GolPublishError::Broker {
+            error,
+            completion: completion.err(),
+        }),
+    }
+}
+
+fn take_receipt(
+    receipts: Option<serde_json::Value>,
+    required: bool,
+) -> Result<Option<GolLineage>, GolError> {
+    let Some(serde_json::Value::Array(mut values)) = receipts else {
+        return Err(GolError::Denied);
+    };
+    if values.len() != 1 {
+        return Err(GolError::Denied);
+    }
+    match values.pop() {
+        Some(serde_json::Value::String(value))
+            if valid_bounded_text(&value, MAX_LINEAGE_BYTES) =>
+        {
+            Ok(required.then_some(GolLineage(value)))
+        },
+        Some(serde_json::Value::Null) if !required => Ok(None),
+        _ => Err(GolError::Denied),
+    }
+}
+
+async fn finish(
+    gateway: &impl Transport,
+    calculation: &Calculation<'_>,
+    permit: &str,
+    succeeded: bool,
+) -> Result<(), GolError> {
+    let result: Completed = gateway
+        .post(
+            Rpc::Finish,
+            &Finish {
+                calculation,
+                completion: permit,
+                succeeded,
+            },
+        )
+        .await?;
+    if result.allowed {
+        Ok(())
+    } else {
+        Err(GolError::Denied)
+    }
+}

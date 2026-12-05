@@ -1,0 +1,365 @@
+//! PostgreSQL tests for ledger fencing, tenant isolation and restart replay.
+
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use galadril_telemetry::contract::{ErrorCode, VisionPhase};
+use galadril_vision::ledger::{
+    Claim, ExecutionCommand, ExecutionDiagnostic, ExecutionLease,
+    ExecutionLedger, FailureDisposition, LeaseDuration, LedgerError,
+};
+use galadril_vision::ledger_postgres::{
+    EXECUTION_SCHEMA_SQL, PostgresExecutionLedger,
+};
+use galadril_vision::publication::PublicationId;
+use serde_json::{Map, Value, json};
+use sqlx::{PgPool, Postgres as Database, Transaction};
+use testcontainers_modules::postgres::Postgres;
+use testcontainers_modules::testcontainers::ImageExt as _;
+use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
+use uuid::Uuid;
+
+#[tokio::test]
+async fn expired_owner_cannot_write_after_same_attempt_reclaim()
+-> Result<(), Box<dyn std::error::Error>> {
+    let container =
+        Postgres::default().with_tag("18.6-alpine").start().await?;
+    let host = container.get_host().await?;
+    let port = container.get_host_port_ipv4(5432).await?;
+    let admin_url =
+        format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let app_url =
+        format!("postgres://galadril_app:galadril_app@{host}:{port}/postgres");
+    let admin = PgPool::connect(&admin_url).await?;
+    sqlx::raw_sql(
+        "CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS
+         PASSWORD 'galadril_app';
+         GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;",
+    )
+    .execute(&admin)
+    .await?;
+    let migration = PgPool::connect(&app_url).await?;
+    sqlx::raw_sql(EXECUTION_SCHEMA_SQL)
+        .execute(&migration)
+        .await?;
+    sqlx::raw_sql(EXECUTION_SCHEMA_SQL)
+        .execute(&migration)
+        .await?;
+    let lease_duration = LeaseDuration::new(Duration::from_secs(60))?;
+    let pool_size = NonZeroU32::new(4).ok_or("invalid fixture pool size")?;
+    assert!(matches!(
+        PostgresExecutionLedger::connect(
+            &admin_url,
+            pool_size,
+            lease_duration
+        )
+        .await,
+        Err(LedgerError::UnsafeDatabaseRole)
+    ));
+    let ledger =
+        PostgresExecutionLedger::connect(&app_url, pool_size, lease_duration)
+            .await?;
+    let tenant = "tenant";
+    let command = command_for(tenant, 0)?;
+    let (left, right) =
+        tokio::join!(ledger.claim(&command), ledger.claim(&command));
+    let retired = match (left?, right?) {
+        (Claim::Acquired(lease), Claim::InProgress) |
+        (Claim::InProgress, Claim::Acquired(lease)) => lease,
+        _ => {
+            return Err(
+                "expected one live owner across concurrent claims".into()
+            );
+        },
+    };
+
+    sqlx::query(
+        "UPDATE public.pipeline_executions
+         SET lease_expires_at = pg_catalog.clock_timestamp() - INTERVAL '1 second'
+         WHERE tenant_id = $1 AND idempotency_key = $2",
+    )
+    .bind(tenant)
+    .bind(command.idempotency_key())
+    .execute(&admin)
+    .await?;
+    let Claim::Acquired(reclaimed) = ledger.claim(&command).await? else {
+        return Err("expected expired command to be reacquired".into());
+    };
+
+    assert!(matches!(
+        ledger.renew(&retired).await,
+        Err(LedgerError::LeaseLost)
+    ));
+    assert!(matches!(
+        ledger.effect_transaction(&retired).await,
+        Err(LedgerError::LeaseLost)
+    ));
+    assert!(matches!(
+        ledger.complete(retired, &result(&command)).await,
+        Err(LedgerError::LeaseLost)
+    ));
+    let foreign = command_for("foreign", 0)?;
+    let Claim::Acquired(foreign_lease) = ledger.claim(&foreign).await? else {
+        return Err("another tenant must own an independent execution".into());
+    };
+    let mut effect = ledger.effect_transaction(&reclaimed).await?;
+    let visible: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.pipeline_executions WHERE tenant_id != $1",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *effect)
+    .await?;
+    assert_eq!(visible, 0);
+    effect.commit().await?;
+
+    let completed = result(&command);
+    ledger.complete(reclaimed, &completed).await?;
+    ledger.close().await;
+    let restarted =
+        PostgresExecutionLedger::connect(&app_url, pool_size, lease_duration)
+            .await?;
+    assert!(matches!(
+        restarted.claim(&command).await?,
+        Claim::Completed(cached) if cached == completed
+    ));
+
+    let diagnostic = ExecutionDiagnostic::new(
+        ErrorCode::Unavailable,
+        VisionPhase::Dispatch,
+    );
+    restarted
+        .fail(foreign_lease, diagnostic, FailureDisposition::Retry)
+        .await?;
+    assert!(matches!(
+        restarted.claim(&foreign).await?,
+        Claim::Failed(failure) if failure.next_attempt() == Some(1)
+    ));
+    assert!(matches!(
+        restarted.claim(&command_for("foreign", 2)?).await,
+        Err(LedgerError::InvalidAttempt)
+    ));
+    let Claim::Acquired(retry) =
+        restarted.claim(&command_for("foreign", 1)?).await?
+    else {
+        return Err("expected the next admitted attempt to acquire".into());
+    };
+    restarted
+        .fail(retry, diagnostic, FailureDisposition::Terminal)
+        .await?;
+    assert!(matches!(
+        restarted.claim(&foreign).await?,
+        Claim::Failed(failure) if failure.next_attempt().is_none()
+    ));
+
+    let legacy = command_for("legacy", 0)?;
+    sqlx::query(
+        "INSERT INTO public.pipeline_executions (
+            idempotency_key, command_id, correlation_id, tenant_id, pipeline, step,
+            status, attempt, lease_expires_at
+         ) VALUES ($1, $2, $3, 'legacy', $4, 'infer', 'running', 0,
+                   pg_catalog.clock_timestamp() - INTERVAL '1 second')",
+    )
+    .bind(format!("{}:{}:{}", legacy.command_id(), legacy.execution_identity(), legacy.step()))
+    .bind(legacy.command_id().to_string())
+    .bind(legacy.correlation_id().to_string())
+    .bind(legacy.publication().execution_identity())
+    .execute(&admin)
+    .await?;
+    assert!(matches!(
+        restarted.claim(&legacy).await,
+        Err(LedgerError::ScopeConflict)
+    ));
+    verify_sink_crash_recovery(&admin, &restarted).await?;
+    verify_numeric_wire_recovery(&admin, &restarted).await?;
+    Ok(())
+}
+
+async fn verify_numeric_wire_recovery(
+    admin: &PgPool,
+    ledger: &PostgresExecutionLedger,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for (tenant, scalar, expects_float) in
+        [("wire-float", "1e0", true), ("wire-integer", "1", false)]
+    {
+        let command = command_for(tenant, 0)?;
+        let Claim::Acquired(lease) = ledger.claim(&command).await? else {
+            return Err("result requires a fresh lease".into());
+        };
+        let mut completed = result(&command);
+        let output = completed
+            .get_mut("output")
+            .and_then(Value::as_object_mut)
+            .ok_or("missing output fixture")?;
+        output.insert("metadata".to_owned(), serde_json::from_str(scalar)?);
+
+        ledger.complete(lease, &completed).await?;
+        let Claim::Completed(replayed) = ledger.claim(&command).await? else {
+            return Err("completed result should replay".into());
+        };
+        assert_eq!(replayed, completed);
+        assert_eq!(
+            metadata_number(&replayed)?
+                .as_str()
+                .contains(['.', 'e', 'E']),
+            expects_float,
+        );
+
+        let audit: Value = sqlx::query_scalar(
+            "SELECT result FROM public.pipeline_executions
+             WHERE idempotency_key = $1 AND tenant_id = $2",
+        )
+        .bind(command.idempotency_key())
+        .bind(tenant)
+        .fetch_one(admin)
+        .await?;
+        assert_eq!(metadata_number(&audit)?.as_i64(), Some(1));
+
+        let invalid = sqlx::query(
+            "UPDATE public.pipeline_executions SET result_wire = '{'
+             WHERE idempotency_key = $1 AND tenant_id = $2",
+        )
+        .bind(command.idempotency_key())
+        .bind(tenant)
+        .execute(admin)
+        .await;
+        assert!(invalid.is_err());
+
+        sqlx::query(
+            "UPDATE public.pipeline_executions SET result_wire = NULL
+             WHERE idempotency_key = $1 AND tenant_id = $2",
+        )
+        .bind(command.idempotency_key())
+        .bind(tenant)
+        .execute(admin)
+        .await?;
+        assert!(matches!(
+            ledger.claim(&command).await?,
+            Claim::Completed(legacy) if legacy == audit
+        ));
+    }
+
+    Ok(())
+}
+
+fn metadata_number(
+    value: &Value,
+) -> Result<&serde_json::Number, &'static str> {
+    value
+        .get("output")
+        .and_then(|output| output.get("metadata"))
+        .and_then(Value::as_number)
+        .ok_or("missing numeric metadata")
+}
+
+async fn verify_sink_crash_recovery(
+    admin: &PgPool,
+    ledger: &PostgresExecutionLedger,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let payload = Map::new();
+    let command =
+        command_for("sink", 0)?.with_sink_scope("admission", &payload)?;
+    let different_admission = command_for("sink", 0)?
+        .with_sink_scope("other admission", &payload)?;
+    let different_payload = command_for("sink", 0)?.with_sink_scope(
+        "admission",
+        &Map::from_iter([("record".to_owned(), json!({"altered": true}))]),
+    )?;
+    let Claim::Acquired(first) = ledger.claim(&command).await? else {
+        return Err("sink command should start with a fresh claim".into());
+    };
+    assert!(!first.sink_effect_was_committed());
+
+    let mut rolled_back = ledger.effect_transaction(&first).await?;
+    assert!(begin_sink_effect(&mut rolled_back, &first).await?);
+    rolled_back.rollback().await?;
+    assert!(!ledger.sink_effect_committed(&first).await?);
+
+    let mut effect = ledger.effect_transaction(&first).await?;
+    assert!(begin_sink_effect(&mut effect, &first).await?);
+    assert!(!begin_sink_effect(&mut effect, &first).await?);
+    effect.commit().await?;
+    assert!(ledger.sink_effect_committed(&first).await?);
+
+    sqlx::query(
+        "UPDATE public.pipeline_executions
+         SET lease_expires_at = pg_catalog.clock_timestamp() - INTERVAL '1 second'
+         WHERE tenant_id = 'sink' AND idempotency_key = $1",
+    )
+    .bind(command.idempotency_key())
+    .execute(admin)
+    .await?;
+    assert!(matches!(
+        ledger.claim(&different_admission).await,
+        Err(LedgerError::ScopeConflict)
+    ));
+    assert!(matches!(
+        ledger.claim(&different_payload).await,
+        Err(LedgerError::ScopeConflict)
+    ));
+    let Claim::Acquired(recovered) = ledger.claim(&command).await? else {
+        return Err("should reacquire after the worker reply is lost".into());
+    };
+    assert!(recovered.sink_effect_was_committed());
+    let mut duplicate = ledger.effect_transaction(&recovered).await?;
+    assert!(!begin_sink_effect(&mut duplicate, &recovered).await?);
+    duplicate.rollback().await?;
+
+    let diagnostic = ExecutionDiagnostic::new(
+        ErrorCode::Unavailable,
+        VisionPhase::Dispatch,
+    );
+    assert!(matches!(
+        ledger
+            .fail(recovered, diagnostic, FailureDisposition::Retry)
+            .await,
+        Err(LedgerError::SinkEffectCommitted)
+    ));
+    Ok(())
+}
+
+async fn begin_sink_effect(
+    transaction: &mut Transaction<'_, Database>,
+    lease: &ExecutionLease,
+) -> Result<bool, sqlx::Error> {
+    let command = lease.command();
+    sqlx::query_scalar(
+        "SELECT public.vision_begin_sink_effect(
+             idempotency_key, lease_token, tenant_id, publication_revision,
+             attempt, sink_admission_sha256
+         )
+         FROM public.pipeline_executions
+         WHERE idempotency_key = $1 AND tenant_id = $2",
+    )
+    .bind(command.idempotency_key())
+    .bind(command.publication().tenant_id())
+    .fetch_one(&mut **transaction)
+    .await
+}
+
+fn command_for(
+    tenant: &str,
+    attempt: u32,
+) -> Result<ExecutionCommand, Box<dyn std::error::Error>> {
+    let publication =
+        PublicationId::new(tenant, "pipeline", "revision-00000000001")?;
+    Ok(ExecutionCommand::new(
+        publication,
+        Uuid::from_u128(1),
+        Uuid::from_u128(2),
+        "infer",
+        attempt,
+    )?)
+}
+
+fn result(command: &ExecutionCommand) -> serde_json::Value {
+    json!({
+        "command_id": command.command_id().to_string(),
+        "correlation_id": command.correlation_id().to_string(),
+        "tenant_id": command.publication().tenant_id(),
+        "pipeline": command.publication().execution_identity(),
+        "step": command.step(),
+        "status": "completed",
+        "attempt": command.attempt(),
+        "output": {},
+    })
+}

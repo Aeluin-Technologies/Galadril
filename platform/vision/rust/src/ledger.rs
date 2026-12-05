@@ -1,0 +1,447 @@
+//! Durable command ownership and replay contracts for admitted Vision work.
+
+use std::future::Future;
+use std::io::{self, Write};
+use std::time::Duration;
+
+use galadril_telemetry::contract::{ErrorCode, VisionPhase};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::publication::{PublicationId, valid_event_string};
+
+/// Ledger failures suitable for structured operational reporting.
+#[derive(Debug, Error)]
+pub enum LedgerError {
+    /// The command cannot be represented in the existing execution schema.
+    #[error("invalid execution command")]
+    InvalidCommand,
+    /// The lease interval must be positive whole seconds in DB integer range.
+    #[error("invalid execution lease duration")]
+    InvalidLeaseDuration,
+    /// The delivery skipped an attempt or requested a retry after closure.
+    #[error("execution attempt is out of sequence")]
+    InvalidAttempt,
+    /// The claim belongs to a different delivery or an unpinned legacy row.
+    #[error("execution claim conflicts with command scope")]
+    ScopeConflict,
+    /// The claim expired, was reassigned, or already reached a terminal state.
+    #[error("execution lease no longer grants write authority")]
+    LeaseLost,
+    /// The sink already committed its graph and outbox changes.
+    #[error("sink effects require completion recovery")]
+    SinkEffectCommitted,
+    /// A replayed or new result could not be bound to the execution scope.
+    #[error("execution result does not match the admitted command")]
+    InvalidResult,
+    /// Persisted execution state violates the ledger contract.
+    #[error("invalid persisted execution state")]
+    InvalidState,
+    /// A database role cannot satisfy the table's row security policy.
+    #[error("execution ledger requires an RLS subject")]
+    UnsafeDatabaseRole,
+    /// The store operation failed without publishing private database details.
+    #[error("execution ledger storage operation failed")]
+    Storage,
+}
+
+/// Positive duration supported by PostgreSQL's lease interval.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LeaseDuration(i32);
+
+impl LeaseDuration {
+    /// Creates a lease duration expressed in whole seconds.
+    ///
+    /// # Errors
+    ///
+    /// Rejects zero, subsecond precision and lengths beyond the SQL integer
+    /// range.
+    pub fn new(duration: Duration) -> Result<Self, LedgerError> {
+        let seconds = i32::try_from(duration.as_secs())
+            .map_err(|_| LedgerError::InvalidLeaseDuration)?;
+        if seconds == 0 || duration.subsec_nanos() != 0 {
+            return Err(LedgerError::InvalidLeaseDuration);
+        }
+
+        Ok(Self(seconds))
+    }
+
+    pub(crate) const fn seconds(self) -> i32 {
+        self.0
+    }
+}
+
+/// Stable ledger identity for a command after live GOL admission.
+#[derive(Clone, Debug)]
+pub struct ExecutionCommand {
+    publication: PublicationId,
+    command_id: Uuid,
+    correlation_id: Uuid,
+    step: String,
+    attempt: i32,
+    execution_identity: String,
+    idempotency_key: String,
+    sink_scope: Option<Box<SinkScope>>,
+}
+
+#[derive(Clone, Debug)]
+struct SinkScope {
+    admission: [u8; 32],
+    payload: [u8; 32],
+}
+
+struct PayloadDigest(Sha256);
+
+impl Write for PayloadDigest {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl ExecutionCommand {
+    /// Binds a Kafka delivery to the trusted immutable publication and step.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a noncanonical step name or attempt outside the SQL integer
+    /// range. The caller must complete GOL admission before using the
+    /// resulting command to acquire ownership or recover an outcome.
+    pub fn new(
+        publication: PublicationId,
+        command_id: Uuid,
+        correlation_id: Uuid,
+        step: &str,
+        attempt: u32,
+    ) -> Result<Self, LedgerError> {
+        if !valid_event_string(step) || step.contains('\0') {
+            return Err(LedgerError::InvalidCommand);
+        }
+        let attempt =
+            i32::try_from(attempt).map_err(|_| LedgerError::InvalidCommand)?;
+        let execution_identity = publication.execution_identity();
+        let idempotency_key =
+            format!("vision/1/{execution_identity}/{command_id}/{step}");
+
+        Ok(Self {
+            publication,
+            command_id,
+            correlation_id,
+            step: step.to_owned(),
+            attempt,
+            execution_identity,
+            idempotency_key,
+            sink_scope: None,
+        })
+    }
+
+    /// Binds sink effect recovery to the admitted handle and complete payload.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the handle is invalid or the payload cannot be fingerprinted.
+    pub fn with_sink_scope(
+        mut self,
+        admission: &str,
+        payload: &Map<String, Value>,
+    ) -> Result<Self, LedgerError> {
+        if admission.is_empty() ||
+            admission.trim() != admission ||
+            admission.chars().count() > 4096
+        {
+            return Err(LedgerError::InvalidCommand);
+        }
+
+        let mut digest = PayloadDigest(Sha256::new());
+        serde_json::to_writer(&mut digest, payload)
+            .map_err(|_| LedgerError::InvalidCommand)?;
+        self.sink_scope = Some(Box::new(SinkScope {
+            admission: Sha256::digest(admission.as_bytes()).into(),
+            payload: digest.0.finalize().into(),
+        }));
+
+        Ok(self)
+    }
+
+    pub(crate) fn sink_admission_fingerprint(&self) -> Option<&[u8]> {
+        self.sink_scope
+            .as_ref()
+            .map(|scope| scope.admission.as_slice())
+    }
+
+    pub(crate) fn sink_payload_fingerprint(&self) -> Option<&[u8]> {
+        self.sink_scope
+            .as_ref()
+            .map(|scope| scope.payload.as_slice())
+    }
+
+    /// Returns the trusted immutable publication.
+    pub const fn publication(&self) -> &PublicationId {
+        &self.publication
+    }
+
+    /// Returns the command event ID, stable across retries.
+    pub const fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+
+    /// Returns the causal correlation ID expected in the result.
+    pub const fn correlation_id(&self) -> Uuid {
+        self.correlation_id
+    }
+
+    /// Returns the step in the selected revision.
+    pub fn step(&self) -> &str {
+        &self.step
+    }
+
+    /// Returns the delivery attempt, using the persisted SQL representation.
+    pub const fn attempt(&self) -> i32 {
+        self.attempt
+    }
+
+    /// Returns the canonical pipeline identity carried by Vision events.
+    pub fn execution_identity(&self) -> &str {
+        &self.execution_identity
+    }
+
+    /// Returns the tenant- and revision-qualified logical execution key.
+    pub fn idempotency_key(&self) -> &str {
+        &self.idempotency_key
+    }
+
+    pub(crate) fn legacy_key(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.command_id, self.execution_identity, self.step
+        )
+    }
+
+    pub(crate) fn verify_result(
+        &self,
+        result: &Value,
+        attempt: i32,
+    ) -> Result<(), LedgerError> {
+        let uuid_at = |field: &str| {
+            result
+                .get(field)
+                .and_then(Value::as_str)
+                .and_then(|value| Uuid::parse_str(value).ok())
+        };
+        if uuid_at("command_id") != Some(self.command_id) ||
+            uuid_at("correlation_id") != Some(self.correlation_id) ||
+            result.get("tenant_id").and_then(Value::as_str) !=
+                Some(self.publication.tenant_id()) ||
+            result.get("pipeline").and_then(Value::as_str) !=
+                Some(self.execution_identity()) ||
+            result.get("step").and_then(Value::as_str) != Some(self.step()) ||
+            result.get("attempt").and_then(Value::as_i64) !=
+                Some(i64::from(attempt)) ||
+            result.get("status").and_then(Value::as_str) !=
+                Some("completed") ||
+            result.get("output").and_then(Value::as_object).is_none() ||
+            result
+                .get("failure")
+                .is_some_and(|failure| !failure.is_null())
+        {
+            return Err(LedgerError::InvalidResult);
+        }
+
+        Ok(())
+    }
+}
+
+/// Unique write capability issued by one committed claim acquisition.
+///
+/// The application retains the live resource reservation until the worker
+/// exits or confirms drain independently of the lease's write authority.
+pub struct ExecutionLease {
+    pub(crate) command: ExecutionCommand,
+    pub(crate) token: Uuid,
+    pub(crate) sink_effect_committed: bool,
+}
+
+impl ExecutionLease {
+    /// Returns the identity and attempt this lease can write.
+    pub const fn command(&self) -> &ExecutionCommand {
+        &self.command
+    }
+
+    /// Returns the claim capability for a trusted sink's private request.
+    pub(crate) const fn dispatch_token(&self) -> Uuid {
+        self.token
+    }
+
+    /// Returns whether the acquisition recovered a committed sink transaction.
+    pub const fn sink_effect_was_committed(&self) -> bool {
+        self.sink_effect_committed
+    }
+}
+
+/// Durable outcome of a claim made after live GOL admission.
+pub enum Claim {
+    /// The caller can dispatch one execution under this lease.
+    Acquired(ExecutionLease),
+    /// Replay the cached result after checking its full GOL scope.
+    Completed(Value),
+    /// Replay the persisted next attempt or terminal failure publication.
+    Failed(PersistedFailure),
+    /// An execution owner still has a live write lease.
+    InProgress,
+}
+
+/// Policy decision for publication after a failed execution attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FailureDisposition {
+    /// Publish exactly the next attempt under the same logical command ID.
+    Retry,
+    /// Publish the terminal failure and stop dispatching the command.
+    Terminal,
+}
+
+/// Privacy-safe diagnostic for a failed or deferred execution.
+#[derive(Clone, Copy, Debug)]
+pub struct ExecutionDiagnostic {
+    code: ErrorCode,
+    phase: VisionPhase,
+    occurrence_id: Uuid,
+}
+
+impl ExecutionDiagnostic {
+    /// Creates a diagnostic with a stable occurrence ID for recovery.
+    pub fn new(code: ErrorCode, phase: VisionPhase) -> Self {
+        Self::with_occurrence_id(code, phase, Uuid::new_v4())
+    }
+
+    /// Preserves the occurrence ID of an existing typed failure.
+    pub const fn with_occurrence_id(
+        code: ErrorCode,
+        phase: VisionPhase,
+        occurrence_id: Uuid,
+    ) -> Self {
+        Self {
+            code,
+            phase,
+            occurrence_id,
+        }
+    }
+
+    /// Returns the existing structured failure payload without private
+    /// diagnostics.
+    pub fn wire_value(self) -> Value {
+        json!({
+            "code": self.code.as_str(),
+            "phase": self.phase.as_str(),
+            "occurrence_id": self.occurrence_id.to_string(),
+        })
+    }
+}
+
+/// Durable failure data for retry or terminal publication without redispatch.
+#[derive(Debug)]
+pub struct PersistedFailure {
+    pub(crate) attempt: i32,
+    pub(crate) next_attempt: Option<i32>,
+    pub(crate) diagnostic: Value,
+}
+
+impl PersistedFailure {
+    /// Returns the last attempt that dispatched and recorded a failure.
+    pub const fn attempt(&self) -> i32 {
+        self.attempt
+    }
+
+    /// Returns the next attempt to publish, when permitted by the recorded
+    /// policy.
+    pub const fn next_attempt(&self) -> Option<i32> {
+        self.next_attempt
+    }
+
+    /// Returns the structured diagnostic in its existing pipeline wire format.
+    pub const fn diagnostic(&self) -> &Value {
+        &self.diagnostic
+    }
+}
+
+/// Durable ownership port for an at-least-once command transport.
+pub trait ExecutionLedger: Send + Sync {
+    /// Acquires eligible work or recovers its durable publication outcome.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the command scope conflicts, the attempt is invalid, or the
+    /// storage transaction cannot finish.
+    fn claim(
+        &self,
+        command: &ExecutionCommand,
+    ) -> impl Future<Output = Result<Claim, LedgerError>> + Send;
+
+    /// Renews an active lease under the store's authoritative clock.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the lease has lost write authority or storage is unavailable.
+    fn renew(
+        &self,
+        lease: &ExecutionLease,
+    ) -> impl Future<Output = Result<(), LedgerError>> + Send;
+
+    /// Checks the durable sink marker under this lease's current write fence.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the lease has lost write authority or storage is unavailable.
+    fn sink_effect_committed(
+        &self,
+        lease: &ExecutionLease,
+    ) -> impl Future<Output = Result<bool, LedgerError>> + Send;
+
+    /// Commits the result before attempting downstream publication.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the result conflicts with the execution scope, the lease has
+    /// lost write authority, or storage is unavailable.
+    fn complete(
+        &self,
+        lease: ExecutionLease,
+        result: &Value,
+    ) -> impl Future<Output = Result<(), LedgerError>> + Send;
+
+    /// Publishes a durable retry or terminal decision for later broker
+    /// delivery.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the requested retry would overflow the attempt counter, the
+    /// lease has lost write authority, sink effects already committed, or
+    /// storage is unavailable.
+    fn fail(
+        &self,
+        lease: ExecutionLease,
+        diagnostic: ExecutionDiagnostic,
+        disposition: FailureDisposition,
+    ) -> impl Future<Output = Result<(), LedgerError>> + Send;
+
+    /// Releases the lease before dispatch or after confirmed external drain.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the lease has lost write authority, sink effects already
+    /// committed, or storage is unavailable.
+    fn defer(
+        &self,
+        lease: ExecutionLease,
+        diagnostic: ExecutionDiagnostic,
+    ) -> impl Future<Output = Result<(), LedgerError>> + Send;
+}
+
+#[cfg(test)]
+#[path = "ledger_tests.rs"]
+mod tests;

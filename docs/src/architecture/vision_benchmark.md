@@ -1,0 +1,165 @@
+# Vision migration benchmarks
+
+## Python application baseline
+
+The production Python source is `75c12e1efaa0346146b4b1599bd18f92df558e54`
+from PR #195. `admission_benchmark` exercises its real `PipelineExecutor`
+against a published sink route, with an in-process admission fixture and a
+constant sink receipt. The fixture has one tenant, one request in flight,
+one immutable revision, and a 1,024-element embedding. A command encodes
+to 9,184 UTF-8 bytes. The executor receives a prebuilt command. Encode and
+decode each process the same payload in their own measurement phase.
+
+```sh
+bazel run --lockfile_mode=error //platform/vision/tests/application:admission_benchmark -- \
+  --iterations 20000 --warmup 1000
+```
+
+For a checkout with the locked Python 3.13 environment already installed,
+the benchmark also runs directly from source.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 \
+PYTHONPATH="$PWD/platform/vision/src:$PWD/platform/pipeline/src:$PWD/platform/ontology/src" \
+  uv run --frozen --no-sync python platform/vision/tests/application/admission_benchmark.py \
+  --iterations 20000 --warmup 1000
+```
+
+Three fresh Python processes on arm64 macOS 26.6.2 with eight logical CPUs,
+CPython 3.13.15 and Pydantic 2.14.1 produced these medians across runs.
+Each process warmed up 1,000 operations and measured 20,000 per phase.
+
+| Phase | p50 (µs) | p95 (µs) | p99 (µs) | Operations/s | Process CPU (s) |
+|---|---:|---:|---:|---:|---:|
+| Application | 7.00 | 9.54 | 11.88 | 133,787 | 0.1494 |
+| JSON encode | 39.92 | 52.13 | 56.75 | 23,715 | 0.8422 |
+| JSON decode | 36.67 | 47.08 | 51.75 | 26,275 | 0.7593 |
+
+The median from route construction through the first receipt was 167 µs,
+with a range of 139–176 µs. Process peak RSS was 52.8 MiB including Python
+imports and the benchmark's storage for latency samples. Application
+throughput ranged from 131,080 to 135,445 operations per second. These
+timings include the measurement loop and cover a single, warm control path.
+The benchmark fixture uses an in-process authorization decision. Kafka,
+Ray, PostgreSQL, scientific inference and GPU execution are outside this
+measurement. Comparison requires the same command, machine and workload.
+
+## Paired Python and Rust command codec
+
+The paired run uses the same content with a 20-character revision acceptable
+to the native publication contract. Both decoders receive the exact same
+9,200-byte command with SHA-256
+`4989b861c94a1830d951896f9e90735319e8047a7608a670065f14d43a7e5614`.
+The benchmark checks that the Rust encoder returns an equivalent JSON value.
+The two serialized representations have the same size.
+
+```sh
+VISION_BENCHMARK_COMMAND="$(mktemp)"
+export VISION_BENCHMARK_COMMAND
+bazel run --lockfile_mode=error //platform/vision/tests/application:admission_benchmark -- \
+  --revision aaaaaaaaaaaaaaaaaaaa --command-output "$VISION_BENCHMARK_COMMAND"
+cargo test --locked --release -p galadril-vision --test admission_benchmark -- \
+  --ignored --nocapture
+```
+
+The following rows report medians across three paired runs on the same
+machine and with the same warmup and sample count as the Python baseline.
+The Rust compiler was 1.99.0 with release optimization and LTO. To fit the
+available disk, the local Rust executable linked the current `admission.rs`,
+`publication.rs` and Registry graph validator verbatim, using the matching
+Registry block limit and locked direct dependencies. It omitted the other
+Vision service libraries. The full Cargo target remains to be verified.
+
+| Phase | Runtime | p50 (µs) | p95 (µs) | p99 (µs) | Operations/s |
+|---|---|---:|---:|---:|---:|
+| JSON encode | Python | 42.08 | 45.38 | 72.92 | 23,127 |
+| JSON encode | Rust | 28.29 | 29.75 | 42.79 | 34,673 |
+| JSON decode | Python | 36.46 | 41.92 | 59.17 | 26,630 |
+| JSON decode | Rust | 19.54 | 25.79 | 33.33 | 47,708 |
+
+The native route check had a median p50 of 42 ns and a median p95 and p99
+of 84 ns, at the clock's measurement granularity. This pre-GOL check runs
+tenant, publication, kind, lane, retry and record-tenant validation on an
+already decoded command. The Python application p50 of 7.63 µs includes
+source parsing, construction of the GOL request, the fixture admission
+context and a mock sink invocation. Those two phases have different work
+and do not support a direct speedup ratio. The codec comparison covers only
+one payload shape and does not establish pipeline throughput.
+
+## Rust Local and Ray Managed round trip
+
+Both Rust orchestrators drove the same Python fixture through their production
+bridges. The fixture reserves one CPU worker, loads one model identity and
+returns a small receipt for `{"batch":1}`. The test verifies every reply and
+requires confirmed worker shutdown. A managed run uses the installed Ray
+2.59.0 runtime on the same host and requires local sockets.
+
+```sh
+export VISION_BENCHMARK_ROOT="$PWD"
+export VISION_BENCHMARK_PYTHON="$PWD/.venv/bin/python"
+for vision_transport in local ray; do
+  VISION_BENCHMARK_TRANSPORT="$vision_transport" \
+    cargo test --locked --release -p galadril-vision --test transport_benchmark -- \
+      --ignored --nocapture
+done
+```
+
+Each fresh controller runs 50 warmup calls and 1,000 sequential samples.
+The table gives medians across three alternating Local and Ray Managed
+runs on the arm64 baseline machine. The local executable used the production
+`vision-orchestration` crate and locked dependencies in a small standalone
+Cargo package.
+
+| Transport | p50 (µs) | p95 (µs) | p99 (µs) | Calls/s | First call (s) | Confirmed shutdown (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Local process | 41.13 | 46.33 | 61.75 | 23,801 | 0.095 | 0.010 |
+| Ray Managed | 283.50 | 340.17 | 382.29 | 3,486 | 2.767 | 1.514 |
+
+The first call includes backend startup, worker creation and model setup.
+The warm samples include dispatch, framing, worker execution and response
+correlation. Local p50 ranged from 39.88 to 85.38 µs and the slowest Local
+p99 reached 831.83 µs. Ray Managed p50 ranged from 252.54 to 285.13 µs. The
+runs include host scheduling noise. This experiment measures the control
+path for small CPU receipts. It supplies no measurements for distributed
+Ray, large tensors, multi-tenant load or scientific kernels.
+
+## Service lifecycle baseline
+
+Use the existing unmodified pipeline assertions for every deployment mode.
+The full test includes 240 retail observations and 205 randomized-trial
+observations, plus the single-record ingestion, authorization, causal,
+retrieval, assistant, and retirement checks. The model fixture is deterministic
+and runs on CPU.
+
+```sh
+bazel test --config=ci --config=ci-test --lockfile_mode=error \
+  --nocache_test_results //tests/e2e:pipeline_lifecycle_benchmark
+```
+
+The test emits `vision-lifecycle-benchmark.json` after successful teardown.
+The cohort elapsed times run from upload start to durable observations and
+drained authorization outbox, then to the verified retail authorization
+projection or randomized-trial causal estimate. Effective throughput divides
+the observed row count by the first elapsed time. The publication milestone
+includes authoring, review, publication, and readiness, in addition to
+initializing Vision. Compare it alongside runtime-specific cold worker startup
+when that signal is available.
+
+The Vision timing histograms already record serialization, Ray round trip,
+execution and persistence with bounded resource and phase labels. The Ray
+round-trip window includes execution and queueing. Measure backend transport
+separately using the same fixed request and receipt with a constant worker
+response. Measure scientific kernels independently with identical models,
+inputs, batch sizes and accelerators. When collecting end-to-end runs, keep
+the deployment topology, CPU/RAM limits and model warmup consistent between
+Python Vision, Rust Local and Rust Ray. Record workload provenance, per-tenant
+throughput under contention, resource use while idle and recovery after drain.
+
+The Python source run had 560 passing Vision tests. Eleven Docker-backed
+tests errored during setup and two Docker-backed tests failed with the local
+daemon socket unavailable. The causal test module was omitted from that run
+after LightGBM failed to load `libomp.dylib`. The pinned Bazel 9.3.0 invocation
+with `--lockfile_mode=error` reached analysis. The Linux Torch wheel exhausted
+local disk space and BuildBuddy rejected anonymous artifact upload. No full
+lifecycle timings, OCI result, GPU result, or Rust-versus-Python comparison
+were obtained from that invocation. [BuildBuddy invocation](https://app.buildbuddy.io/invocation/816314e7-a5b3-4dc8-9e55-d364674f12c5)

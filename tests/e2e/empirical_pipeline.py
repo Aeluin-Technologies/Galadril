@@ -31,6 +31,7 @@ from clients import (
 )
 from empirical_data import load_retail_rows
 from environment import EMPIRICAL_STATE_TIMEOUT_SECONDS
+from pipeline_timing import CohortTiming
 from psycopg.rows import class_row
 from scenario import (
     ADMIN,
@@ -463,8 +464,8 @@ async def exercise_empirical_pipeline(
     *,
     full: bool,
     required_sources: set[tuple[int, int]],
-) -> None:
-    """Runs real multi-principal retail ingestion and permission projection."""
+) -> CohortTiming:
+    """Runs multi-principal retail ingestion and records verified durability."""
     rows = load_retail_rows()
     if not full:
         rows = retail_smoke_rows(rows, required_sources)
@@ -546,12 +547,15 @@ async def exercise_empirical_pipeline(
         description=f"{len(rows)} retail row observations and drained SpiceDB outbox",
         abort_on=(EmpiricalPipelineFailure,),
     )
+    durable = monotonic()
     print(
-        f"E2E retail: {len(states)} observations durable after {monotonic() - started:.1f}s",
+        f"E2E retail: {len(states)} observations durable after {durable - started:.1f}s",
         flush=True,
     )
     await _assert_gateway_projection(gateway, spicedb, states, keys, uploads)
+    verified = monotonic()
     print(
-        f"E2E retail: authorization oracle complete after {monotonic() - started:.1f}s",
+        f"E2E retail: authorization oracle complete after {verified - started:.1f}s",
         flush=True,
     )
+    return CohortTiming(len(states), started, durable, verified)

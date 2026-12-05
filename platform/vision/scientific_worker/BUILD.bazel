@@ -1,0 +1,93 @@
+# gazelle:python_root
+load("@aspect_rules_py//py:defs.bzl", "py_binary")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "worker_lib",
+    srcs = [
+        "galadril_scientific_worker/__init__.py",
+        "galadril_scientific_worker/launcher.py",
+        "galadril_scientific_worker/local.py",
+        "galadril_scientific_worker/profiles.py",
+        "galadril_scientific_worker/worker.py",
+    ],
+    imports = ["."],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/core",
+        "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
+        "//platform/vision/src/galadril_vision/adapters",
+        "//platform/vision/src/galadril_vision/application",
+        "//platform/vision/src/galadril_vision/common",
+        "//platform/vision/src/galadril_vision/connectors/postgres",
+        "//plugins:galadril_plugins",
+        "@pip//pydantic",
+        "@pip//structlog",
+    ],
+)
+
+py_binary(
+    name = "local_worker",
+    srcs = ["galadril_scientific_worker/local_cli.py"],
+    main = "galadril_scientific_worker/local_cli.py",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":worker_lib",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:embedding",  # keep: model discovery
+        "//machine-learning/galadril-inference/src/galadril_inference/models/text:text",  # keep: model discovery
+    ],
+)
+
+py_binary(
+    name = "worker",
+    srcs = ["galadril_scientific_worker/__main__.py"],
+    main = "galadril_scientific_worker/__main__.py",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":worker_lib",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/audio:audio",  # keep: model discovery
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:embedding",  # keep: model discovery
+        "//machine-learning/galadril-inference/src/galadril_inference/models/image:image",  # keep: model discovery
+        "//machine-learning/galadril-inference/src/galadril_inference/models/osint:osint",  # keep: model discovery
+        "//machine-learning/galadril-inference/src/galadril_inference/models/text:text",  # keep: model discovery
+        "//platform/vision/execution_adapter/galadril_execution_adapter:ray_backend",
+    ],
+)
+
+py_test(
+    name = "test_local_session",
+    srcs = ["tests/test_local_session.py"],
+    main = "tests/test_local_session.py",
+    legacy_create_init = False,
+    deps = [
+        ":worker_lib",
+        "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_scientific_worker",
+    srcs = ["tests/test_scientific_worker.py"],
+    main = "tests/test_scientific_worker.py",
+    legacy_create_init = False,
+    deps = [
+        ":worker_lib",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/loading",
+        "//machine-learning/galadril-inference/src/galadril_inference/models",
+        "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "//platform/vision/src/galadril_vision/adapters",
+        "//platform/vision/src/galadril_vision/common",
+        "//platform/vision/src/galadril_vision/compute",
+        "//platform/vision/src/galadril_vision/connectors/postgres",
+        "@pip//pydantic",
+        "@pip//pytest",
+        "@pip//torch",
+    ],
+)

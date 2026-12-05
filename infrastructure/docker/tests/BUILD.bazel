@@ -92,3 +92,14 @@ py_test(
     legacy_create_init = False,
     deps = [":configuration"],
 )
+
+py_test(
+    name = "test_vision_runtime_deployment",
+    srcs = ["test_vision_runtime_deployment.py"],
+    data = [
+        "//infrastructure/kubernetes:configuration",
+        "//infrastructure/kubernetes-overlays:configuration",
+    ],
+    legacy_create_init = False,
+    deps = [":configuration"],
+)

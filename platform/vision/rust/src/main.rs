@@ -1,0 +1,515 @@
+//! Vision command worker for operator-selected immutable inference
+//! publications.
+#![forbid(unsafe_code)]
+
+mod worker_config;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::env;
+use std::error::Error;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use galadril_telemetry::{ConfigureTelemetry as _, TelemetryConfig};
+use galadril_vision::admission::PipelineCommand;
+use galadril_vision::gol::{GatewayGolClient, GolPublicationGate};
+use galadril_vision::ingress_kafka::{IngressKafka, TrustedSchemas};
+use galadril_vision::kafka::{
+    BrokerError, BrokerTarget, KafkaPublisher, VisionKafka,
+};
+use galadril_vision::ledger::LeaseDuration;
+use galadril_vision::ledger_postgres::PostgresExecutionLedger;
+use galadril_vision::publication::{
+    Publication, PublicationCatalog, PublicationId, ResourceClass, StepKind,
+};
+use galadril_vision::publication_registry::RegistryPublications;
+use galadril_vision::worker_service::{
+    BrokerFailure, CommandPublisher, NativeBinding, RuntimeDispatchError,
+    ScientificBinding, ScientificRuntime, WorkerBinding, WorkerDestination,
+    WorkerPublication, WorkerService, WorkerServiceError,
+};
+use serde_json::{Map, Value};
+use tokio::signal::unix::{SignalKind, signal};
+use tracing::Instrument as _;
+use tracing_opentelemetry::OpenTelemetrySpanExt as _;
+use vision_orchestration::pool::LocalOrchestrator;
+use vision_orchestration::ray::{DriverExit, RayError, RayOrchestrator};
+use vision_orchestration::supervisor::{Affinity, LifecycleError, Supervisor};
+use vision_orchestration::wire::{Requirements, RuntimeName};
+
+use crate::worker_config::{
+    ConfigurationError, IngressConfig, PublicationConfig, RuntimeConfig,
+    RuntimeMode, VisionConfig, WorkerConfig,
+};
+
+type RunResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
+
+#[tokio::main]
+async fn main() -> RunResult {
+    let path = config_argument()?;
+    let settings = VisionConfig::load(&path)?;
+    let telemetry = TelemetryConfig::Binary {
+        name: "galadril-vision",
+        version: env!("CARGO_PKG_VERSION"),
+    }
+    .configure()?;
+
+    let result = match settings {
+        VisionConfig::Worker(settings) => run_worker(*settings).await,
+        VisionConfig::Ingress(settings) => run_ingress(settings).await,
+    };
+    let telemetry_result = telemetry.shutdown();
+    if result.is_err() && telemetry_result.is_err() {
+        tracing::warn!(
+            event.name = "telemetry.shutdown.failed",
+            "telemetry shutdown failed after Vision stopped"
+        );
+    }
+
+    result.and(telemetry_result.map_err(Into::into))
+}
+
+fn config_argument() -> Result<PathBuf, ConfigurationError> {
+    let mut args = env::args_os().skip(1);
+    let path = args.next().ok_or(ConfigurationError::Arguments)?;
+    if args.next().is_some() {
+        return Err(ConfigurationError::Arguments);
+    }
+
+    Ok(PathBuf::from(path))
+}
+
+async fn run_worker(settings: WorkerConfig) -> RunResult {
+    let database_url = env::var("VISION_DATABASE_URL")
+        .map_err(|_| ConfigurationError::DatabaseCredential)?;
+    let tenants = settings
+        .publications
+        .iter()
+        .map(|config| {
+            config
+                .identity()
+                .map(|identity| identity.tenant_id().to_owned())
+        })
+        .collect::<Result<BTreeSet<_>, _>>()?
+        .into_iter()
+        .collect::<Vec<_>>();
+    if tenants.is_empty() {
+        return Err(ConfigurationError::Binding.into());
+    }
+
+    let registry = RegistryPublications::new(
+        galadril_registry::grpc::registry_client(&settings.registry_endpoint)?,
+    );
+    let catalogue = registry.snapshot(Some(&tenants)).await?;
+    let bindings =
+        Bindings::new(&catalogue, settings.lane, settings.publications)?;
+    let lane = settings.lane;
+
+    let lease_duration = Duration::from_secs(settings.lease_seconds.get());
+    let lease = LeaseDuration::new(lease_duration)?;
+    let renew = Duration::from_secs(settings.renew_seconds.get());
+    if renew > lease_duration / 2 {
+        return Err(WorkerServiceError::InvalidRenewal.into());
+    }
+
+    let gate = GolPublicationGate::new(GatewayGolClient::new(
+        &settings.gateway_origin,
+        settings.gateway_key_file,
+    )?);
+    let ledger = PostgresExecutionLedger::connect(
+        &database_url,
+        settings.database_connections,
+        lease,
+    )
+    .await?;
+    let broker = VisionKafka::connect(
+        &settings.brokers,
+        &settings.consumer_group,
+        lane,
+    )?;
+    let publisher =
+        WorkerPublisher(KafkaPublisher::connect(&settings.brokers)?);
+    let profiles = bindings.scientific_profiles();
+    let runtime = if profiles.is_empty() {
+        Runtime::Native
+    } else {
+        Runtime::start(
+            settings.runtime.ok_or(ConfigurationError::Runtime)?,
+            profiles,
+        )?
+    };
+    let service =
+        WorkerService::new(ledger, runtime, publisher, gate, lease, renew)?;
+    let result = consume(&broker, &service, &catalogue, lane, &bindings).await;
+    let stop = service.into_runtime().shutdown().await;
+    if stop.is_err() {
+        tracing::error!(event.name = "vision.runtime.shutdown.unconfirmed");
+    }
+    result.and(stop)
+}
+
+async fn consume(
+    broker: &VisionKafka,
+    service: &WorkerService<
+        PostgresExecutionLedger,
+        impl ScientificRuntime,
+        WorkerPublisher,
+    >,
+    catalogue: &PublicationCatalog,
+    lane: ResourceClass,
+    bindings: &Bindings,
+) -> RunResult {
+    let mut terminate = signal(SignalKind::terminate())?;
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
+    tracing::info!(
+        event.name = "service.ready",
+        "Vision command worker ready"
+    );
+
+    loop {
+        let delivery = tokio::select! {
+            biased;
+            _ = terminate.recv() => return Ok(()),
+            result = &mut interrupt => return result.map_err(Into::into),
+            message = broker.receive() => message?,
+        };
+
+        let command = match delivery.decode() {
+            Ok(command) => command,
+            Err(BrokerError::Payload(_) | BrokerError::Oversize) => {
+                tracing::warn!(event.name = "vision.command.invalid");
+                broker.acknowledge(delivery)?;
+                continue;
+            },
+            Err(error) => return Err(error.into()),
+        };
+        let Some(binding) = bindings.get(&command) else {
+            broker.acknowledge(delivery)?;
+            continue;
+        };
+        if command.resource_class() != lane {
+            tracing::warn!(event.name = "vision.command.lane.rejected");
+            broker.acknowledge(delivery)?;
+            continue;
+        }
+
+        let span = tracing::info_span!("vision.command.consume");
+        if span.set_parent(delivery.trace_context()).is_err() {
+            tracing::debug!(event.name = "vision.trace.parent.unavailable");
+        }
+        service
+            .handle(catalogue, lane, command, binding)
+            .instrument(span)
+            .await?;
+        broker.acknowledge(delivery)?;
+    }
+}
+
+struct WorkerPublisher(KafkaPublisher);
+
+impl CommandPublisher for WorkerPublisher {
+    async fn publish(
+        &self,
+        scope: &PublicationId,
+        event: WorkerPublication,
+    ) -> Result<(), BrokerFailure> {
+        let target = match event.destination {
+            WorkerDestination::Commands(resource) => {
+                BrokerTarget::Command(resource)
+            },
+            WorkerDestination::Results => BrokerTarget::Result,
+            WorkerDestination::Lineage => BrokerTarget::Lineage,
+            WorkerDestination::DeadLetter => BrokerTarget::DeadLetter,
+        };
+        self.0
+            .publish_scoped(
+                scope,
+                target,
+                event.key,
+                event.correlation_id,
+                &event.payload,
+            )
+            .await
+            .map_err(|error| match error {
+                BrokerError::DeliveryUnconfirmed => BrokerFailure::Unconfirmed,
+                _ => BrokerFailure::Rejected,
+            })
+    }
+}
+
+struct Bindings(
+    HashMap<PublicationId, HashMap<RuntimeName, ConfiguredBinding>>,
+);
+
+impl Bindings {
+    fn new(
+        catalogue: &PublicationCatalog,
+        lane: ResourceClass,
+        configs: Vec<PublicationConfig>,
+    ) -> RunResult<Self> {
+        let mut routes: HashMap<_, HashMap<_, _>> = HashMap::new();
+        for config in configs {
+            let identity = config.identity()?;
+            let publication = catalogue
+                .get(&identity)
+                .ok_or(ConfigurationError::Publication)?;
+            let step = config.step.clone();
+            let (binding, route_lane) = binding(publication, config)?;
+            if route_lane != lane ||
+                routes
+                    .entry(identity)
+                    .or_default()
+                    .insert(step, binding)
+                    .is_some()
+            {
+                return Err(ConfigurationError::Binding.into());
+            }
+        }
+
+        Ok(Self(routes))
+    }
+
+    fn get(&self, command: &PipelineCommand) -> Option<WorkerBinding<'_>> {
+        self.0
+            .get(command.identity())?
+            .get(command.step_id())
+            .map(ConfiguredBinding::as_ref)
+    }
+
+    fn scientific_profiles(&self) -> HashSet<RuntimeName> {
+        self.0
+            .values()
+            .flat_map(HashMap::values)
+            .filter_map(|binding| match binding {
+                ConfiguredBinding::Scientific { profile, .. } => {
+                    Some(profile.clone())
+                },
+                ConfiguredBinding::Native(_) => None,
+            })
+            .collect()
+    }
+}
+
+enum ConfiguredBinding {
+    Native(NativeBinding),
+    Scientific {
+        profile: RuntimeName,
+        binding: ScientificBinding,
+    },
+}
+
+impl ConfiguredBinding {
+    const fn as_ref(&self) -> WorkerBinding<'_> {
+        match self {
+            Self::Native(binding) => WorkerBinding::Native(binding),
+            Self::Scientific { binding, .. } => {
+                WorkerBinding::Scientific(binding)
+            },
+        }
+    }
+}
+
+fn binding(
+    publication: &Publication,
+    config: PublicationConfig,
+) -> RunResult<(ConfiguredBinding, ResourceClass)> {
+    let step = publication
+        .step(config.step.as_str())
+        .ok_or(ConfigurationError::Publication)?;
+    let kind = step.kind();
+    let lane = kind.resource_class();
+    if matches!(kind, StepKind::Forward | StepKind::Filter | StepKind::Route) {
+        let binding =
+            NativeBinding::compile(publication, config.step.as_str())?;
+        return Ok((ConfiguredBinding::Native(binding), lane));
+    }
+
+    let profile = config.profile.ok_or(ConfigurationError::Runtime)?;
+    let resources = config.resources.ok_or(ConfigurationError::Runtime)?;
+    let identity = publication.identity().clone();
+    let binding = match kind {
+        StepKind::Inference if step.model().is_some() => {
+            ScientificBinding::new(
+                identity,
+                config.step,
+                profile.clone(),
+                resources,
+            )
+        },
+        StepKind::Resolve if step.capability_id().is_none() => {
+            ScientificBinding::read_only_resolution(
+                identity,
+                config.step,
+                profile.clone(),
+                resources,
+            )
+        },
+        StepKind::Sink if step.capability_id().is_none() => {
+            ScientificBinding::transactional_sink(
+                identity,
+                config.step,
+                profile.clone(),
+                resources,
+            )
+        },
+        _ => return Err(ConfigurationError::Publication.into()),
+    };
+
+    Ok((ConfiguredBinding::Scientific { profile, binding }, lane))
+}
+
+enum Runtime {
+    Native,
+    Local(LocalOrchestrator),
+    Ray(RayOrchestrator),
+}
+
+impl Runtime {
+    fn start(
+        settings: RuntimeConfig,
+        names: HashSet<RuntimeName>,
+    ) -> RunResult<Self> {
+        let mode = settings.mode;
+        let (profile, policy, limits) = settings.profile()?;
+        let ray_mode = match mode {
+            RuntimeMode::Local => {
+                let supervisor = Supervisor::new(
+                    limits.capacity,
+                    limits.tenant_capacity,
+                    limits.worker_limit,
+                );
+                return Ok(Self::Local(LocalOrchestrator::start(
+                    supervisor,
+                    names
+                        .into_iter()
+                        .map(|name| (name, profile.clone()))
+                        .collect(),
+                    policy,
+                )?));
+            },
+            RuntimeMode::RayManaged => "managed",
+            RuntimeMode::Distributed => "distributed",
+        };
+        let mut command = profile.command();
+        command.args(["--mode", ray_mode]);
+
+        Ok(Self::Ray(RayOrchestrator::spawn(command, limits)?))
+    }
+
+    async fn shutdown(&mut self) -> RunResult {
+        match self {
+            Self::Native => Ok(()),
+            Self::Local(runtime) => Ok(runtime.shutdown().await?),
+            Self::Ray(runtime) => {
+                let report = runtime.shutdown().await?;
+                if !report.unconfirmed_workers().is_empty() ||
+                    report.driver_exit() != DriverExit::Graceful
+                {
+                    return Err(ConfigurationError::UnconfirmedShutdown.into());
+                }
+
+                Ok(())
+            },
+        }
+    }
+}
+
+impl ScientificRuntime for Runtime {
+    async fn execute(
+        &self,
+        affinity: Affinity,
+        requirements: Requirements,
+        entrypoint: RuntimeName,
+        input: Map<String, Value>,
+    ) -> Result<Map<String, Value>, RuntimeDispatchError> {
+        match self {
+            Self::Native => Err(RuntimeDispatchError::Unavailable),
+            Self::Local(runtime) => {
+                ScientificRuntime::execute(
+                    runtime,
+                    affinity,
+                    requirements,
+                    entrypoint,
+                    input,
+                )
+                .await
+            },
+            Self::Ray(runtime) => runtime
+                .execute(affinity, requirements, entrypoint, input)
+                .await
+                .map_err(|error| match error {
+                    RayError::QueueFull |
+                    RayError::Admission(
+                        LifecycleError::GlobalBudget |
+                        LifecycleError::TenantBudget |
+                        LifecycleError::WorkerLimit,
+                    ) => RuntimeDispatchError::Backpressure,
+                    other if other.cessation_confirmed() => {
+                        RuntimeDispatchError::Unavailable
+                    },
+                    _ => RuntimeDispatchError::CessationUnconfirmed,
+                }),
+        }
+    }
+}
+
+async fn run_ingress(settings: IngressConfig) -> RunResult {
+    let registry = RegistryPublications::new(
+        galadril_registry::grpc::registry_client(&settings.registry_endpoint)?,
+    );
+    let schemas = TrustedSchemas::packaged(&settings.schema_directory)?;
+    let source = IngressKafka::connect(
+        &settings.brokers,
+        &settings.consumer_group,
+        &settings.schema_registry,
+        schemas,
+        settings.schema_capacity,
+    )?;
+    let gate = GolPublicationGate::new(GatewayGolClient::new(
+        &settings.gateway_origin,
+        settings.gateway_key_file,
+    )?);
+    let publisher = KafkaPublisher::connect(&settings.brokers)?;
+    let mut publications =
+        registry.snapshot(settings.tenants.as_deref()).await?;
+    let mut subscribed = source.subscribe(&publications)?;
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
+    let period = Duration::from_secs(5);
+    let mut refresh =
+        tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tracing::info!(
+        event.name = "service.ready",
+        "Vision source ingress ready"
+    );
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = terminate.recv() => return Ok(()),
+            result = &mut interrupt => return result.map_err(Into::into),
+            _ = refresh.tick() => {
+                match registry.snapshot(settings.tenants.as_deref()).await {
+                    Ok(snapshot) => {
+                        subscribed = source.subscribe(&snapshot)?;
+                        publications = snapshot;
+                    }
+                    Err(_) => tracing::warn!(event.name = "vision.publication.discovery.unavailable"),
+                }
+            }
+            delivery = source.receive(), if subscribed => {
+                let delivery = delivery?;
+                if let Ok(identity) = delivery.publication_identity()
+                    && publications.get(&identity).is_none()
+                {
+                    publications = registry.snapshot(settings.tenants.as_deref()).await?;
+                }
+                source.dispatch(delivery, &publications, &gate, &publisher).await?;
+            }
+        }
+    }
+}

@@ -3,11 +3,17 @@
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
+from hashlib import sha256
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import pytest
 from galadril_vision.common.config import PostgresConnectorConfig
 from galadril_vision.connectors.postgres.client import PostgresClient
+from galadril_vision.connectors.postgres.fence import (
+    ExecutionFence,
+    ExecutionFenceLost,
+)
 from galadril_vision.connectors.postgres.models import Base
 
 
@@ -21,6 +27,109 @@ class _PoolDouble:
         self.pool = MagicMock(
             open=self.open, close=self.close, connection=self.connection
         )
+
+
+def _execution_fence(tenant: str) -> ExecutionFence:
+    return ExecutionFence.for_command(
+        tenant_id=tenant,
+        pipeline_identity=f"{tenant}/pipeline/revision-00000000001",
+        publication_revision="revision-00000000001",
+        step="persist",
+        command_id=UUID(int=1),
+        attempt=2,
+        lease_token=UUID("d50d1519-0266-4f40-8ee8-e76d56eb913d"),
+        admission="fixture-admission",
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("authorized", [True, False, None])
+async def test_sink_scope_checks_current_fence_in_the_write_transaction(
+    postgres_config: PostgresConnectorConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    authorized: bool | None,
+) -> None:
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def transaction() -> AsyncGenerator[None]:
+        events.append("begin")
+        try:
+            yield
+        finally:
+            events.append("end")
+
+    async def execute(statement: str, values: tuple[object, ...]) -> MagicMock:
+        if "set_config" in statement:
+            assert values == ("tenant-test",)
+            events.append("tenant")
+            return MagicMock()
+
+        assert "public.vision_begin_sink_effect" in statement
+        assert values == (
+            "vision/1/tenant-test/pipeline/revision-00000000001/"
+            "00000000-0000-0000-0000-000000000001/persist",
+            UUID("d50d1519-0266-4f40-8ee8-e76d56eb913d"),
+            "tenant-test",
+            "revision-00000000001",
+            2,
+            sha256(b"fixture-admission").digest(),
+        )
+        events.append("fence")
+        return MagicMock(
+            fetchone=AsyncMock(
+                return_value=None if authorized is None else (authorized,)
+            )
+        )
+
+    connection = MagicMock(execute=execute, transaction=transaction)
+    pool = _PoolDouble()
+    pool.connection.return_value = nullcontext(connection)
+    monkeypatch.setattr(
+        "galadril_vision.connectors.postgres.client.AsyncConnectionPool",
+        MagicMock(return_value=pool.pool),
+    )
+    client = PostgresClient(postgres_config)
+    await client.connect()
+
+    fence = _execution_fence("tenant-test")
+    if authorized:
+        async with client.tenant_connection(
+            "tenant-test", execution_fence=fence
+        ) as writer:
+            assert writer is connection
+            events.append("write")
+
+        assert events == ["begin", "tenant", "fence", "write", "end"]
+    else:
+        with pytest.raises(ExecutionFenceLost, match="execution lease"):
+            async with client.tenant_connection(
+                "tenant-test", execution_fence=fence
+            ):
+                events.append("write")
+
+        assert events == ["begin", "tenant", "fence", "end"]
+
+
+@pytest.mark.anyio
+async def test_cross_tenant_fence_prevents_opening_a_pool_connection(
+    postgres_config: PostgresConnectorConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = _PoolDouble()
+    monkeypatch.setattr(
+        "galadril_vision.connectors.postgres.client.AsyncConnectionPool",
+        MagicMock(return_value=pool.pool),
+    )
+    client = PostgresClient(postgres_config)
+    await client.connect()
+
+    with pytest.raises(ExecutionFenceLost, match="execution lease"):
+        async with client.tenant_connection(
+            "tenant-test", execution_fence=_execution_fence("tenant-other")
+        ):
+            pytest.fail("cross-tenant scope opened")
+
+    pool.connection.assert_not_called()
 
 
 async def _assert_no_published_pool(client: PostgresClient) -> None:
