@@ -39,7 +39,10 @@ from galadril_pipeline.telemetry_contract import ErrorCode, VisionPhase
 from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.common.config import PipelineStepConfig, VisionConfig
 from galadril_vision.common.schemas import CanonicalRecord, ObservationLineage
-from galadril_vision.pipeline.ledger import MemoryExecutionLedger
+from galadril_vision.pipeline.ledger import (
+    ExecutionClaim,
+    MemoryExecutionLedger,
+)
 from galadril_vision.streaming.handlers import (
     AvroEnvelope,
     CommandHandler,
@@ -719,6 +722,68 @@ class _PublicationGate:
         if not self.allowed:
             raise GolDenied("GOL publication unavailable")
         yield f"lineage:{handoff.step}:{handoff.event_id}" if handoff else None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("failure", [GolDenied, GolUnavailable])
+async def test_live_state_decision_precedes_new_or_cached_ledger_lookup(
+    cached: bool, failure: type[GolDenied] | type[GolUnavailable]
+) -> None:
+    """A refused state decision leaves the ledger, worker and broker untouched."""
+    events: list[str] = []
+
+    class Gate(_PublicationGate):
+        async def resume(self, command: PipelineCommand) -> str:
+            events.append("resume lineage")
+            return await super().resume(command)
+
+        async def authorize_state(self, command: PipelineCommand) -> None:
+            assert command.admission == "opaque-server-handle"
+            events.append("authorize ledger")
+            raise failure("State authorization unavailable")
+
+    class Ledger(MemoryExecutionLedger):
+        async def claim(self, command: PipelineCommand) -> ExecutionClaim:
+            events.append("claim command")
+            return await super().claim(command)
+
+    command = PipelineCommand(
+        correlation_id=uuid4(),
+        tenant_id="tenant-1",
+        pipeline="vision",
+        step="infer",
+        step_type=StepType.INFERENCE,
+        resource_class=ResourceClass.GPU,
+        lineage="signed-lineage",
+    )
+    ledger = Ledger()
+    if cached:
+        previous = command.model_copy(
+            update={"admission": "opaque-server-handle"}
+        )
+        await ledger.claim(previous)
+        await ledger.complete(previous, await _Dispatcher().dispatch(previous))
+        events.clear()
+
+    publisher = _Publisher()
+    dispatcher = _Dispatcher()
+    handler = CommandHandler(
+        routes=PipelineRouteTable(_pipeline()),
+        publisher=publisher,
+        dispatcher=dispatcher,
+        ledger=ledger,
+        topics=TopicLayout(),
+        metrics=PipelineMetrics(),
+        publication_gate=Gate(),
+    )
+
+    with pytest.raises(failure):
+        await handler.handle(command)
+
+    assert events == ["resume lineage", "authorize ledger"]
+    assert dispatcher.calls == 0
+    assert publisher.items == []
 
 
 @pytest.mark.anyio
