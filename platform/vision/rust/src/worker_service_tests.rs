@@ -59,7 +59,8 @@ fn scientific_outcomes_accept_only_the_closed_contract()
 
 const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-fn published_catalogue() -> Result<PublicationCatalog, Box<dyn Error>> {
+pub(super) fn published_catalogue()
+-> Result<PublicationCatalog, Box<dyn Error>> {
     let identity = PublicationId::new("tenant", "mail", REVISION)?;
     let definition = json!({
         "sources": [{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
@@ -81,7 +82,7 @@ fn published_catalogue() -> Result<PublicationCatalog, Box<dyn Error>> {
     Ok(PublicationCatalog::new([runtime])?)
 }
 
-fn command() -> Result<PipelineCommand, Box<dyn Error>> {
+pub(super) fn command() -> Result<PipelineCommand, Box<dyn Error>> {
     let wire = json!({
         "schema_version": 1,
         "event_id": "51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
@@ -98,7 +99,10 @@ fn command() -> Result<PipelineCommand, Box<dyn Error>> {
     Ok(PipelineCommand::decode(&serde_json::to_vec(&wire)?)?)
 }
 
-fn observation(storage_path: &str, tenant: &str) -> Map<String, Value> {
+pub(super) fn observation(
+    storage_path: &str,
+    tenant: &str,
+) -> Map<String, Value> {
     Map::from_iter([
         (
             "record".to_owned(),

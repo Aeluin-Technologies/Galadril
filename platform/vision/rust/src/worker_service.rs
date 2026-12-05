@@ -143,6 +143,9 @@ impl ScientificRuntime for LocalOrchestrator {
                     | LifecycleError::TenantBudget
                     | LifecycleError::WorkerLimit,
                 ) => RuntimeDispatchError::Backpressure,
+                other if other.deadline_exceeded() => {
+                    RuntimeDispatchError::DeadlineExceeded
+                },
                 other if other.cessation_confirmed() => {
                     RuntimeDispatchError::Unavailable
                 },
@@ -751,3 +754,7 @@ fn disposition(
 #[cfg(test)]
 #[path = "worker_service_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "worker_service_flow_tests.rs"]
+mod flow_tests;
