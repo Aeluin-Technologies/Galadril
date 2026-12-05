@@ -52,7 +52,8 @@ const PACKAGED_AVRO: &[&str] = &[
     "video.avsc",
 ];
 
-/// Ingress errors contain no source paths, Kafka payloads, or admission handles.
+/// Ingress errors contain no source paths, Kafka payloads, or admission
+/// handles.
 #[derive(Debug, Error)]
 pub enum IngressError {
     /// Trusted service settings or source schemas could not be loaded.
@@ -67,7 +68,8 @@ pub enum IngressError {
     /// Schema Registry could not supply a valid immutable schema.
     #[error("Avro schema is unavailable")]
     SchemaUnavailable,
-    /// The record name and topic match no unambiguous source in the publication.
+    /// The record name and topic match no unambiguous source in the
+    /// publication.
     #[error("record schema does not match the published source")]
     SourceSchema,
     /// Source identity is missing or fails exact publication matching.
@@ -94,15 +96,15 @@ impl IngressError {
     fn is_rejected_record(&self) -> bool {
         matches!(
             self,
-            Self::Frame
-                | Self::SourceSchema
-                | Self::Normalization(_)
-                | Self::Admission(
-                    AdmissionError::InvalidHeaders
-                        | AdmissionError::SourceRouteMismatch
-                        | AdmissionError::UnknownPublication
-                )
-                | Self::Dispatch(DispatchError::InvalidRecord)
+            Self::Frame |
+                Self::SourceSchema |
+                Self::Normalization(_) |
+                Self::Admission(
+                    AdmissionError::InvalidHeaders |
+                        AdmissionError::SourceRouteMismatch |
+                        AdmissionError::UnknownPublication
+                ) |
+                Self::Dispatch(DispatchError::InvalidRecord)
         )
     }
 }
@@ -163,10 +165,10 @@ impl TrustedSchemas {
         }
         let root: RootSchema<'_> = serde_json::from_slice(json)
             .map_err(|_| IngressError::Configuration)?;
-        if locator.is_empty()
-            || root.kind != "record"
-            || root.name.is_empty()
-            || self.records.contains_key(locator)
+        if locator.is_empty() ||
+            root.kind != "record" ||
+            root.name.is_empty() ||
+            self.records.contains_key(locator)
         {
             return Err(IngressError::Configuration);
         }
@@ -258,8 +260,9 @@ impl IngressDecoder {
     ) -> Result<Arc<CachedSchema>, IngressError> {
         self.cache
             .try_get_with(id, async {
-                // The converter owns an unbounded cache. Restrict its lifetime to
-                // this shared miss and retain only the schema in the bounded cache.
+                // The converter owns an unbounded cache. Restrict its lifetime
+                // to this shared miss and retain only the
+                // schema in the bounded cache.
                 let decoder = AvroDecoder::new(self.schema_registry.clone());
                 let response = decoder
                     .decode_with_schema(Some(bytes))
@@ -338,8 +341,9 @@ impl IngressKafka {
     /// Applies source topics from a freshly validated publication snapshot.
     /// An unchanged topic set leaves the current consumer assignment intact.
     ///
-    /// Returns whether any topics are subscribed. Compose with a paused receive
-    /// loop when an empty publication snapshot has no source topics.
+    /// Returns whether any topics are subscribed. Compose with a paused
+    /// receive loop when an empty publication snapshot has no source
+    /// topics.
     ///
     /// # Errors
     ///
@@ -393,7 +397,8 @@ impl IngressKafka {
             .map_err(|_| IngressError::Receive)
     }
 
-    /// Admits, authorizes, and publishes one source record before acknowledging it.
+    /// Admits, authorizes, and publishes one source record before
+    /// acknowledging it.
     ///
     /// Keep this future supervised through settlement. The caller must stop
     /// consumption after an error and restart from the committed offset before
@@ -468,8 +473,8 @@ fn subscription_matches(
     current: &TopicPartitionList,
     topics: &BTreeSet<&str>,
 ) -> bool {
-    current.count() == topics.len()
-        && current
+    current.count() == topics.len() &&
+        current
             .elements()
             .iter()
             .all(|partition| topics.contains(partition.topic()))
@@ -641,8 +646,8 @@ fn select_source<'a>(
     let mut matched = publication
         .sources()
         .filter(|(_, route)| {
-            route.topic() == topic
-                && schemas
+            route.topic() == topic &&
+                schemas
                     .records
                     .get(route.schema_path())
                     .is_some_and(|expected| expected == name)

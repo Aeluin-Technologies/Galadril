@@ -1,4 +1,5 @@
-//! Intake evidence adapter for the canonical Vision record consumed by workers.
+//! Intake evidence adapter for the canonical Vision record consumed by
+//! workers.
 
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use serde::Deserialize;
@@ -12,7 +13,8 @@ use crate::publication::{valid_event_string, valid_segment};
 /// Safe categories for rejecting invalid Intake evidence.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum NormalizationError {
-    /// An authorization assertion is missing or conflicts with the broker scope.
+    /// An authorization assertion is missing or conflicts with the broker
+    /// scope.
     #[error("invalid Intake authorization context")]
     Authorization,
     /// The decoded payload violates the canonical observation contract.
@@ -28,18 +30,21 @@ pub struct NormalizedIntake {
 }
 
 impl NormalizedIntake {
-    /// Returns Intake's declared source for lookup within the identified publication.
+    /// Returns Intake's declared source for lookup within the identified
+    /// publication.
     pub fn source_hint(&self) -> &str {
         &self.source
     }
 
-    /// Transfers the canonical record and admission to deterministic entry dispatch.
+    /// Transfers the canonical record and admission to deterministic entry
+    /// dispatch.
     pub fn into_parts(self) -> (Map<String, Value>, Option<String>) {
         (self.record, self.admission)
     }
 }
 
-/// Normalizes a decoded Galadril Avro payload after its Kafka identity is parsed.
+/// Normalizes a decoded Galadril Avro payload after its Kafka identity is
+/// parsed.
 ///
 /// All tenant contexts must agree with the broker tenant. A live admission
 /// handle must target the exact raw object identified by the storage URI. The
@@ -130,20 +135,20 @@ fn intake_admission(
     };
     let scope = format!("raw:{tenant}/");
     let tenants = [payload_tenant, authz.tenant, authz.tenant_id];
-    if !valid_segment(tenant, 1, 64)
-        || tenants.iter().all(Option::is_none)
-        || tenants
+    if !valid_segment(tenant, 1, 64) ||
+        tenants.iter().all(Option::is_none) ||
+        tenants
             .into_iter()
             .flatten()
-            .any(|value| normalize_tenant(value) != tenant)
-        || authz.source_principal != "service:intake"
-        || authz.execution_identity != "service:intake"
-        || authz.authentication_provenance.trim().is_empty()
-        || authz.delegation_id.trim().is_empty()
-        || authz.requested_permission != "materialize"
-        || !authz.requested_resource.starts_with(&scope)
-        || authz.tuples.is_empty()
-        || authz
+            .any(|value| normalize_tenant(value) != tenant) ||
+        authz.source_principal != "service:intake" ||
+        authz.execution_identity != "service:intake" ||
+        authz.authentication_provenance.trim().is_empty() ||
+        authz.delegation_id.trim().is_empty() ||
+        authz.requested_permission != "materialize" ||
+        !authz.requested_resource.starts_with(&scope) ||
+        authz.tuples.is_empty() ||
+        authz
             .tuples
             .iter()
             .any(|tuple| !tuple.resource.starts_with(&scope))
@@ -262,19 +267,17 @@ impl ObservationLineage<'_> {
             self.idempotency_key,
         ]
         .into_iter()
-        .all(|value| !value.is_empty())
-            && self
-                .trace_id
-                .is_none_or(|value| valid_trace_component(value, 32))
-            && self
-                .span_id
+        .all(|value| !value.is_empty()) &&
+            self.trace_id
+                .is_none_or(|value| valid_trace_component(value, 32)) &&
+            self.span_id
                 .is_none_or(|value| valid_trace_component(value, 16))
     }
 }
 
 fn valid_trace_component(value: &str, width: usize) -> bool {
-    value.len() == width
-        && value
+    value.len() == width &&
+        value
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -326,9 +329,9 @@ impl CanonicalFields {
             "audio" => "Communication",
             "text" | "document" => "DocumentPublished",
             "transaction" => "Transaction",
-            _ if !schema_source.is_empty()
-                && schema_source != "UNKNOWN"
-                && !schema_source.ends_with("_source") =>
+            _ if !schema_source.is_empty() &&
+                schema_source != "UNKNOWN" &&
+                !schema_source.ends_with("_source") =>
             {
                 schema_source
             },
@@ -378,9 +381,9 @@ fn modern_observation(
 ) -> Result<CanonicalFields, NormalizationError> {
     let observation = Observation::deserialize(value)
         .map_err(|_| NormalizationError::Observation)?;
-    if !valid_event_string(observation.observation_id)
-        || !observation.lineage.is_valid()
-        || [
+    if !valid_event_string(observation.observation_id) ||
+        !observation.lineage.is_valid() ||
+        [
             observation.source.source_id,
             observation.source.source_kind,
             observation.source.bucket,
@@ -531,10 +534,10 @@ fn legacy_spatial(geometry: &Value) -> Option<Value> {
     let longitude = f64::midpoint(left, right);
     let latitude_delta = (top - latitude).to_radians();
     let longitude_delta = (left - longitude).to_radians();
-    let haversine = (latitude_delta / 2.0).sin().powi(2)
-        + latitude.to_radians().cos()
-            * top.to_radians().cos()
-            * (longitude_delta / 2.0).sin().powi(2);
+    let haversine = (latitude_delta / 2.0).sin().powi(2) +
+        latitude.to_radians().cos() *
+            top.to_radians().cos() *
+            (longitude_delta / 2.0).sin().powi(2);
     let accuracy = 2.0 * 6_371_008.8 * haversine.clamp(0.0, 1.0).sqrt().asin();
 
     valid_point(latitude, longitude).then(|| {

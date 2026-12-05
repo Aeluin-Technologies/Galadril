@@ -19,13 +19,15 @@ const PAGE_SIZE: u32 = 100;
 /// Registry failures grouped by whether a publication poll can retry them.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum RegistryError {
-    /// The tenant or publication does not exist yet, or Registry is unavailable.
+    /// The tenant or publication does not exist yet, or Registry is
+    /// unavailable.
     #[error("runtime publication is unavailable")]
     Pending,
     /// Registry rejected the service request.
     #[error("registry rejected runtime publication request")]
     Rejected,
-    /// Registry returned inconsistent response coordinates or a malformed page.
+    /// Registry returned inconsistent response coordinates or a malformed
+    /// page.
     #[error("invalid registry publication response")]
     InvalidResponse,
     /// The requested or returned publication violates a Vision invariant.
@@ -50,7 +52,8 @@ pub struct RegistryPublications {
 }
 
 impl RegistryPublications {
-    /// Uses a Registry workload client already configured by trusted composition.
+    /// Uses a Registry workload client already configured by trusted
+    /// composition.
     pub fn new(client: RegistryClient) -> Self {
         Self { client }
     }
@@ -110,7 +113,8 @@ impl RegistryPublications {
         Ok(PublicationCatalog::new(publications)?)
     }
 
-    /// Loads up to the Registry endpoint's limit of current tenant publications.
+    /// Loads up to the Registry endpoint's limit of current tenant
+    /// publications.
     ///
     /// # Errors
     ///
@@ -193,8 +197,8 @@ impl RegistryPublications {
                 .await?
                 .into_inner();
             for tenant in response.tenant_ids {
-                if !valid_segment(&tenant, 1, 64)
-                    || !observed.insert(tenant.clone())
+                if !valid_segment(&tenant, 1, 64) ||
+                    !observed.insert(tenant.clone())
                 {
                     return Err(RegistryError::InvalidResponse);
                 }
@@ -223,8 +227,8 @@ fn pinned_publication(
     identity: &PublicationId,
     message: proto::Pipeline,
 ) -> Result<Publication, RegistryError> {
-    if message.pipeline_id != identity.pipeline_id()
-        || message.head_revision_id != identity.revision_id()
+    if message.pipeline_id != identity.pipeline_id() ||
+        message.head_revision_id != identity.revision_id()
     {
         return Err(RegistryError::InvalidResponse);
     }

@@ -1,9 +1,8 @@
 //! Supervised, bounded, stateless framing for a trusted subprocess.
 
-use std::io;
 use std::num::NonZeroUsize;
 use std::process::{ExitStatus, Stdio};
-use std::str;
+use std::{io, str};
 
 use thiserror::Error;
 use tokio::io::{
@@ -142,7 +141,8 @@ impl Process {
         })
     }
 
-    /// Sends one delimiter-free frame and returns its response without the delimiter.
+    /// Sends one delimiter-free frame and returns its response without the
+    /// delimiter.
     ///
     /// If this future is dropped while there is an active exchange, the
     /// supervisor retires the worker. Obtain confirmed exit via
@@ -162,8 +162,8 @@ impl Process {
             self.shutdown().await?;
             return Err(ProcessError::Closed);
         };
-        if !valid_payload(&frame, self.max_frame_bytes)
-            || frame.contains(&b'\n')
+        if !valid_payload(&frame, self.max_frame_bytes) ||
+            frame.contains(&b'\n')
         {
             return Err(ProcessError::InvalidRequest);
         }
@@ -191,11 +191,13 @@ impl Process {
         }
     }
 
-    /// Retires the process and waits for the operating system to report its exit.
+    /// Retires the process and waits for the operating system to report its
+    /// exit.
     ///
     /// This operation can be resumed if the waiting future is dropped. A
     /// confirmed status is cached for subsequent calls. To drain scientific
-    /// work gracefully, finish the relevant protocol exchanges before shutdown.
+    /// work gracefully, finish the relevant protocol exchanges before
+    /// shutdown.
     ///
     /// # Errors
     ///
@@ -337,9 +339,9 @@ async fn read_frame(
 }
 
 fn valid_payload(frame: &[u8], max_frame_bytes: NonZeroUsize) -> bool {
-    !frame.is_empty()
-        && frame.len() <= max_frame_bytes.get()
-        && str::from_utf8(frame).is_ok()
+    !frame.is_empty() &&
+        frame.len() <= max_frame_bytes.get() &&
+        str::from_utf8(frame).is_ok()
 }
 
 #[cfg(test)]

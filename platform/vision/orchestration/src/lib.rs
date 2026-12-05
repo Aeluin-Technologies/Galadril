@@ -4,6 +4,7 @@
 
 pub mod pool;
 mod process;
+pub mod ray;
 mod session;
 pub mod supervisor;
 pub mod wire;

@@ -4,19 +4,17 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use galadril_telemetry::contract::{ErrorCode, VisionPhase};
-use serde::{Deserialize, de::IgnoredAny};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
-
-use crate::{
-    admission::{AdmittedCommand, PipelineCommand},
-    ingress::successor_commands,
-    ledger::ExecutionDiagnostic,
-};
 
 use super::{
     Delivery, WorkerDestination, WorkerPublication, WorkerServiceError,
 };
+use crate::admission::{AdmittedCommand, PipelineCommand};
+use crate::ingress::successor_commands;
+use crate::ledger::ExecutionDiagnostic;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -200,23 +198,23 @@ impl ResultEvent {
         let command = admitted.command();
         let event = CompletedEnvelope::deserialize(&body)
             .map_err(|_| WorkerServiceError::InvalidResult)?;
-        if event.schema_version != 1
-            || event.status != "completed"
-            || event.event_id != result_id(command, "completed", event.attempt)
-            || event.correlation_id != command.correlation_id()
-            || event.causation_id != command.event_id()
-            || event.tenant_id != command.identity().tenant_id()
-            || event.pipeline != command.identity().execution_identity()
-            || event.entity_id != command.entity_id()
-            || event.command_id != command.event_id()
-            || event.step != command.step_id()
-            || event.step_type != command.step_kind()
-            || event.resource_class != command.resource_class()
-            || event.attempt < command.attempt()
-            || event.attempt > admitted.step().max_retries()
-            || event.admission != admission
-            || !event.duration_seconds.is_finite()
-            || event.duration_seconds < 0.0
+        if event.schema_version != 1 ||
+            event.status != "completed" ||
+            event.event_id != result_id(command, "completed", event.attempt) ||
+            event.correlation_id != command.correlation_id() ||
+            event.causation_id != command.event_id() ||
+            event.tenant_id != command.identity().tenant_id() ||
+            event.pipeline != command.identity().execution_identity() ||
+            event.entity_id != command.entity_id() ||
+            event.command_id != command.event_id() ||
+            event.step != command.step_id() ||
+            event.step_type != command.step_kind() ||
+            event.resource_class != command.resource_class() ||
+            event.attempt < command.attempt() ||
+            event.attempt > admitted.step().max_retries() ||
+            event.admission != admission ||
+            !event.duration_seconds.is_finite() ||
+            event.duration_seconds < 0.0
         {
             return Err(WorkerServiceError::InvalidResult);
         }
@@ -339,8 +337,8 @@ fn validate_record_scope(
         .and_then(Value::as_str)
         .ok_or(WorkerServiceError::InvalidResult)?;
     let tenant = record.get("tenant_id").and_then(Value::as_str);
-    if Some(source) != command.storage_path()
-        || tenant != Some(command.identity().tenant_id())
+    if Some(source) != command.storage_path() ||
+        tenant != Some(command.identity().tenant_id())
     {
         return Err(WorkerServiceError::InvalidResult);
     }
@@ -380,8 +378,8 @@ pub(super) fn lineage_event(
                 .attributes()
                 .get("trace_id")
                 .and_then(Value::as_str)
-                .filter(|value| value.len() == 32
-                    && value.bytes().all(
+                .filter(|value| value.len() == 32 &&
+                    value.bytes().all(
                         |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')
                     ))
         ),

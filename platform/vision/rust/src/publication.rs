@@ -12,7 +12,8 @@ use thiserror::Error;
 /// Safe error categories for rejecting an invalid publication or decision.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum PublicationError {
-    /// A tenant, pipeline, or revision identifier violates the namespace contract.
+    /// A tenant, pipeline, or revision identifier violates the namespace
+    /// contract.
     #[error("invalid publication identity")]
     InvalidIdentity,
     /// Registry supplied a malformed or inconsistent compiled graph.
@@ -24,7 +25,8 @@ pub enum PublicationError {
     /// Two loaded artifacts advertise the same execution identity.
     #[error("duplicate publication")]
     DuplicatePublication,
-    /// A node produced a decision unsupported by its published routing contract.
+    /// A node produced a decision unsupported by its published routing
+    /// contract.
     #[error("invalid route decision")]
     InvalidDecision,
 }
@@ -48,9 +50,9 @@ impl PublicationId {
         pipeline_id: &str,
         revision_id: &str,
     ) -> Result<Self, PublicationError> {
-        if !valid_segment(tenant_id, 1, 64)
-            || !valid_segment(pipeline_id, 1, 128)
-            || !valid_segment(revision_id, 20, 128)
+        if !valid_segment(tenant_id, 1, 64) ||
+            !valid_segment(pipeline_id, 1, 128) ||
+            !valid_segment(revision_id, 20, 128)
         {
             return Err(PublicationError::InvalidIdentity);
         }
@@ -62,7 +64,8 @@ impl PublicationId {
         })
     }
 
-    /// Parses the canonical execution identity transmitted in command envelopes.
+    /// Parses the canonical execution identity transmitted in command
+    /// envelopes.
     ///
     /// # Errors
     ///
@@ -103,8 +106,8 @@ impl PublicationId {
 }
 
 pub(crate) fn valid_segment(value: &str, min: usize, max: usize) -> bool {
-    (min..=max).contains(&value.len())
-        && value.bytes().all(|byte| {
+    (min..=max).contains(&value.len()) &&
+        value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
         })
 }
@@ -212,9 +215,9 @@ impl StepOrigin {
     }
 
     fn is_valid(&self) -> bool {
-        valid_segment(&self.pipeline_id, 1, 128)
-            && valid_segment(&self.revision_id, 20, 128)
-            && valid_event_string(&self.block_id)
+        valid_segment(&self.pipeline_id, 1, 128) &&
+            valid_segment(&self.revision_id, 20, 128) &&
+            valid_event_string(&self.block_id)
     }
 }
 
@@ -432,36 +435,34 @@ impl StepDefinition {
     }
 
     fn accepts_union(&self) -> bool {
-        self.kind == StepKind::Forward
-            && self.params.business.get("merge").and_then(Value::as_str)
-                == Some("union")
+        self.kind == StepKind::Forward &&
+            self.params.business.get("merge").and_then(Value::as_str) ==
+                Some("union")
     }
 
     fn validate(&self) -> Result<(), PublicationError> {
-        if !valid_event_string(&self.step)
-            || self
-                .origin
+        if !valid_event_string(&self.step) ||
+            self.origin
                 .as_ref()
-                .is_some_and(|origin| !origin.is_valid())
-            || (self.params.trigger == Trigger::Cron)
-                != self.params.cron.is_some()
-            || self
-                .params
+                .is_some_and(|origin| !origin.is_valid()) ||
+            (self.params.trigger == Trigger::Cron) !=
+                self.params.cron.is_some() ||
+            self.params
                 .cron
                 .as_ref()
-                .is_some_and(|cron| cron.trim().is_empty())
-            || (self.kind == StepKind::Algorithm
-                && self
-                    .capability_id
+                .is_some_and(|cron| cron.trim().is_empty()) ||
+            (self.kind == StepKind::Algorithm &&
+                self.capability_id
                     .as_ref()
                     .is_none_or(|id| id.trim().is_empty()))
         {
             return Err(PublicationError::InvalidDefinition);
         }
-        if self.kind == StepKind::Pipeline
-            || (self.is_streaming()
-                && (self.input_from.is_empty()
-                    || (self.input_from.len() != 1 && !self.accepts_union())))
+        if self.kind == StepKind::Pipeline ||
+            (self.is_streaming() &&
+                (self.input_from.is_empty() ||
+                    (self.input_from.len() != 1 &&
+                        !self.accepts_union())))
         {
             return Err(PublicationError::UnsupportedStreamingGraph);
         }
@@ -479,11 +480,13 @@ pub struct Publication {
 }
 
 impl Publication {
-    /// Compiles immutable source and successor indexes from a trusted runtime artifact.
+    /// Compiles immutable source and successor indexes from a trusted runtime
+    /// artifact.
     ///
     /// Callers must obtain the definition through a tenant-scoped Registry
     /// publication endpoint. Only routing and trusted step settings are read
-    /// from the artifact. Connector and runtime credentials stay with the host.
+    /// from the artifact. Connector and runtime credentials stay with the
+    /// host.
     ///
     /// # Errors
     ///
@@ -561,9 +564,9 @@ impl Publication {
         definition: &Definition,
     ) -> Result<HashMap<String, Vec<String>>, PublicationError> {
         for source in &definition.sources {
-            if !valid_event_string(&source.id)
-                || !valid_event_string(&source.topic)
-                || source.schema_path.trim().is_empty()
+            if !valid_event_string(&source.id) ||
+                !valid_event_string(&source.topic) ||
+                source.schema_path.trim().is_empty()
             {
                 return Err(PublicationError::InvalidDefinition);
             }

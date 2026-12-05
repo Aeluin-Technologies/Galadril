@@ -2917,14 +2917,17 @@ dependencies = [
 name = "galadril-vision"
 version = "0.1.0"
 dependencies = [
+ "apache-avro",
  "chrono",
  "galadril-registry",
  "galadril-telemetry",
  "hex",
  "libc",
+ "moka",
  "opentelemetry",
  "rdkafka",
  "reqwest 0.13.5",
+ "schema_registry_converter",
  "serde",
  "serde_json",
  "sqlx",

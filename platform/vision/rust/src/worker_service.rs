@@ -1,6 +1,8 @@
-//! Owns the admitted inference command lifecycle across Gateway, ledger and runtime.
+//! Owns the admitted inference command lifecycle across Gateway, ledger and
+//! runtime.
 
-use std::{future::Future, time::Duration};
+use std::future::Future;
+use std::time::Duration;
 
 use chrono::Utc;
 use galadril_telemetry::contract::{ErrorCode, VisionPhase};
@@ -8,30 +10,26 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
-use vision_orchestration::{
-    pool::{ExecutionError, LocalOrchestrator},
-    supervisor::{Affinity, LifecycleError},
-    wire::{Requirements, RuntimeName, WireError},
-};
+use vision_orchestration::pool::{ExecutionError, LocalOrchestrator};
+use vision_orchestration::supervisor::{Affinity, LifecycleError};
+use vision_orchestration::wire::{Requirements, RuntimeName, WireError};
 
-use crate::{
-    admission::{
-        AdmissionError, AdmittedCommand, PipelineCommand, admit_command,
-    },
-    gol::{
-        AdmittedGolCommand, CommandAdmission, GolError, GolExecutionContract,
-        GolHandoff, GolPublicationGate, GolPublishError, GolTransferScope,
-    },
-    ingress::DispatchError,
-    ledger::{
-        Claim, ExecutionCommand, ExecutionDiagnostic, ExecutionLease,
-        ExecutionLedger, FailureDisposition, LeaseDuration, LedgerError,
-        PersistedFailure,
-    },
-    publication::{
-        Publication, PublicationCatalog, PublicationId, ResourceClass,
-        StepKind, StepRoute,
-    },
+use crate::admission::{
+    AdmissionError, AdmittedCommand, PipelineCommand, admit_command,
+};
+use crate::gol::{
+    AdmittedGolCommand, CommandAdmission, GolError, GolExecutionContract,
+    GolHandoff, GolPublicationGate, GolPublishError, GolTransferScope,
+};
+use crate::ingress::DispatchError;
+use crate::ledger::{
+    Claim, ExecutionCommand, ExecutionDiagnostic, ExecutionLease,
+    ExecutionLedger, FailureDisposition, LeaseDuration, LedgerError,
+    PersistedFailure,
+};
+use crate::publication::{
+    Publication, PublicationCatalog, PublicationId, ResourceClass, StepKind,
+    StepRoute,
 };
 
 #[path = "worker_service_wire.rs"]
@@ -69,9 +67,9 @@ impl ScientificBinding {
     ) -> Result<Affinity, WorkerServiceError> {
         let publication = admitted.publication().identity();
         let step = admitted.step();
-        if publication != &self.publication
-            || step.id() != self.step.as_str()
-            || step.kind() != StepKind::Inference
+        if publication != &self.publication ||
+            step.id() != self.step.as_str() ||
+            step.kind() != StepKind::Inference
         {
             return Err(WorkerServiceError::UnsupportedStep);
         }
@@ -116,7 +114,8 @@ pub trait ScientificRuntime: Send + Sync {
     /// # Errors
     ///
     /// Reports whether a failed execution is known to have ceased. Unknown
-    /// executions are left to reconciliation and are ineligible for a retry here.
+    /// executions are left to reconciliation and are ineligible for a retry
+    /// here.
     fn execute(
         &self,
         affinity: Affinity,
@@ -137,11 +136,11 @@ impl ScientificRuntime for LocalOrchestrator {
         Self::execute(self, affinity, requirements, entrypoint, input)
             .await
             .map_err(|error| match error {
-                ExecutionError::Saturated
-                | ExecutionError::Admission(
-                    LifecycleError::GlobalBudget
-                    | LifecycleError::TenantBudget
-                    | LifecycleError::WorkerLimit,
+                ExecutionError::Saturated |
+                ExecutionError::Admission(
+                    LifecycleError::GlobalBudget |
+                    LifecycleError::TenantBudget |
+                    LifecycleError::WorkerLimit,
                 ) => RuntimeDispatchError::Backpressure,
                 other if other.deadline_exceeded() => {
                     RuntimeDispatchError::DeadlineExceeded
@@ -198,7 +197,8 @@ pub trait CommandPublisher: Send + Sync {
     /// # Errors
     ///
     /// Reports rejected or unconfirmed sends without returning event contents.
-    /// The configured confirmation deadline must fit Gateway's permit lifetime.
+    /// The configured confirmation deadline must fit Gateway's permit
+    /// lifetime.
     fn publish(
         &self,
         scope: &PublicationId,
@@ -211,7 +211,8 @@ pub trait CommandPublisher: Send + Sync {
 pub enum DeliveryOutcome {
     /// A newly computed result and its associated publications completed.
     Completed,
-    /// A previously committed result and associated publications were replayed.
+    /// A previously committed result and associated publications were
+    /// replayed.
     Replayed,
     /// The durable retry or terminal failure publications completed.
     FailurePublished,
@@ -311,7 +312,8 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         self.runtime
     }
 
-    /// Processes one broker command admitted to the exact publication and lane.
+    /// Processes one broker command admitted to the exact publication and
+    /// lane.
     ///
     /// On cancellation the broker delivery remains pending. The runtime
     /// adapter retains its reservation until native work settles. Only the
@@ -573,8 +575,8 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
                 .and_then(|next| i32::try_from(next).ok()),
             FailureDisposition::Terminal => None,
         };
-        if persisted.next_attempt() != next
-            || attempt < delivery.command().attempt()
+        if persisted.next_attempt() != next ||
+            attempt < delivery.command().attempt()
         {
             return Err(WorkerServiceError::InvalidRetry);
         }
@@ -742,8 +744,8 @@ fn disposition(
     attempt: u32,
     max_retries: u32,
 ) -> FailureDisposition {
-    if matches!(code, ErrorCode::Unavailable | ErrorCode::DeadlineExceeded)
-        && attempt < max_retries
+    if matches!(code, ErrorCode::Unavailable | ErrorCode::DeadlineExceeded) &&
+        attempt < max_retries
     {
         FailureDisposition::Retry
     } else {

@@ -33,7 +33,8 @@ pub enum AdmissionError {
     /// The command body violates the durable wire contract.
     #[error("invalid pipeline command")]
     InvalidCommand,
-    /// The step, resource class, attempt, or payload tenant violates its route.
+    /// The step, resource class, attempt, or payload tenant violates its
+    /// route.
     #[error("command does not match the published step")]
     CommandRouteMismatch,
 }
@@ -104,7 +105,8 @@ impl<'a> AdmittedSource<'a> {
     }
 }
 
-/// Matches a decoded record to the exact tenant, publication, source and topic.
+/// Matches a decoded record to the exact tenant, publication, source and
+/// topic.
 ///
 /// # Errors
 ///
@@ -169,7 +171,8 @@ struct WireCommand {
 }
 
 impl PipelineCommand {
-    /// Decodes a command body without changing its durable identity or timestamp.
+    /// Decodes a command body without changing its durable identity or
+    /// timestamp.
     ///
     /// # Errors
     ///
@@ -181,22 +184,19 @@ impl PipelineCommand {
             .map_err(|_| AdmissionError::InvalidCommand)?;
         let identity = PublicationId::parse(&wire.pipeline)
             .map_err(|_| AdmissionError::InvalidCommand)?;
-        if wire.schema_version != 1
-            || identity.tenant_id() != wire.tenant_id
-            || !valid_event_string(&wire.step)
-            || wire
-                .entity_id
+        if wire.schema_version != 1 ||
+            identity.tenant_id() != wire.tenant_id ||
+            !valid_event_string(&wire.step) ||
+            wire.entity_id
                 .as_deref()
-                .is_some_and(|value| !valid_event_string(value))
-            || wire
-                .admission
+                .is_some_and(|value| !valid_event_string(value)) ||
+            wire.admission
                 .as_deref()
-                .is_some_and(|value| !valid_admission_handle(value))
-            || wire
-                .lineage
+                .is_some_and(|value| !valid_admission_handle(value)) ||
+            wire.lineage
                 .as_deref()
-                .is_some_and(|value| !valid_lineage_proof(value))
-            || i32::try_from(wire.attempt).is_err()
+                .is_some_and(|value| !valid_lineage_proof(value)) ||
+            i32::try_from(wire.attempt).is_err()
         {
             return Err(AdmissionError::InvalidCommand);
         }
@@ -361,9 +361,9 @@ pub(crate) struct CommandParts {
 }
 
 pub(crate) fn valid_admission_handle(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 4096
-        && !value.chars().any(|character| {
+    !value.is_empty() &&
+        value.len() <= 4096 &&
+        !value.chars().any(|character| {
             character.is_whitespace() || character.is_control()
         })
 }
@@ -407,7 +407,8 @@ impl<'a> AdmittedCommand<'a> {
         self.retry_after(self.command.attempt(), occurred_at)
     }
 
-    /// Creates a retry after the latest failure returned by the execution ledger.
+    /// Creates a retry after the latest failure returned by the execution
+    /// ledger.
     ///
     /// The caller must bind the ledger record to this command and check that
     /// its failure is retryable before publishing the next attempt.
@@ -417,9 +418,9 @@ impl<'a> AdmittedCommand<'a> {
         occurred_at: DateTime<Utc>,
     ) -> Option<PipelineCommand> {
         let attempt = failed_attempt.checked_add(1)?;
-        if failed_attempt < self.command.attempt()
-            || attempt > self.step.max_retries()
-            || i32::try_from(attempt).is_err()
+        if failed_attempt < self.command.attempt() ||
+            attempt > self.step.max_retries() ||
+            i32::try_from(attempt).is_err()
         {
             return None;
         }
@@ -459,11 +460,11 @@ pub fn admit_command<'a>(
         .payload()
         .get("record")
         .and_then(|record| record.get("tenant_id"));
-    if step.kind() != command.step_kind()
-        || step.kind().resource_class() != lane
-        || command.resource_class() != lane
-        || command.attempt() > step.max_retries()
-        || record_tenant.is_some_and(|tenant| {
+    if step.kind() != command.step_kind() ||
+        step.kind().resource_class() != lane ||
+        command.resource_class() != lane ||
+        command.attempt() > step.max_retries() ||
+        record_tenant.is_some_and(|tenant| {
             tenant.as_str() != Some(command.identity().tenant_id())
         })
     {

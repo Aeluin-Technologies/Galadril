@@ -168,19 +168,19 @@ impl ExecutionCommand {
                 .and_then(Value::as_str)
                 .and_then(|value| Uuid::parse_str(value).ok())
         };
-        if uuid_at("command_id") != Some(self.command_id)
-            || uuid_at("correlation_id") != Some(self.correlation_id)
-            || result.get("tenant_id").and_then(Value::as_str)
-                != Some(self.publication.tenant_id())
-            || result.get("pipeline").and_then(Value::as_str)
-                != Some(self.execution_identity())
-            || result.get("step").and_then(Value::as_str) != Some(self.step())
-            || result.get("attempt").and_then(Value::as_i64)
-                != Some(i64::from(attempt))
-            || result.get("status").and_then(Value::as_str)
-                != Some("completed")
-            || result.get("output").and_then(Value::as_object).is_none()
-            || result
+        if uuid_at("command_id") != Some(self.command_id) ||
+            uuid_at("correlation_id") != Some(self.correlation_id) ||
+            result.get("tenant_id").and_then(Value::as_str) !=
+                Some(self.publication.tenant_id()) ||
+            result.get("pipeline").and_then(Value::as_str) !=
+                Some(self.execution_identity()) ||
+            result.get("step").and_then(Value::as_str) != Some(self.step()) ||
+            result.get("attempt").and_then(Value::as_i64) !=
+                Some(i64::from(attempt)) ||
+            result.get("status").and_then(Value::as_str) !=
+                Some("completed") ||
+            result.get("output").and_then(Value::as_object).is_none() ||
+            result
                 .get("failure")
                 .is_some_and(|failure| !failure.is_null())
         {
@@ -255,7 +255,8 @@ impl ExecutionDiagnostic {
         }
     }
 
-    /// Returns the existing structured failure payload without private diagnostics.
+    /// Returns the existing structured failure payload without private
+    /// diagnostics.
     pub fn wire_value(self) -> Value {
         json!({
             "code": self.code.as_str(),
@@ -279,7 +280,8 @@ impl PersistedFailure {
         self.attempt
     }
 
-    /// Returns the next attempt to publish, when permitted by the recorded policy.
+    /// Returns the next attempt to publish, when permitted by the recorded
+    /// policy.
     pub const fn next_attempt(&self) -> Option<i32> {
         self.next_attempt
     }
@@ -325,7 +327,8 @@ pub trait ExecutionLedger: Send + Sync {
         result: &Value,
     ) -> impl Future<Output = Result<(), LedgerError>> + Send;
 
-    /// Publishes a durable retry or terminal decision for later broker delivery.
+    /// Publishes a durable retry or terminal decision for later broker
+    /// delivery.
     ///
     /// # Errors
     ///

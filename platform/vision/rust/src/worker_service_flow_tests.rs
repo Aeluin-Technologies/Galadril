@@ -1,21 +1,17 @@
 use std::error::Error;
 use std::io;
-use std::sync::{
-    Mutex, MutexGuard,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use serde_json::json;
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
-    sync::oneshot,
-};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 
 use super::*;
-use crate::{
-    gol::GatewayGolClient,
-    worker_service::tests::{command, observation, published_catalogue},
+use crate::gol::GatewayGolClient;
+use crate::worker_service::tests::{
+    command, observation, published_catalogue,
 };
 
 const TEST_ADMISSION: &str = "0123456789abcdef0123456789abcdef";

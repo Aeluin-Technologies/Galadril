@@ -1,8 +1,10 @@
 //! At-least-once delivery for Vision's versioned Kafka topics.
 
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
+use std::time::Duration;
 
-use opentelemetry::{Context, global, propagation::Extractor};
+use opentelemetry::propagation::Extractor;
+use opentelemetry::{Context, global};
 use rdkafka::ClientConfig;
 use rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
 use rdkafka::message::{
@@ -14,8 +16,11 @@ use thiserror::Error;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 
-use crate::admission::{AdmissionError, PipelineCommand};
-use crate::publication::ResourceClass;
+use crate::admission::{
+    AdmissionError, PIPELINE_HEADER, PipelineCommand, REVISION_HEADER,
+    TENANT_HEADER, parse_publication_headers,
+};
+use crate::publication::{PublicationId, ResourceClass};
 
 const MESSAGE_BYTES: usize = 1_048_576;
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -68,7 +73,8 @@ pub enum BrokerError {
     /// Serialization failed before the event could be submitted.
     #[error("Kafka event encoding failed")]
     Encoding,
-    /// Delivery could not be confirmed, including a lost or late acknowledgement.
+    /// Delivery could not be confirmed, including a lost or late
+    /// acknowledgement.
     #[error("Kafka event delivery is unconfirmed")]
     DeliveryUnconfirmed,
     /// The consumer could not record an acknowledged command.
@@ -100,7 +106,21 @@ impl CommandDelivery<'_> {
             return Err(BrokerError::Oversize);
         }
 
-        Ok(PipelineCommand::decode(payload)?)
+        let command = PipelineCommand::decode(payload)?;
+        if let Some(headers) = self.message.headers() &&
+            headers
+                .iter()
+                .any(|header| is_publication_header(header.key))
+        {
+            let identity = parse_publication_headers(
+                headers.iter().map(|header| (header.key, header.value)),
+            )?;
+            if &identity != command.identity() {
+                return Err(AdmissionError::InvalidHeaders.into());
+            }
+        }
+
+        Ok(command)
     }
 
     /// Returns the service transport's inbound W3C trace context.
@@ -112,10 +132,10 @@ impl CommandDelivery<'_> {
 
 /// Private Kafka clients for one resource lane.
 ///
-/// The consumer owns no automatic offset commit. An application must acknowledge
-/// each delivery only after its durable transition and all required broker
-/// releases. A caller processing one partition concurrently must preserve offset
-/// order or provide a contiguous completion watermark.
+/// The consumer owns no automatic offset commit. An application must
+/// acknowledge each delivery only after its durable transition and all
+/// required broker releases. A caller processing one partition concurrently
+/// must preserve offset order or provide a contiguous completion watermark.
 pub struct VisionKafka {
     consumer: StreamConsumer,
 }
@@ -178,7 +198,8 @@ impl VisionKafka {
     }
 }
 
-/// Kafka producer shared by the trusted command and ingress application services.
+/// Kafka producer shared by the trusted command and ingress application
+/// services.
 pub struct KafkaPublisher {
     producer: FutureProducer,
 }
@@ -209,8 +230,9 @@ impl KafkaPublisher {
     /// # Errors
     ///
     /// Reports an invalid payload or unconfirmed delivery.
-    pub async fn publish(
+    pub async fn publish_scoped(
         &self,
+        scope: &PublicationId,
         target: BrokerTarget,
         key: Uuid,
         correlation: Uuid,
@@ -226,7 +248,21 @@ impl KafkaPublisher {
         let record = FutureRecord::to(target.topic())
             .payload(payload.as_slice())
             .key(key.as_bytes())
-            .headers(outgoing_headers(correlation));
+            .headers(
+                outgoing_headers(correlation)
+                    .insert(Header {
+                        key: TENANT_HEADER,
+                        value: Some(scope.tenant_id()),
+                    })
+                    .insert(Header {
+                        key: PIPELINE_HEADER,
+                        value: Some(scope.pipeline_id()),
+                    })
+                    .insert(Header {
+                        key: REVISION_HEADER,
+                        value: Some(scope.revision_id()),
+                    }),
+            );
         self.producer
             .send(record, DELIVERY_TIMEOUT)
             .await
@@ -272,6 +308,12 @@ fn outgoing_headers(correlation: Uuid) -> OwnedHeaders {
             })
         },
     )
+}
+
+fn is_publication_header(name: &str) -> bool {
+    [TENANT_HEADER, PIPELINE_HEADER, REVISION_HEADER]
+        .iter()
+        .any(|header| name.eq_ignore_ascii_case(header))
 }
 
 struct KafkaTrace<'a, H>(&'a H);

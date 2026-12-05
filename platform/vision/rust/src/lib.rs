@@ -10,4 +10,7 @@ pub mod publication_registry;
 
 pub mod admission;
 pub mod ingress;
+pub mod ingress_kafka;
+pub mod ingress_observation;
 pub mod kafka;
+pub mod worker_service;

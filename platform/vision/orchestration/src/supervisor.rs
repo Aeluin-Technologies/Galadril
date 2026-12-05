@@ -1,6 +1,7 @@
 //! Single-owner admission, affinity and worker lifecycle state.
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::num::NonZeroUsize;
 
 use thiserror::Error;
@@ -17,7 +18,8 @@ pub struct Affinity {
 }
 
 impl Affinity {
-    /// Creates an affinity from trusted application and runtime catalogue identities.
+    /// Creates an affinity from trusted application and runtime catalogue
+    /// identities.
     #[must_use]
     pub const fn new(
         tenant: RuntimeName,
@@ -59,7 +61,8 @@ pub enum WorkerState {
     Draining,
     /// Shutdown has been requested and capacity is still reserved.
     Stopping,
-    /// The controller cannot confirm whether the worker still uses its resources.
+    /// The controller cannot confirm whether the worker still uses its
+    /// resources.
     Quarantined,
 }
 
@@ -128,7 +131,8 @@ impl Supervisor {
         }
     }
 
-    /// Finds an idle worker in the same scope with the same model and requirements.
+    /// Finds an idle worker in the same scope with the same model and
+    /// requirements.
     #[must_use]
     pub fn warm_worker(
         &self,
@@ -136,9 +140,9 @@ impl Supervisor {
         requirements: Requirements,
     ) -> Option<WorkerId> {
         self.reservations.iter().find_map(|(&worker, reservation)| {
-            (reservation.state == State::Idle
-                && reservation.requirements == requirements
-                && reservation.affinity == *affinity)
+            (reservation.state == State::Idle &&
+                reservation.requirements == requirements &&
+                reservation.affinity == *affinity)
                 .then_some(worker)
         })
     }
@@ -147,8 +151,9 @@ impl Supervisor {
     ///
     /// # Errors
     ///
-    /// Fails if global capacity, tenant capacity or the worker count is exhausted.
-    /// A generated identity collision also fails without changing the owner.
+    /// Fails if global capacity, tenant capacity or the worker count is
+    /// exhausted. A generated identity collision also fails without
+    /// changing the owner.
     pub fn reserve(
         &mut self,
         affinity: Affinity,
@@ -211,7 +216,8 @@ impl Supervisor {
             .map(|reservation| reservation.state.into())
     }
 
-    /// Makes a generation eligible after successful provisioning and model load.
+    /// Makes a generation eligible after successful provisioning and model
+    /// load.
     ///
     /// # Errors
     ///
@@ -233,7 +239,8 @@ impl Supervisor {
     ///
     /// # Errors
     ///
-    /// Fails if the generation is unknown, busy, retiring or out of ticket IDs.
+    /// Fails if the generation is unknown, busy, retiring or out of ticket
+    /// IDs.
     pub fn begin(
         &mut self,
         worker: WorkerId,
@@ -259,7 +266,8 @@ impl Supervisor {
     ///
     /// # Errors
     ///
-    /// Fails if the ticket no longer identifies the generation's active execution.
+    /// Fails if the ticket no longer identifies the generation's active
+    /// execution.
     pub fn cancel(
         &mut self,
         ticket: ExecutionTicket,
@@ -275,7 +283,8 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Records that the runtime operation has settled and returns result eligibility.
+    /// Records that the runtime operation has settled and returns result
+    /// eligibility.
     ///
     /// # Errors
     ///
@@ -295,7 +304,8 @@ impl Supervisor {
         Ok(allow_result)
     }
 
-    /// Stops admitting work and allows an active execution to finish before shutdown.
+    /// Stops admitting work and allows an active execution to finish before
+    /// shutdown.
     ///
     /// # Errors
     ///
@@ -311,7 +321,8 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Retains capacity when the backend can no longer account for the generation.
+    /// Retains capacity when the backend can no longer account for the
+    /// generation.
     ///
     /// # Errors
     ///
@@ -324,11 +335,13 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Releases the reservation after the caller has confirmed physical cessation.
+    /// Releases the reservation after the caller has confirmed physical
+    /// cessation.
     ///
     /// # Errors
     ///
-    /// Fails if the generation is unknown or has yet to enter shutdown or quarantine.
+    /// Fails if the generation is unknown or has yet to enter shutdown or
+    /// quarantine.
     pub fn confirm_terminated(
         &mut self,
         worker: WorkerId,

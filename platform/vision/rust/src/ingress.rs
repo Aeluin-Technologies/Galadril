@@ -13,10 +13,12 @@ use crate::publication::{
     Publication, PublicationError, StepDecision, StepKind, valid_event_string,
 };
 
-/// Safe routing failures that can be reported without recording event payloads.
+/// Safe routing failures that can be reported without recording event
+/// payloads.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum DispatchError {
-    /// The canonical record lacks valid identity or the ingress calculation is malformed.
+    /// The canonical record lacks valid identity or the ingress calculation is
+    /// malformed.
     #[error("invalid canonical ingress record")]
     InvalidRecord,
     /// The persisted decision did not match the compiled route.
@@ -27,15 +29,16 @@ pub enum DispatchError {
     MissingStep,
 }
 
-/// Creates first commands for one canonical record, ready for live GOL release.
+/// Creates first commands for one canonical record, ready for live GOL
+/// release.
 ///
 /// Ordinary single-destination routing moves the consumed payload. Forking
 /// clones only the copies that will be sent as separate durable commands.
 ///
 /// # Errors
 ///
-/// Rejects a missing or invalid record identity, a tenant or admission mismatch,
-/// or an inconsistent publication snapshot.
+/// Rejects a missing or invalid record identity, a tenant or admission
+/// mismatch, or an inconsistent publication snapshot.
 pub fn entry_commands(
     source: &AdmittedSource<'_>,
     mut record: Map<String, Value>,
@@ -48,12 +51,12 @@ pub fn entry_commands(
         .and_then(Value::as_str)
         .filter(|value| valid_event_string(value))
         .ok_or(DispatchError::InvalidRecord)?;
-    if record.get("tenant_id").and_then(Value::as_str)
-        != Some(publication.identity().tenant_id())
-        || admission
+    if record.get("tenant_id").and_then(Value::as_str) !=
+        Some(publication.identity().tenant_id()) ||
+        admission
             .as_deref()
-            .is_some_and(|handle| !valid_admission_handle(handle))
-        || record.contains_key("admission")
+            .is_some_and(|handle| !valid_admission_handle(handle)) ||
+        record.contains_key("admission")
     {
         return Err(DispatchError::InvalidRecord);
     }
@@ -90,7 +93,8 @@ pub fn entry_commands(
     })
 }
 
-/// Creates deterministic children from an already scope-checked, durable result.
+/// Creates deterministic children from an already scope-checked, durable
+/// result.
 ///
 /// A child must acquire a Gateway handoff proof during release before it is
 /// sent to Kafka. This function performs no authorization or broker I/O.
@@ -214,8 +218,8 @@ fn observation_correlation_id(
 ) -> Uuid {
     if let Some(value) = lineage
         .and_then(|lineage| lineage.get("correlation_id"))
-        .and_then(Value::as_str)
-        && let Ok(id) = Uuid::parse_str(value)
+        .and_then(Value::as_str) &&
+        let Ok(id) = Uuid::parse_str(value)
     {
         return Uuid::new_v5(&id, format!("{source}:{record}").as_bytes());
     }

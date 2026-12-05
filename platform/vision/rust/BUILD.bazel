@@ -1,10 +1,10 @@
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 rust_library(
     name = "vision",
-    srcs = glob(["src/*.rs"], exclude = ["src/*_tests.rs", "src/main.rs"]),
+    srcs = glob(["src/*.rs"], exclude = ["src/*_tests.rs", "src/main.rs", "src/worker_config.rs"]),
     aliases = aliases(),
     compile_data = ["//platform/vision/src/galadril_vision/connectors/postgres:sql/005_execution_lease_fence.sql"],
     crate_name = "galadril_vision",
@@ -24,4 +24,18 @@ rust_test(
     deps = all_crate_deps(normal_dev = True),
 )
 
-engineering_rust_docs(["vision"])
+rust_binary(
+    name = "worker",
+    srcs = ["src/main.rs", "src/worker_config.rs"],
+    aliases = aliases(),
+    crate_name = "galadril_vision_worker",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = [
+        ":vision",
+        "//platform/registry",
+        "//platform/telemetry",
+        "//platform/vision/orchestration",
+    ] + all_crate_deps(normal = True),
+)
+
+engineering_rust_docs(["vision", "worker"])

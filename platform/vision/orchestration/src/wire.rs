@@ -44,8 +44,8 @@ impl TryFrom<Uuid> for WorkerId {
     type Error = WireError;
 
     fn try_from(value: Uuid) -> Result<Self, Self::Error> {
-        if value.get_version_num() == 4
-            && value.get_variant() == Variant::RFC4122
+        if value.get_version_num() == 4 &&
+            value.get_variant() == Variant::RFC4122
         {
             return Ok(Self(value));
         }
@@ -77,9 +77,9 @@ impl TryFrom<String> for RuntimeName {
     type Error = WireError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        if value.is_empty()
-            || value.len() > 128
-            || !value.bytes().all(|byte| {
+        if value.is_empty() ||
+            value.len() > 128 ||
+            !value.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || b"-_./:".contains(&byte)
             })
         {
@@ -156,9 +156,9 @@ impl TryFrom<ResourceVector> for Requirements {
     type Error = WireError;
 
     fn try_from(resources: ResourceVector) -> Result<Self, Self::Error> {
-        if resources.cpu_millis == 0
-            || resources.memory_bytes == 0
-            || resources.gpu_millis == 0 && resources.vram_bytes > 0
+        if resources.cpu_millis == 0 ||
+            resources.memory_bytes == 0 ||
+            resources.gpu_millis == 0 && resources.vram_bytes > 0
         {
             return Err(WireError::InvalidResources);
         }
@@ -349,14 +349,14 @@ impl Response {
 
         match (&request.operation, &self.outcome) {
             (
-                Operation::Start { .. }
-                | Operation::Load { .. }
-                | Operation::Destroy { .. },
+                Operation::Start { .. } |
+                Operation::Load { .. } |
+                Operation::Destroy { .. },
                 Outcome::Ack,
-            )
-            | (Operation::Execute { .. }, Outcome::Result { .. })
-            | (Operation::Status { .. }, Outcome::Status { .. })
-            | (_, Outcome::Error { .. }) => Ok(self.outcome),
+            ) |
+            (Operation::Execute { .. }, Outcome::Result { .. }) |
+            (Operation::Status { .. }, Outcome::Status { .. }) |
+            (_, Outcome::Error { .. }) => Ok(self.outcome),
             _ => Err(WireError::UnexpectedOutcome),
         }
     }

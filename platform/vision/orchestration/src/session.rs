@@ -30,13 +30,15 @@ pub struct LocalProfile {
 }
 
 impl LocalProfile {
-    /// Configures the absolute executable, exact arguments and allowed environment.
+    /// Configures the absolute executable, exact arguments and allowed
+    /// environment.
     ///
     /// The child receives only the explicitly configured environment entries.
     ///
     /// # Errors
     ///
-    /// Fails if the executable path is relative or an environment entry is invalid.
+    /// Fails if the executable path is relative or an environment entry is
+    /// invalid.
     pub fn new(
         program: PathBuf,
         args: Vec<OsString>,
@@ -47,10 +49,10 @@ impl LocalProfile {
         }
         for (name, value) in &environment {
             let name = name.as_encoded_bytes();
-            if name.is_empty()
-                || name.contains(&b'=')
-                || name.contains(&0)
-                || value.as_encoded_bytes().contains(&0)
+            if name.is_empty() ||
+                name.contains(&b'=') ||
+                name.contains(&0) ||
+                value.as_encoded_bytes().contains(&0)
             {
                 return Err(ProfileError::InvalidEnvironment);
             }
@@ -63,7 +65,10 @@ impl LocalProfile {
         })
     }
 
-    pub(crate) fn command(&self) -> Command {
+    /// Builds a fresh process command with this executable and exact
+    /// environment.
+    #[must_use]
+    pub fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         command.args(&self.args).env_clear().envs(&self.environment);
 
@@ -117,9 +122,9 @@ impl SessionError {
     pub const fn request_rejected_locally(&self) -> bool {
         matches!(
             self,
-            Self::Process(ProcessError::InvalidRequest)
-                | Self::Encode(_)
-                | Self::DeadlineOverflow
+            Self::Process(ProcessError::InvalidRequest) |
+                Self::Encode(_) |
+                Self::DeadlineOverflow
         )
     }
 }

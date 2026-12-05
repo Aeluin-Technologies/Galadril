@@ -11,10 +11,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::process::ProcessError;
+pub use crate::session::{LocalProfile, ProfileError, SessionError};
 use crate::supervisor::{Affinity, LifecycleError, Supervisor};
 use crate::wire::{Requirements, RuntimeName};
-
-pub use crate::session::{LocalProfile, ProfileError, SessionError};
 
 #[path = "pool_owner.rs"]
 mod owner;
@@ -92,7 +91,8 @@ impl LocalOrchestrator {
     ///
     /// Admission fails on saturation, an unavailable profile, or exhausted
     /// resource budgets. Admitted work can additionally fail at the runtime
-    /// boundary. Consult [`ExecutionError::cessation_confirmed`] before a retry.
+    /// boundary. Consult [`ExecutionError::cessation_confirmed`] before a
+    /// retry.
     pub async fn execute(
         &self,
         affinity: Affinity,
@@ -121,14 +121,17 @@ impl LocalOrchestrator {
         result.await.map_err(|_| ExecutionError::CompletionLost)?
     }
 
-    /// Stops admitting work, drains active operations and joins all local tasks.
+    /// Stops admitting work, drains active operations and joins all local
+    /// tasks.
     ///
     /// Shutdown continues when the caller drops this future. Await another
-    /// call to observe completion. Keep the Tokio runtime alive until it returns.
+    /// call to observe completion. Keep the Tokio runtime alive until it
+    /// returns.
     ///
     /// # Errors
     ///
-    /// Returns an error if retirement failed or a process's exit is unconfirmed.
+    /// Returns an error if retirement failed or a process's exit is
+    /// unconfirmed.
     pub async fn shutdown(&mut self) -> Result<(), ExecutionError> {
         drop(self.close.take());
         if self.shutdown_confirmed {
@@ -168,13 +171,15 @@ pub enum ExecutionError {
     /// Runtime work failed and the process has stopped.
     #[error("local worker failed")]
     Worker(#[source] SessionError),
-    /// A process could have been launched or continued without confirmation of exit.
+    /// A process could have been launched or continued without confirmation of
+    /// exit.
     #[error("local worker termination is unconfirmed")]
     UnconfirmedStop(#[source] SessionError),
     /// A worker task completed without a usable result.
     #[error("local orchestration task was lost")]
     TaskLost(#[source] tokio::task::JoinError),
-    /// The completion result is unavailable and cessation cannot be established.
+    /// The completion result is unavailable and cessation cannot be
+    /// established.
     #[error("local execution completion was lost")]
     CompletionLost,
     /// The controller detected an internal lifecycle invariant failure.
@@ -195,20 +200,22 @@ impl ExecutionError {
         )
     }
 
-    /// Returns whether admission was refused or the direct process is known stopped.
+    /// Returns whether admission was refused or the direct process is known
+    /// stopped.
     ///
-    /// This evidence covers a direct process with the [`LocalProfile`] contract.
-    /// External effects still require their own idempotency guarantees.
+    /// This evidence covers a direct process with the [`LocalProfile`]
+    /// contract. External effects still require their own idempotency
+    /// guarantees.
     #[must_use]
     pub const fn cessation_confirmed(&self) -> bool {
         matches!(
             self,
-            Self::NoRuntime
-                | Self::Saturated
-                | Self::Closed
-                | Self::UnknownProfile
-                | Self::Admission(_)
-                | Self::Worker(_)
+            Self::NoRuntime |
+                Self::Saturated |
+                Self::Closed |
+                Self::UnknownProfile |
+                Self::Admission(_) |
+                Self::Worker(_)
         )
     }
 }
