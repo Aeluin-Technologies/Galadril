@@ -399,8 +399,22 @@ impl<'a> AdmittedCommand<'a> {
         &self,
         occurred_at: DateTime<Utc>,
     ) -> Option<PipelineCommand> {
-        let attempt = self.command.attempt().checked_add(1)?;
-        if attempt > self.step.max_retries() || i32::try_from(attempt).is_err()
+        self.retry_after(self.command.attempt(), occurred_at)
+    }
+
+    /// Creates a retry after the latest failure returned by the execution ledger.
+    ///
+    /// The caller must bind the ledger record to this command and check that
+    /// its failure is retryable before publishing the next attempt.
+    pub fn retry_after(
+        &self,
+        failed_attempt: u32,
+        occurred_at: DateTime<Utc>,
+    ) -> Option<PipelineCommand> {
+        let attempt = failed_attempt.checked_add(1)?;
+        if failed_attempt < self.command.attempt()
+            || attempt > self.step.max_retries()
+            || i32::try_from(attempt).is_err()
         {
             return None;
         }

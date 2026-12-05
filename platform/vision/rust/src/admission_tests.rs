@@ -178,3 +178,34 @@ fn retry_preserves_proof_and_identity_without_sending_the_resumed_admission()
     );
     Ok(())
 }
+
+#[test]
+fn older_delivery_can_reissue_the_next_persisted_attempt()
+-> Result<(), Box<dyn Error>> {
+    let identity = PublicationId::new("tenant", "mail", REVISION)?;
+    let definition = json!({
+        "sources":[{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+        "pipeline":[{"step":"forward","type":"forward","input_from":["mail"],
+                      "params":{"retry_policy":{"max_retries":3}}}]
+    });
+    let runtime = Publication::from_runtime_definition(
+        identity,
+        definition.to_string().as_bytes(),
+    )?;
+    let catalogue = PublicationCatalog::new([runtime])?;
+    let command = PipelineCommand::decode(&serde_json::to_vec(&wire())?)?;
+    let admitted = admit_command(&catalogue, &command, ResourceClass::Cpu)?;
+    let now =
+        DateTime::from_timestamp_millis(100).ok_or("invalid timestamp")?;
+    let replay = admitted.retry_after(2, now).ok_or("missing replay")?;
+
+    assert_eq!(replay.attempt(), 3);
+    assert_eq!(replay.event_id(), command.event_id());
+    assert!(
+        admit_command(&catalogue, &replay, ResourceClass::Cpu)?
+            .retry_after(2, now)
+            .is_none()
+    );
+    assert!(admitted.retry_after(3, now).is_none());
+    Ok(())
+}
