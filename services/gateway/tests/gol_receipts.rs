@@ -461,3 +461,134 @@ fn provenance_is_deterministic_and_bounded() -> Result<()> {
     assert!(ReceiptSigner::new(&[17; 8]).is_err());
     Ok(())
 }
+
+#[test]
+fn stage_checkpoint_binds_exact_result_and_preserves_every_dependency()
+-> Result<()> {
+    use receipts::{StageCheckpointBinding, StageCheckpointEvidence};
+
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let command = CommandHandoff {
+        block_id: "extract".into(),
+        command_id: Uuid::from_u128(42),
+    };
+    let origin = LineageOrigin {
+        issuer: "issuer".into(),
+        subject_id: "worker-user".into(),
+        source_object_id: "raw:tenant_a/source".into(),
+        source_revision: "original_etag".into(),
+        source_marker: [1; 32],
+        pipeline_id: "pipeline".into(),
+        pipeline_revision_id: "rev1".into(),
+        pins: [("archive".into(), "abcdef0123456789abcdef0123456789".into())]
+            .into(),
+        handoff: Some(command.clone()),
+    };
+    let dependencies = [
+        Dependency {
+            ontology: "archive".into(),
+            target: "archive::Document".into(),
+            instance_id: "document_1".into(),
+            operation: Operation::Read,
+            revision: "document_revision".into(),
+        },
+        Dependency {
+            ontology: "archive".into(),
+            target: "archive::Document.content".into(),
+            instance_id: "document_2".into(),
+            operation: Operation::Read,
+            revision: "document_revision_2".into(),
+        },
+    ]
+    .into();
+    let flow = Flow::new(Classification::Restricted);
+    let result_hash = [5; 32];
+    let command_proof_hash = [6; 32];
+    let binding = StageCheckpointBinding {
+        tenant: "tenant_a",
+        source: &origin.source_object_id,
+        pipeline: &origin.pipeline_id,
+        revision: &origin.pipeline_revision_id,
+        command: &command,
+        command_proof_hash,
+        result_hash,
+        transfer_target: "archive::Document",
+    };
+    let token = signer.issue_stage_checkpoint(
+        &binding,
+        &StageCheckpointEvidence {
+            origin: &origin,
+            flow: &flow,
+            dependencies: &dependencies,
+        },
+    )?;
+    let checkpoint = signer.verify_stage_checkpoint(&token, &binding)?;
+    assert!(checkpoint.dependencies == dependencies);
+    assert_eq!(checkpoint.flow, flow);
+    assert_eq!(checkpoint.origin, origin);
+    assert!(
+        signer
+            .verify_lineage(
+                &token,
+                binding.tenant,
+                binding.source,
+                binding.pipeline,
+                binding.revision
+            )
+            .is_err()
+    );
+    let other_command = CommandHandoff {
+        command_id: Uuid::from_u128(12),
+        ..command.clone()
+    };
+    let other_block = CommandHandoff {
+        block_id: "sink".into(),
+        command_id: command.command_id,
+    };
+    for changed in [
+        StageCheckpointBinding {
+            tenant: "tenant_b",
+            ..binding
+        },
+        StageCheckpointBinding {
+            source: "raw:tenant_a/other",
+            ..binding
+        },
+        StageCheckpointBinding {
+            pipeline: "another-pipeline",
+            ..binding
+        },
+        StageCheckpointBinding {
+            revision: "rev2",
+            ..binding
+        },
+        StageCheckpointBinding {
+            command: &other_command,
+            ..binding
+        },
+        StageCheckpointBinding {
+            command: &other_block,
+            ..binding
+        },
+        StageCheckpointBinding {
+            command_proof_hash: [2; 32],
+            ..binding
+        },
+        StageCheckpointBinding {
+            result_hash: [3; 32],
+            ..binding
+        },
+        StageCheckpointBinding {
+            transfer_target: "archive::PrivateDocument",
+            ..binding
+        },
+    ] {
+        assert!(signer.verify_stage_checkpoint(&token, &changed).is_err());
+    }
+    assert!(
+        ReceiptSigner::new(&[31; 32])?
+            .verify_stage_checkpoint(&token, &binding)
+            .is_err()
+    );
+    Ok(())
+}

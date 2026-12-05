@@ -270,6 +270,85 @@ impl LabelReceipt {
     }
 }
 
+/// Binds private stage provenance to the exact durable command and result.
+/// This contract remains test-only until the host can seal and restore it.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(super) struct StageCheckpointBinding<'a> {
+    pub tenant: &'a str,
+    pub source: &'a str,
+    pub pipeline: &'a str,
+    pub revision: &'a str,
+    pub command: &'a CommandHandoff,
+    pub command_proof_hash: [u8; 32],
+    pub result_hash: [u8; 32],
+    pub transfer_target: &'a str,
+}
+
+#[cfg(test)]
+impl StageCheckpointBinding<'_> {
+    fn check_origin(&self, origin: &LineageOrigin) -> Result<()> {
+        ensure!(
+            !self.tenant.is_empty() &&
+                self.tenant.len() <= 128 &&
+                self.source.len() <= 1024 &&
+                self.source.starts_with(&format!("raw:{}/", self.tenant)) &&
+                !self.pipeline.is_empty() &&
+                self.pipeline.len() <= 128 &&
+                !self.revision.is_empty() &&
+                self.revision.len() <= 128 &&
+                !self.command.block_id.is_empty() &&
+                self.command.block_id.len() <= 128 &&
+                !self.command.command_id.is_nil() &&
+                !self.transfer_target.is_empty() &&
+                self.transfer_target.len() <= 512,
+            "Invalid GOL checkpoint scope"
+        );
+        ensure!(
+            origin.source_object_id == self.source &&
+                origin.pipeline_id == self.pipeline &&
+                origin.pipeline_revision_id == self.revision &&
+                origin.handoff.as_ref() == Some(self.command),
+            "GOL checkpoint origin unavailable"
+        );
+
+        Ok(())
+    }
+}
+
+/// Stage state captured under the live Gateway calculation boundary.
+#[cfg(test)]
+pub(super) struct StageCheckpointEvidence<'a> {
+    pub origin: &'a LineageOrigin,
+    pub flow: &'a Flow,
+    pub dependencies: &'a BTreeSet<Dependency>,
+}
+
+/// Authenticated provenance must be rechecked before a new permit is issued.
+#[cfg(test)]
+#[derive(Serialize, Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    bound(
+        serialize = "Dependencies: Borrow<BTreeSet<Dependency>>",
+        deserialize = "Dependencies: From<BTreeSet<Dependency>>"
+    )
+)]
+pub(super) struct StageCheckpoint<Dependencies = BTreeSet<Dependency>> {
+    format: u8,
+    tenant: String,
+    command_proof_hash: [u8; 32],
+    result_hash: [u8; 32],
+    transfer_target: String,
+    pub origin: LineageOrigin,
+    pub flow: Flow,
+    #[serde(
+        serialize_with = "serialize_dependencies",
+        deserialize_with = "deserialize_dependencies"
+    )]
+    pub dependencies: Dependencies,
+}
+
 pub(super) struct ReceiptSigner {
     key: hmac::Key,
 }
@@ -315,20 +394,65 @@ impl ReceiptSigner {
             dependencies: scope.dependencies,
             value_sha256: value_hash(value)?,
         };
-        let bytes = serde_json::to_vec(&receipt)?;
+        sign(&self.key, &receipt)
+    }
+
+    /// The caller attests that the completed stage has no pending effects.
+    /// The authenticated workload has to supply hashes of the signed original
+    /// command proof and exact stored result.
+    #[cfg(test)]
+    pub fn issue_stage_checkpoint(
+        &self,
+        binding: &StageCheckpointBinding<'_>,
+        evidence: &StageCheckpointEvidence<'_>,
+    ) -> Result<String> {
+        binding.check_origin(evidence.origin)?;
         ensure!(
-            bytes.len() <= MAX_RECEIPT_BYTES,
-            "GOL provenance exceeds limit"
+            evidence.dependencies.len() <= MAX_DEPENDENCIES,
+            "GOL checkpoint exceeds dependency limit"
         );
-        let tag = hmac::sign(&self.key, &bytes);
-        let payload_len = base64::encoded_len(bytes.len(), false)
-            .context("GOL provenance exceeds limit")?;
-        let mut token =
-            String::with_capacity(payload_len + RECEIPT_TAG_SUFFIX_BYTES);
-        URL_SAFE_NO_PAD.encode_string(bytes, &mut token);
-        token.push('.');
-        URL_SAFE_NO_PAD.encode_string(tag.as_ref(), &mut token);
-        Ok(token)
+        let checkpoint = StageCheckpoint {
+            format: 1,
+            tenant: binding.tenant.to_owned(),
+            command_proof_hash: binding.command_proof_hash,
+            result_hash: binding.result_hash,
+            transfer_target: binding.transfer_target.to_owned(),
+            origin: evidence.origin.clone(),
+            flow: evidence.flow.clone(),
+            dependencies: evidence.dependencies,
+        };
+        sign(&self.stage_checkpoint_key(), &checkpoint)
+    }
+
+    /// Verifies an isolated token that cannot authorize a value or a handoff.
+    #[cfg(test)]
+    pub fn verify_stage_checkpoint(
+        &self,
+        token: &str,
+        binding: &StageCheckpointBinding<'_>,
+    ) -> Result<StageCheckpoint> {
+        let checkpoint: StageCheckpoint = serde_json::from_slice(
+            &authenticate(&self.stage_checkpoint_key(), token)?,
+        )
+        .context("GOL checkpoint unavailable")?;
+        binding.check_origin(&checkpoint.origin)?;
+        ensure!(
+            checkpoint.format == 1 &&
+                checkpoint.tenant == binding.tenant &&
+                checkpoint.command_proof_hash == binding.command_proof_hash &&
+                checkpoint.result_hash == binding.result_hash &&
+                checkpoint.transfer_target == binding.transfer_target,
+            "GOL checkpoint binding unavailable"
+        );
+
+        Ok(checkpoint)
+    }
+
+    #[cfg(test)]
+    fn stage_checkpoint_key(&self) -> hmac::Key {
+        let domain =
+            hmac::sign(&self.key, b"galadril.gol.stage-checkpoint.v1");
+        hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref())
     }
 
     /// A valid receipt only supplies a floor. The reader must still resolve
@@ -379,25 +503,7 @@ impl ReceiptSigner {
     }
 
     fn authenticate(&self, token: &str, tenant: &str) -> Result<LabelReceipt> {
-        ensure!(
-            token.len() <= MAX_RECEIPT_TOKEN_BYTES,
-            "GOL provenance unavailable"
-        );
-        let (payload, signature) = token
-            .split_once('.')
-            .context("GOL provenance unavailable")?;
-        let bytes = URL_SAFE_NO_PAD
-            .decode(payload)
-            .context("GOL provenance unavailable")?;
-        let tag = URL_SAFE_NO_PAD
-            .decode(signature)
-            .context("GOL provenance unavailable")?;
-        ensure!(
-            bytes.len() <= MAX_RECEIPT_BYTES,
-            "GOL provenance unavailable"
-        );
-        hmac::verify(&self.key, &bytes, &tag)
-            .map_err(|_| anyhow::anyhow!("GOL provenance unavailable"))?;
+        let bytes = authenticate(&self.key, token)?;
         let receipt: LabelReceipt = serde_json::from_slice(&bytes)
             .context("GOL provenance unavailable")?;
         ensure!(
@@ -407,6 +513,46 @@ impl ReceiptSigner {
         receipt.generation.parse::<Generation>()?;
         Ok(receipt)
     }
+}
+
+fn sign(key: &hmac::Key, value: &impl Serialize) -> Result<String> {
+    let bytes = serde_json::to_vec(value)?;
+    ensure!(
+        bytes.len() <= MAX_RECEIPT_BYTES,
+        "GOL provenance exceeds limit"
+    );
+    let tag = hmac::sign(key, &bytes);
+    let payload_len = base64::encoded_len(bytes.len(), false)
+        .context("GOL provenance exceeds limit")?;
+    let mut token =
+        String::with_capacity(payload_len + RECEIPT_TAG_SUFFIX_BYTES);
+    URL_SAFE_NO_PAD.encode_string(bytes, &mut token);
+    token.push('.');
+    URL_SAFE_NO_PAD.encode_string(tag.as_ref(), &mut token);
+    Ok(token)
+}
+
+fn authenticate(key: &hmac::Key, token: &str) -> Result<Vec<u8>> {
+    ensure!(
+        token.len() <= MAX_RECEIPT_TOKEN_BYTES,
+        "GOL provenance unavailable"
+    );
+    let (payload, signature) = token
+        .split_once('.')
+        .context("GOL provenance unavailable")?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(payload)
+        .context("GOL provenance unavailable")?;
+    let tag = URL_SAFE_NO_PAD
+        .decode(signature)
+        .context("GOL provenance unavailable")?;
+    ensure!(
+        bytes.len() <= MAX_RECEIPT_BYTES,
+        "GOL provenance unavailable"
+    );
+    hmac::verify(key, &bytes, &tag)
+        .map_err(|_| anyhow::anyhow!("GOL provenance unavailable"))?;
+    Ok(bytes)
 }
 
 struct Counter(usize);
