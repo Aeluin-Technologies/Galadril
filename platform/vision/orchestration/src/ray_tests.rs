@@ -1,0 +1,397 @@
+use std::error::Error;
+use std::fs;
+use std::future::ready;
+use std::num::{NonZeroU16, NonZeroUsize};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Map, Value};
+use tokio::process::Command;
+use tokio::time::{sleep, timeout};
+use uuid::Uuid;
+
+use super::{DriverExit, RayError, RayLimits, RayOrchestrator};
+use crate::supervisor::Affinity;
+use crate::wire::{Requirements, ResourceVector, RuntimeName};
+
+const FIXTURE: &str = r#"
+loads=0
+executions=0
+while IFS= read -r request; do
+    id=${request#*\"id\":}
+    id=${id%%,*}
+    worker=${request#*\"worker\":\"}
+    worker=${worker%%\"*}
+
+    case "$request" in
+        *'"type":"start"'*) outcome='{"type":"ack"}' ;;
+        *'"type":"load"'*)
+            loads=$((loads + 1))
+            outcome='{"type":"ack"}' ;;
+        *'"type":"execute"'*)
+            case "$request" in
+                *'"block":true'*)
+                    : > "$1.started"
+                    while [ ! -f "$1.release" ]; do sleep 0.02; done ;;
+                *'"corrupt":true'*) id=$((id + 1)) ;;
+                *'"unavailable":true'*)
+                    printf '{"version":1,"id":%s,"outcome":{"type":"error","code":"unavailable"}}\n' "$id"
+                    continue ;;
+            esac
+
+            executions=$((executions + 1))
+            output=$(printf '{"worker":"%s","loads":%s,"executions":%s}' "$worker" "$loads" "$executions")
+            outcome=$(printf '{"type":"result","output":%s}' "$output") ;;
+        *'"type":"destroy"'*)
+            if [ "$2" = "uncertain" ]; then
+                outcome='{"type":"error","code":"termination_unconfirmed"}'
+            else
+                outcome='{"type":"ack"}'
+            fi ;;
+        *) exit 2 ;;
+    esac
+    printf '{"version":1,"id":%s,"outcome":%s}\n' "$id" "$outcome"
+done
+"#;
+
+fn affinity(tenant: &str) -> Result<Affinity, Box<dyn Error>> {
+    Ok(Affinity::new(
+        RuntimeName::try_from(tenant)?,
+        RuntimeName::try_from("revision-1")?,
+        RuntimeName::try_from("fixture")?,
+        RuntimeName::try_from("model-1")?,
+    ))
+}
+
+fn fixtures(
+    marker: Option<&PathBuf>,
+    uncertain: bool,
+    worker_count: NonZeroUsize,
+) -> Result<(RayOrchestrator, Requirements, RuntimeName), Box<dyn Error>> {
+    fixture_with_idle_timeout(
+        marker,
+        uncertain,
+        worker_count,
+        Duration::from_secs(60),
+    )
+}
+
+fn fixture_with_idle_timeout(
+    marker: Option<&PathBuf>,
+    uncertain: bool,
+    worker_count: NonZeroUsize,
+    idle_timeout: Duration,
+) -> Result<(RayOrchestrator, Requirements, RuntimeName), Box<dyn Error>> {
+    let markers = marker.map_or_else(PathBuf::new, PathBuf::from);
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", FIXTURE, "vision-fixture"])
+        .arg(markers)
+        .arg(if uncertain { "uncertain" } else { "confirmed" });
+
+    let capacity = ResourceVector::new(200, 2048, 0, 0);
+    let limits = RayLimits {
+        capacity,
+        tenant_capacity: capacity,
+        worker_limit: worker_count,
+        idle_timeout,
+        queue_capacity: NonZeroU16::MIN,
+        max_frame_bytes: NonZeroUsize::new(1024)
+            .ok_or("invalid frame limit")?,
+        operation_timeout: Duration::from_secs(5),
+    };
+    Ok((
+        RayOrchestrator::spawn(command, limits)?,
+        Requirements::try_from(ResourceVector::new(100, 1024, 0, 0))?,
+        RuntimeName::try_from("predict")?,
+    ))
+}
+
+#[tokio::test]
+async fn reuses_warm_worker_only_inside_the_same_tenant()
+-> Result<(), Box<dyn Error>> {
+    let worker_count = NonZeroUsize::new(2).ok_or("invalid worker count")?;
+    let (mut driver, requirements, entrypoint) =
+        fixtures(None, false, worker_count)?;
+    let first = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+    let again = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+    let other = driver
+        .execute(affinity("tenant-b")?, requirements, entrypoint, Map::new())
+        .await?;
+
+    assert_eq!(first.get("worker"), again.get("worker"));
+    assert_ne!(again.get("worker"), other.get("worker"));
+    assert_eq!(again.get("loads"), Some(&Value::from(1)));
+    assert_eq!(other.get("loads"), Some(&Value::from(2)));
+    assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_driver_link_quarantines_all_connected_generations()
+-> Result<(), Box<dyn Error>> {
+    let worker_count = NonZeroUsize::new(2).ok_or("invalid worker count")?;
+    let (mut driver, requirements, entrypoint) =
+        fixtures(None, false, worker_count)?;
+    driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+    let result = driver
+        .execute(
+            affinity("tenant-b")?,
+            requirements,
+            entrypoint.clone(),
+            Map::from_iter([("corrupt".to_owned(), Value::Bool(true))]),
+        )
+        .await;
+    assert!(matches!(result, Err(RayError::Session(_))));
+
+    let next = driver
+        .execute(affinity("tenant-a")?, requirements, entrypoint, Map::new())
+        .await;
+    assert!(matches!(next, Err(RayError::DriverUnavailable)));
+    let report = driver.shutdown().await?;
+    assert_eq!(report.unconfirmed_workers().len(), 2);
+    assert_eq!(report.driver_exit(), DriverExit::Ungraceful);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn unknown_remote_stop_is_not_confirmed_by_direct_driver_exit()
+-> Result<(), Box<dyn Error>> {
+    let (mut driver, requirements, entrypoint) =
+        fixtures(None, true, NonZeroUsize::MIN)?;
+    driver
+        .execute(affinity("tenant-a")?, requirements, entrypoint, Map::new())
+        .await?;
+    let report = driver.shutdown().await?;
+    assert_eq!(report.unconfirmed_workers().len(), 1);
+    assert_eq!(report.driver_exit(), DriverExit::Graceful);
+    assert_eq!(driver.shutdown().await?.unconfirmed_workers().len(), 1);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejecting_an_oversized_local_frame_keeps_the_warm_actor()
+-> Result<(), Box<dyn Error>> {
+    let (mut driver, requirements, entrypoint) =
+        fixtures(None, false, NonZeroUsize::MIN)?;
+    let first = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+    let result = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::from_iter([(
+                "payload".to_owned(),
+                Value::String("x".repeat(4096)),
+            )]),
+        )
+        .await;
+    assert!(matches!(result, Err(error) if error.cessation_confirmed()));
+
+    let next = driver
+        .execute(affinity("tenant-a")?, requirements, entrypoint, Map::new())
+        .await?;
+    assert_eq!(next.get("worker"), first.get("worker"));
+    assert_eq!(next.get("executions"), Some(&Value::from(2)));
+    assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn retires_an_expired_idle_actor_before_admitting_a_new_generation()
+-> Result<(), Box<dyn Error>> {
+    let (mut driver, requirements, entrypoint) = fixture_with_idle_timeout(
+        None,
+        false,
+        NonZeroUsize::MIN,
+        Duration::from_millis(20),
+    )?;
+    let first = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+    sleep(Duration::from_millis(80)).await;
+    let replacement = driver
+        .execute(affinity("tenant-a")?, requirements, entrypoint, Map::new())
+        .await?;
+    assert_ne!(replacement.get("worker"), first.get("worker"));
+    assert_eq!(replacement.get("loads"), Some(&Value::from(2)));
+    assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
+
+    Ok(())
+}
+
+struct Markers(PathBuf);
+
+impl Markers {
+    fn new() -> Self {
+        Self(
+            std::env::temp_dir()
+                .join(format!("vision-ray-{}", Uuid::new_v4())),
+        )
+    }
+
+    fn started(&self) -> PathBuf {
+        self.0.with_extension("started")
+    }
+
+    fn release(&self) -> PathBuf {
+        self.0.with_extension("release")
+    }
+}
+
+impl Drop for Markers {
+    fn drop(&mut self) {
+        let _started = fs::remove_file(self.started());
+        let _released = fs::remove_file(self.release());
+    }
+}
+
+#[tokio::test]
+async fn dropping_a_caller_does_not_cancel_native_work_or_relaunch_the_driver()
+-> Result<(), Box<dyn Error>> {
+    let markers = Markers::new();
+    let (mut driver, requirements, entrypoint) =
+        fixtures(Some(&markers.0), false, NonZeroUsize::MIN)?;
+    {
+        let active = driver.execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::from_iter([("block".to_owned(), Value::Bool(true))]),
+        );
+        tokio::pin!(active);
+        tokio::select! {
+            result = &mut active => return Err(format!("blocked operation replied: {result:?}").into()),
+            _ = timeout(Duration::from_secs(2), async {
+                while !markers.started().is_file() {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            }) => {}
+        }
+        assert!(markers.started().is_file());
+
+        let queued = driver.execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        );
+        tokio::pin!(queued);
+        tokio::select! {
+            biased;
+            result = &mut queued => return Err(format!("queued operation replied: {result:?}").into()),
+            () = ready(()) => {}
+        }
+        let saturated = driver
+            .execute(
+                affinity("tenant-a")?,
+                requirements,
+                entrypoint.clone(),
+                Map::new(),
+            )
+            .await;
+        assert!(matches!(saturated, Err(RayError::QueueFull)));
+    }
+
+    fs::write(markers.release(), b"")?;
+    timeout(Duration::from_secs(2), async {
+        while driver.queue.capacity() == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let output = driver
+        .execute(affinity("tenant-a")?, requirements, entrypoint, Map::new())
+        .await?;
+    assert_eq!(output.get("executions"), Some(&Value::from(2)));
+    assert_eq!(output.get("loads"), Some(&Value::from(1)));
+    assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an installed Ray 2.59 environment and local loopback sockets"]
+async fn rust_drives_the_managed_cpu_ray_actor_to_confirmed_exit()
+-> Result<(), Box<dyn Error>> {
+    let interpreter = std::env::var_os("VISION_RAY_TEST_PYTHON").ok_or(
+        "set VISION_RAY_TEST_PYTHON to the locked Python interpreter",
+    )?;
+    let adapter =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../execution_adapter");
+    let mut command = Command::new(interpreter);
+    command
+        .arg(adapter.join("tests/test_managed_ray.py"))
+        .arg("--run-managed-ray")
+        .env("PYTHONPATH", &adapter)
+        .env("RAY_AUTH_MODE", "token")
+        .env("RAY_AUTH_TOKEN", Uuid::new_v4().to_string())
+        .env("RAY_USAGE_STATS_ENABLED", "0")
+        .env("RAY_ENABLE_UV_RUN_RUNTIME_ENV", "0");
+
+    let capacity = ResourceVector::new(100, 1024, 0, 0);
+    let limits = RayLimits {
+        capacity,
+        tenant_capacity: capacity,
+        worker_limit: NonZeroUsize::MIN,
+        queue_capacity: NonZeroU16::MIN,
+        max_frame_bytes: NonZeroUsize::try_from(1024 * 1024)?,
+        idle_timeout: Duration::from_secs(60),
+        operation_timeout: Duration::from_secs(60),
+    };
+    let mut driver = RayOrchestrator::spawn(command, limits)?;
+    let output = driver
+        .execute(
+            affinity("tenant-a")?,
+            Requirements::try_from(capacity)?,
+            RuntimeName::try_from("predict")?,
+            Map::from_iter([("batch".to_owned(), Value::from(1))]),
+        )
+        .await?;
+
+    assert_eq!(output.get("model"), Some(&Value::from("model-1")));
+    assert_eq!(output.get("entrypoint"), Some(&Value::from("predict")));
+    assert_eq!(output.get("batch"), Some(&Value::from(1)));
+    let report = driver.shutdown().await?;
+    assert!(report.unconfirmed_workers().is_empty());
+    assert_eq!(report.driver_exit(), DriverExit::Graceful);
+
+    Ok(())
+}

@@ -1,0 +1,580 @@
+//! Retains actor reservations across cancellation and driver session faults.
+
+use std::collections::HashMap;
+use std::future::pending;
+use std::num::{NonZeroU16, NonZeroUsize};
+use std::time::Duration;
+
+use serde_json::{Map, Value};
+use thiserror::Error;
+use tokio::process::Command;
+use tokio::runtime::{Handle, TryCurrentError};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::{JoinError, JoinHandle};
+use tokio::time::{Instant, sleep_until};
+
+use crate::session::{ProcessLink, SessionError};
+use crate::supervisor::{Affinity, LifecycleError, Supervisor};
+use crate::wire::{
+    AdapterError, Operation, Outcome, Requirements, ResourceVector,
+    RuntimeName, WireError, WorkerId,
+};
+
+/// Admission and transport bounds for one trusted Ray driver.
+pub struct RayLimits {
+    /// Controller capacity across all actor generations.
+    pub capacity: ResourceVector,
+    /// Maximum logical reservation held by any one tenant.
+    pub tenant_capacity: ResourceVector,
+    /// Maximum concurrent actor reservations, including quarantined
+    /// generations.
+    pub worker_limit: NonZeroUsize,
+    /// Maximum queued invocations waiting for the active driver request.
+    pub queue_capacity: NonZeroU16,
+    /// Maximum time an unused actor remains eligible for warm reuse.
+    pub idle_timeout: Duration,
+    /// Maximum encoded bytes per request or response before its delimiter.
+    pub max_frame_bytes: NonZeroUsize,
+    /// Deadline budget for one driver operation, including worker-side waits.
+    pub operation_timeout: Duration,
+}
+
+/// Whether the direct bridge process was reaped.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DriverExit {
+    /// The bridge handled end-of-input and exited successfully.
+    Graceful,
+    /// The bridge exited unsuccessfully or had to be forced to stop.
+    Ungraceful,
+    /// The bridge's process exit could not be established.
+    Unconfirmed,
+}
+
+/// Shutdown evidence for one driver session and its actor generations.
+#[derive(Clone, Debug)]
+pub struct RayShutdown {
+    unconfirmed_workers: Vec<WorkerId>,
+    driver_exit: DriverExit,
+}
+
+impl RayShutdown {
+    /// Lists the generations requiring independent reconciliation before
+    /// reuse.
+    #[must_use]
+    pub fn unconfirmed_workers(&self) -> &[WorkerId] {
+        &self.unconfirmed_workers
+    }
+
+    /// Returns whether the bridge process exit itself was confirmed.
+    #[must_use]
+    pub const fn driver_exit(&self) -> DriverExit {
+        self.driver_exit
+    }
+}
+
+/// A failed Ray invocation, admission request or driver lifecycle operation.
+#[derive(Debug, Error)]
+pub enum RayError {
+    /// No Tokio runtime owns the Ray bridge or its supervisor.
+    #[error("Ray orchestration requires a Tokio runtime")]
+    NoRuntime(#[source] TryCurrentError),
+    /// The configured driver operation timeout cannot be used.
+    #[error("invalid Ray operation timeout")]
+    InvalidTimeout,
+    /// The pending queue has no capacity for another invocation.
+    #[error("Ray invocation queue is full")]
+    QueueFull,
+    /// The driver can no longer admit or transmit work.
+    #[error("Ray driver is unavailable")]
+    DriverUnavailable,
+    /// The driver disappeared after accepting the invocation.
+    #[error("Ray invocation completion was lost")]
+    CompletionLost,
+    /// The caller abandoned its result before the invocation completed.
+    #[error("Ray invocation was cancelled")]
+    Cancelled,
+    /// The orchestration owner failed before returning shutdown evidence.
+    #[error("Ray orchestration owner exited unexpectedly")]
+    Owner(#[source] JoinError),
+    /// Resource admission was refused before scientific execution.
+    #[error(transparent)]
+    Admission(LifecycleError),
+    /// The owner could not apply a required worker state transition.
+    #[error(transparent)]
+    Lifecycle(#[from] LifecycleError),
+    /// Execution failed locally or returned a completed worker failure.
+    #[error("Ray execution failed with a settled invocation")]
+    Settled(#[source] SessionError),
+    /// The correlated session or an operation in the worker failed.
+    #[error(transparent)]
+    Session(#[from] SessionError),
+}
+
+impl RayError {
+    /// Returns whether scientific execution was declined or confirmed settled.
+    ///
+    /// Completion evidence does not establish whether earlier external
+    /// writes succeeded. Those effects retain their idempotency obligations.
+    #[must_use]
+    pub const fn cessation_confirmed(&self) -> bool {
+        matches!(
+            self,
+            Self::NoRuntime(_) |
+                Self::InvalidTimeout |
+                Self::QueueFull |
+                Self::DriverUnavailable |
+                Self::Admission(_) |
+                Self::Settled(_)
+        )
+    }
+}
+
+type Payload = Map<String, Value>;
+
+struct Invocation {
+    affinity: Affinity,
+    requirements: Requirements,
+    entrypoint: RuntimeName,
+    input: Payload,
+    reply: oneshot::Sender<Result<Payload, RayError>>,
+}
+
+/// Owns admission and actor lifecycles for one Ray driver process.
+///
+/// The owner maintains one correlated exchange at a time. Dropping a caller
+/// discards its result without cancelling the active exchange or releasing
+/// its generation. If the driver link fails, all remaining worker reservations
+/// are quarantined. No replacement driver is started by this owner.
+pub struct RayOrchestrator {
+    queue: mpsc::Sender<Invocation>,
+    stop: Option<oneshot::Sender<()>>,
+    owner: Option<JoinHandle<RayShutdown>>,
+    finished: Option<RayShutdown>,
+}
+
+impl RayOrchestrator {
+    /// Spawns the trusted driver supplied by deployment composition.
+    ///
+    /// The caller configures its executable, mode, cluster, environment and
+    /// profile bindings. The active Tokio runtime must provide I/O and time.
+    /// The first invocation can wait for driver and actor startup.
+    ///
+    /// # Errors
+    /// Fails for an invalid timeout, missing Tokio runtime or launch error.
+    pub fn spawn(
+        command: Command,
+        limits: RayLimits,
+    ) -> Result<Self, RayError> {
+        let runtime = Handle::try_current().map_err(RayError::NoRuntime)?;
+        let now = Instant::now();
+        if limits.operation_timeout.is_zero() ||
+            now.checked_add(limits.operation_timeout).is_none() ||
+            now.checked_add(limits.idle_timeout).is_none()
+        {
+            return Err(RayError::InvalidTimeout);
+        }
+
+        let link = ProcessLink::spawn(command, limits.max_frame_bytes)?;
+        let state = DriverOwner {
+            link,
+            available: true,
+            supervisor: Supervisor::new(
+                limits.capacity,
+                limits.tenant_capacity,
+                limits.worker_limit,
+            ),
+            workers: HashMap::new(),
+            idle_timeout: limits.idle_timeout,
+            operation_timeout: limits.operation_timeout,
+        };
+
+        let (queue, waiting) =
+            mpsc::channel(usize::from(limits.queue_capacity.get()));
+        let (stop, ending) = oneshot::channel();
+        let owner = runtime.spawn(state.run(waiting, ending));
+
+        Ok(Self {
+            queue,
+            stop: Some(stop),
+            owner: Some(owner),
+            finished: None,
+        })
+    }
+
+    /// Schedules one admitted scientific invocation under the supplied
+    /// affinity.
+    ///
+    /// A warm actor is reused only for the same tenant, immutable binding,
+    /// model, profile and requirements. Waiting calls hold a bounded queue
+    /// slot.
+    ///
+    /// # Errors
+    /// Fails on queue saturation, resource admission, driver faults or worker
+    /// execution errors.
+    pub async fn execute(
+        &self,
+        affinity: Affinity,
+        requirements: Requirements,
+        entrypoint: RuntimeName,
+        input: Map<String, Value>,
+    ) -> Result<Map<String, Value>, RayError> {
+        let (reply, result) = oneshot::channel();
+        self.queue
+            .try_send(Invocation {
+                affinity,
+                requirements,
+                entrypoint,
+                input,
+                reply,
+            })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => RayError::QueueFull,
+                mpsc::error::TrySendError::Closed(_) => {
+                    RayError::DriverUnavailable
+                },
+            })?;
+
+        result.await.map_err(|_| RayError::CompletionLost)?
+    }
+
+    /// Finishes active work, rejects queued invocations and drains reachable
+    /// actors.
+    ///
+    /// Calls can resume if the waiting future is dropped. A confirmed direct
+    /// child exit never releases an unconfirmed remote generation. The caller
+    /// must keep unresolved leases until independent reconciliation.
+    ///
+    /// # Errors
+    /// Fails if the owner crashed before reporting the remaining generations.
+    pub async fn shutdown(&mut self) -> Result<RayShutdown, RayError> {
+        if let Some(report) = &self.finished {
+            return Ok(report.clone());
+        }
+        if let Some(stop) = self.stop.take() {
+            let _retired = stop.send(());
+        }
+
+        let owner = self.owner.as_mut().ok_or(RayError::DriverUnavailable)?;
+        let joined = owner.await;
+        self.owner = None;
+
+        let report = joined.map_err(RayError::Owner)?;
+        self.finished = Some(report.clone());
+
+        Ok(report)
+    }
+}
+
+struct DriverOwner {
+    link: ProcessLink,
+    available: bool,
+    supervisor: Supervisor,
+    workers: HashMap<WorkerId, Option<Instant>>,
+    idle_timeout: Duration,
+    operation_timeout: Duration,
+}
+
+impl DriverOwner {
+    async fn run(
+        mut self,
+        mut waiting: mpsc::Receiver<Invocation>,
+        mut stop: oneshot::Receiver<()>,
+    ) -> RayShutdown {
+        loop {
+            let next_expiry = self.next_expiry();
+            let invocation = tokio::select! {
+                biased;
+                _ = &mut stop => break,
+                worker = expired_worker(next_expiry) => {
+                    let _settled = self.destroy_worker(worker).await;
+                    continue;
+                },
+                invocation = waiting.recv() => invocation,
+            };
+            let Some(invocation) = invocation else {
+                break;
+            };
+
+            self.invoke(invocation).await;
+        }
+
+        drop(waiting);
+        self.drain().await
+    }
+
+    fn next_expiry(&self) -> Option<(WorkerId, Instant)> {
+        self.workers
+            .iter()
+            .filter_map(|(&worker, &deadline)| {
+                deadline.map(|deadline| (worker, deadline))
+            })
+            .min_by_key(|(_, deadline)| *deadline)
+    }
+
+    async fn invoke(&mut self, invocation: Invocation) {
+        let Invocation {
+            affinity,
+            requirements,
+            entrypoint,
+            input,
+            reply,
+        } = invocation;
+
+        if !reply.is_closed() {
+            let result = self
+                .execute_on_worker(
+                    affinity,
+                    requirements,
+                    entrypoint,
+                    input,
+                    &reply,
+                )
+                .await;
+            let _delivered = reply.send(result);
+        }
+    }
+
+    async fn execute_on_worker(
+        &mut self,
+        affinity: Affinity,
+        requirements: Requirements,
+        entrypoint: RuntimeName,
+        input: Payload,
+        reply: &oneshot::Sender<Result<Payload, RayError>>,
+    ) -> Result<Payload, RayError> {
+        if !self.available {
+            return Err(RayError::DriverUnavailable);
+        }
+
+        let worker = match self.supervisor.warm_worker(&affinity, requirements)
+        {
+            Some(worker) => worker,
+            None => self.start_worker(affinity, requirements).await?,
+        };
+        if reply.is_closed() {
+            return Err(RayError::Cancelled);
+        }
+
+        let ticket = self.supervisor.begin(worker)?;
+        self.set_expiry(worker, None)?;
+
+        let outcome = self
+            .call(Operation::Execute {
+                worker,
+                entrypoint,
+                input,
+            })
+            .await;
+        if !execution_settled(&outcome) {
+            self.supervisor.quarantine(worker)?;
+            return match outcome {
+                Err(error) => Err(error),
+                Ok(_) => self.protocol_failure(),
+            };
+        }
+
+        if reply.is_closed() {
+            self.supervisor.cancel(ticket)?;
+        }
+        let result_allowed = self.supervisor.finish(ticket)?;
+        self.mark_warm(worker)?;
+
+        if !result_allowed {
+            return Err(RayError::Cancelled);
+        }
+
+        match outcome {
+            Ok(Outcome::Result { output }) => Ok(output),
+            Err(RayError::Session(error)) => Err(RayError::Settled(error)),
+            Err(error) => Err(error),
+            Ok(_) => self.protocol_failure(),
+        }
+    }
+
+    async fn start_worker(
+        &mut self,
+        affinity: Affinity,
+        resources: Requirements,
+    ) -> Result<WorkerId, RayError> {
+        let profile = affinity.profile().clone();
+        let model = affinity.model().clone();
+        let worker = self
+            .supervisor
+            .reserve(affinity, resources)
+            .map_err(RayError::Admission)?;
+        self.workers.insert(worker, None);
+
+        if let Err(error) = self
+            .ack(Operation::Start {
+                worker,
+                profile,
+                resources,
+            })
+            .await
+        {
+            if provisioning_rejected(&error) {
+                self.supervisor.retire(worker)?;
+                self.release(worker)?;
+            } else {
+                self.supervisor.quarantine(worker)?;
+            }
+
+            return Err(error);
+        }
+
+        if let Err(error) = self.ack(Operation::Load { worker, model }).await {
+            // Keep the original load error and retain the reservation if
+            // cleanup fails.
+            let _cleanup = self.destroy_worker(worker).await;
+            return Err(error);
+        }
+        self.supervisor.mark_ready(worker)?;
+        self.mark_warm(worker)?;
+
+        Ok(worker)
+    }
+
+    fn mark_warm(&mut self, worker: WorkerId) -> Result<(), RayError> {
+        let deadline = Instant::now()
+            .checked_add(self.idle_timeout)
+            .ok_or(RayError::InvalidTimeout)?;
+
+        self.set_expiry(worker, Some(deadline))
+    }
+
+    fn set_expiry(
+        &mut self,
+        worker: WorkerId,
+        deadline: Option<Instant>,
+    ) -> Result<(), RayError> {
+        let expiry = self
+            .workers
+            .get_mut(&worker)
+            .ok_or(LifecycleError::UnknownWorker)?;
+        *expiry = deadline;
+
+        Ok(())
+    }
+
+    async fn destroy_worker(
+        &mut self,
+        worker: WorkerId,
+    ) -> Result<(), RayError> {
+        self.set_expiry(worker, None)?;
+        self.supervisor.retire(worker)?;
+        match self.ack(Operation::Destroy { worker }).await {
+            Ok(()) => self.release(worker),
+            Err(error) => {
+                self.supervisor.quarantine(worker)?;
+                Err(error)
+            },
+        }
+    }
+
+    fn release(&mut self, worker: WorkerId) -> Result<(), RayError> {
+        self.supervisor.confirm_terminated(worker)?;
+        self.workers.remove(&worker);
+
+        Ok(())
+    }
+
+    async fn ack(&mut self, operation: Operation) -> Result<(), RayError> {
+        match self.call(operation).await? {
+            Outcome::Ack => Ok(()),
+            _ => self.protocol_failure(),
+        }
+    }
+
+    async fn call(
+        &mut self,
+        operation: Operation,
+    ) -> Result<Outcome, RayError> {
+        if !self.available {
+            return Err(RayError::DriverUnavailable);
+        }
+
+        let result = self.link.call(operation, self.operation_timeout).await;
+        if let Err(error) = &result &&
+            !matches!(error, SessionError::Adapter(_)) &&
+            !error.request_rejected_locally()
+        {
+            self.quarantine_all()?;
+        }
+
+        Ok(result?)
+    }
+
+    fn protocol_failure<T>(&mut self) -> Result<T, RayError> {
+        self.quarantine_all()?;
+        Err(SessionError::Protocol(WireError::UnexpectedOutcome).into())
+    }
+
+    fn quarantine_all(&mut self) -> Result<(), RayError> {
+        self.available = false;
+        for (&worker, expiry) in &mut self.workers {
+            self.supervisor.quarantine(worker)?;
+            *expiry = None;
+        }
+
+        Ok(())
+    }
+
+    async fn drain(mut self) -> RayShutdown {
+        let workers: Vec<_> = self.workers.keys().copied().collect();
+        for worker in workers {
+            if !self.available {
+                break;
+            }
+            let _settled = self.destroy_worker(worker).await;
+        }
+
+        let driver_exit =
+            match self.link.stop_gracefully(self.operation_timeout).await {
+                Ok(exit) if !exit.forced && exit.status.success() => {
+                    DriverExit::Graceful
+                },
+                Ok(_) => DriverExit::Ungraceful,
+                Err(_) => DriverExit::Unconfirmed,
+            };
+        RayShutdown {
+            unconfirmed_workers: self.workers.into_keys().collect(),
+            driver_exit,
+        }
+    }
+}
+
+async fn expired_worker(next: Option<(WorkerId, Instant)>) -> WorkerId {
+    let Some((worker, deadline)) = next else {
+        return pending().await;
+    };
+    sleep_until(deadline).await;
+
+    worker
+}
+
+fn provisioning_rejected(error: &RayError) -> bool {
+    match error {
+        RayError::Session(SessionError::Adapter(
+            AdapterError::InvalidRequest |
+            AdapterError::UnknownProfile |
+            AdapterError::WorkerBusy,
+        )) => true,
+        RayError::Session(error) => error.request_rejected_locally(),
+        _ => false,
+    }
+}
+
+fn execution_settled(result: &Result<Outcome, RayError>) -> bool {
+    match result {
+        Ok(Outcome::Result { .. }) |
+        Err(RayError::Session(SessionError::Adapter(
+            AdapterError::InvalidRequest | AdapterError::WorkerFailure,
+        ))) => true,
+        Err(RayError::Session(error)) => error.request_rejected_locally(),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[path = "ray_tests.rs"]
+mod tests;
