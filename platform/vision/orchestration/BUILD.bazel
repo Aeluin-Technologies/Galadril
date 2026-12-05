@@ -4,7 +4,7 @@ load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 rust_library(
     name = "orchestration",
-    srcs = glob(["src/*.rs"], exclude = ["src/*_tests.rs"]),
+    srcs = glob(["src/*.rs"]),
     aliases = aliases(),
     crate_name = "vision_orchestration",
     proc_macro_deps = all_crate_deps(proc_macro = True),
@@ -26,7 +26,6 @@ rust_test(
 
 rust_test(
     name = "process_test",
-    srcs = ["src/pool_tests.rs", "src/process_tests.rs", "src/ray_tests.rs"],
     crate = ":orchestration",
     deps = all_crate_deps(normal_dev = True),
 )

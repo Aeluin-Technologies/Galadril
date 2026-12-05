@@ -5,7 +5,7 @@ load(":images.bzl", "vision_images")
 
 rust_library(
     name = "vision",
-    srcs = glob(["src/*.rs"], exclude = ["src/*_tests.rs", "src/main.rs", "src/worker_config.rs"]),
+    srcs = glob(["src/*.rs"], exclude = ["src/main.rs", "src/worker_config.rs", "src/worker_config_tests.rs"]),
     aliases = aliases(),
     compile_data = ["//platform/vision/src/galadril_vision/connectors/postgres:sql/005_execution_lease_fence.sql"],
     crate_name = "galadril_vision",
@@ -20,14 +20,13 @@ rust_library(
 
 rust_test(
     name = "vision_test",
-    srcs = glob(["src/*_tests.rs"], exclude = ["src/worker_config_tests.rs"]),
     crate = ":vision",
     deps = all_crate_deps(normal_dev = True),
 )
 
 rust_binary(
     name = "worker",
-    srcs = ["src/main.rs", "src/worker_config.rs"],
+    srcs = ["src/main.rs", "src/worker_config.rs", "src/worker_config_tests.rs"],
     aliases = aliases(),
     crate_name = "galadril_vision_worker",
     proc_macro_deps = all_crate_deps(proc_macro = True),
@@ -41,7 +40,6 @@ rust_binary(
 
 rust_test(
     name = "worker_config_test",
-    srcs = ["src/worker_config_tests.rs"],
     crate = ":worker",
     deps = all_crate_deps(normal_dev = True),
 )
