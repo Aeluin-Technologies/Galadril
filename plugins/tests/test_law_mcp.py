@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -18,14 +17,28 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from galadril_mcp_core.auth import MCPAuth
 from galadril_mcp_core.client import (
     MCPUnavailable,
-    _public_result,
     delegated_call,
 )
 from galadril_mcp_service.server import create_server, serve
 from mcp.server.auth.provider import AccessToken
 from mcp.types import CallToolResult, TextContent
+from pydantic import JsonValue, SecretStr, TypeAdapter
 from starlette.applications import Starlette
 from uvicorn import Config
+
+from plugins.tests.json_assertions import json_at
+
+_OBJECT = TypeAdapter(dict[str, JsonValue])
+_OBJECTS = TypeAdapter(list[dict[str, JsonValue]])
+_TEXT = TypeAdapter(str)
+_TEXTS = TypeAdapter(list[str])
+
+
+def _result(response: httpx.Response) -> dict[str, JsonValue]:
+    """Require a successful HTTP response and a JSON-RPC result object."""
+    response.raise_for_status()
+    payload = _OBJECT.validate_json(response.content, strict=True)
+    return _OBJECT.validate_python(payload["result"], strict=True)
 
 
 class _Verifier:
@@ -94,10 +107,14 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     request.headers["authorization"], "Bearer fixture-token"
                 )
-                payload = json.loads(request.content)
+                payload = _OBJECT.validate_json(request.content, strict=True)
                 self.assertEqual(payload["project_id"], project)
-                args = payload["request"]["request"]
-                operation = payload["request"]["operation"]
+                args = _OBJECT.validate_python(
+                    json_at(payload, "request", "request"), strict=True
+                )
+                operation = _TEXT.validate_python(
+                    json_at(payload, "request", "operation"), strict=True
+                )
                 document_ops.append(operation)
                 if operation == "document_templates":
                     return httpx.Response(
@@ -106,7 +123,12 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                 if operation == "compile_document":
                     self.assertEqual(args["template_id"], template_id)
                     self.assertEqual(args["version"], version)
-                    self.assertIn(passage, args["document"]["source"])
+                    self.assertIn(
+                        passage,
+                        _TEXT.validate_python(
+                            json_at(args, "document", "source"), strict=True
+                        ),
+                    )
                     return httpx.Response(
                         200, json={"job_id": job, "status": "queued"}
                     )
@@ -187,7 +209,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
 
                     async def call(
                         name: str, arguments: dict[str, object]
-                    ) -> dict:
+                    ) -> dict[str, JsonValue]:
                         response = await client.post(
                             "/",
                             json={
@@ -200,7 +222,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                                 },
                             },
                         )
-                        return response.json()["result"]
+                        return _result(response)
 
                     for outcomes in (
                         ["ANNULATION", "SATISFACTION_PARTIELLE"],
@@ -219,9 +241,12 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                             },
                         )
                         data = result["structuredContent"]
-                        self.assertEqual(data["total"], 21)
+                        self.assertEqual(json_at(data, "total"), 21)
                         self.assertEqual(
-                            data["facets"]["date_lecture_year"]["2026"], 2
+                            json_at(
+                                data, "facets", "date_lecture_year", "2026"
+                            ),
+                            2,
                         )
                         self.assertEqual(
                             requests[-1].url.params.get_list("solution"),
@@ -237,11 +262,12 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         "get_decision", {"url": evidence["url"]}
                     )
                     self.assertEqual(
-                        result["structuredContent"]["case_chronology"],
+                        json_at(result, "structuredContent", "case_chronology"),
                         evidence["case_chronology"],
                     )
                     self.assertEqual(
-                        result["structuredContent"]["text"], evidence["text"]
+                        json_at(result, "structuredContent", "text"),
+                        evidence["text"],
                     )
                     result = await call(
                         "get_norm",
@@ -253,7 +279,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                     self.assertEqual(
-                        result["structuredContent"]["text"],
+                        json_at(result, "structuredContent", "text"),
                         "Version historique",
                     )
                     result = await call(
@@ -266,7 +292,8 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                     self.assertEqual(
-                        result["structuredContent"]["text"], "Paragraphe fiscal"
+                        json_at(result, "structuredContent", "text"),
+                        "Paragraphe fiscal",
                     )
                     result = await call(
                         "verify_citation",
@@ -282,9 +309,15 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                     verification = result["structuredContent"]
-                    self.assertTrue(verification["identity_verified"])
-                    self.assertTrue(verification["passage_verified"])
-                    self.assertFalse(verification["applicability_verified"])
+                    self.assertIs(
+                        json_at(verification, "identity_verified"), True
+                    )
+                    self.assertIs(
+                        json_at(verification, "passage_verified"), True
+                    )
+                    self.assertIs(
+                        json_at(verification, "applicability_verified"), False
+                    )
                     result = await call(
                         "document_templates",
                         {
@@ -297,7 +330,11 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                     self.assertEqual(
-                        result["structuredContent"]["document_source_target"],
+                        json_at(
+                            result,
+                            "structuredContent",
+                            "document_source_target",
+                        ),
                         "requete.tex",
                     )
                     result = await call(
@@ -312,13 +349,16 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                             },
                         },
                     )
-                    self.assertEqual(result["structuredContent"]["job_id"], job)
+                    self.assertEqual(
+                        json_at(result, "structuredContent", "job_id"), job
+                    )
                     result = await call(
                         "document_job_status",
                         {"project_id": project, "job_id": job},
                     )
                     self.assertEqual(
-                        result["structuredContent"]["status"], "completed"
+                        json_at(result, "structuredContent", "status"),
+                        "completed",
                     )
                     result = await call(
                         "document_job",
@@ -333,7 +373,12 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertIn(
                         "resource_link",
-                        {block["type"] for block in result["content"]},
+                        {
+                            _TEXT.validate_python(block["type"], strict=True)
+                            for block in _OBJECTS.validate_python(
+                                result["content"], strict=True
+                            )
+                        },
                     )
                     self.assertEqual(
                         document_ops,
@@ -350,7 +395,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         "https://librejustice.fr/decision/ce/%2e%2e",
                     ):
                         result = await call("get_decision", {"url": url})
-                        self.assertTrue(result["isError"])
+                        self.assertIs(result["isError"], True)
                     self.assertEqual(len(requests), before)
 
     async def test_federated_search_runs_both_providers_and_deduplicates(
@@ -460,12 +505,32 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                             },
                         },
                     )
-        result = response.json()["result"]["structuredContent"]
-        self.assertEqual(len(result["data"]["results"]), 5)
-        self.assertEqual(len(result["librejustice"]["hits"]), 5)
-        self.assertEqual(result["librejustice"]["hits"][0]["title"], "1")
-        self.assertEqual(result["librejustice"]["duplicates"], [overlap])
-        self.assertFalse(result["citation_verified"])
+        result = _OBJECT.validate_python(
+            _result(response)["structuredContent"], strict=True
+        )
+        self.assertEqual(
+            len(
+                _OBJECTS.validate_python(
+                    json_at(result, "data", "results"), strict=True
+                )
+            ),
+            5,
+        )
+        self.assertEqual(
+            len(
+                _OBJECTS.validate_python(
+                    json_at(result, "librejustice", "hits"), strict=True
+                )
+            ),
+            5,
+        )
+        self.assertEqual(
+            json_at(result, "librejustice", "hits", 0, "title"), "1"
+        )
+        self.assertEqual(
+            json_at(result, "librejustice", "duplicates"), [overlap]
+        )
+        self.assertIs(result["citation_verified"], False)
 
     async def test_citation_verification_consults_only_legifrance(self) -> None:
         identifier = "CETATEXT000025041089"
@@ -536,12 +601,14 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                                 },
                             },
                         )
-                        result = response.json()["result"]["structuredContent"]
+                        result = _OBJECT.validate_python(
+                            _result(response)["structuredContent"], strict=True
+                        )
                         if provider == "judilibre":
                             self.assertEqual(result["status"], "unverified")
                             decision.assert_not_awaited()
                         else:
-                            self.assertTrue(result["passage_verified"])
+                            self.assertIs(result["passage_verified"], True)
                             decision.assert_awaited_once_with(
                                 provider, identifier
                             )
@@ -619,10 +686,10 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                                 },
                             )
                             self.assertEqual(response.status_code, 200)
-                            result = response.json()["result"]
-                            self.assertFalse(result.get("isError", False))
+                            result = _result(response)
+                            self.assertIs(result.get("isError", False), False)
                             self.assertEqual(
-                                result["structuredContent"]["status"],
+                                json_at(result, "structuredContent", "status"),
                                 "unavailable",
                             )
                             self.assertNotIn(
@@ -632,8 +699,8 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         patch(
                             "galadril_mcp_service.providers.piste.PisteCredentials.load",
                             return_value=PisteCredentials(
-                                client_id="fixture",
-                                client_secret="fixture-secret",
+                                client_id=SecretStr("fixture"),
+                                client_secret=SecretStr("fixture-secret"),
                             ),
                         ),
                         patch(
@@ -655,15 +722,13 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                             },
                         )
                         self.assertFalse(
-                            response.json()["result"].get("isError", False)
+                            _result(response).get("isError", False)
                         )
                         self.assertEqual(
-                            {
-                                "items": response.json()["result"][
-                                    "structuredContent"
-                                ]["items"]
-                            },
-                            {"items": []},
+                            json_at(
+                                _result(response), "structuredContent", "items"
+                            ),
+                            [],
                         )
                         search.assert_awaited_once()
                     for tool, arguments in (
@@ -685,10 +750,11 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                                 },
                             },
                         )
-                        result = response.json()["result"]
-                        self.assertFalse(result.get("isError", False))
+                        result = _result(response)
+                        self.assertIs(result.get("isError", False), False)
                         self.assertEqual(
-                            result["structuredContent"]["status"], "unavailable"
+                            json_at(result, "structuredContent", "status"),
+                            "unavailable",
                         )
 
     def test_internal_jwks_ca_preserves_certificate_and_hostname_verification(
@@ -737,43 +803,109 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
             ):
                 client_tls_context()
 
-    def test_tool_errors_and_oversized_or_malformed_results_are_not_evidence(
+    async def test_tool_errors_and_oversized_or_malformed_results_are_not_evidence(
         self,
     ) -> None:
         def text(value: str) -> TextContent:
             return TextContent(type="text", text=value)
 
-        self.assertEqual(
-            _public_result(
-                CallToolResult(content=[text('{"value": "public"}')])
-            ),
-            {"value": "public"},
+        settings = MCPAuth(
+            issuer="https://auth.example",
+            resource="https://mcp.example/law/mcp",
+            jwks_url="https://auth.example/jwks",
+            scopes=("legal:read",),
         )
-        self.assertEqual(
-            _public_result(
-                CallToolResult(
-                    content=[text("unstructured fallback")],
-                    structured_content={"value": [True, None, {"count": 3}]},
+        parent, child = "a" * 64, "b" * 64
+
+        def gateway(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(
+                request.headers["authorization"], "Bearer " + parent
+            )
+            return httpx.Response(200, json={"token": child, "expires_in": 60})
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(gateway)
+        ) as http:
+            server = create_server(
+                settings, http, provider="piste", verifier=_Verifier(child)
+            )
+            reply = CallToolResult(content=[text('{"value": "public"}')])
+
+            @server.tool()
+            def fixture_read() -> CallToolResult:
+                """Return the response for the current transport test case."""
+                return reply
+
+            app = server.namespace_app()
+            mcp_client = httpx2.AsyncClient
+
+            def transport(
+                *, headers: dict[str, str], timeout: float, trust_env: bool
+            ) -> httpx2.AsyncClient:
+                return mcp_client(
+                    transport=httpx2.ASGITransport(app),
+                    headers=headers,
+                    timeout=timeout,
+                    trust_env=trust_env,
                 )
-            ),
-            {"value": [True, None, {"count": 3}]},
-        )
-        for result in (
-            CallToolResult(content=[], is_error=True),
-            CallToolResult(content=[]),
-            CallToolResult(content=[text("{}"), text("{}")]),
-            CallToolResult(content=[text("x" * 262145)]),
-            CallToolResult(content=[text("[]")]),
-            CallToolResult(content=[text("{invalid json")]),
-            CallToolResult(
-                content=[], structured_content={"value": "x" * 262144}
-            ),
-        ):
-            with (
-                self.subTest(result_size=len(result.content)),
-                self.assertRaises(MCPUnavailable),
-            ):
-                _public_result(result)
+
+            async def call() -> dict[str, JsonValue]:
+                return await delegated_call(
+                    http,
+                    "https://gateway.example/tools",
+                    parent,
+                    capability_id="fixture.mcp",
+                    resource=settings.resource,
+                    endpoint=settings.resource,
+                    tool="fixture_read",
+                    arguments={},
+                )
+
+            async with server.session_manager.run():
+                with patch(
+                    "galadril_mcp_core.client.httpx2.AsyncClient",
+                    side_effect=transport,
+                ):
+                    self.assertEqual(await call(), {"value": "public"})
+                    reply = CallToolResult(
+                        content=[text("unstructured fallback")],
+                        structured_content={
+                            "value": [True, None, {"count": 3}]
+                        },
+                    )
+                    self.assertEqual(
+                        await call(), {"value": [True, None, {"count": 3}]}
+                    )
+
+                    invalid = {
+                        "tool error": CallToolResult(
+                            content=[text('{"value": "unconfirmed"}')],
+                            structured_content={"value": "unconfirmed"},
+                            is_error=True,
+                        ),
+                        "empty text": CallToolResult(content=[]),
+                        "multiple texts": CallToolResult(
+                            content=[text("{}"), text("{}")]
+                        ),
+                        "oversized text": CallToolResult(
+                            content=[text("x" * 262145)]
+                        ),
+                        "non-object JSON": CallToolResult(content=[text("[]")]),
+                        "invalid JSON": CallToolResult(
+                            content=[text("{invalid json")]
+                        ),
+                        "oversized structure": CallToolResult(
+                            content=[],
+                            structured_content={"value": "x" * 262144},
+                        ),
+                    }
+                    for case, invalid_reply in invalid.items():
+                        reply = invalid_reply
+                        with (
+                            self.subTest(case=case),
+                            self.assertRaises(MCPUnavailable),
+                        ):
+                            await call()
 
     async def test_hub_bootstrap_keeps_namespace_resources_distinct(
         self,
@@ -782,7 +914,11 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
 
         class FixtureServer:
             def __init__(self, config: Config) -> None:
-                self.app = cast(Starlette, config.app)
+                if not isinstance(config.app, Starlette):
+                    raise AssertionError(
+                        "MCP startup did not provide a Starlette app"
+                    )
+                self.app = config.app
 
             async def serve(self) -> None:
                 async with self.app.router.lifespan_context(self.app):
@@ -794,12 +930,21 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                             "/.well-known/oauth-protected-resource"
                         )
                         assertions.assertEqual(metadata.status_code, 200)
+                        document = _OBJECT.validate_json(
+                            metadata.content, strict=True
+                        )
                         assertions.assertEqual(
-                            metadata.json()["resource"], "https://mcp.example/"
+                            document["resource"],
+                            "https://mcp.example/",
                         )
                         assertions.assertLessEqual(
                             {"legal:read", "email:read", "email:write"},
-                            set(metadata.json()["scopes_supported"]),
+                            set(
+                                _TEXTS.validate_python(
+                                    document["scopes_supported"],
+                                    strict=True,
+                                )
+                            ),
                         )
                         root = await http.post(
                             "/", json={"method": "tools/list"}
@@ -817,7 +962,9 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                             )
                             assertions.assertEqual(response.status_code, 200)
                             assertions.assertEqual(
-                                response.json()["resource"],
+                                _OBJECT.validate_json(
+                                    response.content, strict=True
+                                )["resource"],
                                 "https://mcp.example/" + prefix + "/mcp",
                             )
                         assertions.assertEqual(
@@ -967,7 +1114,12 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                     "/.well-known/oauth-protected-resource/law/mcp"
                 )
                 self.assertEqual(metadata.status_code, 200)
-                self.assertEqual(metadata.json()["resource"], settings.resource)
+                self.assertEqual(
+                    _OBJECT.validate_json(metadata.content, strict=True)[
+                        "resource"
+                    ],
+                    settings.resource,
+                )
                 listed = await http.post(
                     "/law/mcp",
                     headers={
@@ -978,7 +1130,12 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(listed.status_code, 200)
                 self.assertEqual(
-                    {tool["name"] for tool in listed.json()["result"]["tools"]},
+                    {
+                        _TEXT.validate_python(tool["name"], strict=True)
+                        for tool in _OBJECTS.validate_python(
+                            _result(listed)["tools"], strict=True
+                        )
+                    },
                     {
                         "search",
                         "fetch",

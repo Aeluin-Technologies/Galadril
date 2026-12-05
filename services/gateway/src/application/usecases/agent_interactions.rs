@@ -23,6 +23,13 @@ impl std::fmt::Display for QuestionError {
 }
 impl std::error::Error for QuestionError {}
 
+/// Allows an answer only while its owning generation can accept it.
+///
+/// # Errors
+///
+/// Returns [`QuestionError::Forbidden`] for a different user or
+/// [`QuestionError::Rejected`] once the generation is no longer pending or
+/// running.
 pub fn answer_authority(
     owner: &str,
     user: &str,

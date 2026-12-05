@@ -4,11 +4,13 @@ import asyncio
 import json
 import time
 import unittest
+from collections.abc import AsyncIterator, Mapping
 
 import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from galadril_mcp_core.auth import GatewayVerifier, MCPAuth, OAuthVerifier
+from jwt.algorithms import RSAAlgorithm
 
 
 class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
@@ -64,12 +66,12 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
             "scopes": ["legal:read"],
             "expires_in": 60,
         }
-        changed: dict[str, object] = {}
+        changed: Mapping[str, object] = {}
         status = 200
         size = 0
 
         def handler(request: httpx.Request) -> httpx.Response:
-            body = json.dumps(identity | changed).encode()
+            body = json.dumps({**identity, **changed}).encode()
             return httpx.Response(status, content=body.ljust(size, b" "))
 
         async with httpx.AsyncClient(
@@ -129,7 +131,7 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
                 settings, http, "https://gateway.example/tools", "fixture.mcp"
             )
             identity = await verifier.verify_token("a" * 64)
-            self.assertIsNotNone(identity)
+            assert identity is not None and identity.expires_at is not None
             self.assertEqual(identity.subject, "fixture-user")
             self.assertGreaterEqual(identity.expires_at, int(time.time()) + 59)
             active = False
@@ -139,6 +141,60 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
             calls[0].headers["authorization"], "Bearer " + "a" * 64
         )
         self.assertIn(b'"capability_id":"fixture.mcp"', calls[0].content)
+
+    async def test_native_decision_stops_reading_at_the_response_budget(
+        self,
+    ) -> None:
+        """Decline an oversized decision and release its transport promptly."""
+        received = 0
+        closed = False
+
+        class DecisionStream(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                nonlocal received
+                chunk = b" " * 1024
+                for _ in range(8):
+                    received += len(chunk)
+                    yield chunk
+
+            async def aclose(self) -> None:
+                nonlocal closed
+                closed = True
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(request.headers["accept-encoding"], "identity")
+            return httpx.Response(
+                200,
+                headers={"content-encoding": encoding},
+                stream=DecisionStream(),
+            )
+
+        settings = MCPAuth(
+            issuer="https://auth.example",
+            resource="https://mcp.example/law/mcp",
+            jwks_url="https://auth.example/jwks",
+            scopes=("legal:read",),
+        )
+        for encoding, expected_received in (
+            ("identity", 5 * 1024),
+            ("gzip", 0),
+        ):
+            received = 0
+            closed = False
+            with self.subTest(encoding=encoding):
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(handler)
+                ) as http:
+                    verifier = GatewayVerifier(
+                        settings,
+                        http,
+                        "https://gateway.example/tools",
+                        "fixture.mcp",
+                    )
+                    self.assertIsNone(await verifier.verify_token("a" * 64))
+
+                self.assertTrue(closed)
+                self.assertEqual(received, expected_received)
 
     async def test_cancelled_key_refresh_allows_a_waiting_request_to_retry(
         self,
@@ -151,9 +207,10 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
             scopes=("legal:read",),
         )
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        jwk = jwt.algorithms.RSAAlgorithm.to_jwk(
-            key.public_key(), as_dict=True
-        ) | {"kid": "fixture", "alg": "RS256"}
+        jwk = RSAAlgorithm.to_jwk(key.public_key(), as_dict=True) | {
+            "kid": "fixture",
+            "alg": "RS256",
+        }
         token = jwt.encode(
             {
                 "iss": settings.issuer,
@@ -193,7 +250,7 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
                 await first
             identity = await asyncio.wait_for(second, timeout=2)
 
-        self.assertIsNotNone(identity)
+        assert identity is not None
         self.assertEqual(identity.subject, "fixture-reader")
         self.assertEqual(fetches, 2)
 
@@ -201,9 +258,11 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        jwk = jwt.algorithms.RSAAlgorithm.to_jwk(
-            key.public_key(), as_dict=True
-        ) | {"kid": "fixture", "alg": "RS256", "use": "sig"}
+        jwk = RSAAlgorithm.to_jwk(key.public_key(), as_dict=True) | {
+            "kid": "fixture",
+            "alg": "RS256",
+            "use": "sig",
+        }
         hits = 0
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -262,7 +321,7 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
             longest = next(
                 (token for token in candidates if len(token) == 16384), None
             )
-            self.assertIsNotNone(longest)
+            assert longest is not None
             self.assertIsNotNone(await verifier.verify_token(longest))
             for changed in (
                 {"iss": "https://foreign.example"},

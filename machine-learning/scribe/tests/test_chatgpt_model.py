@@ -6,7 +6,7 @@ import httpx
 import pytest
 from galadril_scribe.chatgpt_accounts import AccessCredential
 from galadril_scribe.chatgpt_model import ChatGPTModel
-from pydantic import SecretStr
+from pydantic import JsonValue, SecretStr
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.profiles.openai import openai_model_profile
@@ -182,10 +182,24 @@ async def test_quota_failure_midstream_falls_back_without_replaying_completed_to
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("status", [401, 403])
-async def test_policy_and_authentication_denials_do_not_trigger_paid_fallback(
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (401, {"error": {"code": "permission_denied", "message": "Denied"}}),
+        (403, {"error": {"code": "permission_denied", "message": "Denied"}}),
+        (429, {"error": {"code": "rate_limit_exceeded", "message": "Busy"}}),
+        (429, {"error": "subscription_sharing_usage_limit_exceeded"}),
+        (
+            429,
+            {"error": {"code": ["subscription_sharing_usage_limit_exceeded"]}},
+        ),
+    ],
+)
+async def test_unrecognized_provider_failures_do_not_trigger_paid_fallback(
     status: int,
+    body: JsonValue,
 ) -> None:
+    accounts = Accounts()
     calls = 0
 
     async def emit(_: str) -> None:
@@ -194,10 +208,38 @@ async def test_policy_and_authentication_denials_do_not_trigger_paid_fallback(
     def transport(_: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
-        return httpx.Response(
-            status,
-            json={"error": {"code": "permission_denied", "message": "Denied"}},
+        return httpx.Response(status, json=body)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(transport)
+    ) as client:
+        model = ChatGPTModel(
+            "gpt-6.1-sol",
+            accounts=accounts,
+            owner="a" * 64,
+            api_key=SecretStr("api-secret"),
+            client=client,
+            emit=emit,
+            profile=openai_model_profile("gpt-6.1-sol"),
         )
+        with pytest.raises(ModelAPIError):
+            await Agent(model).run("Hello")
+    assert calls == 1
+    assert accounts.exhausted_calls == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "tools", [{"type": "function"}, ["function"], [{"type": []}]]
+)
+async def test_malformed_plan_tools_fail_before_dispatch(
+    tools: JsonValue,
+) -> None:
+    async def emit(_: str) -> None:
+        return None
+
+    def transport(_: httpx.Request) -> httpx.Response:
+        pytest.fail("Malformed tools must be rejected before provider dispatch")
 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(transport)
@@ -211,9 +253,53 @@ async def test_policy_and_authentication_denials_do_not_trigger_paid_fallback(
             emit=emit,
             profile=openai_model_profile("gpt-6.1-sol"),
         )
-        with pytest.raises(ModelAPIError):
-            await Agent(model).run("Hello")
-    assert calls == 1
+        with pytest.raises(
+            ModelAPIError, match="Plan requests require valid tool declarations"
+        ):
+            await Agent(model).run(
+                "Hello", model_settings={"extra_body": {"tools": tools}}
+            )
+
+
+@pytest.mark.anyio
+async def test_recognized_http_quota_uses_configured_api_fallback() -> None:
+    accounts = Accounts()
+    calls: list[str] = []
+
+    async def emit(_: str) -> None:
+        return None
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        token = request.headers["authorization"]
+        calls.append(token)
+        if token == "Bearer plan-secret":
+            return httpx.Response(
+                429,
+                json={
+                    "error": {
+                        "code": "subscription_sharing_usage_limit_exceeded",
+                        "message": "Limit reached",
+                    },
+                },
+            )
+        return stream()
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(transport)
+    ) as client:
+        model = ChatGPTModel(
+            "gpt-6.1-sol",
+            accounts=accounts,
+            owner="a" * 64,
+            api_key=SecretStr("api-secret"),
+            client=client,
+            emit=emit,
+            profile=openai_model_profile("gpt-6.1-sol"),
+        )
+        assert (await Agent(model).run("Hello")).output == "Answer: 42"
+
+    assert calls == ["Bearer plan-secret", "Bearer api-secret"]
+    assert accounts.exhausted_calls == 1
 
 
 @pytest.mark.anyio

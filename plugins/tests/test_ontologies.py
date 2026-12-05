@@ -23,14 +23,18 @@ class Packages(unittest.TestCase):
             with self.subTest(package=package["id"]):
                 self.assertNotIn("ontologies", package)
                 self.assertNotIn("imports", package)
-                self.assertTrue(package["files"])
-                for source in package["files"]:
-                    self.assertTrue(source["path"].endswith(".gol"))
-                    self.assertIn("ontology ", source["text"])
-                    if package["id"] != "law.contentieux":
-                        self.assertIn(
-                            'resource: "gol_resource";', source["text"]
-                        )
+                publication = OntologyPackage.model_validate(
+                    {
+                        key: value
+                        for key, value in package.items()
+                        if key not in {"plugin_id", "plugin_version"}
+                    }
+                )
+                for source in publication.files:
+                    self.assertTrue(source.path.endswith(".gol"))
+                    self.assertIn("ontology ", source.text)
+                    if publication.id != "law.contentieux":
+                        self.assertIn('resource: "gol_resource";', source.text)
 
     def test_mail_contracts_and_mapping_metadata_remain_explicit(self) -> None:
         mail = next(
@@ -42,11 +46,11 @@ class Packages(unittest.TestCase):
             json_at(mail["contracts"], "utils.input.email", "targets"),
             ["communication.mail::Message"],
         )
-        self.assertIn("communication.mail::MessageBcc", mail["bindings"])
+        bindings = mail["bindings"]
+        assert isinstance(bindings, dict)
+        self.assertIn("communication.mail::MessageBcc", bindings)
         self.assertEqual(
-            json_at(
-                mail["bindings"], "communication.mail::MessageBcc", "visibility"
-            ),
+            json_at(bindings, "communication.mail::MessageBcc", "visibility"),
             "mailbox_owner",
         )
         self.assertIn(
@@ -98,6 +102,27 @@ class Packages(unittest.TestCase):
         ):
             with self.subTest(path=path), self.assertRaises(ValidationError):
                 GolSource(path=path, text="ontology demo version 1 {}")
+
+    def test_publication_bounds_the_combined_utf8_source_size(self) -> None:
+        source = "é" * (128 * 1024)
+        sources = (
+            GolSource(path="first.gol", text=source),
+            GolSource(path="second.gol", text=source),
+        )
+        publication = OntologyPackage(
+            id="sample.core", name="Sample", version="1", files=sources
+        )
+        self.assertEqual(publication.files, sources)
+
+        with self.assertRaisesRegex(
+            ValidationError, "Ontology package exceeds limit"
+        ):
+            OntologyPackage(
+                id="sample.core",
+                name="Sample",
+                version="1",
+                files=(*sources, GolSource(path="third.gol", text="x")),
+            )
 
     def test_legacy_semantic_packages_are_rejected(self) -> None:
         with self.assertRaises(ValidationError):

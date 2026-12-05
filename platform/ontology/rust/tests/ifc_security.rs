@@ -215,6 +215,115 @@ async fn writes_are_committed_only_while_the_full_gate_is_held()
     Ok(())
 }
 
+#[tokio::test]
+async fn cancelling_an_effect_releases_only_its_actor_bound_guard()
+-> base::TestResult {
+    use std::cell::Cell;
+    use std::future::{Future, pending, poll_fn};
+    use std::pin::Pin;
+    use std::task::Poll;
+
+    use galadril_ontology::Classification;
+    use galadril_ontology::authorization::{Flow, FlowError, perform};
+
+    async fn poll_once<F: Future>(mut action: Pin<&mut F>) -> Poll<F::Output> {
+        poll_fn(|context| Poll::Ready(action.as_mut().poll(context))).await
+    }
+
+    let project =
+        ifc_fixture::project_with_effects("write(record.restricted)")?;
+    let compiled = compile(&project, &ifc_fixture::environment(&project)?);
+    let contract = compiled.publishable().ok_or("contract")?;
+    let runtime = base::runtime(contract);
+    let write = base::access(
+        &project,
+        "Profile",
+        Some("restricted"),
+        "record",
+        Operation::Write,
+    )?;
+    let scope = Bound {
+        runtime: &runtime,
+        context: context(&runtime, &write, Classification::Restricted)?,
+        body: false,
+    };
+    let confidential = Flow::new(Classification::Confidential);
+    scope.context.include_input(&confidential)?;
+
+    let entered = Cell::new(false);
+    let mut active =
+        Box::pin(perform(contract, &write, &scope, &Grant, || async {
+            entered.set(true);
+
+            {
+                let mut nested = std::pin::pin!(perform(
+                    contract,
+                    &write,
+                    &scope,
+                    &Grant,
+                    || async { Ok::<_, std::io::Error>(()) },
+                ));
+                assert!(poll_once(nested.as_mut()).await.is_pending());
+            }
+            assert_eq!(scope.context.current_label(), Err(FlowError::Busy));
+            pending::<Result<(), std::io::Error>>().await
+        }));
+    assert!(poll_once(active.as_mut()).await.is_pending());
+    assert!(entered.get());
+
+    let commits = Cell::new(0);
+    let mut next =
+        std::pin::pin!(perform(contract, &write, &scope, &Grant, || async {
+            commits.set(commits.get() + 1);
+            Ok::<_, std::io::Error>(())
+        }));
+    assert!(poll_once(next.as_mut()).await.is_pending());
+    assert_eq!(commits.get(), 0);
+
+    let mut other_runtime = base::runtime(contract);
+    other_runtime.tenant = "tenant_b";
+    let mut other_write = base::access(
+        &project,
+        "Profile",
+        Some("restricted"),
+        "record",
+        Operation::Write,
+    )?;
+    other_write.instance.tenant = "tenant_b".into();
+    let other_scope = Bound {
+        runtime: &other_runtime,
+        context: context(
+            &other_runtime,
+            &other_write,
+            Classification::Restricted,
+        )?,
+        body: false,
+    };
+    let mut independent = std::pin::pin!(perform(
+        contract,
+        &other_write,
+        &other_scope,
+        &Grant,
+        || async { Ok::<_, std::io::Error>(()) },
+    ));
+    assert!(matches!(
+        poll_once(independent.as_mut()).await,
+        Poll::Ready(Ok(_))
+    ));
+    assert_eq!(scope.context.current_label(), Err(FlowError::Busy));
+
+    drop(active);
+    let Poll::Ready(receipt) = poll_once(next.as_mut()).await else {
+        return Err(
+            "The waiting effect did not acquire the cancelled guard".into()
+        );
+    };
+    assert_eq!(commits.get(), 1);
+    assert_eq!(scope.context.current_label()?, confidential);
+    assert!(receipt?.inspect(contract, &scope, &Grant).await?.is_ok());
+    Ok(())
+}
+
 #[path = "support/ifc_fixture.rs"]
 mod ifc_fixture;
 

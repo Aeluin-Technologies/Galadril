@@ -5,6 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sqlx::postgres::PgArguments;
 use sqlx::query::QueryScalar;
+use sqlx::types::Json;
 use sqlx::{AssertSqlSafe, Postgres};
 
 use crate::adapters::outbound::database::connection::Database;
@@ -14,6 +15,7 @@ use crate::application::ports::document_index::{
 use crate::domain::document_retrieval::{
     Feature, IndexStage, SearchHit, SearchMode, Unit, validate_index,
 };
+use crate::domain::pengolo::Record as SourceRecord;
 
 pub struct PgDocumentIndex {
     database: Database,
@@ -198,7 +200,7 @@ impl DocumentIndex for PgDocumentIndex {
     #[tracing::instrument(skip_all)]
     async fn claim(&self, tenant: &str) -> Result<Option<IndexJob>> {
         let mut tx = self.database.tenant(tenant).await?;
-        let value: Option<(String, String, Option<String>, Value, bool)> = sqlx::query_as(
+        let value: Option<(String, String, Option<String>, Json<SourceRecord>, bool)> = sqlx::query_as(
             r#"SELECT j.source_id,j.source_checksum,j.work_revision,
                       jsonb_build_object('id',r.id,'ownerId',r.owner_id,'projectId',r.project_id,
                         'expiresAt',r.expires_at,'revision',r.revision,'updatedAt',r.updated_at,'data',r.data),
@@ -215,8 +217,13 @@ impl DocumentIndex for PgDocumentIndex {
         .bind(now())
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((source_id, checksum, revision, file, legacy_private)) =
-            value
+        let Some((
+            source_id,
+            checksum,
+            revision,
+            Json(mut file),
+            legacy_private,
+        )) = value
         else {
             tx.commit().await?;
             return Ok(None);
@@ -231,11 +238,9 @@ impl DocumentIndex for PgDocumentIndex {
         sqlx::query("DELETE FROM retrieval_units u USING pengolo_records r WHERE u.tenant_id=$1 AND u.source_id=$2 AND r.tenant_id=u.tenant_id AND r.kind='file' AND r.id=u.source_id AND u.revision<>$3 AND u.revision IS DISTINCT FROM r.data#>>'{retrieval,revision}'").bind(tenant).bind(&source_id).bind(&revision).execute(&mut *tx).await?;
         let completed: Vec<String> = sqlx::query_scalar("SELECT id FROM retrieval_units WHERE tenant_id=$1 AND source_id=$2 AND revision=$3 AND enriched")
             .bind(tenant).bind(&source_id).bind(&revision).fetch_all(&mut *tx).await?;
-        let profiles: Vec<String> = sqlx::query_scalar("SELECT DISTINCT f.profile_id FROM retrieval_features f JOIN retrieval_units u ON u.tenant_id=f.tenant_id AND u.id=f.unit_id AND u.revision=f.revision WHERE u.tenant_id=$1 AND u.source_id=$2 AND u.revision=$3 AND u.enriched")
+        let profiles: Vec<String> = sqlx::query_scalar("SELECT DISTINCT f.profile_id FROM retrieval_features f JOIN retrieval_units u ON u.tenant_id=f.tenant_id AND u.id=f.unit_id AND u.revision=f.revision WHERE u.tenant_id=$1 AND u.source_id=$2 AND u.revision=$3 AND u.enriched LIMIT 2")
             .bind(tenant).bind(&source_id).bind(&revision).fetch_all(&mut *tx).await?;
         ensure!(profiles.len() <= 1, "Resumed embedding profiles disagree");
-        let mut file: crate::domain::pengolo::Record =
-            serde_json::from_value(file)?;
         if legacy_private {
             file.data
                 .as_object_mut()
@@ -248,18 +253,13 @@ impl DocumentIndex for PgDocumentIndex {
             .and_then(Value::as_str) ==
             Some(revision.as_str())
         {
-            let values: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'ordinal',ordinal,'text',text,'start',location->'start','end',location->'end','page',location->'page','facts',facts) FROM retrieval_units WHERE tenant_id=$1 AND source_id=$2 AND revision=$3 ORDER BY ordinal LIMIT 2049")
+            let values: Vec<Json<Unit>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'ordinal',ordinal,'text',text,'start',location->'start','end',location->'end','page',location->'page','facts',facts) FROM retrieval_units WHERE tenant_id=$1 AND source_id=$2 AND revision=$3 ORDER BY ordinal LIMIT 2049")
                 .bind(tenant).bind(&source_id).bind(&revision).fetch_all(&mut *tx).await?;
             ensure!(
                 values.len() <= 2048,
                 "Resumed document exceeds chunk budget"
             );
-            Some(
-                values
-                    .into_iter()
-                    .map(serde_json::from_value)
-                    .collect::<std::result::Result<Vec<Unit>, _>>()?,
-            )
+            Some(values.into_iter().map(|Json(unit)| unit).collect())
         } else {
             None
         };
@@ -298,17 +298,27 @@ impl DocumentIndex for PgDocumentIndex {
                         .all(|byte| byte.is_ascii_hexdigit())),
             "Invalid indexing profile"
         );
+
+        // SQLx encodes bind arguments eagerly. Prepare the borrowed slices
+        // before taking either the job or its source row lock.
+        let identifiers: Vec<&str> =
+            units.iter().map(|unit| unit.id.as_str()).collect();
+        let write_units = sqlx::query("INSERT INTO retrieval_units(tenant_id,source_id,source_checksum,revision,id,ordinal,text,location,facts) SELECT $1,$2,$3,$4,x.id,x.ordinal,x.text,jsonb_build_object('start',x.start,'end',x.\"end\",'page',x.page),x.facts FROM jsonb_to_recordset($5) AS x(id text,ordinal integer,text text,start bigint,\"end\" bigint,page integer,facts jsonb) ON CONFLICT(tenant_id,id,revision) DO UPDATE SET facts=EXCLUDED.facts,enriched=false")
+            .bind(tenant).bind(&job.source_id).bind(&job.checksum).bind(&job.revision).bind(Json(units));
+        let write_features = (!features.is_empty()).then(|| {
+            sqlx::query("INSERT INTO retrieval_features(tenant_id,unit_id,revision,ordinal,profile_id,embedding) SELECT $1,x.unit_id,$2,x.ordinal,$3,x.embedding FROM jsonb_to_recordset($4) AS x(unit_id text,ordinal integer,embedding real[]) ON CONFLICT(tenant_id,unit_id,revision,ordinal) DO UPDATE SET embedding=EXCLUDED.embedding,profile_id=EXCLUDED.profile_id")
+                .bind(tenant).bind(&job.revision).bind(profile).bind(Json(features))
+        });
+
         let mut tx = self.database.tenant(tenant).await?;
         let active: Option<String> = sqlx::query_scalar("SELECT j.source_id FROM retrieval_jobs j JOIN pengolo_records r ON r.tenant_id=j.tenant_id AND r.kind='file' AND r.id=j.source_id WHERE j.tenant_id=$1 AND j.source_id=$2 AND j.lease=$3 AND j.lease_expires>$4 AND r.expires_at>$4 AND r.data->>'checksum'=$5 AND r.data->>'status'='ready' FOR UPDATE OF j,r").bind(tenant).bind(&job.source_id).bind(&job.lease).bind(now()).bind(&job.checksum).fetch_optional(&mut *tx).await?;
         ensure!(active.is_some(), "Indexing lease or source expired");
-        sqlx::query("INSERT INTO retrieval_units(tenant_id,source_id,source_checksum,revision,id,ordinal,text,location,facts) SELECT $1,$2,$3,$4,x.id,x.ordinal,x.text,jsonb_build_object('start',x.start,'end',x.\"end\",'page',x.page),x.facts FROM jsonb_to_recordset($5) AS x(id text,ordinal integer,text text,start bigint,\"end\" bigint,page integer,facts jsonb) ON CONFLICT(tenant_id,id,revision) DO UPDATE SET facts=EXCLUDED.facts,enriched=false")
-            .bind(tenant).bind(&job.source_id).bind(&job.checksum).bind(&job.revision).bind(serde_json::to_value(units)?).execute(&mut *tx).await?;
-        sqlx::query("UPDATE retrieval_units SET phrases=ARRAY(SELECT DISTINCT lower(phrase.value) FROM jsonb_array_elements(facts) fact CROSS JOIN LATERAL (VALUES(fact->>'subject'),(fact->>'object')) phrase(value)) WHERE tenant_id=$1 AND source_id=$2 AND revision=$3 AND id=ANY($4::text[])").bind(tenant).bind(&job.source_id).bind(&job.revision).bind(units.iter().map(|unit|unit.id.as_str()).collect::<Vec<_>>()).execute(&mut *tx).await?;
+        write_units.execute(&mut *tx).await?;
+        sqlx::query("UPDATE retrieval_units SET phrases=ARRAY(SELECT DISTINCT lower(phrase.value) FROM jsonb_array_elements(facts) fact CROSS JOIN LATERAL (VALUES(fact->>'subject'),(fact->>'object')) phrase(value)) WHERE tenant_id=$1 AND source_id=$2 AND revision=$3 AND id=ANY($4::text[])").bind(tenant).bind(&job.source_id).bind(&job.revision).bind(&identifiers).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM retrieval_features f USING retrieval_units u WHERE f.tenant_id=$1 AND u.tenant_id=f.tenant_id AND u.id=f.unit_id AND u.revision=f.revision AND u.source_id=$2 AND u.revision=$3 AND u.id=ANY($4::text[]) AND f.ordinal>=jsonb_array_length(u.facts)")
-            .bind(tenant).bind(&job.source_id).bind(&job.revision).bind(units.iter().map(|unit|unit.id.as_str()).collect::<Vec<_>>()).execute(&mut *tx).await?;
-        if !features.is_empty() {
-            sqlx::query("INSERT INTO retrieval_features(tenant_id,unit_id,revision,ordinal,profile_id,embedding) SELECT $1,x.unit_id,$2,x.ordinal,$3,x.embedding FROM jsonb_to_recordset($4) AS x(unit_id text,ordinal integer,embedding real[]) ON CONFLICT(tenant_id,unit_id,revision,ordinal) DO UPDATE SET embedding=EXCLUDED.embedding,profile_id=EXCLUDED.profile_id")
-                .bind(tenant).bind(&job.revision).bind(profile).bind(serde_json::to_value(features)?).execute(&mut *tx).await?;
+            .bind(tenant).bind(&job.source_id).bind(&job.revision).bind(&identifiers).execute(&mut *tx).await?;
+        if let Some(write_features) = write_features {
+            write_features.execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -421,13 +431,13 @@ impl DocumentIndex for PgDocumentIndex {
             "Invalid indexing failure"
         );
         let mut tx = self.database.tenant(tenant).await?;
-        // Only the attempt that releases the lease may publish a terminal
-        // failure.
+        // An expired attempt cannot change the retry schedule or publish a
+        // terminal failure, even while its old lease token is still stored.
         let attempts: Option<i32> = sqlx::query_scalar(
             "UPDATE retrieval_jobs
              SET lease=NULL,lease_expires=0,
                  next_attempt=$4+least(3600000,(1000*power(2,attempts))::bigint)
-             WHERE tenant_id=$1 AND source_id=$2 AND lease=$3
+             WHERE tenant_id=$1 AND source_id=$2 AND lease=$3 AND lease_expires>$4
              RETURNING attempts",
         )
         .bind(tenant)
@@ -791,6 +801,136 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn claims_skip_locked_jobs_and_expired_failures_preserve_retry()
+    -> Result<()> {
+        use std::time::Duration;
+
+        let container = Postgres::default().with_init_sql(b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app; CREATE EXTENSION pg_trgm;".to_vec()).with_tag("18.6-alpine").start().await?;
+        let database = Database::connect_with_limit(
+            &format!(
+                "postgres://galadril_app:galadril_app@{}:{}/postgres",
+                container.get_host().await?,
+                container.get_host_port_ipv4(5432).await?,
+            ),
+            3,
+        )
+        .await?;
+        database.verify_security().await?;
+        let files = PgPengoloStore::new(database.clone());
+        let index = PgDocumentIndex::new(database);
+        let first = Record {
+            id: "a".repeat(32),
+            owner_id: "alice".into(),
+            project_id: None,
+            expires_at: Some(now() + 120_000),
+            revision: 1,
+            updated_at: 0,
+            data: json!({"status":"ready","checksum":"fixture"}),
+        };
+        let second = Record {
+            id: "b".repeat(32),
+            ..first.clone()
+        };
+        for (tenant, file) in [
+            ("tenant_a", &first),
+            ("tenant_a", &second),
+            ("tenant_b", &first),
+        ] {
+            files
+                .save(tenant, Collection::File, file, false, None)
+                .await?;
+            index.enqueue(tenant, &file.id).await?;
+        }
+
+        let mut locked = index.database.tenant("tenant_a").await?;
+        sqlx::query("SELECT source_id FROM retrieval_jobs WHERE tenant_id=$1 AND source_id=$2 FOR UPDATE")
+            .bind("tenant_a").bind(&first.id).fetch_one(&mut *locked).await?;
+        let (skipped, independent) =
+            tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::try_join!(
+                    index.claim("tenant_a"),
+                    index.claim("tenant_b")
+                )
+            })
+            .await
+            .context("Claims waited on an unrelated locked job")??;
+        let skipped = skipped.context("Missing unlocked tenant job")?;
+        assert_eq!(skipped.source_id, second.id);
+        let independent =
+            independent.context("Missing independent tenant job")?;
+        assert_eq!(independent.source_id, first.id);
+        locked.rollback().await?;
+
+        let unit = Unit {
+            id: "d".repeat(64),
+            ordinal: 0,
+            text: "preuve".into(),
+            start: 0,
+            end: 6,
+            page: None,
+            facts: Vec::new(),
+        };
+        let feature = Feature {
+            unit_id: unit.id.clone(),
+            ordinal: -1,
+            embedding: vec![0.1, -0.75],
+        };
+        index
+            .stage(
+                "tenant_a",
+                &skipped,
+                std::slice::from_ref(&unit),
+                std::slice::from_ref(&feature),
+                Some(&"c".repeat(64)),
+            )
+            .await?;
+        let mut transaction = index.database.tenant("tenant_a").await?;
+        let stored: (String, Option<i32>, Vec<f32>) = sqlx::query_as(
+            "SELECT u.text,(u.location->>'page')::integer,f.embedding
+             FROM retrieval_units u JOIN retrieval_features f
+               ON f.tenant_id=u.tenant_id AND f.unit_id=u.id AND f.revision=u.revision
+             WHERE u.tenant_id=$1 AND u.source_id=$2 AND u.revision=$3",
+        )
+        .bind("tenant_a").bind(&second.id).bind(&skipped.revision)
+        .fetch_one(&mut *transaction).await?;
+        transaction.commit().await?;
+        assert_eq!(stored, (unit.text, None, feature.embedding));
+
+        let expired = index
+            .claim("tenant_a")
+            .await?
+            .context("Missing released job")?;
+        assert_eq!(expired.source_id, first.id);
+        let mut transaction = index.database.tenant("tenant_a").await?;
+        sqlx::query("UPDATE retrieval_jobs SET lease_expires=0,attempts=8 WHERE tenant_id=$1 AND source_id=$2")
+            .bind("tenant_a").bind(&first.id).execute(&mut *transaction).await?;
+        transaction.commit().await?;
+        index.fail("tenant_a", &expired, "unavailable").await?;
+
+        let mut transaction = index.database.tenant("tenant_a").await?;
+        let queue: (Option<String>, i64) = sqlx::query_as(
+            "SELECT lease,next_attempt FROM retrieval_jobs WHERE tenant_id=$1 AND source_id=$2",
+        )
+        .bind("tenant_a").bind(&first.id).fetch_one(&mut *transaction).await?;
+        transaction.commit().await?;
+        assert_eq!(queue, (Some(expired.lease.clone()), 0));
+        let file = files
+            .get("tenant_a", Collection::File, &first.id, false)
+            .await?
+            .context("Missing source after lease expiry")?;
+        assert!(file.data.get("retrieval").is_none());
+        index.renew("tenant_b", &independent).await?;
+        index.enqueue("tenant_a", &first.id).await?;
+        let retry = index
+            .claim("tenant_a")
+            .await?
+            .context("Missing job after explicit retry")?;
+        assert_eq!(retry.source_id, first.id);
+        assert_ne!(retry.lease, expired.lease);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn document_index_is_tenant_scoped_published_and_bound_to_live_source_content()
     -> Result<()> {
         let container = Postgres::default().with_init_sql(b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app; CREATE EXTENSION pg_trgm;".to_vec()).with_tag("18.6-alpine").start().await?;
@@ -965,7 +1105,22 @@ mod tests {
         .bind("tenant_a")
         .execute(&mut *retry_tx)
         .await?;
+        sqlx::query("UPDATE retrieval_units SET location=jsonb_set(location,'{start}',to_jsonb('invalid'::text)) WHERE tenant_id=$1 AND source_id=$2 AND revision=$3")
+            .bind("tenant_a").bind(&job.source_id).bind(&job.revision).execute(&mut *retry_tx).await?;
         retry_tx.commit().await?;
+        assert!(index.claim("tenant_a").await.is_err());
+        let mut restore = index.database.tenant("tenant_a").await?;
+        let remains_unclaimed: bool = sqlx::query_scalar(
+            "SELECT lease IS NULL FROM retrieval_jobs WHERE tenant_id=$1 AND source_id=$2",
+        )
+        .bind("tenant_a").bind(&job.source_id).fetch_one(&mut *restore).await?;
+        assert!(
+            remains_unclaimed,
+            "Malformed checkpoint must roll back its claim"
+        );
+        sqlx::query("UPDATE retrieval_units SET location=jsonb_set(location,'{start}',to_jsonb(0::bigint)) WHERE tenant_id=$1 AND source_id=$2 AND revision=$3")
+            .bind("tenant_a").bind(&job.source_id).bind(&job.revision).execute(&mut *restore).await?;
+        restore.commit().await?;
         let resumed = index
             .claim("tenant_a")
             .await?
@@ -1081,26 +1236,29 @@ mod tests {
         sqlx::query("INSERT INTO eskg_events VALUES('tenant_a','event',to_timestamp(1),jsonb_build_object('document_evidence',$1::jsonb))").bind(json!([{"source_id":file.id,"checksum":"0".repeat(64)}])).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO entity_states VALUES('tenant_a','entity','event',to_timestamp(1),'legal'),('tenant_b','hidden','event',to_timestamp(1),'legal')").execute(&mut *tx).await?;
         tx.commit().await?;
-        let links = index.graph_links(read(), &["b".repeat(64)]).await?;
+        let passage_ids = ["b".repeat(64)];
+        let links = index.graph_links(read(), &passage_ids).await?;
         assert_eq!(links.len(), 1);
         assert_eq!(
             links.first().map(|link| link.entity_id.as_str()),
             Some("entity")
         );
         assert_eq!(index.graph_expand(read(), &links).await?.len(), 1);
-        assert!(
-            index
-                .graph_links(
-                    IndexScope {
-                        tenant: "tenant_a",
-                        owner: "bob",
-                        input: &input
-                    },
-                    &["b".repeat(64)]
-                )
-                .await?
-                .is_empty()
-        );
+        for (tenant, owner) in [("tenant_a", "bob"), ("tenant_b", "alice")] {
+            let other = IndexScope {
+                tenant,
+                owner,
+                input: &input,
+            };
+            assert!(index.graph_links(other, &passage_ids).await?.is_empty());
+            assert!(index.graph_expand(other, &links).await?.is_empty());
+        }
+
+        let unscoped_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM retrieval_units")
+                .fetch_one(index.database.system())
+                .await?;
+        assert_eq!(unscoped_rows, 0, "Tenant context leaked through the pool");
         let mut tx = index.database.tenant("tenant_a").await?;
         sqlx::query(
             "UPDATE eskg_events SET properties=jsonb_build_object('document_evidence',$1::jsonb)",

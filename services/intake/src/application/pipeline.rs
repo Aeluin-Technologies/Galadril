@@ -9,6 +9,11 @@ use config::{Config, File, FileFormat};
 use crate::domain::models::PipelineConfig;
 
 /// Parses raw YAML payloads into structured pipeline models.
+///
+/// # Errors
+///
+/// Returns an error if the YAML cannot be loaded or decoded as a pipeline
+/// configuration.
 pub fn parse_tenant_pipeline(yaml_content: &str) -> Result<PipelineConfig> {
     let builder = Config::builder()
         .add_source(File::from_str(yaml_content, FileFormat::Yaml));
@@ -122,8 +127,10 @@ async fn canonical_path_under_root(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{fs, io};
 
     use super::*;
 
@@ -134,7 +141,7 @@ mod tests {
     }
 
     impl TestDirGuard {
-        fn new() -> Result<Self> {
+        fn new() -> io::Result<Self> {
             let count = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
             let mut raw_path = std::env::temp_dir();
             raw_path.push(format!(
@@ -142,9 +149,16 @@ mod tests {
                 std::process::id(),
                 count
             ));
-            fs::create_dir_all(&raw_path)?;
-            let guard = Self { path: raw_path };
-            Ok(guard)
+            Self::create(raw_path)
+        }
+
+        /// Owns the path only after creating a fresh directory.
+        fn create(path: PathBuf) -> io::Result<Self> {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            builder.mode(0o700);
+            builder.recursive(false).create(&path)?;
+            Ok(Self { path })
         }
     }
 
@@ -157,6 +171,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn refuses_an_existing_test_directory() -> Result<()> {
+        let owner = TestDirGuard::new()?;
+        let occupied = owner.path.join("occupied");
+        fs::create_dir(&occupied)?;
+        let marker = occupied.join("marker.txt");
+        fs::write(&marker, "existing content")?;
+
+        let result = TestDirGuard::create(occupied);
+
+        assert!(
+            matches!(&result, Err(error) if error.kind() == io::ErrorKind::AlreadyExists),
+            "an existing directory must be rejected"
+        );
+        assert_eq!(fs::read_to_string(marker)?, "existing content");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn creates_a_private_test_directory() -> Result<()> {
+        let guard = TestDirGuard::new()?;
+
+        assert_eq!(fs::metadata(&guard.path)?.permissions().mode() & 0o077, 0);
+        Ok(())
     }
 
     #[tokio::test]

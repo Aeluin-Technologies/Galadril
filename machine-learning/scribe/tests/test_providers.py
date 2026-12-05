@@ -7,10 +7,18 @@ from typing import Literal
 
 import httpx
 import pytest
-from galadril_scribe.contracts import Settings
+from galadril_scribe.contracts import (
+    Chunk,
+    HistoryMessage,
+    ModelCatalog,
+    Settings,
+)
 from galadril_scribe.runtime import Runtime, create_app
 from galadril_scribe.sandbox import Sandbox
-from pydantic import SecretStr, ValidationError
+from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
+
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+_JSON_OBJECTS = TypeAdapter(list[dict[str, JsonValue]])
 
 
 def configuration(*aliases: str) -> Settings:
@@ -39,6 +47,33 @@ def configuration(*aliases: str) -> Settings:
     )
 
 
+def _vllm_json_completion(content: dict[str, JsonValue]) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "id": "completion",
+            "model": "local-tools",
+            "created": 0,
+            "object": "chat.completion",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(content),
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+                "total_tokens": 2,
+            },
+        },
+    )
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
@@ -48,6 +83,14 @@ def anyio_backend() -> str:
 async def test_remote_document_extraction_never_loads_local_generative_models() -> (
     None
 ):
+    from galadril_scribe.retrieval_contracts import ExtractFacts, ExtractPassage
+
+    calls: list[httpx.Request] = []
+
+    def transport(incoming: httpx.Request) -> httpx.Response:
+        calls.append(incoming)
+        return _vllm_json_completion({"facts": []})
+
     configured = configuration("local")
     configured = configured.model_copy(
         update={
@@ -55,10 +98,23 @@ async def test_remote_document_extraction_never_loads_local_generative_models() 
             "document_extraction_model": "local",
         }
     )
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(transport)
+    ) as client:
         runtime = Runtime(configured, client)
         assert runtime.documents.knowledge is None
-        assert runtime.documents._relation_agent is not None
+        result = await runtime.documents.extract(
+            ExtractFacts(
+                passages=(
+                    ExtractPassage(id="a" * 64, text="Alice visits Paris"),
+                )
+            )
+        )
+    assert [str(call.url) for call in calls] == [
+        "http://vllm/v1/chat/completions"
+    ]
+    assert result.passages[0].facts == ()
+    assert result.warnings == ()
 
 
 @pytest.mark.anyio
@@ -104,32 +160,12 @@ async def test_vllm_pipeline_generation_sends_native_schema_without_local_infere
 
     def transport(request: httpx.Request) -> httpx.Response:
         assert request.url == "http://vllm/v1/chat/completions"
-        body = json.loads(request.content)
-        assert body["response_format"]["type"] == "json_schema"
-        return httpx.Response(
-            200,
-            json={
-                "id": "completion",
-                "model": "local-tools",
-                "created": 0,
-                "object": "chat.completion",
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {
-                            "role": "assistant",
-                            "content": '{"value":"grounded"}',
-                        },
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": 1,
-                    "completion_tokens": 1,
-                    "total_tokens": 2,
-                },
-            },
+        body = _JSON_OBJECT.validate_json(request.content)
+        assert (
+            _JSON_OBJECT.validate_python(body["response_format"])["type"]
+            == "json_schema"
         )
+        return _vllm_json_completion({"value": "grounded"})
 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(transport)
@@ -201,11 +237,13 @@ async def test_document_relations_use_service_key_and_strict_responses_schema(
         calls.append(request)
         assert request.url == "https://api.openai.com/v1/responses"
         assert request.headers["authorization"] == "Bearer service-key"
-        body = json.loads(request.content)
+        body = _JSON_OBJECT.validate_json(request.content)
         assert body["model"] == "gpt-5.6-terra"
         assert body["store"] is False
-        assert body["text"]["format"]["type"] == "json_schema"
-        assert body["text"]["format"]["strict"] is True
+        text = _JSON_OBJECT.validate_python(body["text"])
+        schema = _JSON_OBJECT.validate_python(text["format"])
+        assert schema["type"] == "json_schema"
+        assert schema["strict"] is True
         return httpx.Response(
             200,
             json={
@@ -273,7 +311,7 @@ async def test_openai_models_default_to_delegated_search_without_paid_fallback()
     def transport(incoming: httpx.Request) -> httpx.Response:
         calls.append(incoming)
         assert incoming.url.host == "gateway"
-        assert json.loads(incoming.content) == {
+        assert _JSON_OBJECT.validate_json(incoming.content) == {
             "operation": "web",
             "query": "public decision",
         }
@@ -301,7 +339,7 @@ async def test_openai_models_default_to_delegated_search_without_paid_fallback()
     assert chunks[-1].kind == "completed"
     assert any(
         chunk.kind == "activity"
-        and json.loads(chunk.content).get("source") == "web"
+        and _JSON_OBJECT.validate_json(chunk.content).get("source") == "web"
         for chunk in chunks
     )
 
@@ -326,7 +364,9 @@ async def test_chatgpt_plan_is_disabled_by_default_and_never_uses_environment_to
                 json={"operation": "status", "owner": "a" * 64},
             )
             assert response.status_code == 200
-            assert response.json()["enabled"] is False
+            assert (
+                _JSON_OBJECT.validate_json(response.content)["enabled"] is False
+            )
             response = await client.post(
                 "/openai/accounts",
                 json={
@@ -414,7 +454,8 @@ def test_environment_allows_disabled_providers_without_unused_credentials(
     monkeypatch.setenv(
         "SCRIBE_OPENAI_API_KEY", "cloud-secret" if alias == "cloud" else ""
     )
-    loaded = Settings()
+    loaded = Settings.model_validate({})
+    assert loaded.gateway_tools_url == configured.gateway_tools_url
     assert loaded.default_model == alias
     assert (loaded.openai_api_key is None) == (alias != "cloud")
 
@@ -443,23 +484,14 @@ async def test_catalog_lists_only_configured_models_without_contacting_providers
             for _ in range(2):
                 response = await client.get("/models")
                 assert response.status_code == 200
-                catalog = response.json()
-                assert catalog["default_model"] == next(iter(aliases), None)
-                assert [model["alias"] for model in catalog["models"]] == list(
-                    aliases
-                )
-                for model in catalog["models"]:
-                    assert set(model) == {
-                        "alias",
-                        "provider",
-                        "model",
-                        "reasoning_efforts",
-                        "default_reasoning_effort",
-                    }
-                    assert model["reasoning_efforts"] == (
-                        ["none", "low", "medium", "high"]
-                        if model["alias"] == "cloud"
-                        else []
+                catalog = ModelCatalog.model_validate_json(response.content)
+                assert catalog.default_model == next(iter(aliases), None)
+                assert tuple(model.alias for model in catalog.models) == aliases
+                for model in catalog.models:
+                    assert model.reasoning_efforts == (
+                        ("none", "low", "medium", "high")
+                        if model.alias == "cloud"
+                        else ()
                     )
                 assert "secret" not in response.text
                 assert "base_url" not in response.text
@@ -566,7 +598,7 @@ async def test_signed_private_pdf_preserves_the_s3_authority(
     from galadril_scribe.contracts import RunRequest
 
     downloads: list[str] = []
-    documents: list[dict[str, object]] = []
+    documents: list[dict[str, JsonValue]] = []
 
     def transport(incoming: httpx.Request) -> httpx.Response:
         if incoming.url.host == "127.0.0.1":
@@ -579,13 +611,15 @@ async def test_signed_private_pdf_preserves_the_s3_authority(
                 headers={"content-type": "application/pdf"},
                 content=b"%PDF-1.7\nprivate document",
             )
-        payload = json.loads(incoming.content)
-        documents.extend(
-            part
-            for message in payload["input"]
-            for part in message.get("content", [])
-            if isinstance(part, dict) and part.get("type") == "input_file"
-        )
+        payload = _JSON_OBJECT.validate_json(incoming.content)
+        for message in _JSON_OBJECTS.validate_python(payload["input"]):
+            parts = message.get("content")
+            if isinstance(parts, list):
+                documents.extend(
+                    part
+                    for part in _JSON_OBJECTS.validate_python(parts)
+                    if part.get("type") == "input_file"
+                )
         return inference_response("openai", final=True)
 
     async with httpx.AsyncClient(
@@ -765,12 +799,22 @@ async def test_real_provider_protocol_runs_identical_tools_and_isolates_credenti
             if provider == "openai"
             else "Bearer local-secret"
         )
-        payload = json.loads(incoming.content)
-        names = {
-            tool["name"] if provider == "openai" else tool["function"]["name"]
-            for tool in payload["tools"]
-        }
-        assert names == {
+        payload = _JSON_OBJECT.validate_json(incoming.content)
+        declarations = _JSON_OBJECTS.validate_python(payload["tools"])
+        functions = (
+            declarations
+            if provider == "openai"
+            else [
+                _JSON_OBJECT.validate_python(declaration["function"])
+                for declaration in declarations
+            ]
+        )
+        tools: dict[str, dict[str, JsonValue]] = {}
+        for function in functions:
+            name = function["name"]
+            assert isinstance(name, str) and name not in tools
+            tools[name] = function
+        assert set(tools) == {
             "date_interval",
             "memory_inventory",
             "compact_memory",
@@ -797,17 +841,11 @@ async def test_real_provider_protocol_runs_identical_tools_and_isolates_credenti
             "read_plan",
             "update_task_status",
         }
-        proposal = next(
-            tool if provider == "openai" else tool["function"]
-            for tool in payload["tools"]
-            if (
-                tool["name"]
-                if provider == "openai"
-                else tool["function"]["name"]
-            )
-            == "propose_email"
+        parameters = _JSON_OBJECT.validate_python(
+            tools["propose_email"]["parameters"]
         )
-        assert set(proposal["parameters"]["properties"]) == {
+        properties = _JSON_OBJECT.validate_python(parameters["properties"])
+        assert set(properties) == {
             "to",
             "cc",
             "bcc",
@@ -815,36 +853,44 @@ async def test_real_provider_protocol_runs_identical_tools_and_isolates_credenti
             "body",
             "reply_source",
         }
-        source_schema = proposal["parameters"]["properties"]["reply_source"]
+        nullable_schema = _JSON_OBJECT.validate_python(
+            properties["reply_source"]
+        )
+        variants = _JSON_OBJECTS.validate_python(
+            nullable_schema.get("anyOf", [nullable_schema])
+        )
         source_schema = next(
-            item
-            for item in source_schema.get("anyOf", [source_schema])
-            if item.get("type") != "null"
+            item for item in variants if item.get("type") != "null"
         )
-        if "$ref" in source_schema:
-            source_schema = proposal["parameters"]["$defs"][
-                source_schema["$ref"].rsplit("/", 1)[-1]
-            ]
-        assert set(source_schema["properties"]) == {"account", "message"}
-        assert source_schema["additionalProperties"] is False
-        contact_tool = next(
-            tool if provider == "openai" else tool["function"]
-            for tool in payload["tools"]
-            if (
-                tool["name"]
-                if provider == "openai"
-                else tool["function"]["name"]
+        reference = source_schema.get("$ref")
+        if reference is not None:
+            assert isinstance(reference, str)
+            definitions = _JSON_OBJECT.validate_python(parameters["$defs"])
+            source_schema = _JSON_OBJECT.validate_python(
+                definitions[reference.rsplit("/", 1)[-1]]
             )
-            == "search_contacts"
+        assert set(
+            _JSON_OBJECT.validate_python(source_schema["properties"])
+        ) == {"account", "message"}
+        assert source_schema["additionalProperties"] is False
+        contacts = _JSON_OBJECT.validate_python(
+            tools["search_contacts"]["parameters"]
         )
-        assert set(contact_tool["parameters"]["properties"]) == {"query"}
+        assert set(_JSON_OBJECT.validate_python(contacts["properties"])) == {
+            "query"
+        }
         assert "a" * 64 not in incoming.content.decode()
         if provider == "openai":
             assert payload["model"] == model_name
-            assert "reasoning.encrypted_content" in payload.get("include", [])
-            assert payload["reasoning"]["effort"] == (effort or "medium")
+            included = payload["include"]
+            assert (
+                isinstance(included, list)
+                and "reasoning.encrypted_content" in included
+            )
+            reasoning = _JSON_OBJECT.validate_python(payload["reasoning"])
+            assert reasoning["effort"] == (effort or "medium")
             if model_name.startswith("gpt-6"):
-                assert payload["reasoning"]["context"] == "all_turns"
+                assert reasoning["context"] == "all_turns"
             assert payload["store"] is False
             assert payload["max_output_tokens"] == configured.max_output_tokens
         else:
@@ -886,23 +932,27 @@ async def test_real_provider_protocol_runs_identical_tools_and_isolates_credenti
     if generation_errors:
         raise generation_errors[0]
     assert response.status_code == 200
-    chunks = [json.loads(line) for line in response.text.splitlines()]
-    assert chunks[-1]["kind"] == "completed", [
+    chunks = [
+        Chunk.model_validate_json(line) for line in response.text.splitlines()
+    ]
+    assert chunks[-1].kind == "completed", [
         (
-            item["kind"],
-            json.loads(item["content"]).get("type")
-            if item["kind"] == "activity"
+            item.kind,
+            _JSON_OBJECT.validate_json(item.content).get("type")
+            if item.kind == "activity"
             else "",
         )
         for item in chunks
     ]
     assert "42" in "".join(
-        chunk["content"] for chunk in chunks if chunk["kind"] == "content"
+        chunk.content for chunk in chunks if chunk.kind == "content"
     )
     assert "private-encrypted-reasoning" not in response.text
     assert len(calls) == 2
     if provider == "openai":
-        replay = json.loads(calls[1].content)["input"]
+        replay = _JSON_OBJECTS.validate_python(
+            _JSON_OBJECT.validate_json(calls[1].content)["input"]
+        )
         assert any(
             item.get("type") == "reasoning"
             and item.get("encrypted_content") == "private-encrypted-reasoning"
@@ -910,17 +960,21 @@ async def test_real_provider_protocol_runs_identical_tools_and_isolates_credenti
         )
         outputs = [
             item
-            for item in json.loads(calls[1].content)["input"]
+            for item in replay
             if item.get("type") == "function_call_output"
         ]
         assert len(outputs) == 4
         assert any(item["output"] == "42" for item in outputs)
-    assert {
-        json.loads(call.content)["operation"] for call in gateway_calls
-    } == {"search", "graph", "causal"}
-    assert all(
-        "capability" not in json.loads(call.content) for call in gateway_calls
-    )
+    gateway_payloads = [
+        _JSON_OBJECT.validate_json(call.content) for call in gateway_calls
+    ]
+    operations: list[str] = []
+    for gateway_payload in gateway_payloads:
+        operation = gateway_payload["operation"]
+        assert isinstance(operation, str)
+        operations.append(operation)
+    assert sorted(operations) == ["causal", "graph", "search"]
+    assert all("capability" not in payload for payload in gateway_payloads)
 
 
 @pytest.mark.anyio
@@ -969,7 +1023,8 @@ async def test_both_providers_can_generate_concurrently() -> None:
     assert entered == {"openai", "vllm"}
     assert calls == {"openai": 2, "vllm": 2}
     assert all(
-        json.loads(response.text.splitlines()[-1])["kind"] == "completed"
+        Chunk.model_validate_json(response.text.splitlines()[-1]).kind
+        == "completed"
         for response in responses
     )
     assert runtime.active == 0
@@ -977,10 +1032,10 @@ async def test_both_providers_can_generate_concurrently() -> None:
 
 @pytest.mark.anyio
 async def test_provider_failure_never_falls_back_to_another_provider() -> None:
-    contacted: set[str | None] = set()
+    contacted: list[str] = []
 
     def transport(incoming: httpx.Request) -> httpx.Response:
-        contacted.add(incoming.url.host)
+        contacted.append(str(incoming.url))
         return httpx.Response(
             403,
             json={
@@ -1009,7 +1064,7 @@ async def test_provider_failure_never_falls_back_to_another_provider() -> None:
                 )
             )
         ]
-    assert contacted == {"api.openai.com"}
+    assert contacted == ["https://api.openai.com/v1/responses"]
     assert chunks[-1].kind == "failed"
     assert "private-provider-details" not in "".join(
         chunk.content for chunk in chunks
@@ -1064,14 +1119,19 @@ async def test_local_reasoning_and_per_model_keys_are_forwarded_explicitly() -> 
                     },
                 )
                 assert (
-                    json.loads(response.text.splitlines()[-1])["kind"]
+                    Chunk.model_validate_json(
+                        response.text.splitlines()[-1]
+                    ).kind
                     == "completed"
                 )
     assert len(calls) == 2
     assert calls[0].headers["authorization"] == "Bearer per-model-secret"
-    assert "reasoning" not in json.loads(calls[0].content)
+    assert "reasoning" not in _JSON_OBJECT.validate_json(calls[0].content)
     assert calls[1].headers["authorization"] == "Bearer local"
-    assert json.loads(calls[1].content)["reasoning_effort"] == "low"
+    assert (
+        _JSON_OBJECT.validate_json(calls[1].content)["reasoning_effort"]
+        == "low"
+    )
 
 
 if __name__ == "__main__":
@@ -1095,17 +1155,19 @@ async def test_native_web_search_uses_only_the_explicit_public_query(
         "galadril_scribe.runtime.logger.warning", fail_generation
     )
 
-    calls: list[dict[str, object]] = []
+    calls: list[dict[str, JsonValue]] = []
 
     def transport(incoming: httpx.Request) -> httpx.Response:
         assert incoming.url.host == "api.openai.com"
-        payload = json.loads(incoming.content)
+        payload = _JSON_OBJECT.validate_json(incoming.content)
         calls.append(payload)
+        tools = _JSON_OBJECTS.validate_python(payload["tools"])
         if len(calls) == 1:
-            assert payload["max_tool_calls"] > 1
+            search_limit = payload["max_tool_calls"]
+            assert isinstance(search_limit, int) and search_limit > 1
             assert payload["tool_choice"] == "required"
-            assert payload["tools"][0]["type"] == "web_search"
-            assert len(payload["tools"]) == 1
+            [tool] = tools
+            assert tool["type"] == "web_search"
             assert "public weather evidence" in incoming.content.decode()
             for private in ("private question", "private history", "a" * 64):
                 assert private not in incoming.content.decode()
@@ -1150,7 +1212,7 @@ async def test_native_web_search_uses_only_the_explicit_public_query(
             )
         assert "Public evidence" in incoming.content.decode()
         assert "https://example.com/official" in incoming.content.decode()
-        assert all(tool["type"] != "web_search" for tool in payload["tools"])
+        assert all(tool["type"] != "web_search" for tool in tools)
         return inference_response("openai", final=True)
 
     async with httpx.AsyncClient(
@@ -1197,7 +1259,7 @@ async def test_agent_selected_native_research_is_isolated_and_can_visit_multiple
     configured = Settings.model_validate(
         configuration("cloud").model_dump() | {"max_tool_calls": 8}
     )
-    requests: list[dict[str, object]] = []
+    requests: list[dict[str, JsonValue]] = []
     request_bodies: list[bytes] = []
     final_histories: list[str] = []
 
@@ -1226,7 +1288,7 @@ async def test_agent_selected_native_research_is_isolated_and_can_visit_multiple
             yield "Answer citing [source](https://example.com/source)."
 
     def transport(incoming: httpx.Request) -> httpx.Response:
-        requests.append(json.loads(incoming.content))
+        requests.append(_JSON_OBJECT.validate_json(incoming.content))
         request_bodies.append(incoming.content)
         return httpx.Response(
             200,
@@ -1278,7 +1340,9 @@ async def test_agent_selected_native_research_is_isolated_and_can_visit_multiple
                         web_search=True,
                         web_query="public initial" if legacy else None,
                         history=[
-                            {"role": "user", "content": "private history"}
+                            HistoryMessage(
+                                role="user", content="private history"
+                            )
                         ],
                     )
                 )
@@ -1370,7 +1434,7 @@ async def test_public_research_requires_approval_after_an_internal_search() -> (
             operations.append("search")
             return httpx.Response(403, text="private SQL detail")
         operations.append("web")
-        payload = json.loads(incoming.content)
+        payload = _JSON_OBJECT.validate_json(incoming.content)
         assert payload["input"] == "public researcher biography"
         assert "private SQL detail" not in incoming.content.decode()
         return httpx.Response(

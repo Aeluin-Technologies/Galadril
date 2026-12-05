@@ -122,6 +122,7 @@ js_test(
     chdir = "front/dashboard",
     data = [
         ":graphql_fixture",
+        "tests/command-bar.spec.ts",
         "tests/email-ui.spec.ts",
         "tests/email-profile.spec.ts",
         "tests/library-ui.spec.ts",
@@ -150,6 +151,7 @@ js_test(
     copy_data_to_bin = False,
     data = [
         ":graphql_fixture",
+        "tests/command-bar.spec.ts",
         "tests/ontology-ui.spec.ts",
         "tests/email-ui.spec.ts",
         "tests/email-profile.spec.ts",
@@ -176,11 +178,12 @@ js_test(
     name = "pipeline_workspace_browser_test",
     size = "large",
     timeout = "long",
-    args = ["pipeline-ui.spec.ts", "ontology-ui.spec.ts", "email-profile.spec.ts", "email-ui.spec.ts", "library-ui.spec.ts"],
+    args = ["pipeline-ui.spec.ts", "ontology-ui.spec.ts", "email-profile.spec.ts", "email-ui.spec.ts", "library-ui.spec.ts", "command-bar.spec.ts"],
     chdir = "front/dashboard",
     copy_data_to_bin = False,
     data = [
         ":graphql_fixture",
+        "tests/command-bar.spec.ts",
         "tests/pipeline-ui.spec.ts",
         "tests/ontology-ui.spec.ts",
         "tests/email-profile.spec.ts",

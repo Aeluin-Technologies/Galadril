@@ -77,10 +77,12 @@ impl PipelineRouter {
         Self { storage, cache }
     }
 
-    /// Determines exact routing logic.
+    /// Resolves test routes without a declared media type.
     ///
-    /// Returns every matching publication and rejects ambiguity within one
-    /// immutable pipeline identity.
+    /// # Errors
+    ///
+    /// Propagates the validation, lookup and ambiguity errors of
+    /// [`Self::resolve_event_routes`].
     #[cfg(test)]
     pub async fn resolve_routes(
         &self,
@@ -90,7 +92,14 @@ impl PipelineRouter {
         self.resolve_event_routes(tenant, s3_key, "").await
     }
 
-    /// Matches trusted storage coordinates independently of text modality.
+    /// Returns all matching publications for the trusted storage coordinates
+    /// and media type.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if access or configuration validation fails, rules
+    /// cannot be loaded, no route matches, or a pipeline identity has
+    /// conflicting matches.
     pub async fn resolve_event_routes(
         &self,
         tenant: &str,

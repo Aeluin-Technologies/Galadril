@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import shutil
 import subprocess
@@ -11,22 +10,51 @@ import tempfile
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
-from typing import cast
+from unittest.mock import patch
 
 from infrastructure.dev.galadril_dev.bootstrap import Bootstrap
+from infrastructure.docker.tests.configuration import (
+    compose_services,
+    mapping,
+    records,
+    strings,
+    text,
+)
 
 ROOT = Path(__file__).absolute().parents[3]
 
 
-def model(
+_FIXTURE_ENVIRONMENT = {
+    "E2E_CONFIG_VOLUME": "galadril-model-test",
+    "E2E_SCRIBE_ENABLED": "",
+    "SCRIBE_ENABLED": "false",
+    "SEARXNG_SECRET": "model-search-only-01234567890123456789",
+    "GALADRIL_AUTH_PASSWORD": "model-test-only",
+    "HYDRA_DATABASE_PASSWORD": "model-test-only",
+    "POLIS_DATABASE_PASSWORD": "model-test-only",
+    "HYDRA_SYSTEM_SECRET": "model-test-only-01234567890123456789",
+    "POLIS_ENCRYPTION_KEY": "model-test-only-012345678901234567",
+    "POLIS_API_KEY": "model-test-only",
+    "POLIS_CLIENT_SECRET_VERIFIER": "model-test-only",
+    "AUTH_CLIENT_SECRET": "model-test-only",
+    "AUTH_SESSION_SECRET": "model-test-only-01234567890123456789",
+    "AUTH_GATEWAY_KEY": "model-private-gateway-key-01234567890123456789",
+    "SSO_PROVISIONING_KEY": "model-provisioning-only-01234567890123456789",
+}
+
+
+def _render_services(
     path: str,
     *,
-    profiles: tuple[str, ...] = (),
-    environment: Mapping[str, str] | None = None,
+    profiles: tuple[str, ...],
+    environment: Mapping[str, str],
+    env_file: Path | None = None,
 ) -> dict[str, dict[str, object]]:
     result = subprocess.run(
         [
             str(ROOT / "infrastructure/docker/docker-compose"),
+            "--env-file",
+            str(env_file) if env_file is not None else os.devnull,
             *(
                 argument
                 for profile in profiles
@@ -38,35 +66,80 @@ def model(
             "--format",
             "json",
         ],
-        env=os.environ
-        | {
-            "E2E_CONFIG_VOLUME": "galadril-model-test",
-            "E2E_SCRIBE_ENABLED": "",
-            "SCRIBE_ENABLED": "false",
-            "SEARXNG_SECRET": "model-search-only-01234567890123456789",
-            "GALADRIL_AUTH_PASSWORD": "model-test-only",
-            "HYDRA_DATABASE_PASSWORD": "model-test-only",
-            "POLIS_DATABASE_PASSWORD": "model-test-only",
-            "HYDRA_SYSTEM_SECRET": "model-test-only-01234567890123456789",
-            "POLIS_ENCRYPTION_KEY": "model-test-only-012345678901234567",
-            "POLIS_API_KEY": "model-test-only",
-            "POLIS_CLIENT_SECRET_VERIFIER": "model-test-only",
-            "AUTH_CLIENT_SECRET": "model-test-only",
-            "AUTH_SESSION_SECRET": "model-test-only-01234567890123456789",
-            "AUTH_GATEWAY_KEY": "model-private-gateway-key-01234567890123456789",
-            "SSO_PROVISIONING_KEY": "model-provisioning-only-01234567890123456789",
-        }
-        | dict(environment or ()),
+        env={"PATH": os.environ.get("PATH", os.defpath), **environment},
         capture_output=True,
         check=False,
         text=True,
         timeout=30,
     )
     if result.returncode:
-        raise RuntimeError(result.stderr)
-    return cast(
-        dict[str, dict[str, object]], json.loads(result.stdout)["services"]
-    )
+        # Diagnostics can contain expanded credential values from the fixture.
+        raise RuntimeError(
+            f"Compose config for {path} failed with status {result.returncode}"
+        )
+    return compose_services(result.stdout)
+
+
+def model(
+    path: str,
+    *,
+    profiles: tuple[str, ...] = (),
+    environment: Mapping[str, str] | None = None,
+) -> dict[str, dict[str, object]]:
+    """Render Compose from checked-in manifests and explicit synthetic settings."""
+    values = _FIXTURE_ENVIRONMENT | dict(environment or {})
+    return _render_services(path, profiles=profiles, environment=values)
+
+
+class ComposeRenderingTest(unittest.TestCase):
+    def test_model_does_not_inherit_ambient_credentials_or_discover_dotenv(
+        self,
+    ) -> None:
+        calls: list[tuple[list[str], Mapping[str, str]]] = []
+
+        def render(
+            args: list[str], *, env: Mapping[str, str], **_options: object
+        ) -> subprocess.CompletedProcess[str]:
+            calls.append((args, env))
+            return subprocess.CompletedProcess(
+                args, 0, stdout='{"services":{"gateway":{}}}'
+            )
+
+        with (
+            patch.dict(
+                os.environ,
+                {"GALADRIL_FIXTURE_FOREIGN_SECRET": "fixture-value"},
+                clear=True,
+            ),
+            patch.object(subprocess, "run", new=render),
+        ):
+            self.assertEqual(
+                model("infrastructure/docker/docker-compose.yaml"),
+                {"gateway": {}},
+            )
+
+        ((arguments, environment),) = calls
+        self.assertFalse("GALADRIL_FIXTURE_FOREIGN_SECRET" in environment)
+        self.assertEqual(arguments[1:3], ["--env-file", os.devnull])
+
+    def test_render_failure_reports_status_without_echoing_command_streams(
+        self,
+    ) -> None:
+        result = subprocess.CompletedProcess(
+            [],
+            17,
+            stdout="fixture-sensitive-output",
+            stderr="fixture-sensitive-diagnostic",
+        )
+        with (
+            patch.object(subprocess, "run", return_value=result),
+            self.assertRaisesRegex(
+                RuntimeError, "failed with status 17"
+            ) as failure,
+        ):
+            model("infrastructure/docker/docker-compose.yaml")
+
+        self.assertNotIn("fixture-sensitive", str(failure.exception))
 
 
 class ComposeModelTest(unittest.TestCase):
@@ -76,14 +149,14 @@ class ComposeModelTest(unittest.TestCase):
         services = model("infrastructure/docker/docker-compose.yaml")
         self.assertNotIn("ports", services["searxng"])
         self.assertIn("@sha256:", str(services["searxng"]["image"]))
-        gateway = cast(dict[str, str], services["gateway"]["environment"])
-        scribe = cast(dict[str, str], services["scribe"]["environment"])
+        gateway = mapping(services["gateway"]["environment"])
+        scribe = mapping(services["scribe"]["environment"])
         self.assertEqual(gateway["PENGOLO_WEB_SEARCH_PROVIDER"], "searxng")
-        self.assertIn("searxng", services["gateway"]["depends_on"])
+        self.assertIn("searxng", mapping(services["gateway"]["depends_on"]))
         self.assertEqual(scribe["SCRIBE_WEB_SEARCH_PROVIDER"], "gateway")
         self.assertEqual(gateway["PENGOLO_CHATGPT_ENABLED"], "false")
         self.assertEqual(scribe["SCRIBE_CHATGPT_ENABLED"], "false")
-        ports = cast(list[dict[str, object]], services["api-proxy"]["ports"])
+        ports = records(services["api-proxy"]["ports"])
         self.assertTrue(
             any(
                 str(port["target"]) == "1455"
@@ -118,34 +191,22 @@ class ComposeModelTest(unittest.TestCase):
             self.assertEqual(tracking.read_bytes(), tracking_key)
             self.assertEqual(environment.stat().st_mode & 0o777, 0o600)
             self.assertEqual(tracking.stat().st_mode & 0o777, 0o600)
-            result = subprocess.run(
-                [
-                    str(ROOT / "infrastructure/docker/docker-compose"),
-                    "--env-file",
-                    str(environment),
-                    "--file",
-                    str(ROOT / "infrastructure/docker/docker-compose.yaml"),
-                    "--profile",
-                    "local-auth",
-                    "config",
-                    "--format",
-                    "json",
-                ],
-                env={"PATH": os.environ["PATH"]},
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=30,
+            deployment = _render_services(
+                "infrastructure/docker/docker-compose.yaml",
+                profiles=("local-auth",),
+                environment={},
+                env_file=environment,
             )
-            deployment = json.loads(result.stdout)["services"]
             self.assertEqual(
-                deployment["studio"]["environment"]["AUTH_LOCAL_LOGIN_ENABLED"],
+                mapping(deployment["studio"]["environment"])[
+                    "AUTH_LOCAL_LOGIN_ENABLED"
+                ],
                 "true",
             )
             self.assertIn("kratos", deployment)
-            values = deployment["postgres"]["environment"]
+            values = mapping(deployment["postgres"]["environment"])
             passwords = [
-                values[name]
+                text(values[name])
                 for name in (
                     "POLIS_DATABASE_PASSWORD",
                     "HYDRA_DATABASE_PASSWORD",
@@ -153,15 +214,20 @@ class ComposeModelTest(unittest.TestCase):
                     "GALADRIL_AUTH_PASSWORD",
                 )
             ]
-            self.assertTrue(all(len(value) == 64 for value in passwords))
+            for password in passwords:
+                self.assertTrue(
+                    len(password) == 64
+                    and all(digit in "0123456789abcdef" for digit in password),
+                    "Expected a generated hexadecimal password",
+                )
             self.assertEqual(len(set(passwords)), len(passwords))
 
     def test_only_gateway_receives_authentication_database_credentials(
         self,
     ) -> None:
         services = model("infrastructure/docker/docker-compose.yaml")
-        studio = services["studio"]["environment"]
-        gateway = services["gateway"]["environment"]
+        studio = mapping(services["studio"]["environment"])
+        gateway = mapping(services["gateway"]["environment"])
         self.assertNotIn("AUTH_DATABASE_URL", studio)
         self.assertIn("AUTH_DATABASE_URL", gateway)
         self.assertEqual(
@@ -176,13 +242,13 @@ class ComposeModelTest(unittest.TestCase):
         self,
     ) -> None:
         services = model("infrastructure/docker/docker-compose.yaml")
-        gateway = services["gateway"]["environment"]
-        studio = services["studio"]["environment"]
+        gateway = mapping(services["gateway"]["environment"])
+        studio = mapping(services["studio"]["environment"])
         self.assertEqual(gateway["SSO_POLIS_URL"], "http://127.0.0.1:5225")
         self.assertEqual(
             gateway["SSO_POLIS_API_KEY"], studio["AUTH_POLIS_API_KEY"]
         )
-        self.assertGreaterEqual(len(gateway["SSO_PROVISIONING_KEY"]), 32)
+        self.assertGreaterEqual(len(text(gateway["SSO_PROVISIONING_KEY"])), 32)
 
     def test_e2e_pins_the_shipped_tempo_version_and_keeps_its_restart_policy(
         self,
@@ -212,7 +278,9 @@ class ComposeModelTest(unittest.TestCase):
             sorted(name for name in shipped if name.startswith("vision")),
             ["vision"],
         )
-        self.assertEqual(shipped["vision"]["command"][-2:], ["--role", "all"])
+        self.assertEqual(
+            strings(shipped["vision"]["command"])[-2:], ["--role", "all"]
+        )
 
     def test_e2e_without_email_does_not_inherit_private_worker_keys(
         self,
@@ -221,7 +289,7 @@ class ComposeModelTest(unittest.TestCase):
         self.assertNotIn("utils-email", fixture)
         for name in ("gateway", "scribe"):
             with self.subTest(service=name):
-                environment = cast(dict[str, str], fixture[name]["environment"])
+                environment = mapping(fixture[name]["environment"])
                 self.assertFalse(environment.get("UTILS_SERVICE_URL"))
                 self.assertFalse(environment.get("UTILS_SERVICE_KEY_FILE"))
                 self.assertNotIn(
@@ -246,10 +314,10 @@ class ComposeModelTest(unittest.TestCase):
                     },
                 )
                 gateway = fixture["gateway"]
-                environment = cast(dict[str, str], gateway["environment"])
+                environment = mapping(gateway["environment"])
                 self.assertEqual(environment["SCRIBE__ENABLED"], expected)
-                self.assertNotIn("scribe", gateway["depends_on"])
-                self.assertIn("mcp", fixture["scribe"]["depends_on"])
+                self.assertNotIn("scribe", mapping(gateway["depends_on"]))
+                self.assertIn("mcp", mapping(fixture["scribe"]["depends_on"]))
 
     def test_vision_uses_shared_loopback_for_private_gol_requests(self) -> None:
         """Keeps the GOL worker channel on Envoy's loopback-only listener."""
@@ -259,7 +327,7 @@ class ComposeModelTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 vision = model(path)["vision"]
-                environment = cast(dict[str, str], vision["environment"])
+                environment = mapping(vision["environment"])
                 self.assertEqual(vision["network_mode"], "service:api-proxy")
                 self.assertEqual(
                     environment.get("GOL_GATEWAY_ENDPOINT"),
@@ -279,11 +347,11 @@ class ComposeModelTest(unittest.TestCase):
             )
         for name in ("gateway", "registry", "intake", "vision", "scribe"):
             with self.subTest(service=name):
-                shipped_dependencies = cast(
-                    dict[str, object], shipped[name].get("depends_on", {})
+                shipped_dependencies = mapping(
+                    shipped[name].get("depends_on", {})
                 )
-                fixture_dependencies = cast(
-                    dict[str, object], fixture[name].get("depends_on", {})
+                fixture_dependencies = mapping(
+                    fixture[name].get("depends_on", {})
                 )
                 for dependency, requirement in shipped_dependencies.items():
                     if name == "gateway" and dependency == "searxng":
@@ -313,25 +381,17 @@ class ComposeModelTest(unittest.TestCase):
                         fixture["api-proxy"][key],
                         shipped["api-proxy"][key],
                     )
-                volumes = cast(
-                    list[dict[str, object]], fixture["api-proxy"]["volumes"]
-                )
+                volumes = records(fixture["api-proxy"]["volumes"])
                 self.assertEqual(len(volumes), 1)
                 self.assertEqual(volumes[0]["target"], "/etc/envoy")
                 self.assertEqual(volumes[0]["source"], "e2e-proxy")
                 self.assertTrue(volumes[0]["read_only"])
         for service in fixture.values():
-            for volume in cast(
-                list[dict[str, object]], service.get("volumes", [])
-            ):
-                self.assertNotIn("subpath", volume.get("volume", {}))
+            for volume in records(service.get("volumes", [])):
+                self.assertNotIn("subpath", mapping(volume.get("volume", {})))
         self.assertEqual(
-            cast(dict[str, object], fixture["gateway"]["depends_on"])[
-                "spicedb-schema"
-            ],
-            cast(dict[str, object], shipped["gateway"]["depends_on"])[
-                "spicedb-schema"
-            ],
+            mapping(fixture["gateway"]["depends_on"])["spicedb-schema"],
+            mapping(shipped["gateway"]["depends_on"])["spicedb-schema"],
         )
 
 

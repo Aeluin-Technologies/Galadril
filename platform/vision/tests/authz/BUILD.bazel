@@ -1,4 +1,5 @@
 load("@rules_python//python:defs.bzl", "py_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
 package(default_visibility = ["//platform/vision/tests:__pkg__"])
 
@@ -25,6 +26,34 @@ py_test(
     deps = [
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/connectors/authz",
+        "@pip//authzed",
         "@pip//pytest",
+    ],
+)
+
+# gazelle:exclude test_outbox_postgres.py
+py_test(
+    name = "test_outbox_postgres",
+    size = "large",
+    srcs = ["test_outbox_postgres.py"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    legacy_create_init = False,
+    tags = [
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        "//platform/vision/src/galadril_vision/common",
+        "//platform/vision/src/galadril_vision/connectors/authz",
+        "//platform/vision/src/galadril_vision/connectors/kafka",
+        "//platform/vision/src/galadril_vision/connectors/postgres",
+        "@pip//anyio",  # keep: pytest plugin loaded at runtime
+        "@pip//psycopg",
+        "@pip//pydantic",
+        "@pip//pytest",
+        "@pip//sqlalchemy",
+        "@pip//testcontainers",
     ],
 )

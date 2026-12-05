@@ -311,7 +311,7 @@ class BuiltinStepAdapter:
         resolved = await resolve_entities_batch(
             state=self._postgres_state,
             postgres_config=config.postgres,
-            inference_results=[cast(dict[str, object], inference)],
+            inference_results=[inference],
             tenant_ids=[command.tenant_id],
             modality=str(params.get("modality") or "data"),
             threshold=identity_config.vector_similarity_midpoint
@@ -320,7 +320,7 @@ class BuiltinStepAdapter:
             resolver=self._identity_state.runtime
             if identity_config.enabled
             else None,
-            records=[cast(dict[str, object], record)],
+            records=[record],
             candidate_top_k=int(
                 params.get("candidate_top_k") or identity_config.candidate_top_k
             ),

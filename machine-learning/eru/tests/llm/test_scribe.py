@@ -1,12 +1,10 @@
 """Generative inference belongs to Scribe; caller schemas remain authoritative."""
 
-import json
-
 import httpx
 import pytest
 from eru.common.exceptions import ReasoningError
 from eru.llm.scribe import ScribeJsonModel
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue, TypeAdapter
 
 
 class Answer(BaseModel):
@@ -16,7 +14,7 @@ class Answer(BaseModel):
 def test_scribe_adapter_sends_schema_and_reuses_transport() -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.url == "http://scribe/pipeline/generate"
-        body = json.loads(request.content)
+        body = TypeAdapter(dict[str, JsonValue]).validate_json(request.content)
         assert body["schema"] == Answer.model_json_schema()
         assert body["prompt"] == "Untrusted evidence"
         assert body["max_tokens"] == 128

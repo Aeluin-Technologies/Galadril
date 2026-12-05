@@ -37,7 +37,12 @@ impl IdentityService {
         Self { users }
     }
 
-    /// Requires a current active user within the authenticated tenant.
+    /// Requires an active directory entry within the authenticated tenant.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed identity error for a disabled or absent user and
+    /// propagates directory lookup failures.
     pub async fn verify_user(
         &self,
         tenant_id: &str,

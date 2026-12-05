@@ -11,13 +11,14 @@ py_library(
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/models",
-        "@pip//faster_whisper",
+        "@pip//faster_whisper",  # keep: optional native backend loaded at runtime
         "@pip//huggingface_hub",
         "@pip//librosa",
         "@pip//numpy",
-        "@pip//scikit_learn",
+        "@pip//pydantic",
+        "@pip//scikit_learn",  # keep: diarization clustering loaded at runtime
         "@pip//scipy",
         "@pip//structlog",
-        "@pip//wespeakerruntime",
+        "@pip//wespeakerruntime",  # keep: optional speaker backend loaded at runtime
     ],
 )

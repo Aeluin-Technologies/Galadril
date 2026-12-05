@@ -93,6 +93,13 @@ fn replacement() -> String {
 }
 
 impl RedactionInput {
+    /// Bounds the request before passing private content to the redaction
+    /// worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unsupported media, invalid content size, or rules
+    /// outside the worker's supported types and limits.
     pub fn validate(&self) -> Result<()> {
         ensure!(
             matches!(self.mime.as_str(), "text/plain" | "application/pdf"),
@@ -172,6 +179,12 @@ pub enum RedactionWarning {
 }
 
 impl RedactionResult {
+    /// Decodes the output only after checking the worker's result contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for inconsistent media or review guarantees, exceeded
+    /// bounds, invalid base64, or an invalid PDF prefix.
     pub fn validate(&self, mime: &str) -> Result<Vec<u8>> {
         ensure!(
             self.mime == mime &&

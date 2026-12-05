@@ -2,12 +2,12 @@
 
 import json
 import unittest
-from collections.abc import AsyncGenerator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 from galadril_ontology import (
@@ -22,9 +22,42 @@ from galadril_ontology import (
     GolUnavailable,
     active_gol_lease,
     authorized_gol_reads,
+    make_gol_state_effect,
     protected_gol_effects,
 )
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
+
+_WIRE_OBJECT = TypeAdapter(dict[str, JsonValue])
+
+
+@asynccontextmanager
+async def mock_gateway(
+    handler: Callable[[httpx.Request], httpx.Response],
+    *,
+    worker_key_path: Path | None = None,
+) -> AsyncGenerator[GatewayGolClient, None]:
+    """Intercept the HTTP transport and close the owning Gateway client."""
+    transport = httpx.MockTransport(handler)
+    original_client = httpx.AsyncClient
+
+    def connect(
+        *, timeout: httpx.Timeout, follow_redirects: bool, trust_env: bool
+    ) -> httpx.AsyncClient:
+        return original_client(
+            timeout=timeout,
+            follow_redirects=follow_redirects,
+            trust_env=trust_env,
+            transport=transport,
+        )
+
+    client = GatewayGolClient(
+        "http://api-proxy:8082", worker_key_path=worker_key_path
+    )
+    with patch.object(httpx, "AsyncClient", side_effect=connect):
+        try:
+            yield client
+        finally:
+            await client.close()
 
 
 def lease(tenant: str = "tenant-a") -> GolLease:
@@ -61,6 +94,21 @@ class Gateway:
         if admission != "server-admission":
             raise GolDenied("GOL runtime unavailable")
         return lease(request.tenant_id)
+
+    async def resume(
+        self, request: GolRequest, lineage: str, command_id: UUID
+    ) -> str:
+        raise AssertionError("This runtime fixture must not resume a lease")
+
+    def authorized_reads(
+        self,
+        request: GolRequest,
+        selected: GolLease,
+        admission: str,
+        *,
+        effects: Sequence[GolEffect],
+    ) -> AbstractAsyncContextManager[tuple[bool, ...]]:
+        raise AssertionError("This runtime fixture must not authorize reads")
 
     @asynccontextmanager
     async def protected(
@@ -107,11 +155,6 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         request = WorkerCredential.request()
-        client = GatewayGolClient(
-            "http://gateway", worker_key_path=self.worker_key_path
-        )
-        self.addAsyncCleanup(client.close)
-        manager = GolRuntimeManager(client)
         effects = tuple(
             GolEffect(
                 operation="read",
@@ -129,7 +172,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
 
         def transport(outgoing: httpx.Request) -> httpx.Response:
             nonlocal calls
-            body = json.loads(outgoing.content)
+            body = _WIRE_OBJECT.validate_json(outgoing.content)
             if outgoing.url.path.endswith("/runtime"):
                 return httpx.Response(
                     200,
@@ -138,11 +181,15 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 )
             if "completion" in body:
                 self.assertEqual(body["completion"], "read-permit")
-                completions.append(body["succeeded"])
+                succeeded = body["succeeded"]
+                assert isinstance(succeeded, bool)
+                completions.append(succeeded)
                 return httpx.Response(200, json={"allowed": True})
             calls += 1
             self.assertIs(body["selectReadable"], True)
-            self.assertEqual(len(body["effects"]), 2)
+            requested_effects = body["effects"]
+            assert isinstance(requested_effects, list)
+            self.assertEqual(len(requested_effects), 2)
             mask = [True, False] if calls == 1 else [False, False]
             return httpx.Response(
                 200,
@@ -154,14 +201,10 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
-        original_client = httpx.AsyncClient
-        with patch.object(
-            httpx,
-            "AsyncClient",
-            side_effect=lambda **kwargs: original_client(
-                **kwargs, transport=httpx.MockTransport(transport)
-            ),
-        ):
+        async with mock_gateway(
+            transport, worker_key_path=self.worker_key_path
+        ) as client:
+            manager = GolRuntimeManager(client)
             async with manager.bind(request, admission="server-admission"):
                 async with authorized_gol_reads(
                     effects, tenant_id=request.tenant_id
@@ -184,11 +227,11 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         request = WorkerCredential.request().model_copy(
             update={"metadata_target": target}
         )
-        original_client = httpx.AsyncClient
 
         def transport(outgoing: httpx.Request) -> httpx.Response:
             self.assertEqual(
-                json.loads(outgoing.content)["metadataTarget"], target
+                _WIRE_OBJECT.validate_json(outgoing.content)["metadataTarget"],
+                target,
             )
             self.assertEqual(
                 outgoing.extensions["timeout"],
@@ -200,24 +243,9 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 | {"contextId": "admitted-context"},
             )
 
-        def connect(
-            *,
-            timeout: float | httpx.Timeout,
-            follow_redirects: bool,
-            trust_env: bool,
-        ) -> httpx.AsyncClient:
-            return original_client(
-                timeout=timeout,
-                follow_redirects=follow_redirects,
-                trust_env=trust_env,
-                transport=httpx.MockTransport(transport),
-            )
-
-        client = GatewayGolClient(
-            "http://api-proxy:8082", worker_key_path=self.worker_key_path
-        )
-        self.addAsyncCleanup(client.close)
-        with patch.object(httpx, "AsyncClient", side_effect=connect):
+        async with mock_gateway(
+            transport, worker_key_path=self.worker_key_path
+        ) as client:
             self.assertEqual(
                 await client.open(request, "private admission"), lease()
             )
@@ -237,7 +265,9 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                     },
                     text="protected response",
                 )
-            self.assertNotIn("metadataTarget", json.loads(request.content))
+            self.assertNotIn(
+                "metadataTarget", _WIRE_OBJECT.validate_json(request.content)
+            )
             raise httpx.ReadTimeout(
                 "protected transport details", request=request
             )
@@ -245,33 +275,32 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         request = WorkerCredential.request().model_copy(
             update={"metadata_target": "communication.mail::Message"}
         )
-        client = GatewayGolClient(
-            "http://api-proxy:8082", worker_key_path=self.worker_key_path
-        )
-        self.addAsyncCleanup(client.close)
-        client._client = httpx.AsyncClient(
-            transport=httpx.MockTransport(transport)
-        )
-        with self.assertLogs("galadril_ontology.client", "WARNING") as logs:
-            with self.assertRaises(GolDenied) as denied:
-                await client.open(request, "private admission")
-            self.assertEqual(denied.exception.diagnostic_code, "access_denied")
-            self.assertEqual(denied.exception.occurrence_id, occurrence)
-            with self.assertRaises(GolUnavailable):
-                async with client.protected(
-                    request,
-                    lease(),
-                    "private admission",
-                    effects=(
-                        GolEffect(
-                            operation="transfer",
-                            target="communication.mail::Message",
-                            destination="kafka",
-                            purpose="pipeline_dispatch",
+        async with mock_gateway(
+            transport,
+            worker_key_path=self.worker_key_path,
+        ) as client:
+            with self.assertLogs("galadril_ontology.client", "WARNING") as logs:
+                with self.assertRaises(GolDenied) as denied:
+                    await client.open(request, "private admission")
+                self.assertEqual(
+                    denied.exception.diagnostic_code, "access_denied"
+                )
+                self.assertEqual(denied.exception.occurrence_id, occurrence)
+                with self.assertRaises(GolUnavailable):
+                    async with client.protected(
+                        request,
+                        lease(),
+                        "private admission",
+                        effects=(
+                            GolEffect(
+                                operation="transfer",
+                                target="communication.mail::Message",
+                                destination="kafka",
+                                purpose="pipeline_dispatch",
+                            ),
                         ),
-                    ),
-                ):
-                    self.fail("An unavailable permit cannot reach I/O")
+                    ):
+                        self.fail("An unavailable permit cannot reach I/O")
         self.assertEqual(
             [
                 (
@@ -305,19 +334,94 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 | {"contextId": "admitted-context"},
             )
 
-        client = GatewayGolClient(
-            "http://api-proxy:8082", worker_key_path=self.worker_key_path
-        )
-        self.addAsyncCleanup(client.close)
-        client._client = httpx.AsyncClient(
-            transport=httpx.MockTransport(transport)
-        )
-        self.assertEqual(
-            await client.open(WorkerCredential.request(), "private admission"),
-            lease(),
-        )
+        async with mock_gateway(
+            transport,
+            worker_key_path=self.worker_key_path,
+        ) as client:
+            self.assertEqual(
+                await client.open(
+                    WorkerCredential.request(), "private admission"
+                ),
+                lease(),
+            )
         first, second = bodies
         self.assertEqual(first, second)
+
+    async def test_gateway_error_correlates_only_valid_paired_headers(
+        self,
+    ) -> None:
+        code = "x-galadril-error-code"
+        occurrence = "x-galadril-error-occurrence-id"
+        identifier = str(uuid4())
+        cases = (
+            {code: "access_denied"},
+            {occurrence: identifier},
+            {code: "Access denied", occurrence: identifier},
+            {code: "access_denied", occurrence: "z" * 36},
+        )
+        for headers in cases:
+            with self.subTest(headers=headers):
+                async with mock_gateway(
+                    lambda _, headers=headers: httpx.Response(
+                        403, headers=headers
+                    ),
+                    worker_key_path=self.worker_key_path,
+                ) as client:
+                    with self.assertRaises(GolDenied) as failure:
+                        await client.open(
+                            WorkerCredential.request(), "private admission"
+                        )
+                self.assertIsNone(failure.exception.diagnostic_code)
+                self.assertIsNone(failure.exception.occurrence_id)
+
+    async def test_resume_requires_lineage_and_runs_outside_a_bound_scope(
+        self,
+    ) -> None:
+        command = uuid4()
+        request = WorkerCredential.request()
+        resume_requests: list[dict[str, JsonValue]] = []
+
+        def transport(outgoing: httpx.Request) -> httpx.Response:
+            self.assertEqual(outgoing.url.path, "/internal/gol/runtime")
+            body = _WIRE_OBJECT.validate_json(outgoing.content)
+            if "lineage" not in body:
+                return httpx.Response(
+                    200,
+                    json=lease().model_dump(mode="json", by_alias=True)
+                    | {"contextId": "admitted-context"},
+                )
+
+            resume_requests.append(body)
+            admission = "a" * 32 if len(resume_requests) == 1 else "incomplete"
+            return httpx.Response(200, json={"admission": admission})
+
+        async with mock_gateway(
+            transport, worker_key_path=self.worker_key_path
+        ) as client:
+            manager = GolRuntimeManager(client)
+            with self.assertRaises(GolDenied):
+                await manager.resume(request, "", command)
+            async with manager.bind(request, admission="server-admission"):
+                with self.assertRaises(GolDenied):
+                    await manager.resume(request, "lineage", command)
+            self.assertEqual(resume_requests, [])
+
+            self.assertEqual(
+                await manager.resume(request, "lineage", command), "a" * 32
+            )
+            with self.assertRaises(GolUnavailable):
+                await manager.resume(request, "lineage", command)
+
+        scoped_resume = {
+            "tenantId": "tenant-a",
+            "pipelineId": "p",
+            "pipelineRevisionId": "r",
+            "blockId": "b",
+            "sourceObjectId": "raw:tenant-a/source/object",
+            "lineage": "lineage",
+            "commandId": str(command),
+        }
+        self.assertEqual(resume_requests, [scoped_resume, scoped_resume])
 
     async def test_new_instance_ids_are_bound_to_the_admitted_source(
         self,
@@ -366,9 +470,9 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         )
         writes: list[str] = []
         async with manager.bind(request, admission="server-admission"):
-            self.assertEqual(
-                active_gol_lease().symbols[0].kind, GolSymbolKind.ENTITY
-            )
+            selected = active_gol_lease()
+            assert selected is not None
+            self.assertEqual(selected.symbols[0].kind, GolSymbolKind.ENTITY)
             async with manager.protected(
                 (
                     GolEffect(
@@ -436,6 +540,124 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(writes, [])
         self.assertEqual(gateway.calls, 1)
 
+    async def test_inherited_calculation_expires_when_its_owner_exits(
+        self,
+    ) -> None:
+        import asyncio
+
+        gateway = Gateway()
+        manager = GolRuntimeManager(gateway)
+        effect = GolEffect(
+            operation="write",
+            target="communication.mail::Message",
+            destination="eskg",
+            purpose="persistence",
+            proposal={"subject": "approved"},
+            instanceId="message-one",
+        )
+        owner_exited = asyncio.Event()
+
+        async def structured_child() -> None:
+            self.assertEqual(active_gol_lease(), lease())
+            async with protected_gol_effects((effect,)) as receipts:
+                self.assertEqual(receipts, ("signed-receipt",))
+
+        async def delayed_child() -> None:
+            await owner_exited.wait()
+            self.assertIsNone(active_gol_lease())
+            with self.assertRaises(GolDenied):
+                async with manager.protected((effect,)):
+                    self.fail("An expired calculation cannot start a write")
+
+        async with manager.bind(
+            WorkerCredential.request(), admission="server-admission"
+        ):
+            async with asyncio.TaskGroup() as group:
+                group.create_task(structured_child())
+            delayed = asyncio.create_task(delayed_child())
+        owner_exited.set()
+        await delayed
+        self.assertEqual(gateway.calls, 1)
+
+    async def test_inherited_calculation_expires_while_awaiting_an_effect(
+        self,
+    ) -> None:
+        import asyncio
+
+        async def verify_expiration(*, read: bool) -> None:
+            waiting, release = asyncio.Event(), asyncio.Event()
+
+            async def wait_for_owner() -> None:
+                waiting.set()
+                await release.wait()
+
+            class DelayedGateway(Gateway):
+                @asynccontextmanager
+                async def protected(
+                    self,
+                    request: GolRequest,
+                    selected: GolLease,
+                    admission: str,
+                    *,
+                    effects: Sequence[GolEffect],
+                ) -> AsyncGenerator[tuple[str, ...], None]:
+                    async with super().protected(
+                        request, selected, admission, effects=effects
+                    ) as receipts:
+                        await wait_for_owner()
+                        yield receipts
+
+                @asynccontextmanager
+                async def authorized_reads(
+                    self,
+                    request: GolRequest,
+                    selected: GolLease,
+                    admission: str,
+                    *,
+                    effects: Sequence[GolEffect],
+                ) -> AsyncGenerator[tuple[bool, ...], None]:
+                    await wait_for_owner()
+                    yield (True,)
+
+            manager = GolRuntimeManager(DelayedGateway())
+            effects = (
+                GolEffect(
+                    operation="read" if read else "write",
+                    target="communication.mail::Message",
+                    destination="identity_state" if read else "eskg",
+                    purpose="identity_resolution" if read else "persistence",
+                    proposal={"subject": "approved"},
+                    instanceId="message-one",
+                    receipt="signed-value" if read else None,
+                ),
+            )
+
+            async def child() -> None:
+                effect_scope = (
+                    manager.authorized_reads(effects)
+                    if read
+                    else manager.protected(effects)
+                )
+                with self.assertRaises(GolDenied):
+                    async with effect_scope:
+                        self.fail(
+                            "Only a live calculation can enter an effect scope"
+                        )
+
+            try:
+                async with manager.bind(
+                    WorkerCredential.request(), admission="server-admission"
+                ):
+                    pending = asyncio.create_task(child())
+                    await asyncio.wait_for(waiting.wait(), timeout=5)
+            finally:
+                release.set()
+            await pending
+
+        for read in (False, True):
+            with self.subTest(read=read):
+                await verify_expiration(read=read)
+
     async def test_projection_contains_no_admission_or_runtime_context(
         self,
     ) -> None:
@@ -493,18 +715,13 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
             httpx.Response(200, json={"secret_field_name": "hidden"}),
             httpx.Response(403, text="secret_field_name"),
         ):
-            client = GatewayGolClient(
-                "http://api-proxy:8082", worker_key_path=self.worker_key_path
-            )
-            client._client = httpx.AsyncClient(
-                transport=httpx.MockTransport(
-                    lambda _, selected=response: selected
-                )
-            )
-            with self.assertRaises((GolDenied, GolUnavailable)) as failure:
-                await client.open(request, "server-admission")
-            self.assertNotIn("secret_field_name", str(failure.exception))
-            await client.close()
+            async with mock_gateway(
+                lambda _, selected=response: selected,
+                worker_key_path=self.worker_key_path,
+            ) as client:
+                with self.assertRaises((GolDenied, GolUnavailable)) as failure:
+                    await client.open(request, "server-admission")
+                self.assertNotIn("secret_field_name", str(failure.exception))
 
     async def test_legacy_symbol_identifiers_are_rejected(self) -> None:
         invalid = lease().model_dump()
@@ -547,6 +764,39 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 ):
                     self.fail("A missing proposal cannot reach I/O")
 
+    async def test_state_effect_requires_a_live_matching_ontology_selector(
+        self,
+    ) -> None:
+        gateway = Gateway()
+        manager = GolRuntimeManager(gateway)
+        request = WorkerCredential.request()
+        target = "communication.mail::Message"
+
+        def state_effect(tenant: str, *, derived: bool = False) -> GolEffect:
+            return make_gol_state_effect(
+                operation="write",
+                tenant_id=tenant,
+                destination="eskg",
+                purpose="persistence",
+                proposal={"length": 12},
+                instance_id="message",
+                derived=derived,
+            )
+
+        with self.assertRaises(GolDenied):
+            state_effect(request.tenant_id)
+        async with manager.bind(
+            request,
+            GolBlockContract(state_symbol_key=target),
+            admission="server-admission",
+        ):
+            self.assertEqual(state_effect(request.tenant_id).target, target)
+            with self.assertRaises(GolDenied):
+                state_effect("tenant-b")
+            with self.assertRaises(GolDenied):
+                state_effect(request.tenant_id, derived=True)
+        self.assertEqual(gateway.calls, 0)
+
     async def test_proposals_reject_non_json_or_excessive_values_before_network(
         self,
     ) -> None:
@@ -571,13 +821,10 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
             {"value": "x" * (128 * 1024)},
         )
         for proposal in invalid_proposals:
-            client = GatewayGolClient(
-                "http://api-proxy:8082", worker_key_path=self.worker_key_path
-            )
-            client._client = httpx.AsyncClient(
-                transport=httpx.MockTransport(reject)
-            )
-            try:
+            async with mock_gateway(
+                reject,
+                worker_key_path=self.worker_key_path,
+            ) as client:
                 with self.assertRaises(GolDenied):
                     async with client.protected(
                         request,
@@ -595,11 +842,11 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                         ),
                     ):
                         self.fail("Invalid proposals cannot reach I/O")
-            finally:
-                await client.close()
         self.assertEqual(calls, [])
 
-    async def test_allowed_without_receipt_cannot_reach_a_write(self) -> None:
+    async def test_missing_write_receipt_finishes_the_permit_as_a_failure(
+        self,
+    ) -> None:
         request = GolRequest(
             tenantId="tenant-a",
             pipelineId="p",
@@ -607,43 +854,268 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
             blockId="b",
             sourceObjectId="raw:tenant-a/source/object",
         )
-        client = GatewayGolClient(
-            "http://api-proxy:8082", worker_key_path=self.worker_key_path
+        effect = GolEffect(
+            operation="write",
+            target="communication.mail::Message",
+            destination="eskg",
+            purpose="persistence",
+            proposal={"subject": "approved"},
+            instanceId="message-one",
         )
-        client._client = httpx.AsyncClient(
-            transport=httpx.MockTransport(
-                lambda _: httpx.Response(
-                    200,
-                    json={
-                        "allowed": True,
-                        "permit": "held",
-                        "receipts": [None],
+        for finish_status in (200, 503):
+            with self.subTest(finish_status=finish_status):
+                requests: list[dict[str, JsonValue]] = []
+
+                def transport(
+                    outgoing: httpx.Request,
+                    *,
+                    requests: list[dict[str, JsonValue]] = requests,
+                    finish_status: int = finish_status,
+                ) -> httpx.Response:
+                    self.assertEqual(outgoing.url.path, "/internal/gol/effect")
+                    document = _WIRE_OBJECT.validate_json(outgoing.content)
+                    requests.append(document)
+                    if "completion" in document:
+                        return httpx.Response(
+                            finish_status, json={"allowed": True}
+                        )
+                    return httpx.Response(
+                        200,
+                        json={
+                            "allowed": True,
+                            "permit": "held",
+                            "receipts": [None],
+                        },
+                    )
+
+                async with mock_gateway(
+                    transport, worker_key_path=self.worker_key_path
+                ) as client:
+                    with self.assertRaisesRegex(
+                        GolDenied, "permit unavailable"
+                    ):
+                        async with client.protected(
+                            request,
+                            lease(),
+                            "server-admission",
+                            effects=(effect,),
+                        ):
+                            self.fail(
+                                "An incomplete permit cannot authorize a write"
+                            )
+
+                self.assertEqual(len(requests), 2)
+                begin, finish = requests
+                scope = {
+                    "tenantId": "tenant-a",
+                    "pipelineId": "p",
+                    "pipelineRevisionId": "r",
+                    "blockId": "b",
+                    "sourceObjectId": "raw:tenant-a/source/object",
+                    "admission": "server-admission",
+                    "contextId": "admitted-context",
+                    "generationId": "generation-one",
+                }
+                self.assertEqual(
+                    begin,
+                    {
+                        **scope,
+                        "effects": [
+                            effect.model_dump(
+                                mode="json", by_alias=True, exclude_none=True
+                            )
+                        ],
                     },
                 )
+                self.assertEqual(
+                    finish, {**scope, "completion": "held", "succeeded": False}
+                )
+
+    async def test_effect_batch_enforces_the_exact_encoded_byte_budget(
+        self,
+    ) -> None:
+        request = WorkerCredential.request()
+        selected = lease()
+
+        def batch(first: str, second: str) -> tuple[GolEffect, ...]:
+            return tuple(
+                GolEffect(
+                    operation="write",
+                    target="communication.mail::Message",
+                    destination="eskg",
+                    purpose="persistence",
+                    instanceId=f"message-{index}",
+                    proposal={"text": value},
+                )
+                for index, value in enumerate((first, second))
             )
+
+        empty_body = {
+            **request.model_dump(by_alias=True),
+            "admission": "server-admission",
+            "contextId": selected.context_id,
+            "generationId": selected.generation_id,
+            "effects": [
+                effect.model_dump(mode="json", by_alias=True, exclude_none=True)
+                for effect in batch("", "")
+            ],
+        }
+        overhead = len(
+            json.dumps(
+                empty_body, ensure_ascii=False, separators=(",", ":")
+            ).encode()
         )
-        writes: list[str] = []
-        try:
-            with self.assertRaises(GolDenied):
+        remaining = 160 * 1024 - overhead
+        first = "é" * (remaining // 4)
+        second = "x" * (remaining - len(first.encode()))
+        begin_lengths: list[int] = []
+
+        def transport(outgoing: httpx.Request) -> httpx.Response:
+            body = _WIRE_OBJECT.validate_json(outgoing.content)
+            if "completion" in body:
+                self.assertIs(body["succeeded"], True)
+                return httpx.Response(200, json={"allowed": True})
+
+            begin_lengths.append(len(outgoing.content))
+            return httpx.Response(
+                200,
+                json={
+                    "allowed": True,
+                    "permit": "held",
+                    "receipts": ["first-receipt", "second-receipt"],
+                },
+            )
+
+        async with mock_gateway(
+            transport, worker_key_path=self.worker_key_path
+        ) as client:
+            async with client.protected(
+                request,
+                selected,
+                "server-admission",
+                effects=batch(first, second),
+            ) as receipts:
+                self.assertEqual(receipts, ("first-receipt", "second-receipt"))
+            with self.assertRaisesRegex(GolDenied, "batch exceeds limit"):
                 async with client.protected(
                     request,
-                    lease(),
+                    selected,
                     "server-admission",
-                    effects=(
-                        GolEffect(
-                            operation="write",
-                            target="communication.mail::Message",
-                            destination="eskg",
-                            purpose="persistence",
-                            proposal={"subject": "approved"},
-                            instanceId="message-one",
-                        ),
-                    ),
-                ) as receipts:
-                    writes.append(str(receipts))
-        finally:
-            await client.close()
-        self.assertEqual(writes, [])
+                    effects=batch(first, second + "x"),
+                ):
+                    self.fail("An oversized batch cannot reach the Gateway")
+        self.assertEqual(begin_lengths, [160 * 1024])
+
+    async def test_mixed_effects_keep_receipts_in_request_order(self) -> None:
+        effects = (
+            GolEffect(
+                operation="read",
+                target="communication.mail::Message",
+                destination="identity_state",
+                purpose="identity_resolution",
+                instanceId="message-one",
+                proposal={"subject": "existing"},
+                receipt="read-receipt",
+            ),
+            GolEffect(
+                operation="write",
+                target="communication.mail::Message",
+                destination="eskg",
+                purpose="persistence",
+                instanceId="message-one",
+                proposal={"subject": "approved"},
+            ),
+        )
+        completions: list[JsonValue] = []
+
+        def transport(outgoing: httpx.Request) -> httpx.Response:
+            body = _WIRE_OBJECT.validate_json(outgoing.content)
+            if "completion" in body:
+                completions.append(body["succeeded"])
+                return httpx.Response(200, json={"allowed": True})
+
+            receipts = (
+                [None, "write-receipt"]
+                if not completions
+                else ["read-receipt", None]
+            )
+            return httpx.Response(
+                200,
+                json={"allowed": True, "permit": "held", "receipts": receipts},
+            )
+
+        async with mock_gateway(
+            transport, worker_key_path=self.worker_key_path
+        ) as client:
+            request = WorkerCredential.request()
+            async with client.protected(
+                request, lease(), "server-admission", effects=effects
+            ) as receipts:
+                self.assertEqual(receipts, (None, "write-receipt"))
+            with self.assertRaises(GolDenied):
+                async with client.protected(
+                    request, lease(), "server-admission", effects=effects
+                ):
+                    self.fail(
+                        "A receipt for the read does not authorize the write"
+                    )
+        self.assertEqual(completions, [True, False])
+
+    async def test_misaligned_read_mask_finishes_without_releasing_values(
+        self,
+    ) -> None:
+        effect = GolEffect(
+            operation="read",
+            target="communication.mail::Message",
+            destination="identity_state",
+            purpose="identity_resolution",
+            instanceId="message-one",
+            proposal={"length": 12},
+            receipt="signed-value",
+        )
+        mismatched_masks: tuple[list[bool], ...] = ([], [True, False])
+        for allowed_reads in mismatched_masks:
+            with self.subTest(allowed_reads=allowed_reads):
+                completions: list[JsonValue] = []
+
+                def transport(
+                    outgoing: httpx.Request,
+                    *,
+                    completions: list[JsonValue] = completions,
+                    allowed_reads: list[bool] = allowed_reads,
+                ) -> httpx.Response:
+                    body = _WIRE_OBJECT.validate_json(outgoing.content)
+                    if "completion" in body:
+                        self.assertEqual(body["completion"], "read-permit")
+                        completions.append(body["succeeded"])
+                        return httpx.Response(200, json={"allowed": True})
+                    self.assertIs(body["selectReadable"], True)
+                    return httpx.Response(
+                        200,
+                        json={
+                            "allowed": True,
+                            "permit": "read-permit",
+                            "receipts": [None],
+                            "allowedReads": allowed_reads,
+                        },
+                    )
+
+                async with mock_gateway(
+                    transport, worker_key_path=self.worker_key_path
+                ) as client:
+                    with self.assertRaisesRegex(
+                        GolDenied, "read selection unavailable"
+                    ):
+                        async with client.authorized_reads(
+                            WorkerCredential.request(),
+                            lease(),
+                            "server-admission",
+                            effects=(effect,),
+                        ):
+                            self.fail(
+                                "A misaligned mask cannot authorize a read"
+                            )
+                self.assertEqual(completions, [False])
 
 
 class WorkerCredential(unittest.IsolatedAsyncioTestCase):
@@ -651,19 +1123,13 @@ class WorkerCredential(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_worker_key_denies_before_network(self) -> None:
         calls: list[str] = []
-        client = GatewayGolClient("http://api-proxy:8082")
-        client._client = httpx.AsyncClient(
-            transport=httpx.MockTransport(
-                lambda request: (
-                    calls.append(request.url.path) or httpx.Response(200)
-                )
-            )
-        )
-        try:
+        async with mock_gateway(
+            lambda request: (
+                calls.append(request.url.path) or httpx.Response(200)
+            ),
+        ) as client:
             with self.assertRaises(GolDenied):
                 await client.open(self.request(), "server-admission")
-        finally:
-            await client.close()
         self.assertEqual(calls, [])
 
     async def test_invalid_worker_key_is_bounded_and_not_disclosed(
@@ -673,25 +1139,17 @@ class WorkerCredential(unittest.IsolatedAsyncioTestCase):
             with TemporaryDirectory() as directory:
                 path = Path(directory) / "worker-key"
                 path.write_bytes(value)
-                client = GatewayGolClient(
-                    "http://api-proxy:8082", worker_key_path=path
-                )
                 calls: list[str] = []
-                client._client = httpx.AsyncClient(
-                    transport=httpx.MockTransport(
-                        lambda request, calls=calls: (
-                            calls.append(request.url.path)
-                            or httpx.Response(200)
-                        )
-                    )
-                )
-                try:
+                async with mock_gateway(
+                    lambda request, calls=calls: (
+                        calls.append(request.url.path) or httpx.Response(200)
+                    ),
+                    worker_key_path=path,
+                ) as client:
                     with self.assertRaises(GolDenied) as failure:
                         await client.open(self.request(), "server-admission")
                     self.assertNotIn(directory, str(failure.exception))
                     self.assertNotIn("private-key", str(failure.exception))
-                finally:
-                    await client.close()
                 self.assertEqual(calls, [])
 
     async def test_both_routes_authenticate_and_refresh_the_operator_key(
@@ -717,9 +1175,7 @@ class WorkerCredential(unittest.IsolatedAsyncioTestCase):
                             "contextId": "admitted-context",
                         },
                     )
-                import json
-
-                if "effects" in json.loads(request.content):
+                if "effects" in _WIRE_OBJECT.validate_json(request.content):
                     return httpx.Response(
                         200,
                         json={
@@ -730,13 +1186,10 @@ class WorkerCredential(unittest.IsolatedAsyncioTestCase):
                     )
                 return httpx.Response(200, json={"allowed": True})
 
-            client = GatewayGolClient(
-                "http://api-proxy:8082", worker_key_path=path
-            )
-            client._client = httpx.AsyncClient(
-                transport=httpx.MockTransport(response)
-            )
-            try:
+            async with mock_gateway(
+                response,
+                worker_key_path=path,
+            ) as client:
                 await client.open(self.request(), "server-admission")
                 path.write_bytes(b"r" * 32)
                 async with client.protected(
@@ -753,8 +1206,6 @@ class WorkerCredential(unittest.IsolatedAsyncioTestCase):
                     ),
                 ):
                     pass
-            finally:
-                await client.close()
             self.assertEqual(
                 calls,
                 [
@@ -769,38 +1220,29 @@ class WorkerCredential(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "worker-key"
             path.write_bytes(b"r" * 32)
-            client = GatewayGolClient(
-                "http://api-proxy:8082", worker_key_path=path
-            )
-            client._client = httpx.AsyncClient(
-                transport=httpx.MockTransport(
-                    lambda _: httpx.Response(503, text="private-backend-error")
-                )
-            )
-            try:
+            async with mock_gateway(
+                lambda _: httpx.Response(503, text="private-backend-error"),
+                worker_key_path=path,
+            ) as client:
                 with self.assertRaises(GolUnavailable) as failure:
                     await client.open(self.request(), "server-admission")
                 self.assertNotIn(
                     "private-backend-error", str(failure.exception)
                 )
-            finally:
-                await client.close()
 
     async def test_batch_permit_encloses_actual_io_and_completes_on_failure(
         self,
     ) -> None:
-        import json
-
         async def run_case(fail: bool) -> None:
             with TemporaryDirectory() as directory:
                 path = Path(directory) / "worker-key"
                 path.write_bytes(b"t" * 32)
-                messages: list[dict[str, object]] = []
+                messages: list[dict[str, JsonValue]] = []
                 held = False
 
                 def response(request: httpx.Request) -> httpx.Response:
                     nonlocal held
-                    body = json.loads(request.content)
+                    body = _WIRE_OBJECT.validate_json(request.content)
                     messages.append(body)
                     if "effects" in body:
                         held = True
@@ -817,44 +1259,39 @@ class WorkerCredential(unittest.IsolatedAsyncioTestCase):
                     held = False
                     return httpx.Response(200, json={"allowed": True})
 
-                client = GatewayGolClient(
-                    "http://api-proxy:8082", worker_key_path=path
-                )
-                client._client = httpx.AsyncClient(
-                    transport=httpx.MockTransport(response)
-                )
-                io: list[str] = []
+                async with mock_gateway(
+                    response,
+                    worker_key_path=path,
+                ) as client:
+                    io: list[str] = []
 
-                async def perform() -> None:
-                    async with client.protected(
-                        self.request(),
-                        lease(),
-                        "server-admission",
-                        effects=(
-                            {
-                                "operation": "write",
-                                "target": "communication.mail::Message",
-                                "destination": "eskg",
-                                "purpose": "persistence",
-                                "instanceId": "message-one",
-                                "proposal": {"subject": "approved"},
-                            },
-                        ),
-                    ) as receipts:
-                        self.assertTrue(held)
-                        self.assertEqual(receipts, ("signed-receipt",))
-                        io.append("actual-write")
-                        if fail:
-                            raise RuntimeError("private-database-failure")
+                    async def perform() -> None:
+                        async with client.protected(
+                            self.request(),
+                            lease(),
+                            "server-admission",
+                            effects=(
+                                {
+                                    "operation": "write",
+                                    "target": "communication.mail::Message",
+                                    "destination": "eskg",
+                                    "purpose": "persistence",
+                                    "instanceId": "message-one",
+                                    "proposal": {"subject": "approved"},
+                                },
+                            ),
+                        ) as receipts:
+                            self.assertTrue(held)
+                            self.assertEqual(receipts, ("signed-receipt",))
+                            io.append("actual-write")
+                            if fail:
+                                raise RuntimeError("private-database-failure")
 
-                try:
                     if fail:
                         with self.assertRaises(RuntimeError):
                             await perform()
                     else:
                         await perform()
-                finally:
-                    await client.close()
                 self.assertFalse(held)
                 self.assertEqual(io, ["actual-write"])
                 self.assertEqual(len(messages), 2)
@@ -867,18 +1304,13 @@ class WorkerCredential(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "worker-key"
             path.write_bytes(b"t" * 32)
-            client = GatewayGolClient(
-                "http://api-proxy:8082", worker_key_path=path
-            )
-            client._client = httpx.AsyncClient(
-                transport=httpx.MockTransport(
-                    lambda _: httpx.Response(
-                        200, json={"allowed": True, "receipts": ["signed"]}
-                    )
-                )
-            )
-            io: list[str] = []
-            try:
+            async with mock_gateway(
+                lambda _: httpx.Response(
+                    200, json={"allowed": True, "receipts": ["signed"]}
+                ),
+                worker_key_path=path,
+            ) as client:
+                io: list[str] = []
                 with self.assertRaises(GolDenied):
                     async with client.protected(
                         self.request(),
@@ -896,15 +1328,12 @@ class WorkerCredential(unittest.IsolatedAsyncioTestCase):
                         ),
                     ):
                         io.append("forbidden")
-            finally:
-                await client.close()
             self.assertEqual(io, [])
 
     async def test_cancellation_reports_failure_before_releasing_the_permit(
         self,
     ) -> None:
         import asyncio
-        import json
 
         with TemporaryDirectory() as directory:
             path = Path(directory) / "worker-key"
@@ -914,7 +1343,7 @@ class WorkerCredential(unittest.IsolatedAsyncioTestCase):
             completed: list[bool] = []
 
             def response(request: httpx.Request) -> httpx.Response:
-                body = json.loads(request.content)
+                body = _WIRE_OBJECT.validate_json(request.content)
                 if "effects" in body:
                     return httpx.Response(
                         200,
@@ -924,41 +1353,38 @@ class WorkerCredential(unittest.IsolatedAsyncioTestCase):
                             "receipts": [None],
                         },
                     )
-                completed.append(body["succeeded"])
+                succeeded = body["succeeded"]
+                assert isinstance(succeeded, bool)
+                completed.append(succeeded)
                 return httpx.Response(200, json={"allowed": True})
 
-            client = GatewayGolClient(
-                "http://api-proxy:8082", worker_key_path=path
-            )
-            client._client = httpx.AsyncClient(
-                transport=httpx.MockTransport(response)
-            )
+            async with mock_gateway(
+                response,
+                worker_key_path=path,
+            ) as client:
 
-            async def run() -> None:
-                async with client.protected(
-                    self.request(),
-                    lease(),
-                    "server-admission",
-                    effects=(
-                        {
-                            "operation": "transfer",
-                            "target": "communication.mail::Message",
-                            "destination": "kafka",
-                            "purpose": "pipeline_dispatch",
-                        },
-                    ),
-                ):
-                    started.set()
-                    await blocked.wait()
+                async def run() -> None:
+                    async with client.protected(
+                        self.request(),
+                        lease(),
+                        "server-admission",
+                        effects=(
+                            {
+                                "operation": "transfer",
+                                "target": "communication.mail::Message",
+                                "destination": "kafka",
+                                "purpose": "pipeline_dispatch",
+                            },
+                        ),
+                    ):
+                        started.set()
+                        await blocked.wait()
 
-            task = asyncio.create_task(run())
-            try:
+                task = asyncio.create_task(run())
                 await started.wait()
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await task
-            finally:
-                await client.close()
             self.assertEqual(completed, [False])
 
     @staticmethod

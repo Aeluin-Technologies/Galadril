@@ -1,26 +1,14 @@
 <script setup lang="ts">
 import { useOnboardingStore } from "~/stores/useOnboarding";
-import { pipelinePalette } from "~/utils/pipeline-visuals";
 import type { PluginBlock } from "~/utils/plugin-blocks";
-import { VueFlow, type NodeProps } from "@vue-flow/core";
-import {
-  MagnifyingGlassPlusIcon,
-  MagnifyingGlassMinusIcon,
-  ArrowsPointingOutIcon,
-} from "@heroicons/vue/24/outline";
-import { Background } from "@vue-flow/background";
-import { Controls } from "@vue-flow/controls";
-import "@vue-flow/core/dist/style.css";
-import "@vue-flow/core/dist/theme-default.css";
-import "@vue-flow/controls/dist/style.css";
 import { usePipelineEditor } from "~/composables/usePipelineEditor";
-import type { EditorNodeData } from "~/composables/usePipelineEditor";
 import type {
   AuthoringCommand,
   NodeConfig,
   PipelineArtifact,
   StepKind,
 } from "~/utils/pipeline";
+import type { EditorCanvasHandle } from "./EditorCanvas";
 const { locale, t } = useI18n();
 const props = defineProps<{ pipelineId?: string }>();
 const { session } = useAccount();
@@ -46,7 +34,7 @@ const identifier = ref(
 );
 useHead(() => ({ htmlAttrs: { lang: locale.value } }));
 const editor = usePipelineEditor();
-const { flow, canvas } = usePipelineViewport();
+const canvas = useTemplateRef<EditorCanvasHandle>("canvas");
 const { name, nodes, edges, failure, validated, canUndo, canRedo } = editor;
 const savedGraph = ref("");
 const draftDefinition = computed(() => editor.draft());
@@ -296,16 +284,14 @@ function linked(artifact: PipelineArtifact, inputSource: string) {
     failure.value = true;
   }
 }
-function configure(id: string) {
+const configure = (id: string) => {
   view.value = "edit";
-  const selectedNode = flow.findNode(id);
-  if (selectedNode) flow.addSelectedNodes([selectedNode]);
-  void nextTick(() => flow.fitView({ nodes: [id], padding: 0.7, maxZoom: 1 }));
+  canvas.value?.revealNode(id);
   configurationVersion.value++;
   failure.value = false;
   selected.value = id;
   configuring.value = true;
-}
+};
 function save(config: NodeConfig, upstream: string, branch: string) {
   if (!selected.value) return;
   try {
@@ -314,7 +300,7 @@ function save(config: NodeConfig, upstream: string, branch: string) {
     failure.value = true;
   }
 }
-function keyboard(event: KeyboardEvent) {
+const keyboard = (event: KeyboardEvent) => {
   if (
     event.target instanceof HTMLElement &&
     event.target.closest(
@@ -330,39 +316,32 @@ function keyboard(event: KeyboardEvent) {
     else editor.undo();
   } else if (modifier && key === "a") {
     event.preventDefault();
-    flow.addSelectedNodes(flow.getNodes.value);
-    flow.addSelectedEdges(flow.getEdges.value);
+    canvas.value?.selectAll();
   } else if (event.key === "Delete" || event.key === "Backspace") {
     event.preventDefault();
-    const selectedNodes = new Set(
-      flow.getNodes.value
-        .filter((node) => node.selected)
-        .map((node) => node.id),
-    );
-    const selectedEdges = new Set(
-      flow.getEdges.value
-        .filter((edge) => edge.selected)
-        .map((edge) => edge.id),
-    );
-    if (!selectedNodes.size && !selectedEdges.size) return;
-    nodes.value = nodes.value.filter((node) => !selectedNodes.has(node.id));
+    const selection = canvas.value?.selection();
+    if (!selection || (!selection.nodeIds.size && !selection.edgeIds.size))
+      return;
+
+    const { nodeIds, edgeIds } = selection;
+    nodes.value = nodes.value.filter((node) => !nodeIds.has(node.id));
     edges.value = edges.value.filter(
       (edge) =>
-        !selectedNodes.has(edge.source) &&
-        !selectedNodes.has(edge.target) &&
-        !selectedEdges.has(edge.id),
+        !nodeIds.has(edge.source) &&
+        !nodeIds.has(edge.target) &&
+        !edgeIds.has(edge.id),
     );
     editor.remember();
   }
-}
-function arrange() {
+};
+const arrange = () => {
   try {
     editor.arrange();
-    void nextTick(() => flow.fitView({ padding: 0.2, maxZoom: 1 }));
+    void nextTick(() => canvas.value?.fitGraph());
   } catch {
     failure.value = true;
   }
-}
+};
 async function validate() {
   if (!active || loading.value || checking.value) return;
   const checkedSignature = signature();
@@ -542,94 +521,17 @@ onBeforeUnmount(() => clearTimeout(validationTimer));
           configuring && current ? 'lg:grid-cols-[minmax(0,1fr)_340px]' : ''
         "
       >
-        <div
+        <PipelineEditorCanvas
           ref="canvas"
-          class="relative h-full min-h-[180px] min-w-0 overflow-hidden bg-canvas"
-          role="region"
-          :aria-label="$t('pipeline.composition.canvas')"
-        >
-          <VueFlow
-            id="pipeline-editor"
-            v-model:nodes="nodes"
-            v-model:edges="edges"
-            :fit-view-on-init="true"
-            :default-edge-options="{
-              type: 'smoothstep',
-              style: {
-                stroke: 'rgb(var(--ui-border-control))',
-                strokeWidth: 1.5,
-              },
-            }"
-            :fit-view-params="{ padding: 0.2, maxZoom: 1 }"
-            :min-zoom="0.1"
-            :delete-key-code="null"
-            @nodes-initialized="flow.fitView({ padding: 0.2, maxZoom: 1 })"
-            @connect="editor.connect"
-            @node-click="({ node }) => configure(node.id)"
-            @node-drag-stop="editor.remember"
-            @edges-change="validated = false"
-          >
-            <Background :gap="24" :size="0.6" />
-            <Controls
-              :show-zoom="false"
-              :show-fit-view="false"
-              :show-interactive="false"
-            >
-              <UiIconButton
-                :icon="MagnifyingGlassPlusIcon"
-                :label="$t('pipeline.composition.zoom_in')"
-                variant="ghost"
-                @click="flow.zoomIn()"
-              />
-              <UiIconButton
-                :icon="MagnifyingGlassMinusIcon"
-                :label="$t('pipeline.composition.zoom_out')"
-                variant="ghost"
-                @click="flow.zoomOut()"
-              />
-              <UiIconButton
-                :icon="ArrowsPointingOutIcon"
-                :label="$t('pipeline.composition.fit')"
-                variant="ghost"
-                @click="flow.fitView({ padding: 0.2, maxZoom: 1 })"
-              />
-            </Controls>
-            <template #node-custom="node: NodeProps<EditorNodeData>">
-              <PipelineEditorNode
-                :id="node.id"
-                :selected="node.selected"
-                :data="node.data"
-                :issues="
-                  editor.diagnostics.value.filter(
-                    (issue) => issue.nodeId === node.id,
-                  )
-                "
-                @configure="configure(node.id)"
-                @remove="editor.remove(node.id)"
-              />
-            </template>
-          </VueFlow>
-          <details
-            class="absolute start-3 top-3 max-w-[calc(100%-24px)] border border-border bg-surface/95 p-2 text-xs text-muted"
-          >
-            <summary class="cursor-pointer">
-              {{ $t("pipeline.chrome.legend") }}
-            </summary>
-            <ul class="mt-2 flex flex-wrap gap-3">
-              <li
-                v-for="(item, key) in pipelinePalette"
-                :key="key"
-                class="flex items-center gap-1"
-              >
-                <span
-                  class="h-2.5 w-2.5"
-                  :style="{ backgroundColor: item.color }"
-                  aria-hidden="true"
-                />{{ $t(item.label) }}
-              </li>
-            </ul>
-          </details>
-        </div>
+          v-model:nodes="nodes"
+          v-model:edges="edges"
+          :issues="editor.diagnostics.value"
+          @connect="editor.connect"
+          @configure="configure"
+          @remove="editor.remove"
+          @drag-stop="editor.remember"
+          @edges-change="validated = false"
+        />
         <PipelineBlockSettings
           v-if="configuring && current"
           :key="`${current.id}:${configurationVersion}`"

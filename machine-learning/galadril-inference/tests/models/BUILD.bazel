@@ -8,12 +8,41 @@ alias(
 )
 
 py_test(
+    name = "test_got_ocr",
+    srcs = ["test_got_ocr.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/text",
+        "//third_party/hipporag/cpu:torch_cpu",
+        "@pip//numpy",
+        "@pip//pillow",
+        "@pip//pytest",
+        "@pip//transformers",
+    ],
+)
+
+py_test(
     name = "test_eru_contract",
     srcs = ["test_eru_contract.py"],
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/models/text",
+        "@pip//pydantic",
         "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_glm_ocr",
+    srcs = ["test_glm_ocr.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/text",
+        "//third_party/hipporag/cpu:torch_cpu",
+        "@pip//numpy",
+        "@pip//pillow",
+        "@pip//pytest",
+        "@pip//transformers",
     ],
 )
 
@@ -61,6 +90,32 @@ py_test(
 )
 
 py_test(
+    name = "test_geoclip",
+    srcs = ["test_geoclip.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/osint",
+        "//third_party/hipporag/cpu:torch_cpu",
+        "@pip//pillow",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_bgem3",
+    srcs = ["test_bgem3.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding",
+        "@pip//huggingface_hub",
+        "@pip//numpy",
+        "@pip//onnx",
+        "@pip//pytest",
+        "@pip//tokenizers",
+    ],
+)
+
+py_test(
     name = "test_model_downloads",
     srcs = ["test_model_downloads.py"],
     deps = [
@@ -70,6 +125,28 @@ py_test(
         "//machine-learning/galadril-inference/src/galadril_inference/models/osint",
         "//machine-learning/galadril-inference/src/galadril_inference/models/temporal",
         "//machine-learning/galadril-inference/src/galadril_inference/models/text",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_face_recognition",
+    srcs = ["test_face_recognition.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/image",
+        "@pip//numpy",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_whisper",
+    srcs = ["test_whisper.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/audio",
+        "@pip//numpy",
         "@pip//pytest",
     ],
 )
@@ -85,11 +162,37 @@ py_test(
 )
 
 py_test(
+    name = "test_owl",
+    srcs = ["test_owl.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/image",
+        "@pip//numpy",
+        "@pip//pillow",
+        "@pip//pytest",
+        "@pip//transformers",
+    ],
+)
+
+py_test(
     name = "test_onnx_models",
     srcs = ["test_onnx_models.py"],
     deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/models/embedding",
         "//machine-learning/galadril-inference/src/galadril_inference/models/image",
+        "@pip//numpy",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_prithvi",
+    srcs = ["test_prithvi.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/image",
+        "//third_party/hipporag/cpu:torch_cpu",
         "@pip//numpy",
         "@pip//pytest",
     ],
@@ -139,7 +242,8 @@ py_test(
         "@pip//huggingface_hub",
         "@pip//pillow",
         "@pip//pytest",
-        "@pip//torchao",
+        # Loaded dynamically by the native INT8 test.
+        "@pip//torchao",  # keep
         "@pip//transformers",
     ],
 )

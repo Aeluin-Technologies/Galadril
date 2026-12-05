@@ -375,7 +375,21 @@ class CommandHandler:
         self._publication_gate = publication_gate
 
     async def handle(self, command: PipelineCommand) -> StepResult | None:
-        """Denied releases never publish errors containing the rejected payload."""
+        """Handles one delivery under its live authorization and immutable scope.
+
+        Args:
+            command: Validated command from the matching resource topic.
+
+        Returns:
+            The completed result, including a valid replay, or None after
+            handling an execution failure.
+
+        Raises:
+            CommandInProgress: If another worker holds the execution lease.
+            GolDenied: If the command or its effects cannot be authorized.
+            RouteCompilationError: If a cached result has an invalid routing
+                decision. No result or successor is published in this case.
+        """
         try:
             if self._publication_gate is None:
                 raise GolDenied("GOL publication unavailable")
@@ -443,18 +457,22 @@ class CommandHandler:
                 )
                 raise CommandInProgress(command.idempotency_key)
             if claim.state is ClaimState.COMPLETED:
-                if claim.result is None:
+                result = claim.result
+                if result is None:
                     raise RuntimeError(
                         "Completed execution is missing its result"
                     )
-                _require_result_scope(command, claim.result)
-                await self._publish_successors(command, claim.result)
+                _require_result_scope(command, result)
+                successor_steps = self._routes.successors(
+                    command.step, result.output
+                )
+                await self._publish_successors(command, result, successor_steps)
                 logger.info(
                     "pipeline_command_replayed",
                     event_id=str(command.event_id),
                     attempt=command.attempt,
                 )
-                return claim.result
+                return result
 
             logger.info(
                 "pipeline_command_claimed",
@@ -492,7 +510,9 @@ class CommandHandler:
                         code=ErrorCode.INVALID_RESULT,
                         phase=phase,
                     )
-                self._routes.successors(command.step, result.output)
+                successor_steps = self._routes.successors(
+                    command.step, result.output
+                )
                 phase = VisionPhase.LEDGER
                 persistence_started = time.perf_counter()
                 try:
@@ -519,7 +539,7 @@ class CommandHandler:
                 )
                 return None
 
-            await self._publish_successors(command, result)
+            await self._publish_successors(command, result, successor_steps)
             self._metrics.message_completed(
                 outcome=VisionOutcome.COMPLETED,
                 duration_seconds=time.perf_counter() - started_at,
@@ -534,9 +554,12 @@ class CommandHandler:
             return result
 
     async def _publish_successors(
-        self, command: PipelineCommand, result: StepResult
+        self,
+        command: PipelineCommand,
+        result: StepResult,
+        successor_steps: tuple[str, ...],
     ) -> None:
-        """Publishes deterministic downstream commands and terminal visibility events."""
+        """Publishes the result and successors of a validated routing decision."""
         await self._publish(
             command,
             result.model_dump(mode="json"),
@@ -549,7 +572,7 @@ class CommandHandler:
         await self._publish_lineage(
             command, EventStatus.COMPLETED, result=result
         )
-        for step_name in self._routes.successors(command.step, result.output):
+        for step_name in successor_steps:
             route = self._routes.route(step_name)
             downstream = PipelineCommand(
                 event_id=uuid5(command.event_id, f"step:{step_name}"),

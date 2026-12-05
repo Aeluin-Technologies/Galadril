@@ -57,7 +57,7 @@ class DefaultRelationCandidateGenerator:
         )
         log.info("proposing_relation_candidates_started")
 
-        candidates = []
+        candidates: list[RelationCandidate] = []
 
         for source_index, source in enumerate(entities):
             source_id = f"ent_{source_index}"

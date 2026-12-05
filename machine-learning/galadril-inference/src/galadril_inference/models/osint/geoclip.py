@@ -1,10 +1,29 @@
+"""GeoCLIP image geolocation and GPS embeddings over bounded inputs."""
+
 from __future__ import annotations
 
 import json
 import os
+import stat
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    BinaryIO,
+    Final,
+    Literal,
+    Protocol,
+    TypedDict,
+    TypeGuard,
+    TypeIs,
+    runtime_checkable,
+)
 
+from PIL import Image
+from pydantic import Field, TypeAdapter, ValidationError
 from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
@@ -19,19 +38,258 @@ from galadril_inference.common.types import (
 )
 from galadril_inference.models.base import BaseModel
 
+if TYPE_CHECKING:
+    from torch import Tensor
+
 logger = get_logger(__name__)
 
-_MODEL_NAME = "geoclip"
-_MODEL_VERSION = "1.0.0"
+_MODEL_NAME: Final = "geoclip"
+_MODEL_VERSION: Final = "1.0.0"
+_MAX_IMAGE_BYTES: Final = 32 * 1024**2
+_MAX_IMAGE_PIXELS: Final = 64 * 1024**2
+_MAX_GALLERY_POINTS: Final = 100_000
+_MAX_GPS_BATCH: Final = 1024
+_MAX_EMBEDDING_WIDTH: Final = 512
+
+type _Device = Literal["cpu", "cuda", "mps"]
+type _Latitude = Annotated[float, Field(strict=True, ge=-90, le=90)]
+type _Longitude = Annotated[float, Field(strict=True, ge=-180, le=180)]
+type _Point = tuple[_Latitude, _Longitude]
+_POINT: Final[TypeAdapter[_Point]] = TypeAdapter(_Point)
+
+
+class _NativeModule(Protocol):
+    def to(self, device: str, /) -> object: ...
+
+    def eval(self) -> object: ...
+
+
+@runtime_checkable
+class _ImageLocator(_NativeModule, Protocol):
+    @property
+    def gps_gallery(self) -> object: ...
+
+    def predict(self, source: BinaryIO, /, *, top_k: int) -> object: ...
+
+
+@runtime_checkable
+class _LocationEncoder(_NativeModule, Protocol):
+    def __call__(self, value: Tensor, /) -> object: ...
+
+
+@runtime_checkable
+class _GeoCLIP(Protocol):
+    def GeoCLIP(self) -> object: ...
+
+    def LocationEncoder(self) -> object: ...
+
+
+class _TensorRows(Protocol):
+    def tolist(self) -> list[list[float]]: ...
+
+
+class _TensorVector(Protocol):
+    def tolist(self) -> list[float]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _LoadedGeoCLIP:
+    image_locator: _ImageLocator
+    location_encoder: _LocationEncoder
+    device: _Device
+    gallery_points: int
+
+
+class _LocationPrediction(TypedDict):
+    latitude: float
+    longitude: float
+    probability: float
+
+
+def _is_list(value: object) -> TypeGuard[Sequence[object]]:
+    return isinstance(value, list)
+
+
+def _is_tuple(value: object) -> TypeIs[tuple[object, ...]]:
+    return isinstance(value, tuple)
+
+
+def _float_rows(values: _TensorRows) -> list[list[float]]:
+    return values.tolist()
+
+
+def _float_vector(values: _TensorVector) -> list[float]:
+    return values.tolist()
+
+
+def _parse_points(value: object) -> list[_Point]:
+    if not _is_list(value) or not 1 <= len(value) <= _MAX_GPS_BATCH:
+        raise SchemaValidationError(
+            _MODEL_NAME,
+            [
+                f"'gps_data' must contain one pair or up to {_MAX_GPS_BATCH} coordinate pairs."
+            ],
+        )
+
+    rows = value if _is_list(value[0]) else (value,)
+    try:
+        return [_POINT.validate_python(row) for row in rows]
+    except ValidationError:
+        raise SchemaValidationError(
+            _MODEL_NAME,
+            [
+                "'gps_data' requires numeric [latitude, longitude] pairs in geographic bounds."
+            ],
+        ) from None
+
+
+def _read_only_image(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NONBLOCK)
+
+
+def _validate_image(source: BinaryIO) -> None:
+    metadata = os.fstat(source.fileno())
+    if (
+        not stat.S_ISREG(metadata.st_mode)
+        or not 0 < metadata.st_size <= _MAX_IMAGE_BYTES
+    ):
+        raise SchemaValidationError(
+            _MODEL_NAME,
+            ["The image must be a non-empty local file within the byte limit."],
+        )
+
+    with Image.open(source) as image:
+        if image.width * image.height > _MAX_IMAGE_PIXELS:
+            raise SchemaValidationError(
+                _MODEL_NAME, ["The image exceeds the pixel limit."]
+            )
+    source.seek(0)
+
+
+def _image_predictions(
+    raw_predictions: object, top_k: int
+) -> list[_LocationPrediction]:
+    from torch import Tensor, isfinite
+
+    if not _is_tuple(raw_predictions) or len(raw_predictions) != 2:
+        raise ValueError("GeoCLIP image model returned an invalid result.")
+    locations, probabilities = raw_predictions
+    if (
+        not isinstance(locations, Tensor)
+        or not isinstance(probabilities, Tensor)
+        or locations.shape != (top_k, 2)
+        or probabilities.shape != (top_k,)
+        or not locations.is_floating_point()
+        or not probabilities.is_floating_point()
+    ):
+        raise ValueError("GeoCLIP image tensor shapes or dtypes do not match.")
+
+    coordinates = locations.detach().cpu()
+    scores = probabilities.detach().cpu()
+    latitude, longitude = coordinates.unbind(dim=1)
+    if (
+        not isfinite(coordinates).all()
+        or not ((latitude >= -90) & (latitude <= 90)).all()
+        or not ((longitude >= -180) & (longitude <= 180)).all()
+        or not isfinite(scores).all()
+        or not ((scores >= 0) & (scores <= 1)).all()
+    ):
+        raise ValueError("GeoCLIP image predictions are outside valid ranges.")
+
+    return [
+        {"latitude": lat, "longitude": lon, "probability": score}
+        for (lat, lon), score in zip(
+            _float_rows(coordinates), _float_vector(scores), strict=True
+        )
+    ]
+
+
+def _predict_image(
+    loaded: _LoadedGeoCLIP, features: Mapping[str, object]
+) -> PredictionResult:
+    path = features.get("image_path")
+    if not isinstance(path, (str, Path)) or not path or "\0" in str(path):
+        raise SchemaValidationError(
+            _MODEL_NAME, ["'image_path' must identify a local image file."]
+        )
+    top_k = features.get("top_k", 5)
+    if (
+        isinstance(top_k, bool)
+        or not isinstance(top_k, int)
+        or not 1 <= top_k <= loaded.gallery_points
+    ):
+        raise SchemaValidationError(
+            _MODEL_NAME,
+            [f"'top_k' must be an integer from 1 to {loaded.gallery_points}."],
+        )
+
+    try:
+        with open(path, "rb", opener=_read_only_image) as source:
+            _validate_image(source)
+            raw_predictions = loaded.image_locator.predict(source, top_k=top_k)
+            predictions = _image_predictions(raw_predictions, top_k)
+    except FileNotFoundError:
+        raise FileNotFoundError("GeoCLIP image file was not found.") from None
+    except SchemaValidationError:
+        raise
+    except (OSError, Image.DecompressionBombError):
+        raise SchemaValidationError(
+            _MODEL_NAME, ["Unable to read the local image."]
+        ) from None
+    except Exception as exc:
+        raise RuntimeError("GeoCLIP image inference failed.") from exc
+
+    return PredictionResult(
+        model_name=_MODEL_NAME,
+        model_version=_MODEL_VERSION,
+        prediction={"task": "image_to_gps", "predictions": predictions},
+        confidence=predictions[0]["probability"],
+    )
+
+
+def _predict_gps(
+    loaded: _LoadedGeoCLIP, features: Mapping[str, object]
+) -> PredictionResult:
+    from torch import Tensor, float32, isfinite, no_grad, tensor
+
+    points = _parse_points(features.get("gps_data"))
+    try:
+        with no_grad():
+            native = loaded.location_encoder(
+                tensor(points, dtype=float32, device=loaded.device)
+            )
+        if (
+            not isinstance(native, Tensor)
+            or not native.is_floating_point()
+            or native.ndim != 2
+            or native.shape[0] != len(points)
+            or not 1 <= native.shape[1] <= _MAX_EMBEDDING_WIDTH
+            or not isfinite(native).all()
+        ):
+            raise ValueError(
+                "GeoCLIP location encoder returned invalid embeddings."
+            )
+        embeddings = _float_rows(native.detach().cpu())
+    except Exception as exc:
+        raise RuntimeError("GeoCLIP GPS embedding generation failed.") from exc
+
+    return PredictionResult(
+        model_name=_MODEL_NAME,
+        model_version=_MODEL_VERSION,
+        prediction={
+            "task": "gps_to_embedding",
+            "embeddings": embeddings,
+            "shape": [len(points), native.shape[1]],
+        },
+        confidence=1.0,
+    )
 
 
 class GeoCLIPModel(BaseModel):
     """Pluggable GeoCLIP model supporting image geo-localization and worldwide GPS embeddings."""
 
     def __init__(self) -> None:
-        self._model: Any | None = None
-        self._gps_encoder: Any | None = None
-        self._device: str = "cpu"
+        self._loaded: _LoadedGeoCLIP | None = None
 
     def meta(self) -> ModelMeta:
         """Return the immutable identity of this model."""
@@ -50,53 +308,71 @@ class GeoCLIPModel(BaseModel):
             },
         )
 
-    def load(
-        self,
-        artifact_path: str,
-        device: str = "auto",
-    ) -> None:
-        """Load GeoCLIP components.
+    def load(self, artifact_path: str, device: str = "auto") -> None:
+        """Publish both native encoders after initialization succeeds.
 
-        Args:
-            artifact_path: Local directory path (not strictly used by geoclip's
-                           internal weights loader but required by contract).
-            device: Computing device (``auto``, ``cpu``, ``cuda``, or ``mps``).
+        The installed GeoCLIP package owns its pretrained weights. Repeating
+        the load on the selected device reuses the ready pair.
+
+        Raises:
+            ValueError: The device name is unsupported.
+            ModelLoadError: Dependencies, artifact preparation, or either encoder failed.
         """
         try:
             import torch
-            from geoclip import GeoCLIP, LocationEncoder
+
+            backend = import_module("geoclip")
         except ImportError as exc:
             raise ModelLoadError(
-                _MODEL_NAME,
-                "torch or geoclip is not installed. Please run `pip install geoclip torch`.",
+                _MODEL_NAME, "Torch or GeoCLIP is unavailable."
             ) from exc
-
-        resolved_device = self._resolve_device(torch, device)
-        if self._model is not None and self._device == resolved_device:
-            return
-
-        self._device = resolved_device
-        os.makedirs(artifact_path, exist_ok=True)
-
-        try:
-            logger.info(
-                "Loading GeoCLIP model and GPS encoder...",
-                device=resolved_device,
+        if not isinstance(backend, _GeoCLIP):
+            raise ModelLoadError(
+                _MODEL_NAME, "GeoCLIP does not expose the expected encoders."
             )
 
-            self._model = GeoCLIP()
-            self._model.to(self._device)
-            self._model.eval()
+        resolved_device = self._resolve_device(
+            device,
+            cuda_available=torch.cuda.is_available(),
+            mps_available=torch.backends.mps.is_available(),
+        )
+        loaded = self._loaded
+        if loaded is not None and loaded.device == resolved_device:
+            return
 
-            self._gps_encoder = LocationEncoder()
-            self._gps_encoder.to(self._device)
-            self._gps_encoder.eval()
+        try:
+            Path(artifact_path).mkdir(parents=True, exist_ok=True)
+            image_locator = backend.GeoCLIP()
+            location_encoder = backend.LocationEncoder()
+            if not isinstance(image_locator, _ImageLocator) or not isinstance(
+                location_encoder, _LocationEncoder
+            ):
+                raise TypeError("GeoCLIP returned invalid encoders.")
 
+            gallery = image_locator.gps_gallery
+            if (
+                not isinstance(gallery, torch.Tensor)
+                or gallery.ndim != 2
+                or gallery.shape[1] != 2
+                or not 1 <= gallery.shape[0] <= _MAX_GALLERY_POINTS
+            ):
+                raise ValueError(
+                    "GeoCLIP gallery has invalid coordinate dimensions."
+                )
+            for encoder in (image_locator, location_encoder):
+                encoder.to(resolved_device)
+                encoder.eval()
         except Exception as exc:
-            self.cleanup()
             raise ModelLoadError(
-                _MODEL_NAME, f"Failed to instantiate GeoCLIP: {exc}"
+                _MODEL_NAME, "Failed to initialize GeoCLIP encoders."
             ) from exc
+
+        self._loaded = _LoadedGeoCLIP(
+            image_locator, location_encoder, resolved_device, gallery.shape[0]
+        )
+        logger.info(
+            "model_loaded", model_name=_MODEL_NAME, device=resolved_device
+        )
 
     def download(self, target_path: str) -> None:
         """Create a small artifact manifest for GeoCLIP bootstrap flows."""
@@ -120,129 +396,68 @@ class GeoCLIPModel(BaseModel):
                 + "\n",
                 encoding="utf-8",
             )
-        except Exception as exc:
-            raise ModelLoadError(_MODEL_NAME, str(exc)) from exc
+        except OSError as exc:
+            raise ModelLoadError(
+                _MODEL_NAME, "Cannot write the GeoCLIP manifest."
+            ) from exc
 
     def cleanup(self) -> None:
-        """Release held PyTorch tensors and clear models from memory."""
-        if self._model is not None:
-            del self._model
-            self._model = None
-        if self._gps_encoder is not None:
-            del self._gps_encoder
-            self._gps_encoder = None
+        """Remove readiness while in-flight calls retain their encoder pair."""
+        loaded = self._loaded
+        self._loaded = None
+        if loaded is None:
+            return
 
-        try:
+        if loaded.device == "cuda":
+            del loaded
+
             import torch
 
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-        except ImportError:
-            pass
+        logger.info("model_cleaned_up", model_name=_MODEL_NAME)
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
-        """Run GeoCLIP inference. Supports both Image Geo-localization and GPS Encoding."""
-        self._ensure_loaded()
+        """Locate an authorized local image or embed a bounded batch of GPS pairs.
 
-        import torch
+        The caller supplies and authorizes the local image path. Native inference
+        is synchronous and the input file is closed when the call exits.
 
-        features = request.features
-        task = features.get("task", "image_to_gps")
-
-        if task == "image_to_gps":
-            image_path = features.get("image_path")
-            if not image_path:
-                raise SchemaValidationError(
-                    _MODEL_NAME,
-                    ["'image_path' is required for 'image_to_gps' task."],
-                )
-
-            if not os.path.exists(image_path):
-                raise FileNotFoundError(
-                    f"Image not found at path: {image_path}"
-                )
-
-            top_k = features.get("top_k", 5)
-
-            try:
-                top_pred_gps, top_pred_prob = self._model.predict(
-                    image_path, top_k=top_k
-                )
-
-                predictions = []
-                for i in range(len(top_pred_gps)):
-                    predictions.append(
-                        {
-                            "latitude": float(top_pred_gps[i][0]),
-                            "longitude": float(top_pred_gps[i][1]),
-                            "probability": float(top_pred_prob[i]),
-                        }
-                    )
-
-                return PredictionResult(
-                    model_name=_MODEL_NAME,
-                    model_version=_MODEL_VERSION,
-                    prediction={
-                        "task": "image_to_gps",
-                        "predictions": predictions,
-                    },
-                    confidence=float(top_pred_prob[0])
-                    if len(top_pred_prob) > 0
-                    else 1.0,
-                )
-            except Exception as exc:
-                raise RuntimeError(
-                    f"GeoCLIP image inference failed: {exc}"
-                ) from exc
-
-        elif task == "gps_to_embedding":
-            gps_data = features.get("gps_data")
-            if gps_data is None:
-                raise SchemaValidationError(
-                    _MODEL_NAME,
-                    ["'gps_data' is required for 'gps_to_embedding' task."],
-                )
-
-            if isinstance(gps_data, list) and len(gps_data) > 0:
-                if not isinstance(gps_data[0], list):
-                    gps_data = [gps_data]
-            else:
-                raise SchemaValidationError(
-                    _MODEL_NAME,
-                    ["'gps_data' must be a list of [lat, lon] coordinates."],
-                )
-
-            try:
-                with torch.no_grad():
-                    tensor_gps = torch.Tensor(gps_data).to(self._device)
-                    embeddings = self._gps_encoder(tensor_gps)
-                    embeddings_np = embeddings.cpu().numpy()
-
-                return PredictionResult(
-                    model_name=_MODEL_NAME,
-                    model_version=_MODEL_VERSION,
-                    prediction={
-                        "task": "gps_to_embedding",
-                        "embeddings": embeddings_np.tolist(),
-                        "shape": list(embeddings_np.shape),
-                    },
-                    confidence=1.0,
-                )
-            except Exception as exc:
-                raise RuntimeError(
-                    f"GeoCLIP GPS embedding generation failed: {exc}"
-                ) from exc
-
-        else:
-            raise SchemaValidationError(
+        Raises:
+            ModelLoadError: The encoder pair is unavailable.
+            SchemaValidationError: The task or request features are invalid.
+            FileNotFoundError: The image path does not exist.
+            RuntimeError: Native execution or output validation failed.
+        """
+        loaded = self._loaded
+        if loaded is None:
+            raise ModelLoadError(
                 _MODEL_NAME,
-                [
-                    f"Unsupported task: '{task}'. Choose either 'image_to_gps' or 'gps_to_embedding'."
-                ],
+                "Model components are uninitialized. Call load() first.",
             )
+
+        task = request.features.get("task", "image_to_gps")
+        if isinstance(task, str):
+            if task == "image_to_gps":
+                return _predict_image(loaded, request.features)
+            if task == "gps_to_embedding":
+                return _predict_gps(loaded, request.features)
+        raise SchemaValidationError(
+            _MODEL_NAME,
+            ["Choose 'image_to_gps' or 'gps_to_embedding' for 'task'."],
+        )
 
     def input_schema(self) -> ModelSchema:
         """Return a JSON Schema dict describing expected input features."""
+        point: ModelSchema = {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+                {"type": "number", "minimum": -90, "maximum": 90},
+                {"type": "number", "minimum": -180, "maximum": 180},
+            ],
+        }
         return {
             "type": "object",
             "properties": {
@@ -253,23 +468,26 @@ class GeoCLIPModel(BaseModel):
                 },
                 "image_path": {
                     "type": "string",
-                    "description": "Local path to the target image (required if task is image_to_gps).",
+                    "description": "Authorized local image file (required for image_to_gps).",
                 },
                 "top_k": {
                     "type": "integer",
                     "minimum": 1,
+                    "maximum": _MAX_GALLERY_POINTS,
                     "default": 5,
                     "description": "Number of top GPS coordinates to return.",
                 },
                 "gps_data": {
-                    "type": "array",
-                    "description": "List of [lat, lon] coordinates (required if task is gps_to_embedding).",
-                    "items": {
-                        "type": "array",
-                        "minItems": 2,
-                        "maxItems": 2,
-                        "items": {"type": "number"},
-                    },
+                    "description": "One [latitude, longitude] pair or a bounded batch.",
+                    "anyOf": [
+                        point,
+                        {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": _MAX_GPS_BATCH,
+                            "items": point,
+                        },
+                    ],
                 },
             },
             "required": [],
@@ -302,29 +520,22 @@ class GeoCLIPModel(BaseModel):
             "required": ["task"],
         }
 
-    def _ensure_loaded(self) -> None:
-        if self._model is None or self._gps_encoder is None:
-            raise ModelLoadError(
-                _MODEL_NAME,
-                "Model components are uninitialized. Call load() first.",
-            )
-
     @staticmethod
-    def _resolve_device(torch: Any, requested: str) -> str:
-        """Select the best available torch device for the legacy backend."""
+    def _resolve_device(
+        requested: str, *, cuda_available: bool, mps_available: bool
+    ) -> _Device:
+        """Prefer available CUDA then MPS, with CPU fallback."""
         normalized = requested.lower()
         if normalized == "auto":
-            if torch.cuda.is_available():
+            if cuda_available:
                 return "cuda"
-            if torch.backends.mps.is_available():
+            if mps_available:
                 return "mps"
             return "cpu"
-        if normalized == "cuda" and not torch.cuda.is_available():
-            logger.warning("cuda_unavailable_falling_back_to_cpu")
+        if normalized == "cuda":
+            return "cuda" if cuda_available else "cpu"
+        if normalized == "mps":
+            return "mps" if mps_available else "cpu"
+        if normalized == "cpu":
             return "cpu"
-        if normalized == "mps" and not torch.backends.mps.is_available():
-            logger.warning("mps_unavailable_falling_back_to_cpu")
-            return "cpu"
-        if normalized not in {"cpu", "cuda", "mps"}:
-            raise ValueError(f"Unsupported GeoCLIP device '{requested}'.")
-        return normalized
+        raise ValueError("Unsupported GeoCLIP device.")

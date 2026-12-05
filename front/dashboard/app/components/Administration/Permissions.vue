@@ -34,6 +34,7 @@ const {
   settings: permissionSettings,
   toggleImports,
   reviewImport,
+  importReviewError,
   applyPermissions,
 } = toRefs(permissions);
 </script>
@@ -191,6 +192,9 @@ const {
         {{
           $t("administration.copy.changes_apply_in_order_if_one_fails_earlier")
         }}
+      </p>
+      <p v-if="importReviewError" role="alert" class="mt-4 text-sm text-danger">
+        {{ importReviewError }}
       </p>
       <template #footer
         ><UiButton

@@ -15,10 +15,11 @@ py_library(
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/models",
         "@pip//huggingface_hub",
-        "@pip//insightface",
+        "@pip//insightface",  # keep: optional native analysis imported at runtime
         "@pip//numpy",
-        "@pip//onnxruntime",
+        "@pip//onnxruntime",  # keep: native provider discovery imported at runtime
         "@pip//pillow",
+        "@pip//pydantic",
         "@pip//structlog",
         "@pip//torch",
         "@pip//transformers",

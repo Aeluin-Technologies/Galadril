@@ -32,7 +32,12 @@ pub struct S3Adapter {
 }
 
 impl S3Adapter {
-    /// Confirms network links and bucket visibility metrics.
+    /// Requires bucket access before accepting notifications.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the bucket listing fails or exceeds the startup
+    /// deadline.
     pub async fn new(
         endpoint: &str,
         bucket: &str,

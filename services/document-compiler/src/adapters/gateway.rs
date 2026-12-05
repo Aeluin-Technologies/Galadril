@@ -15,6 +15,12 @@ pub struct Gateway {
 }
 
 impl Gateway {
+    /// Pins delegation requests to the configured Gateway origin.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed or non-HTTP origins and origins with credentials,
+    /// a non-root path, query, or fragment. Propagates client setup errors.
     pub fn new(endpoint: &str) -> Result<Self> {
         let url = reqwest::Url::parse(endpoint)?;
         ensure!(

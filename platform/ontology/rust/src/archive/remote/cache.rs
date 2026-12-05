@@ -7,8 +7,14 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
+use tokio::sync::Semaphore;
+
 use super::{Artifact, DiskCache, Generation, ReadMetrics};
 use crate::archive::RangeRequest;
+
+// Keep a complete supported range batch eligible for I/O while bounding the
+// blocking work submitted by this cache, including on request cancellation.
+const MAX_DISK_JOBS: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Key {
@@ -62,6 +68,7 @@ pub(super) struct Cache {
 }
 
 struct Disk {
+    slots: Arc<Semaphore>,
     directory: std::path::PathBuf,
     files: Mutex<Table<File>>,
 }
@@ -72,6 +79,7 @@ impl Cache {
             ram: Mutex::new(Table::new(ram_bytes)),
             disk: disk.map(|disk| {
                 Arc::new(Disk {
+                    slots: Arc::new(Semaphore::new(MAX_DISK_JOBS)),
                     directory: disk.directory,
                     files: Mutex::new(Table::new(disk.bytes)),
                 })
@@ -98,15 +106,14 @@ impl Cache {
             return Some(bytes);
         }
         if let Some(disk) = &self.disk {
-            let disk = Arc::clone(disk);
-            match tokio::task::spawn_blocking(move || disk.get(key)).await {
-                Ok(Some(bytes)) => {
+            match on_disk(disk, move |disk| disk.get(key)).await {
+                Some(Some(bytes)) => {
                     counters.disk_hits.fetch_add(1, Relaxed);
                     self.put_ram(key, &bytes);
                     return Some(bytes);
                 },
-                Ok(None) => {},
-                Err(_) => tracing::debug!(
+                Some(None) => {},
+                None => tracing::debug!(
                     event.name = "gol.remote.disk_cache_unavailable"
                 ),
             }
@@ -118,13 +125,10 @@ impl Cache {
     pub async fn put(&self, key: Key, bytes: &Arc<[u8]>) {
         self.put_ram(key, bytes);
         if let Some(disk) = &self.disk {
-            let disk = Arc::clone(disk);
             let bytes = Arc::clone(bytes);
-            match tokio::task::spawn_blocking(move || disk.put(key, &bytes))
-                .await
-            {
-                Ok(Ok(())) => {},
-                Ok(Err(_)) | Err(_) => tracing::debug!(
+            match on_disk(disk, move |disk| disk.put(key, &bytes)).await {
+                Some(Ok(())) => {},
+                Some(Err(_)) | None => tracing::debug!(
                     event.name = "gol.remote.disk_cache_unavailable"
                 ),
             }
@@ -143,6 +147,22 @@ impl Cache {
             ),
         }
     }
+}
+
+async fn on_disk<T: Send + 'static>(
+    disk: &Arc<Disk>,
+    operation: impl FnOnce(&Disk) -> T + Send + 'static,
+) -> Option<T> {
+    // Queue on the async side so cancelled waiters submit no blocking work.
+    // An admitted job owns its permit until the physical I/O is finished.
+    let permit = Arc::clone(&disk.slots).acquire_owned().await.ok()?;
+    let disk = Arc::clone(disk);
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        operation(&disk)
+    })
+    .await
+    .ok()
 }
 
 impl Disk {
@@ -240,5 +260,75 @@ impl<V> Table<V> {
         self.clock = self.clock.saturating_add(1);
         self.entries.insert(key, (self.clock, value));
         self.bytes += key.length;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tokio::sync::oneshot;
+
+    use super::{Cache, Counters, DiskCache, Generation, Key, MAX_DISK_JOBS};
+
+    #[test]
+    fn cancelled_disk_waiter_does_not_schedule_a_write()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()?;
+        runtime.block_on(async {
+            let directory = tempfile::tempdir()?;
+            let cache = Cache::new(
+                0,
+                Some(DiskCache {
+                    directory: directory.path().into(),
+                    bytes: 256,
+                }),
+            );
+            let generation = Generation::new();
+            let bytes = Arc::<[u8]>::from(b"range bytes".as_slice());
+            let digest = crate::archive::container::digest(&bytes);
+            let key = |offset: usize| Key {
+                generation,
+                archive: [1; 32],
+                digest,
+                offset: (offset * bytes.len()) as u64,
+                length: bytes.len(),
+            };
+
+            let (started, ready) = oneshot::channel();
+            let (release, blocked) = oneshot::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                if started.send(()).is_ok() {
+                    blocked.blocking_recv()
+                } else {
+                    Ok(())
+                }
+            });
+            ready.await?;
+            for offset in 0..MAX_DISK_JOBS {
+                let mut job = Box::pin(cache.put(key(offset), &bytes));
+                assert!(futures::poll!(&mut job).is_pending());
+            }
+            let cancelled_key = key(MAX_DISK_JOBS);
+            let mut waiting = Box::pin(cache.put(cancelled_key, &bytes));
+            assert!(futures::poll!(&mut waiting).is_pending());
+            drop(waiting);
+
+            release.send(()).map_err(|()| {
+                std::io::Error::other("blocking thread stopped")
+            })?;
+            blocker.await??;
+            let counters = Counters::default();
+            for offset in 0..MAX_DISK_JOBS {
+                assert_eq!(
+                    cache.get(key(offset), &counters).await.as_deref(),
+                    Some(bytes.as_ref())
+                );
+            }
+            assert!(cache.get(cancelled_key, &counters).await.is_none());
+            Ok(())
+        })
     }
 }

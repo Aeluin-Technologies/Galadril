@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import gc
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack
+from dataclasses import dataclass
 from enum import StrEnum, unique
 from importlib.util import find_spec
 from pathlib import Path
 from threading import RLock
-from typing import Any, Final
+from typing import (
+    TYPE_CHECKING,
+    Final,
+    Protocol,
+    TypeGuard,
+    cast,
+    runtime_checkable,
+)
 
 import numpy as np
-from numpy.typing import NDArray
 from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
@@ -27,13 +35,19 @@ from galadril_inference.common.types import (
 )
 from galadril_inference.models.base import BaseModel
 
+if TYPE_CHECKING:
+    from PIL.Image import Image as PillowImage
+    from torch import Tensor
+    from torch import device as TorchDevice
+    from torch import dtype as TorchDtype
+
+type _ImageArray = np.ndarray[tuple[int, ...], np.dtype[np.uint8]]
+
 logger = get_logger(__name__)
 
 _MODEL_NAME: Final = "glm_ocr"
 _MODEL_VERSION: Final = "1.0.0"
 _DEFAULT_ARTIFACT: Final = "zai-org/GLM-OCR"
-
-_TASK_PROMPTS: Final[dict[GlmOcrTask, str]]
 
 
 @unique
@@ -55,7 +69,7 @@ class GlmOcrTask(StrEnum):
     INFORMATION_EXTRACTION = "information_extraction"
 
 
-_TASK_PROMPTS = {
+_TASK_PROMPTS: Final = {
     GlmOcrTask.TEXT: "Text Recognition:",
     GlmOcrTask.FORMULA: "Formula Recognition:",
     GlmOcrTask.TABLE: "Table Recognition:",
@@ -70,6 +84,93 @@ class AttentionBackend(StrEnum):
     SDPA = "sdpa"
     EAGER = "eager"
     FLASH_ATTN_2 = "kernels-community/flash-attn2"
+
+
+@runtime_checkable
+class _PretrainedLoader(Protocol):
+    def from_pretrained(
+        self, artifact_path: str, **options: object
+    ) -> object: ...
+
+
+@runtime_checkable
+class _OcrProcessor(Protocol):
+    def apply_chat_template(
+        self,
+        conversation: list[dict[str, object]],
+        *,
+        tokenize: bool,
+        add_generation_prompt: bool,
+    ) -> object: ...
+
+    def __call__(
+        self,
+        *,
+        text: list[str],
+        images: list[PillowImage],
+        padding: bool,
+        return_tensors: str,
+    ) -> object: ...
+
+    def batch_decode(
+        self,
+        tokens: Tensor,
+        *,
+        skip_special_tokens: bool,
+        clean_up_tokenization_spaces: bool,
+    ) -> object: ...
+
+
+class _CacheConfig(Protocol):
+    use_cache: bool
+
+
+class _GenerationConfig(Protocol):
+    eos_token_id: int | list[int] | None
+    pad_token_id: int | None
+
+
+@runtime_checkable
+class _OcrBackend(Protocol):
+    config: _CacheConfig
+    generation_config: _GenerationConfig
+
+    def to(self, target: str) -> object: ...
+    def eval(self) -> object: ...
+    def requires_grad_(self, required: bool) -> object: ...
+    def parameters(self) -> Iterator[Tensor]: ...
+    def generate(self, **options: object) -> object: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _LoadedOcr:
+    processor: _OcrProcessor
+    model: _OcrBackend
+    device: TorchDevice
+
+
+def _is_batch(value: object) -> TypeGuard[Mapping[object, object]]:
+    return isinstance(value, Mapping)
+
+
+def _is_page_list(value: object) -> TypeGuard[Sequence[object]]:
+    return isinstance(value, list)
+
+
+def _is_box(value: object) -> TypeGuard[Sequence[object]]:
+    return isinstance(value, (list, tuple))
+
+
+def _is_coordinate(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _load_pretrained(
+    loader: object, artifact_path: str, **options: object
+) -> object:
+    if not isinstance(loader, _PretrainedLoader):
+        raise TypeError("Transformers does not provide a pretrained loader.")
+    return loader.from_pretrained(artifact_path, **options)
 
 
 class GlmOcrModel(BaseModel):
@@ -91,8 +192,7 @@ class GlmOcrModel(BaseModel):
         if default_batch_size < 1:
             raise ValueError("default_batch_size must be positive.")
 
-        self._model: Any | None = None
-        self._processor: Any | None = None
+        self._runtime: _LoadedOcr | None = None
         self._device_preference = device
         self._dtype_preference = dtype
         self._attention_preference = AttentionBackend(attention_backend)
@@ -100,9 +200,6 @@ class GlmOcrModel(BaseModel):
         self._default_max_new_tokens = default_max_new_tokens
         self._default_batch_size = default_batch_size
 
-        self._device: str = "cpu"
-        self._input_device: Any | None = None
-        self._dtype: Any | None = None
         self._inference_lock = RLock()
 
     def meta(self) -> ModelMeta:
@@ -124,9 +221,17 @@ class GlmOcrModel(BaseModel):
         )
 
     def load(self, artifact_path: str = _DEFAULT_ARTIFACT) -> None:
-        """Load GLM-OCR with a memory-conscious Transformers configuration."""
+        """Load a native Transformers processor and SafeTensors weights.
+
+        Args:
+            artifact_path: Local artifact directory or approved Hub repository.
+                For Hub artifacts, configure an immutable revision for reproducibility.
+
+        Raises:
+            ModelLoadError: The dependencies are unavailable or the artifact
+                cannot be loaded with the selected device and configuration.
+        """
         try:
-            import torch
             from transformers import AutoModelForImageTextToText, AutoProcessor
         except ImportError as exc:
             raise ModelLoadError(
@@ -135,58 +240,63 @@ class GlmOcrModel(BaseModel):
             ) from exc
 
         with self._inference_lock:
-            if self._model is not None or self._processor is not None:
+            if self._runtime is not None:
                 self.cleanup()
 
             try:
-                self._device = self._resolve_device(torch)
-                self._dtype = self._resolve_dtype(torch, self._device)
-                attention = self._resolve_attention_backend(self._device)
-
-                processor = AutoProcessor.from_pretrained(
+                device = self._resolve_device()
+                dtype = self._resolve_dtype(device)
+                attention = self._resolve_attention_backend(device)
+                processor = _load_pretrained(
+                    AutoProcessor,
                     artifact_path,
                     revision=self._revision,
                     local_files_only=False,
+                    trust_remote_code=False,
                 )
+                if not isinstance(processor, _OcrProcessor):
+                    raise TypeError(
+                        "Transformers returned an incompatible OCR processor."
+                    )
 
-                load_kwargs: dict[str, Any] = {
-                    "pretrained_model_name_or_path": artifact_path,
-                    "revision": self._revision,
-                    "torch_dtype": self._dtype,
-                    "low_cpu_mem_usage": True,
-                    "attn_implementation": attention,
-                }
-
-                if self._device.startswith("cuda"):
-                    load_kwargs["device_map"] = {"": self._device}
-
-                model = AutoModelForImageTextToText.from_pretrained(
-                    **load_kwargs
+                placement: dict[str, dict[str, str]] = {}
+                if device.startswith("cuda"):
+                    placement["device_map"] = {"": device}
+                model = _load_pretrained(
+                    AutoModelForImageTextToText,
+                    artifact_path,
+                    revision=self._revision,
+                    trust_remote_code=False,
+                    use_safetensors=True,
+                    dtype=dtype,
+                    low_cpu_mem_usage=True,
+                    attn_implementation=attention,
+                    **placement,
                 )
-                if not self._device.startswith("cuda"):
-                    model.to(self._device)
+                if not isinstance(model, _OcrBackend):
+                    raise TypeError(
+                        "Transformers returned an incompatible OCR model."
+                    )
+                if not device.startswith("cuda"):
+                    model.to(device)
 
                 model.eval()
                 model.requires_grad_(False)
                 model.config.use_cache = True
-
-                self._model = model
-                self._processor = processor
-                self._input_device = next(model.parameters()).device
+                self._runtime = _LoadedOcr(
+                    processor, model, next(model.parameters()).device
+                )
 
                 logger.info(
                     "model_loaded",
                     model_name=_MODEL_NAME,
-                    artifact_path=artifact_path,
                     revision=self._revision,
-                    device=str(self._input_device),
-                    dtype=str(self._dtype),
+                    device=str(self._runtime.device),
+                    dtype=str(dtype),
                     attention_backend=attention,
                 )
             except Exception as exc:
-                self._model = None
-                self._processor = None
-                self._input_device = None
+                self._runtime = None
                 raise ModelLoadError(_MODEL_NAME, str(exc)) from exc
 
     def download(self, target_path: str) -> None:
@@ -219,14 +329,7 @@ class GlmOcrModel(BaseModel):
     def cleanup(self) -> None:
         """Release model state and cached accelerator allocations."""
         with self._inference_lock:
-            model = self._model
-            processor = self._processor
-            self._model = None
-            self._processor = None
-            self._input_device = None
-            self._dtype = None
-
-            del model, processor
+            self._runtime = None
             gc.collect()
 
             try:
@@ -242,7 +345,14 @@ class GlmOcrModel(BaseModel):
             logger.info("model_cleaned_up", model_name=_MODEL_NAME)
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
-        """Infer the input mode and dispatch to the relevant OCR path."""
+        """Recognize pages or a region and preserve their requested order.
+
+        Raises:
+            ModelLoadError: The model has no active runtime.
+            SchemaValidationError: The request features violate the OCR schema.
+            RuntimeError: Preprocessing or decoding failed, or the backend
+                returned an invalid batch.
+        """
         self._ensure_loaded()
         action = self._extract_action(request)
         task = self._extract_task(request)
@@ -381,77 +491,123 @@ class GlmOcrModel(BaseModel):
 
     def _run_images(
         self,
-        images: Sequence[NDArray[np.uint8]],
+        images: Sequence[_ImageArray],
         *,
         prompt: str,
         max_new_tokens: int,
     ) -> list[str]:
         """Preprocess and greedily decode one bounded image batch."""
-        from PIL import Image
-
-        del Image
-        self._ensure_loaded()
-        assert self._processor is not None
-        assert self._model is not None
-        assert self._input_device is not None
-
-        pil_images = [self._to_pil_rgb(image) for image in images]
-        conversation = [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "image"},
-                    {"type": "text", "text": prompt},
-                ],
-            }
-        ]
-        rendered_prompt = self._processor.apply_chat_template(
-            conversation,
-            tokenize=False,
-            add_generation_prompt=True,
-        )
-        rendered_prompts = [rendered_prompt] * len(pil_images)
+        import torch
 
         try:
-            import torch
+            with ExitStack() as stack:
+                pil_images: list[PillowImage] = []
+                for image in images:
+                    pil_image = self._to_pil_rgb(image)
+                    stack.callback(pil_image.close)
+                    pil_images.append(pil_image)
+                stack.enter_context(self._inference_lock)
+                stack.enter_context(torch.inference_mode())
+                runtime = self._ensure_loaded()
+                conversation: list[dict[str, object]] = [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image"},
+                            {"type": "text", "text": prompt},
+                        ],
+                    }
+                ]
+                rendered = runtime.processor.apply_chat_template(
+                    conversation,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+                if not isinstance(rendered, str):
+                    raise TypeError(
+                        "The OCR chat template must render a string."
+                    )
 
-            with self._inference_lock, torch.inference_mode():
-                inputs = self._processor(
-                    text=rendered_prompts,
+                prepared = runtime.processor(
+                    text=[rendered] * len(pil_images),
                     images=pil_images,
                     padding=True,
                     return_tensors="pt",
                 )
-                inputs.pop("token_type_ids", None)
-                inputs = inputs.to(self._input_device)
+                inputs = self._tensor_inputs(prepared, runtime.device)
+                input_ids = inputs.get("input_ids")
+                if (
+                    input_ids is None
+                    or input_ids.ndim != 2
+                    or input_ids.shape[0] != len(pil_images)
+                ):
+                    raise TypeError(
+                        "The OCR processor must return a token matrix."
+                    )
 
-                prompt_width = int(inputs["input_ids"].shape[1])
-                generated_ids = self._model.generate(
+                generated = runtime.model.generate(
                     **inputs,
                     do_sample=False,
                     use_cache=True,
                     max_new_tokens=max_new_tokens,
-                    eos_token_id=self._model.generation_config.eos_token_id,
-                    pad_token_id=self._model.generation_config.pad_token_id,
+                    eos_token_id=runtime.model.generation_config.eos_token_id,
+                    pad_token_id=runtime.model.generation_config.pad_token_id,
                 )
-                new_tokens = generated_ids[:, prompt_width:]
-                texts = self._processor.batch_decode(
-                    new_tokens,
+                if (
+                    not isinstance(generated, torch.Tensor)
+                    or generated.ndim != 2
+                    or generated.shape[0] != len(pil_images)
+                    or generated.shape[1] < input_ids.shape[1]
+                ):
+                    raise TypeError(
+                        "The OCR model must return a generated token matrix."
+                    )
+                decoded = runtime.processor.batch_decode(
+                    generated[:, input_ids.shape[1] :],
                     skip_special_tokens=True,
                     clean_up_tokenization_spaces=False,
                 )
+                if not _is_page_list(decoded) or len(decoded) != len(
+                    pil_images
+                ):
+                    raise ValueError(
+                        "The OCR processor must return one text per image."
+                    )
+                texts: list[str] = []
+                for text in decoded:
+                    if not isinstance(text, str):
+                        raise TypeError("Each OCR page result must be text.")
+                    texts.append(text.strip())
 
-            return [text.strip() for text in texts]
+                return texts
         except Exception as exc:
             raise RuntimeError(f"GLM-OCR inference failed: {exc}") from exc
-        finally:
-            # Close Pillow objects deterministically. Do not call empty_cache()
-            # here: that would force expensive allocator churn on every request.
-            for image in pil_images:
-                image.close()
 
-    def _resolve_device(self, torch: Any) -> str:
+    @staticmethod
+    def _tensor_inputs(value: object, device: TorchDevice) -> dict[str, Tensor]:
+        """Validate processor outputs before moving accepted tensors to the model."""
+        import torch
+
+        if not _is_batch(value):
+            raise TypeError(
+                "The OCR processor must return a mapping of tensors."
+            )
+
+        inputs: dict[str, Tensor] = {}
+        for key, tensor in value.items():
+            if key == "token_type_ids":
+                continue
+            if not isinstance(key, str) or not isinstance(tensor, torch.Tensor):
+                raise TypeError(
+                    "OCR processor features must have names and tensor values."
+                )
+            inputs[key] = tensor.to(device)
+        return inputs
+
+    def _resolve_device(self) -> str:
         """Resolve the requested accelerator."""
+        import torch
+
         requested = self._device_preference.lower()
         if requested != "auto":
             if requested.startswith("cuda") and not torch.cuda.is_available():
@@ -462,12 +618,14 @@ class GlmOcrModel(BaseModel):
 
         if torch.cuda.is_available():
             return "cuda:0"
-        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        if torch.backends.mps.is_available():
             return "mps"
         return "cpu"
 
-    def _resolve_dtype(self, torch: Any, device: str) -> Any:
+    def _resolve_dtype(self, device: str) -> TorchDtype:
         """Choose a stable low-memory dtype for the selected device."""
+        import torch
+
         requested = self._dtype_preference.lower()
         if requested != "auto":
             aliases = {
@@ -540,28 +698,33 @@ class GlmOcrModel(BaseModel):
                 ],
             )
 
-        compact_schema = json.dumps(
-            schema,
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
+        try:
+            compact_schema = json.dumps(
+                schema,
+                ensure_ascii=False,
+                allow_nan=False,
+                separators=(",", ":"),
+            )
+        except (TypeError, ValueError, RecursionError):
+            raise SchemaValidationError(
+                _MODEL_NAME,
+                ["Feature 'json_schema' must contain valid JSON."],
+            ) from None
+
         return (
             "Extract the information from the image and return only valid JSON "
             "matching exactly this schema:\n"
             f"{compact_schema}"
         )
 
-    def _ensure_loaded(self) -> None:
-        """Ensure model, processor, and target device are initialized."""
-        if (
-            self._model is None
-            or self._processor is None
-            or self._input_device is None
-        ):
+    def _ensure_loaded(self) -> _LoadedOcr:
+        """Return the loaded model state or fail before preprocessing begins."""
+        if self._runtime is None:
             raise ModelLoadError(_MODEL_NAME, "Model is not loaded.")
+        return self._runtime
 
     @staticmethod
-    def _result(prediction: dict[str, Any]) -> PredictionResult:
+    def _result(prediction: dict[str, object]) -> PredictionResult:
         """Build a result without computing expensive token-level scores."""
         return PredictionResult(
             model_name=_MODEL_NAME,
@@ -616,7 +779,7 @@ class GlmOcrModel(BaseModel):
         request: PredictionRequest,
         *,
         key: str,
-    ) -> NDArray[np.uint8]:
+    ) -> _ImageArray:
         """Extract and validate one uint8 image array."""
         image = request.features.get(key)
         if image is None:
@@ -630,10 +793,10 @@ class GlmOcrModel(BaseModel):
     def _extract_images(
         cls,
         request: PredictionRequest,
-    ) -> list[NDArray[np.uint8]]:
+    ) -> list[_ImageArray]:
         """Extract a non-empty list of independently processed pages."""
         images = request.features.get("images")
-        if not isinstance(images, list) or not images:
+        if not _is_page_list(images) or not images:
             raise SchemaValidationError(
                 _MODEL_NAME,
                 ["Feature 'images' must be a non-empty list of numpy arrays."],
@@ -644,58 +807,59 @@ class GlmOcrModel(BaseModel):
         ]
 
     @staticmethod
-    def _validate_image(value: Any, *, key: str) -> NDArray[np.uint8]:
+    def _validate_image(value: object, *, key: str) -> _ImageArray:
         """Validate shape and dtype without copying the image."""
         if not isinstance(value, np.ndarray):
             raise SchemaValidationError(
                 _MODEL_NAME,
                 [f"Feature '{key}' must be a numpy array."],
             )
-        if value.dtype != np.uint8:
+        array = cast(np.ndarray[tuple[int, ...], np.dtype[np.generic]], value)
+        if array.dtype != np.uint8:
             raise SchemaValidationError(
                 _MODEL_NAME,
                 [f"Feature '{key}' must have dtype uint8."],
             )
-        if value.ndim not in (2, 3):
+        if array.ndim not in (2, 3):
             raise SchemaValidationError(
                 _MODEL_NAME,
                 [
                     f"Feature '{key}' must have shape HxW, HxWx1, HxWx3, or HxWx4."
                 ],
             )
-        if value.shape[0] < 1 or value.shape[1] < 1:
+        if array.shape[0] < 1 or array.shape[1] < 1:
             raise SchemaValidationError(
                 _MODEL_NAME,
                 [f"Feature '{key}' must not be empty."],
             )
-        if value.ndim == 3 and value.shape[2] not in (1, 3, 4):
+        if array.ndim == 3 and array.shape[2] not in (1, 3, 4):
             raise SchemaValidationError(
                 _MODEL_NAME,
                 [f"Feature '{key}' has an unsupported channel count."],
             )
-        return value
+        return cast(_ImageArray, array)
 
     @staticmethod
     def _extract_box(
         request: PredictionRequest,
-        image: NDArray[np.uint8],
+        image: _ImageArray,
     ) -> tuple[int, int, int, int]:
         """Validate an exclusive-end rectangle against image bounds."""
         box = request.features.get("box")
-        if (
-            not isinstance(box, (list, tuple))
-            or len(box) != 4
-            or any(
-                isinstance(value, bool) or not isinstance(value, int)
-                for value in box
-            )
+        if _is_box(box) and len(box) == 4:
+            x1, y1, x2, y2 = box
+        else:
+            x1 = y1 = x2 = y2 = None
+        if not (
+            _is_coordinate(x1)
+            and _is_coordinate(y1)
+            and _is_coordinate(x2)
+            and _is_coordinate(y2)
         ):
             raise SchemaValidationError(
                 _MODEL_NAME,
                 ["Feature 'box' must be four integers [x1, y1, x2, y2]."],
             )
-
-        x1, y1, x2, y2 = box
         height, width = image.shape[:2]
         if not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height):
             raise SchemaValidationError(
@@ -731,7 +895,7 @@ class GlmOcrModel(BaseModel):
         return value
 
     @staticmethod
-    def _to_pil_rgb(image: NDArray[np.uint8]) -> Any:
+    def _to_pil_rgb(image: _ImageArray) -> PillowImage:
         """Create an RGB Pillow image with at most one necessary array copy."""
         from PIL import Image
 
@@ -745,6 +909,7 @@ class GlmOcrModel(BaseModel):
         if pil_image.mode == "RGB":
             return pil_image
 
-        rgb_image = pil_image.convert("RGB")
-        pil_image.close()
-        return rgb_image
+        try:
+            return pil_image.convert("RGB")
+        finally:
+            pil_image.close()

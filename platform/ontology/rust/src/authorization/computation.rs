@@ -79,6 +79,11 @@ impl Computation {
     /// The host must establish their provenance at a real execution boundary.
     /// Unknown dependencies must retain conservative restrictions.
     ///
+    /// # Errors
+    ///
+    /// Returns [`FlowError::Clearance`] if the admitted input label exceeds
+    /// the authenticated clearance.
+    ///
     /// # Examples
     ///
     /// ```
@@ -125,6 +130,10 @@ impl Computation {
 
     /// Borrows live provenance; a failed observation cannot mint a lower
     /// snapshot for another calculation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FlowError::Poisoned`] after a failed observation or effect.
     pub fn current_label(&self) -> Result<&Flow, FlowError> {
         if kernel::is_poisoned_state(&self.state) {
             return Err(FlowError::Poisoned);
@@ -139,6 +148,12 @@ impl Computation {
     }
 
     /// Records data or a control dependency before its result is observed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FlowError::Poisoned`] if the computation has already failed.
+    /// An input above clearance returns [`FlowError::Clearance`] and poisons
+    /// the computation.
     pub fn observe(&mut self, data: &Flow) -> Result<(), FlowError> {
         if kernel::is_poisoned_state(&self.state) {
             return Err(FlowError::Poisoned);
@@ -162,6 +177,11 @@ impl Computation {
     }
 
     /// Requires the stored destination label to preserve the complete flow.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a poisoned computation, a disallowed destination or purpose,
+    /// or a stored label that cannot preserve the current restrictions.
     pub fn check_write(
         &self,
         destination_label: &Flow,

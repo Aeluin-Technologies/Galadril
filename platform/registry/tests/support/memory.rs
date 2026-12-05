@@ -1,6 +1,7 @@
 //! An immutable in-memory revision store for Registry behavior tests.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, ensure};
@@ -13,7 +14,10 @@ use galadril_registry::storage::{
 type TenantHistories = BTreeMap<String, Vec<Snapshot>>;
 
 #[derive(Default, Clone)]
-pub struct MemoryStore(Arc<Mutex<TenantHistories>>);
+pub struct MemoryStore {
+    histories: Arc<Mutex<TenantHistories>>,
+    pub pinned_reads: Arc<AtomicUsize>,
+}
 
 #[async_trait]
 impl RevisionStore for MemoryStore {
@@ -23,7 +27,7 @@ impl RevisionStore for MemoryStore {
         page: Option<&str>,
     ) -> Result<TenantPage> {
         let tenants = self
-            .0
+            .histories
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned test store"))?;
         Ok(TenantPage {
@@ -39,7 +43,7 @@ impl RevisionStore for MemoryStore {
 
     async fn tenant_exists(&self, tenant: &str) -> Result<bool> {
         Ok(self
-            .0
+            .histories
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned test store"))?
             .contains_key(tenant))
@@ -47,7 +51,7 @@ impl RevisionStore for MemoryStore {
 
     async fn ensure_tenant(&self, tenant: &str) -> Result<TenantSnapshot> {
         let mut tenants = self
-            .0
+            .histories
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned test store"))?;
         let snapshots = tenants.entry(tenant.into()).or_default();
@@ -60,7 +64,7 @@ impl RevisionStore for MemoryStore {
     }
 
     async fn delete_tenant(&self, tenant: &str) -> Result<()> {
-        self.0
+        self.histories
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned test store"))?
             .remove(tenant)
@@ -73,8 +77,11 @@ impl RevisionStore for MemoryStore {
         tenant: &str,
         revision: Option<&str>,
     ) -> Result<Snapshot> {
+        if revision.is_some() {
+            self.pinned_reads.fetch_add(1, Ordering::Relaxed);
+        }
         let tenants = self
-            .0
+            .histories
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned test store"))?;
         let snapshots = tenants.get(tenant).context("tenant unavailable")?;
@@ -106,7 +113,7 @@ impl RevisionStore for MemoryStore {
         _message: &str,
     ) -> Result<String> {
         let mut tenants = self
-            .0
+            .histories
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned test store"))?;
         let snapshots =

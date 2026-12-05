@@ -173,7 +173,9 @@ class SpiceDBWriter:
                 tenant_id=expected_tenant,
             )
 
-        subject_ref = authz_tuple.subject.split("#", 1)[0]
+        subject_ref, subject_relation_marker, _ = authz_tuple.subject.partition(
+            "#"
+        )
         subject_type, subject_id = self._split_reference(subject_ref, "subject")
         if authz_tuple.relation == "parent" and (
             subject_type != "tenant" or subject_id != expected_tenant
@@ -182,6 +184,18 @@ class SpiceDBWriter:
                 "parent relationship crosses the tenant boundary",
                 tenant_id=expected_tenant,
             )
+        if authz_tuple.relation == "source":
+            prefix = f"{expected_tenant}/"
+            if (
+                subject_type != "raw"
+                or not subject_id.startswith(prefix)
+                or subject_id == prefix
+                or subject_relation_marker
+            ):
+                raise TenantIsolationError(
+                    "source relationship must identify a raw object in its tenant",
+                    tenant_id=expected_tenant,
+                )
         if authz_tuple.relation in {
             "owner",
             "reader",
@@ -195,11 +209,18 @@ class SpiceDBWriter:
     async def write_relationships(
         self, tenant_id: str, tuples: list[AuthzTuple]
     ) -> str | None:
-        """Validates and applies a collection of mutations to SpiceDB.
+        """Validate an entire tenant batch before sending relationship writes.
 
         Args:
-            tenant_id: Expected multi-tenancy context boundary identifier.
-            tuples: List of target definitions to record.
+            tenant_id: Trusted tenant responsible for the relationships.
+            tuples: Relationship updates belonging to that tenant.
+
+        Returns:
+            The consistency revision, if returned for the write.
+
+        Raises:
+            TenantIsolationError: A relationship crosses the tenant boundary
+                or does not match the relation and subject contract.
         """
         if not tuples:
             return None

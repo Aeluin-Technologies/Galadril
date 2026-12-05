@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, MutableMapping
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 from galadril_pipeline.capabilities import (
@@ -16,9 +16,28 @@ from galadril_plugins import registry as module
 from galadril_plugins.registry import Binding, PluginManifest, UnavailablePlugin
 
 
+def ontology_identifiers(
+    registry: PluginRegistry, key: Literal["id", "plugin_id"]
+) -> set[str]:
+    """Require the registry to return a textual identifier for every package."""
+    identifiers: set[str] = set()
+    for package in registry.ontology_packages():
+        identifier = package[key]
+        assert isinstance(identifier, str)
+        identifiers.add(identifier)
+    return identifiers
+
+
+_ALLOWLIST_CASES: list[tuple[str, set[str]]] = [
+    ("", set()),
+    ("law", {"law"}),
+    ("utils", {"utils"}),
+]
+
+
 @pytest.mark.parametrize(
     ("selection", "expected"),
-    [("", set()), ("law", {"law"}), ("utils", {"utils"})],
+    _ALLOWLIST_CASES,
 )
 def test_operator_can_deploy_one_plugin_or_none(
     monkeypatch: pytest.MonkeyPatch,
@@ -27,9 +46,7 @@ def test_operator_can_deploy_one_plugin_or_none(
 ) -> None:
     monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", selection)
     registry = PluginRegistry.discover()
-    assert {
-        package["plugin_id"] for package in registry.ontology_packages()
-    } == expected
+    assert ontology_identifiers(registry, "plugin_id") == expected
 
 
 def test_a_misspelled_allowlist_fails_before_discovery(
@@ -45,10 +62,7 @@ def test_correspondence_contract_requires_utils_without_disabling_law(
 ) -> None:
     for selection, expected in (("law,utils", True), ("law", False)):
         monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", selection)
-        available = {
-            package["id"]
-            for package in PluginRegistry.discover().ontology_packages()
-        }
+        available = ontology_identifiers(PluginRegistry.discover(), "id")
         assert ("law.correspondence" in available) == expected
         assert "law.socle" in available
 
@@ -204,8 +218,15 @@ def test_discovery_quarantines_bad_manifests_and_dependency_cycles(
     (invalid / "plugin.json").write_text(
         '{"secret": "private detail"}', encoding="utf-8"
     )
-    monkeypatch.setattr(module, "files", lambda name: tmp_path)
-    monkeypatch.setattr(module, "_load", lambda path: object)
+
+    def package_files(_package: str) -> Path:
+        return tmp_path
+
+    def load_binding(_path: str) -> type[object]:
+        return object
+
+    monkeypatch.setattr(module, "files", package_files)
+    monkeypatch.setattr(module, "_load", load_binding)
     registry = PluginRegistry.discover()
     assert [item.plugin_id for item, _ in registry.toolsets()] == ["healthy"]
     assert set(registry.unavailable) == {
@@ -245,9 +266,11 @@ def test_missing_skill_does_not_remove_another_plugins_skills(
             (directory / "skill.md").write_text(
                 "Verified instructions.", encoding="utf-8"
             )
-    monkeypatch.setattr(
-        module, "files", lambda name: tmp_path / name.rsplit(".", 1)[-1]
-    )
+
+    def package_files(package: str) -> Path:
+        return tmp_path / package.rsplit(".", 1)[-1]
+
+    monkeypatch.setattr(module, "files", package_files)
     registry = PluginRegistry(values)
     assert [skill.capability.plugin_id for skill in registry.skills()] == [
         "healthy"

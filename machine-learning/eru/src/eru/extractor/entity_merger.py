@@ -1,9 +1,10 @@
-"""Entity merger module responsible for aggregating disparate extractions into unified entities."""
+"""Consolidate extracted mentions under their normalized entity names."""
 
 from __future__ import annotations
 
 from collections import defaultdict
 
+from pydantic import JsonValue
 from structlog.stdlib import get_logger
 
 from eru.common.types import (
@@ -18,11 +19,7 @@ logger = get_logger(__name__)
 
 
 class DefaultEntityMerger:
-    """Merges and unifies extracted candidate entities into definitive canonical objects.
-
-    Uses normalized aliases and mapping rules to cluster candidates, aggregating
-    their text mentions, entity types (labels), and associated metadata.
-    """
+    """Group candidates by exact text or a supplied semantic alias."""
 
     def merge(
         self,
@@ -30,15 +27,19 @@ class DefaultEntityMerger:
         references: ReferenceResolution | None,
         normalization: SemanticNormalization | None,
     ) -> list[CanonicalEntity]:
-        """Groups candidate extractions into clean, deduplicated CanonicalEntity instances.
+        """Merge candidates with the same resolved name.
 
         Args:
-            candidates: Initial raw entity candidates found in the extraction phase.
-            references: Coreference clusters tracking mention spans (reserved/unused).
-            normalization: Grounded ontology data tracking canonical maps and labels.
+            candidates: Extracted occurrences in the order supplied by the caller.
+            references: Coreference clusters reserved by the merger protocol.
+            normalization: Optional canonical names, aliases, and labels.
 
         Returns:
-            A list of consolidated, sorted, and unique CanonicalEntity objects.
+            Canonical entities in the order of their first matching candidate.
+            Labels are unique and sorted, and mentions are ordered by their
+            start offsets. Confidence is the largest candidate confidence with
+            a floor of zero. Later candidates override duplicate metadata keys,
+            and the merger supplies the final mention count.
         """
         log = logger.bind(
             incoming_candidates_count=len(candidates),
@@ -50,7 +51,7 @@ class DefaultEntityMerger:
         alias_map = self._build_alias_map(normalization)
         label_map = self._build_label_map(normalization)
 
-        groups = defaultdict(list)
+        groups: defaultdict[str, list[ExtractedCandidate]] = defaultdict(list)
         for candidate in candidates:
             canonical = alias_map.get(candidate.text, candidate.text)
             groups[canonical].append(candidate)
@@ -60,12 +61,12 @@ class DefaultEntityMerger:
             unique_groups_count=len(groups),
         )
 
-        entities = []
+        entities: list[CanonicalEntity] = []
         for canonical, group in groups.items():
-            labels = set()
+            labels: set[str] = set()
             mentions: list[EntityMention] = []
             confidence = 0.0
-            metadata = {}
+            metadata: dict[str, JsonValue] = {}
 
             for candidate in group:
                 labels.update(candidate.labels)
@@ -77,7 +78,7 @@ class DefaultEntityMerger:
             if normalized_label:
                 labels.add(normalized_label)
 
-            mentions.sort(key=lambda x: x.start_char)
+            mentions.sort(key=lambda mention: mention.start_char)
             metadata["mention_count"] = len(mentions)
 
             entities.append(
@@ -99,18 +100,11 @@ class DefaultEntityMerger:
     def _build_alias_map(
         self, normalization: SemanticNormalization | None
     ) -> dict[str, str]:
-        """Creates a lookup dictionary pointing variants and aliases back to a canonical name.
-
-        Args:
-            normalization: Grounded semantic normalizations container.
-
-        Returns:
-            A flat mapping dictionary mapping name variations to their canonical root string.
-        """
+        """Index exact aliases for a single lookup per extracted name."""
         if normalization is None:
             return {}
 
-        aliases = {}
+        aliases: dict[str, str] = {}
         for entity in normalization.entities:
             canonical = entity.canonical_name
             aliases[canonical] = canonical
@@ -123,14 +117,7 @@ class DefaultEntityMerger:
     def _build_label_map(
         self, normalization: SemanticNormalization | None
     ) -> dict[str, str]:
-        """Creates a direct mapping linking a unique canonical entity name to its target label.
-
-        Args:
-            normalization: Grounded semantic normalizations container.
-
-        Returns:
-            A lookup dictionary mapping entity names to their preferred type label.
-        """
+        """Index the additional label attached to each normalized name."""
         if normalization is None:
             return {}
 

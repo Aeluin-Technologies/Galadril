@@ -61,6 +61,8 @@ def test_shared_contract_accepts_a_specialized_official_contribution() -> None:
         {"targets": ["scribe", "scribe"]},
         {"endpoint": "http://private"},
         {"model_class": "anything"},
+        {"kind": "model"},
+        {"origin": "user"},
         pytest.param({"plugin_id": None}, id="missing-plugin-id"),
         pytest.param({"plugin_version": None}, id="missing-plugin-version"),
         pytest.param(
@@ -81,7 +83,9 @@ def test_catalog_rejects_duplicates_and_unknown_versions() -> None:
     with pytest.raises(ValidationError):
         CapabilityCatalog(capabilities=(item, item))
     with pytest.raises(ValidationError):
-        CapabilityCatalog(schema_version=2, capabilities=(item,))
+        CapabilityCatalog.model_validate(
+            {"schema_version": 2, "capabilities": (item,)}
+        )
 
 
 def schema_descriptor(serialized_bytes: int) -> dict[str, object]:
@@ -251,10 +255,6 @@ def test_rejects_ambiguous_or_unbounded_compatibility(
         Capability.model_validate(descriptor() | {"compatibility": constraints})
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
-
-
 def test_execution_profiles_use_registered_contexts_instead_of_plugin_names() -> (
     None
 ):
@@ -340,4 +340,41 @@ def test_native_steps_expose_explicit_gol_effect_routes() -> None:
             "gol_state_symbol_key",
             "gol_derived_symbol_key",
         } <= properties.keys()
-        assert "gol_transfer_symbol_key" in schema.get("required", [])
+        required = schema.get("required")
+        assert isinstance(required, list)
+        assert "gol_transfer_symbol_key" in required
+
+
+@pytest.mark.parametrize(
+    ("update", "message"),
+    [
+        (
+            {
+                "origin": "user",
+                "id": "user.skill.review",
+                "plugin_id": None,
+                "plugin_version": None,
+                "kind": "skill",
+                "execution_profile": {"role": "orchestrator"},
+            },
+            "Execution profiles require registered plugin provenance",
+        ),
+        (
+            {"execution_profile": {"requires_context": "foreign.private"}},
+            "Execution context must belong to its plugin",
+        ),
+        (
+            {"execution_profile": {"isolation": "sealed"}},
+            "Sealed execution requires a Skill",
+        ),
+    ],
+)
+def test_execution_profiles_reject_invalid_ownership_and_isolation(
+    update: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        Capability.model_validate(descriptor() | update)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

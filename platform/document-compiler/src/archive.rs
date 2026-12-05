@@ -27,6 +27,12 @@ impl Archive {
         }
     }
 
+    /// Appends a stored entry under its path inside the archive.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid or repeated paths and archives that exceed the entry
+    /// count or size limit. Propagates ZIP writer errors.
     pub fn add(&mut self, name: &str, data: &[u8]) -> Result<()> {
         validate_path(name)?;
         ensure!(
@@ -50,6 +56,12 @@ impl Archive {
         Ok(())
     }
 
+    /// Finalizes the ZIP directory and returns the complete archive bytes.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an empty archive or a final ZIP that exceeds the size limit.
+    /// Propagates ZIP finalization errors.
     pub fn finish(self) -> Result<Vec<u8>> {
         ensure!(!self.names.is_empty(), "Archive cannot be empty");
         let bytes = self.writer.finish()?.into_inner();

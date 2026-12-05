@@ -1,92 +1,216 @@
-"""Multimodal retrieval must pool the trained token and actually consume pixels."""
+"""Multimodal retrieval must pool the trained token and use the provided pixels."""
+
+from __future__ import annotations
 
 import io
-from typing import cast
+from dataclasses import dataclass, field
+from importlib import import_module
+from typing import Protocol, runtime_checkable
 
+import huggingface_hub
 import pytest
 import torch
-from galadril_inference.models.embedding.qwen_vl import (
-    Encoder,
-    Processor,
-    Qwen3VLEmbeddingModel,
-)
+import transformers
+from galadril_inference.models.embedding.qwen_vl import Qwen3VLEmbeddingModel
 from PIL import Image
 
 
-class Output:
-    last_hidden_state = torch.tensor(
-        [
-            [
-                [9.0, 0.0] + [0.0] * 62 + [7.0],
-                [3.0, 4.0] + [0.0] * 62 + [8.0],
-                [0.0, 9.0] + [0.0] * 62 + [9.0],
-            ]
-        ]
-    )
-
-
+@dataclass
 class FakeEncoder:
-    device = torch.device("cpu")
+    """Return distinguishable hidden states and count native invocations."""
+
+    device: torch.device = torch.device("cpu")
+    eval_calls: int = 0
+    forward_calls: int = 0
+    output: Output = field(default_factory=lambda: Output())
+
+    def eval(self) -> None:
+        self.eval_calls += 1
 
     def __call__(self, **inputs: object) -> Output:
         assert inputs["use_cache"] is False
-        return Output()
+        self.forward_calls += 1
+        return self.output
+
+
+@dataclass
+class Output:
+    last_hidden_state: torch.Tensor = field(
+        default_factory=lambda: torch.tensor(
+            [
+                [
+                    [9.0, 0.0] + [0.0] * 62 + [7.0],
+                    [3.0, 4.0] + [0.0] * 62 + [8.0],
+                    [0.0, 9.0] + [0.0] * 62 + [9.0],
+                ]
+            ]
+        )
+    )
 
 
 class FakeProcessor:
     def __init__(self) -> None:
         self.messages: object = None
-        self.inputs: dict[str, object] = {}
+        self.images: list[Image.Image] = []
+        self.consumes_pixels = False
+        self.input_ids = torch.tensor([[1, 2, 0]])
+        self.attention_mask = torch.tensor([[1, 1, 0]])
 
     def apply_chat_template(self, messages: object, **options: object) -> str:
         self.messages = messages
         assert options == {"tokenize": False, "add_generation_prompt": True}
         return "formatted"
 
-    def __call__(self, **inputs: object) -> dict[str, torch.Tensor]:
-        self.inputs = inputs
+    def __call__(
+        self, *, images: list[Image.Image] | None, **inputs: object
+    ) -> dict[str, torch.Tensor]:
+        assert inputs["truncation"] is False
+        if images is not None:
+            self.images.extend(images)
+            self.consumes_pixels = True
         return {
-            "input_ids": torch.tensor([[1, 2, 0]]),
-            "attention_mask": torch.tensor([[1, 1, 0]]),
+            "input_ids": self.input_ids,
+            "attention_mask": self.attention_mask,
         }
 
 
-def model() -> tuple[Qwen3VLEmbeddingModel, FakeProcessor]:
+@dataclass
+class _Fixture:
+    encoder: FakeEncoder
+    processor: FakeProcessor
+    checkpoint_options: dict[str, object]
+    load_info: dict[str, object]
+
+
+@pytest.fixture
+def model_loaders(monkeypatch: pytest.MonkeyPatch) -> _Fixture:
+    fixture = _Fixture(FakeEncoder(), FakeProcessor(), {}, {})
+
+    def download(**options: object) -> str:
+        assert options["revision"] == "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda"
+        return "/models"
+
+    def load_encoder(
+        artifact: str, **options: object
+    ) -> tuple[FakeEncoder, dict[str, object]]:
+        assert artifact == "/models"
+        fixture.checkpoint_options.update(options)
+        return fixture.encoder, fixture.load_info
+
+    def load_processor(artifact: str, **options: object) -> FakeProcessor:
+        assert artifact == "/models"
+        assert options["trust_remote_code"] is False
+        assert options["local_files_only"] is True
+        return fixture.processor
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
+    monkeypatch.setattr(
+        transformers.Qwen3VLModel, "from_pretrained", load_encoder
+    )
+    monkeypatch.setattr(
+        transformers.Qwen3VLProcessor, "from_pretrained", load_processor
+    )
+    return fixture
+
+
+@pytest.fixture
+def model(model_loaders: _Fixture) -> Qwen3VLEmbeddingModel:
     instance = Qwen3VLEmbeddingModel(dimensions=64)
-    processor = FakeProcessor()
-    instance._encoder = cast(Encoder, FakeEncoder())
-    instance._processor = cast(Processor, processor)
-    return instance, processor
+    instance.load("/cache")
+    return instance
 
 
-def test_last_nonpadding_pooling_then_mrl_truncation_and_normalization() -> (
-    None
-):
-    instance, processor = model()
-    assert instance.embed("chat") == pytest.approx((0.6, 0.8) + (0.0,) * 62)
-    assert processor.inputs["truncation"] is False
-    assert processor.inputs["images"] is None
+def test_last_nonpadding_pooling_then_mrl_truncation_and_normalization(
+    model: Qwen3VLEmbeddingModel, model_loaders: _Fixture
+) -> None:
+    assert model.embed("chat") == pytest.approx((0.6, 0.8) + (0.0,) * 62)
+    assert not model_loaders.processor.consumes_pixels
 
 
-def test_pixels_and_ocr_share_the_same_embedding_profile() -> None:
-    instance, processor = model()
-    content = io.BytesIO()
-    Image.new("RGB", (40, 20), "white").save(content, format="PNG")
-    profile = instance.profile_id
-    instance.embed("ZB679 ARMY", image=content.getvalue())
-    images = processor.inputs["images"]
-    assert isinstance(images, list) and len(images) == 1
-    assert isinstance(images[0], Image.Image)
-    assert images[0].size == (40, 20)
-    assert "ZB679 ARMY" in str(processor.messages)
-    instance.embed("helicopter", query=True)
-    assert instance.profile_id == profile
+def test_fully_padded_inputs_are_not_cached_as_valid_embeddings(
+    model: Qwen3VLEmbeddingModel, model_loaders: _Fixture
+) -> None:
+    model_loaders.processor.attention_mask = torch.zeros(
+        (1, 3), dtype=torch.long
+    )
+
+    with pytest.raises(ValueError, match="at least one active token"):
+        model.embed("empty mask")
+    assert model_loaders.encoder.forward_calls == 0
+
+    model_loaders.processor.attention_mask = torch.tensor([[1, 1, 0]])
+    assert model.embed("empty mask") == pytest.approx((0.6, 0.8) + (0.0,) * 62)
 
 
-def test_corrupt_images_never_fall_back_to_text_embeddings() -> None:
-    instance, _ = model()
+def test_non_finite_norm_cannot_publish_zero_embeddings(
+    model: Qwen3VLEmbeddingModel, model_loaders: _Fixture
+) -> None:
+    model_loaders.encoder.output = Output(
+        torch.full((1, 3, 65), 1e30, dtype=torch.float32)
+    )
+
+    with pytest.raises(ValueError, match="Invalid Qwen3-VL embedding output"):
+        model.embed("overflowed norm")
+
+
+@pytest.mark.parametrize(
+    ("token_count", "mask_count", "active", "error"),
+    [
+        (3, 2, 1, "aligned token and mask"),
+        (3, 3, 2, "attention masks must be binary"),
+        (8193, 8193, 1, "context exceeded"),
+    ],
+)
+def test_preprocessing_rejects_invalid_attention_inputs_before_inference(
+    model: Qwen3VLEmbeddingModel,
+    model_loaders: _Fixture,
+    token_count: int,
+    mask_count: int,
+    active: int,
+    error: str,
+) -> None:
+    model_loaders.processor.input_ids = torch.ones(
+        (1, token_count), dtype=torch.long
+    )
+    model_loaders.processor.attention_mask = torch.full(
+        (1, mask_count), active, dtype=torch.long
+    )
+
+    with pytest.raises(ValueError, match=error):
+        model.embed("invalid native input")
+
+    assert model_loaders.encoder.forward_calls == 0
+
+
+def test_pixels_and_ocr_share_the_same_embedding_profile(
+    model: Qwen3VLEmbeddingModel, model_loaders: _Fixture
+) -> None:
+    with io.BytesIO() as content:
+        raster = Image.new("RGB", (40, 20), "white")
+        try:
+            raster.save(content, format="PNG")
+        finally:
+            raster.close()
+        image = content.getvalue()
+    profile = model.profile_id
+
+    model.embed("synthetic caption", image=image)
+
+    processor = model_loaders.processor
+    assert processor.consumes_pixels
+    assert [received.size for received in processor.images] == [(40, 20)]
+    with pytest.raises(ValueError, match="closed image"):
+        processor.images[0].getpixel((0, 0))
+    assert "synthetic caption" in str(processor.messages)
+    model.embed("keyword", query=True)
+    assert model.profile_id == profile
+
+
+def test_corrupt_images_never_fall_back_to_text_embeddings(
+    model: Qwen3VLEmbeddingModel,
+) -> None:
     with pytest.raises(ValueError, match="Image decoding rejected"):
-        instance.embed("cat", image=b"not an image")
+        model.embed("cat", image=b"not an image")
 
 
 def test_quantization_profiles_cannot_mix_and_reject_unknown_modes() -> None:
@@ -97,59 +221,82 @@ def test_quantization_profiles_cannot_mix_and_reject_unknown_modes() -> None:
         Qwen3VLEmbeddingModel(compute_type="int4")
 
 
-def test_embedding_reuses_identical_inputs_without_another_forward_pass() -> (
-    None
-):
-    instance, _ = model()
-    from unittest.mock import Mock
+def test_embedding_reuses_identical_inputs_without_another_forward_pass(
+    model: Qwen3VLEmbeddingModel, model_loaders: _Fixture
+) -> None:
+    expected = model.embed("repeated evidence")
 
-    encoder = Mock(wraps=FakeEncoder())
-    encoder.device = torch.device("cpu")
-    instance._encoder = cast(Encoder, encoder)
-    expected = instance.embed("repeated evidence")
-    assert instance.embed("repeated evidence") == expected
-    assert encoder.call_count == 1
+    assert model.embed("repeated evidence") == expected
+    assert model_loaders.encoder.forward_calls == 1
+
+
+@runtime_checkable
+class _TorchAoQuantization(Protocol):
+    def Int8WeightOnlyConfig(self, *, version: int) -> object: ...
+    def quantize_(
+        self, module: torch.nn.Module, configuration: object
+    ) -> object: ...
 
 
 def test_int8_weight_only_runs_on_cpu_without_cuda_kernels() -> None:
-    from torchao.quantization import Int8WeightOnlyConfig, quantize_
-
-    torch.manual_seed(0)
+    quantization = import_module("torchao.quantization")
+    assert isinstance(quantization, _TorchAoQuantization)
     layer = torch.nn.Linear(64, 64, bias=False, dtype=torch.bfloat16)
-    inputs = torch.randn(2, 64, dtype=torch.bfloat16)
+    weights = torch.linspace(-0.15, 0.15, steps=64 * 64, dtype=torch.bfloat16)
+    inputs = torch.linspace(-1, 1, steps=2 * 64, dtype=torch.bfloat16).reshape(
+        2, 64
+    )
     with torch.inference_mode():
-        expected = layer(inputs)
-        quantize_(layer, Int8WeightOnlyConfig(version=2))
-        actual = layer(inputs)
+        layer.weight.copy_(weights.reshape(64, 64))
+        expected = layer.forward(inputs)
+        quantization.quantize_(
+            layer, quantization.Int8WeightOnlyConfig(version=2)
+        )
+        actual = layer.forward(inputs)
     assert torch.isfinite(actual).all()
     torch.testing.assert_close(actual, expected, atol=0.03, rtol=0.05)
 
 
+@runtime_checkable
+class _QuantizationConfig(Protocol):
+    quant_type: object
+
+
+@runtime_checkable
+class _QuantizationType(Protocol):
+    version: int
+
+
 def test_int8_load_keeps_default_cpu_placement_without_accelerate(
-    monkeypatch: pytest.MonkeyPatch,
+    model_loaders: _Fixture,
 ) -> None:
-    from unittest.mock import Mock
-
-    import huggingface_hub
-    import transformers
-
-    encoder = Mock()
-    loader = Mock(return_value=(encoder, {}))
-    monkeypatch.setattr(
-        huggingface_hub, "snapshot_download", lambda **_: "/models"
-    )
-    monkeypatch.setattr(transformers.Qwen3VLModel, "from_pretrained", loader)
-    monkeypatch.setattr(
-        transformers.Qwen3VLProcessor, "from_pretrained", Mock()
-    )
     instance = Qwen3VLEmbeddingModel(compute_type="int8")
     instance.load("/cache")
-    assert "device_map" not in loader.call_args.kwargs
-    assert loader.call_args.kwargs["dtype"] == torch.float32
-    assert (
-        loader.call_args.kwargs["quantization_config"].quant_type.version == 2
-    )
-    encoder.eval.assert_called_once()
+
+    options = model_loaders.checkpoint_options
+    assert "device_map" not in options
+    assert options["dtype"] == torch.float32
+    assert options["use_safetensors"] is True
+    assert options["trust_remote_code"] is False
+    config = options["quantization_config"]
+    assert isinstance(config, _QuantizationConfig)
+    config_type = config.quant_type
+    assert isinstance(config_type, _QuantizationType)
+    assert config_type.version == 2
+    assert model_loaders.encoder.eval_calls == 1
+
+
+def test_checkpoint_mismatch_preserves_unloaded_state(
+    model_loaders: _Fixture,
+) -> None:
+    model_loaders.load_info["missing_keys"] = ["synthetic.layer.weight"]
+    instance = Qwen3VLEmbeddingModel()
+
+    with pytest.raises(ValueError, match="does not match"):
+        instance.load("/cache")
+    with pytest.raises(ValueError, match="not loaded"):
+        instance.embed("query")
+    assert model_loaders.encoder.eval_calls == 0
 
 
 if __name__ == "__main__":

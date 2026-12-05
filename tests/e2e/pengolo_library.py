@@ -43,7 +43,8 @@ _SELECTIONS = {
 }
 
 
-def _mutation_document(field: str) -> str:
+def pengolo_mutation_document(field: str) -> str:
+    """Build the schema document for a named Pengolo mutation."""
     return f"mutation Pengolo($input: {_INPUT_TYPES[field]}!) {{ {field}(input: $input) {_SELECTIONS.get(field, '')} }}"
 
 
@@ -66,20 +67,21 @@ async def _mutation(
 ) -> object:
     result = await gateway.execute(
         authenticated_token(actor),
-        _mutation_document(field),
+        pengolo_mutation_document(field),
         {"input": value},
     )
     response = result.get(field)
     return response
 
 
-async def _object_mutation(
+async def execute_pengolo_object_mutation(
     gateway: GatewayClient,
     field: str,
     value: Mapping[str, object],
     *,
     actor: str = UPLOADER_ID,
 ) -> dict[str, object]:
+    """Execute a Pengolo mutation with a required object response."""
     return _object(await _mutation(gateway, field, value, actor=actor))
 
 
@@ -91,7 +93,7 @@ async def _upload(
     content: bytes = b"Confidential operational evidence for the authorized library.",
     name: str = "evidence.txt",
 ) -> dict[str, object]:
-    result = await _object_mutation(
+    result = await execute_pengolo_object_mutation(
         gateway,
         "beginPengoloUpload",
         {
@@ -143,10 +145,14 @@ async def _upload(
         uploaded.raise_for_status()
         duplicate = await client.put(url, content=content, headers=headers)
         assert duplicate.status_code == 412, "Uploads must be immutable"
-    ready = await _object_mutation(
+    ready = await execute_pengolo_object_mutation(
         gateway,
         "finishPengoloUpload",
         {"id": _text(file, "id"), "temporarySession": temporary},
     )
     assert _object(ready.get("data")).get("status") == "ready"
     return ready
+
+
+execute_pengolo_mutation = _mutation
+upload_pengolo_file = _upload

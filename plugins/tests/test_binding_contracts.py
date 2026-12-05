@@ -7,6 +7,7 @@ from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
 from galadril_plugins import PluginRegistry, PluginScope
 from galadril_plugins import registry as module
+from galadril_plugins.registry import HandlerFactory
 from pydantic import JsonValue
 
 
@@ -66,6 +67,7 @@ def test_catalog_and_services_do_not_import_vision_or_scribe(
 def test_parameters_and_version_are_checked_before_constructing_a_handler(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    requested: list[str] = []
     constructed: list[str] = []
 
     class Handler:
@@ -78,13 +80,17 @@ def test_parameters_and_version_are_checked_before_constructing_a_handler(
         constructed.append(step.step)
         return Handler()
 
-    monkeypatch.setattr(module, "_load", lambda path: factory)
+    def load(path: str) -> HandlerFactory:
+        requested.append(path)
+        return factory
+
+    monkeypatch.setattr(module, "_load", load)
     registry = PluginRegistry.from_manifests((manifest(),))
-    for parameters, version in [
-        ({}, "1.0.0"),
-        ({"limit": 0}, "1.0.0"),
-        ({"limit": True}, "1.0.0"),
-        ({"limit": 2}, "2.0.0"),
+    for parameters, version, error in [
+        ({}, "1.0.0", "Plugin parameters do not match"),
+        ({"limit": 0}, "1.0.0", "Plugin parameters do not match"),
+        ({"limit": True}, "1.0.0", "Plugin parameters do not match"),
+        ({"limit": 2}, "2.0.0", "Pipeline capability version is unavailable"),
     ]:
         step = PipelineStep.model_validate(
             {
@@ -96,8 +102,9 @@ def test_parameters_and_version_are_checked_before_constructing_a_handler(
                 "params": parameters,
             }
         )
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=error):
             registry.handler(PluginScope("tenant_a", "root", "a" * 32), step)
+    assert requested == []
     assert constructed == []
     step = PipelineStep.model_validate(
         {
@@ -110,6 +117,7 @@ def test_parameters_and_version_are_checked_before_constructing_a_handler(
         }
     )
     registry.handler(PluginScope("tenant_a", "root", "a" * 32), step)
+    assert requested == ["galadril_plugins.fixture.vision.Factory"]
     assert constructed == ["count"]
 
 
@@ -138,6 +146,12 @@ def test_validation_checks_a_whole_graph_without_importing_handlers(
         ],
     }
     registry.validate_pipeline(definition)
+    with pytest.raises(
+        ValueError, match="Pipeline definitions cannot configure services"
+    ):
+        registry.validate_pipeline(
+            {**definition, "services": {"listener": {"enabled": False}}}
+        )
 
 
 def test_independent_steps_check_their_own_model_compatibility() -> None:
@@ -306,15 +320,22 @@ def test_transitive_dependencies_can_use_independent_step_models(
         ) -> dict[str, JsonValue]:
             return {}
 
-    monkeypatch.setattr(
-        module, "_load", lambda path: lambda scope, step: Handler()
-    )
+    def factory(scope: PluginScope, step: PipelineStep) -> Handler:
+        return Handler()
+
+    def load(path: str) -> HandlerFactory:
+        assert path == "galadril_plugins.fixture.vision.Factory"
+        return factory
+
+    monkeypatch.setattr(module, "_load", load)
     registry.handler(
         PluginScope("tenant", "pipeline", "revision"),
         PipelineStep.model_validate(definition["pipeline"][0]),
         selected_ids=tuple(item.id for item in capabilities),
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match="Capability dependencies must be explicitly selected"
+    ):
         registry.handler(
             PluginScope("tenant", "pipeline", "revision"),
             PipelineStep.model_validate(definition["pipeline"][0]),

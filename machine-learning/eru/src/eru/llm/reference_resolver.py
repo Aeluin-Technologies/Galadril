@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from structlog.stdlib import get_logger
 
+from eru.common.exceptions import ReferenceResolutionError
 from eru.common.types import ExtractedCandidate, ReferenceResolution
 from eru.llm.outlines_base import OutlinesGenerator
 
@@ -14,30 +14,27 @@ logger = get_logger(__name__)
 
 
 class OutlinesReferenceResolver(OutlinesGenerator):
-    """Uses LLM-guided generation via Outlines to perform coreference resolution.
-
-    Attributes:
-        model: The structural backend LLM instance.
-        max_new_tokens: Maximum number of tokens permitted for each completion.
-    """
-
-    def __init__(self, model: Any, max_new_tokens: int = 1024):
-        """Initializes the coreference resolver backend."""
-        super().__init__(model=model, max_new_tokens=max_new_tokens)
+    """Ask a structured backend to group mentions of the same entity."""
 
     def resolve(
         self,
         text: str,
         candidates: list[ExtractedCandidate],
     ) -> ReferenceResolution:
-        """Groups split text mentions into unified, single-entity coreference clusters.
+        """Ask the backend for candidate clusters of coreferent mentions.
 
         Args:
             text: The source raw text context.
             candidates: Initial raw entity candidates tracking internal mentions.
 
         Returns:
-            A ReferenceResolution container highlighting verified coreference clusters.
+            Cluster proposals whose representatives copy extracted spans and
+            whose members also occur in the source. The backend still proposes
+            the identity relationships within each cluster.
+
+        Raises:
+            ReasoningError: If generation fails or the payload violates the schema.
+            ReferenceResolutionError: If a proposed mention lacks source support.
         """
         log = logger.bind(
             text_length=len(text),
@@ -45,16 +42,20 @@ class OutlinesReferenceResolver(OutlinesGenerator):
         )
         log.info("coreference_resolution_started")
 
-        serialized_mentions = [
-            {
-                "text": mention.text,
-                "labels": candidate.labels,
-                "start_char": mention.start_char,
-                "end_char": mention.end_char,
-            }
-            for candidate in candidates
-            for mention in candidate.mentions
-        ]
+        serialized_mentions: list[dict[str, object]] = []
+        extracted_mentions: set[str] = set()
+        for candidate in candidates:
+            for mention in candidate.mentions:
+                if mention.matches_source(text):
+                    extracted_mentions.add(mention.text)
+                    serialized_mentions.append(
+                        {
+                            "text": mention.text,
+                            "labels": candidate.labels,
+                            "start_char": mention.start_char,
+                            "end_char": mention.end_char,
+                        }
+                    )
 
         log.debug(
             "flattened_mentions_for_payload",
@@ -78,5 +79,14 @@ class OutlinesReferenceResolver(OutlinesGenerator):
         prompt = self.system_user_prompt(system, user)
 
         resolution_result = self.generate(prompt, ReferenceResolution)
+        if (
+            resolution_result.grounded_mentions(text, extracted_mentions)
+            is None
+        ):
+            log.warning("coreference_mention_grounding_failed")
+            raise ReferenceResolutionError(
+                "A coreference proposal contains an ungrounded mention"
+            )
+
         log.info("coreference_resolution_completed")
         return resolution_result

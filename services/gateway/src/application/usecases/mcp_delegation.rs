@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use uuid::Uuid;
 
+/// Pins a grant to its parent, actor, generation, and exact MCP resource.
 pub struct McpContext {
     pub tenant: String,
     pub user: String,
@@ -20,27 +21,53 @@ pub struct McpContext {
 
 impl McpContext {
     /// Returns the grant lifetime at the point where access is released.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the grant has reached its monotonic deadline.
     pub fn remaining_at(&self, now: Instant) -> Result<Duration> {
         self.expires
             .checked_duration_since(now)
             .filter(|remaining| !remaining.is_zero())
             .context("MCP delegation expired")
     }
+
+    /// Returns the remaining lifetime, rounded down to whole seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no full second remains for the MCP response.
+    pub(crate) fn remaining_seconds_at(&self, now: Instant) -> Result<u64> {
+        let seconds = self.remaining_at(now)?.as_secs();
+        ensure!(seconds > 0, "MCP delegation expired");
+        Ok(seconds)
+    }
 }
 
+/// A tool bearer and the remaining whole seconds of its selected grant.
+pub struct IssuedMcpGrant {
+    /// Opaque bearer for this grant.
+    pub token: String,
+    /// Remaining lifetime rounded down at issuance.
+    pub expires_in: u64,
+}
+
+/// Stores bounded, in-process MCP grants for live authorization checks.
 #[derive(Default)]
 pub struct McpDelegations {
     grants: Mutex<HashMap<String, Arc<McpContext>>>,
 }
 
 impl McpDelegations {
-    pub fn issue(&self, context: McpContext) -> Result<String> {
-        let now = Instant::now();
-        ensure!(
-            context.expires > now &&
-                context.expires <= now + Duration::from_secs(90),
-            "Invalid MCP lifetime"
-        );
+    /// Issues a grant or reuses one with the same scope and a compatible
+    /// deadline. The reported lifetime is measured while selecting the
+    /// grant under the lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an oversized scope, a lifetime outside one to
+    /// ninety seconds, a full registry, or an unavailable registry lock.
+    pub fn issue(&self, context: McpContext) -> Result<IssuedMcpGrant> {
         ensure!(
             context.capability.len() <= 128 && context.resource.len() <= 2048,
             "Invalid MCP scope"
@@ -48,9 +75,18 @@ impl McpDelegations {
         let mut grants = self.grants.lock().map_err(|_| {
             anyhow::anyhow!("MCP delegation registry unavailable")
         })?;
+        let now = Instant::now();
+        ensure!(
+            context.expires <= now + Duration::from_secs(90),
+            "Invalid MCP lifetime"
+        );
+        let expires_in = context
+            .remaining_seconds_at(now)
+            .context("Invalid MCP lifetime")?;
+
         grants.retain(|_, entry| entry.expires > now);
         // Reuse only a grant whose lifetime fits the requested attenuation.
-        if let Some((token, _)) = grants
+        if let Some((token, entry)) = grants
             .iter()
             .filter(|(_, entry)| {
                 entry.expires > now + Duration::from_secs(5) &&
@@ -65,15 +101,24 @@ impl McpDelegations {
             })
             .max_by_key(|(_, entry)| entry.expires)
         {
-            return Ok(token.clone());
+            return Ok(IssuedMcpGrant {
+                token: token.clone(),
+                expires_in: entry.remaining_seconds_at(now)?,
+            });
         }
         ensure!(grants.len() < 256, "MCP delegation capacity exceeded");
         let token =
             format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         grants.insert(token.clone(), Arc::new(context));
-        Ok(token)
+        Ok(IssuedMcpGrant { token, expires_in })
     }
 
+    /// Returns a shared grant snapshot without holding the registry lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lock is unavailable or the token is unknown,
+    /// expired, or scoped to a different capability or resource.
     pub fn resolve(
         &self,
         token: &str,
@@ -119,7 +164,7 @@ mod tests {
         };
         let token = grants.issue(scope())?;
         for _ in 0..512 {
-            assert_eq!(grants.issue(scope())?, token);
+            assert_eq!(grants.issue(scope())?.token, token.token);
         }
         Ok(())
     }
@@ -140,15 +185,34 @@ mod tests {
         };
         let long = grants.issue(scope(60))?;
         let short = grants.issue(scope(15))?;
-        assert_ne!(short, long);
+        assert_ne!(short.token, long.token);
         assert_eq!(
             grants
-                .resolve(&short, "fixture", "https://mcp.example")?
+                .resolve(&short.token, "fixture", "https://mcp.example")?
                 .expires,
             scope(15).expires
         );
-        assert_eq!(grants.issue(scope(60))?, long);
+        let reused = grants.issue(scope(60))?;
+        assert_eq!(reused.token, long.token);
+        assert!(reused.expires_in <= long.expires_in);
+        assert!(reused.expires_in > short.expires_in);
         Ok(())
+    }
+
+    #[test]
+    fn issuance_requires_a_full_wire_second() {
+        let grants = McpDelegations::default();
+        let result = grants.issue(McpContext {
+            tenant: "tenant".into(),
+            user: "user".into(),
+            generation: "run".into(),
+            temporary: false,
+            capability: "fixture".into(),
+            resource: "https://mcp.example".into(),
+            expires: Instant::now() + Duration::from_millis(999),
+            parent: "parent".into(),
+        });
+        assert!(result.is_err());
     }
 
     #[test]
@@ -166,7 +230,7 @@ mod tests {
             parent: "generation-only-authority".into(),
         })?;
         let context = grants.resolve(
-            &token,
+            &token.token,
             "fixture.mcp.research",
             "https://mcp.example/research",
         )?;
@@ -175,7 +239,7 @@ mod tests {
         assert!(
             grants
                 .resolve(
-                    &token,
+                    &token.token,
                     "foreign.mcp.research",
                     "https://mcp.example/research"
                 )
@@ -184,7 +248,7 @@ mod tests {
         assert!(
             grants
                 .resolve(
-                    &token,
+                    &token.token,
                     "fixture.mcp.research",
                     "https://foreign.example"
                 )

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from typing import Protocol
 
 from galadril_ontology import GolProjection, GolSymbolKind, active_gol_lease
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,14 +17,9 @@ from eru.common.types import (
 from eru.engine import EruEngine
 from eru.extractor.entity_merger import DefaultEntityMerger
 from eru.extractor.structured import StructuredCandidateExtractor
+from eru.llm.outlines_base import StructuredBackend as StructuredBackend
 from eru.reasoner.relation_candidates import DefaultRelationCandidateGenerator
 from eru.schema import GraphSchema, RelationConstraint
-
-
-class StructuredBackend(Protocol):
-    def __call__(
-        self, prompt: str, schema: type[BaseModel], max_new_tokens: int = 1024
-    ) -> object: ...
 
 
 class Entity(BaseModel):
@@ -117,7 +111,7 @@ class ExtractionPolicy(BaseModel):
             for resource in ontology.symbols
             if resource.kind is GolSymbolKind.ENTITY
         )
-        relations = []
+        relations: list[RelationConstraint] = []
         for resource in ontology.symbols:
             if resource.kind != GolSymbolKind.RELATION:
                 continue
@@ -362,8 +356,8 @@ class _Reasoner:
             self.model(prompt, Relations, max_new_tokens=1024)
         )
         allowed = {(pair.source_id, pair.target_id) for pair in candidates}
-        accepted = []
-        seen = set()
+        accepted: list[Relation] = []
+        seen: set[tuple[str, str, str]] = set()
         rejected = 0
         for relation in proposed.relations:
             key = (

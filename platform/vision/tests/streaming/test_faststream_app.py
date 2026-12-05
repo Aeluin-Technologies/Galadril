@@ -7,40 +7,112 @@ import logging
 import os
 import subprocess
 import sys
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from time import perf_counter
+from types import SimpleNamespace
+from typing import Protocol
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from confluent_kafka import Message
 from confluent_kafka.schema_registry import AsyncSchemaRegistryClient
+from faststream.confluent import KafkaBroker
 from faststream.message import StreamMessage
-from galadril_pipeline.events import ResourceClass
+from faststream.specification.asyncapi.v3_0_0.schema import ApplicationSchema
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.streaming.app import (
     ServiceRole,
-    _gpu_actor_requirement,
-    _initialize_ray,
-    _Runtime,
-    _verify_ray_runtime,
     build_stream_app,
     faststream_logger,
 )
-from galadril_vision.streaming.codec import (
-    AvroMessageDecoder,
-    _pipeline_identity,
-)
+from galadril_vision.streaming.codec import AvroMessageDecoder
 
 
-class _Registry:
-    """Records Schema Registry lifecycle calls for the decoder."""
+class _AppLifecycle(Protocol):
+    def lifespan_context(self) -> AbstractAsyncContextManager[None]: ...
+
+
+def _app_lifespan(app: _AppLifecycle) -> AbstractAsyncContextManager[None]:
+    return app.lifespan_context()
+
+
+async def _idle_outbox(*, conn: object, stop_event: asyncio.Event) -> None:
+    await stop_event.wait()
+
+
+class _RuntimeDependencies:
+    """Records observable calls at the PostgreSQL, Kafka, and Ray boundaries."""
 
     def __init__(self) -> None:
-        self.closed = False
+        self.connect = AsyncMock()
+        self.close = AsyncMock()
+        self.connection = object()
+        self.open_maintenance = AsyncMock(return_value=self.connection)
+        self.close_maintenance = AsyncMock(return_value=False)
+        self.flush = AsyncMock(side_effect=_idle_outbox)
+        self.broker_start = AsyncMock()
+        self.broker_stop = AsyncMock()
+        self.ray_initialized = MagicMock(return_value=True)
+        self.ray_init = MagicMock()
+        self.ray_shutdown = MagicMock()
+        self.ray_schedule = MagicMock(return_value="scheduled-probe")
+        self.ray_bind = MagicMock(
+            return_value=SimpleNamespace(remote=self.ray_schedule)
+        )
+        self.ray_get = MagicMock(return_value=True)
+        self.ray_resources = MagicMock(return_value={})
+        self.ray_sleep = MagicMock()
+        self.actor_options = MagicMock(
+            return_value=SimpleNamespace(
+                remote=MagicMock(return_value=object())
+            )
+        )
 
-    async def close(self) -> None:
-        self.closed = True
+
+@pytest.fixture
+def dependencies(monkeypatch: pytest.MonkeyPatch) -> _RuntimeDependencies:
+    """Stand in for drivers only, leaving the FastStream lifecycle in control."""
+    drivers = _RuntimeDependencies()
+    connection_context = MagicMock(
+        __aenter__=drivers.open_maintenance,
+        __aexit__=drivers.close_maintenance,
+    )
+    postgres = SimpleNamespace(
+        connect=drivers.connect,
+        close=drivers.close,
+        maintenance_connection=MagicMock(return_value=connection_context),
+    )
+    ray = SimpleNamespace(
+        is_initialized=drivers.ray_initialized,
+        init=drivers.ray_init,
+        shutdown=drivers.ray_shutdown,
+        remote=drivers.ray_bind,
+        get=drivers.ray_get,
+        cluster_resources=drivers.ray_resources,
+    )
+    monkeypatch.setattr(
+        "galadril_vision.streaming.app.PostgresClient",
+        MagicMock(return_value=postgres),
+    )
+    monkeypatch.setattr(
+        "galadril_vision.streaming.app.AuthzOutboxFlusher",
+        MagicMock(return_value=SimpleNamespace(run_forever=drivers.flush)),
+    )
+    monkeypatch.setattr(
+        "galadril_vision.actors.worker.RayPipelineActor",
+        SimpleNamespace(options=drivers.actor_options),
+    )
+    monkeypatch.setitem(sys.modules, "ray", ray)
+    monkeypatch.setattr(
+        "galadril_vision.streaming.app.time",
+        SimpleNamespace(perf_counter=perf_counter, sleep=drivers.ray_sleep),
+    )
+    monkeypatch.setattr(KafkaBroker, "start", drivers.broker_start)
+    monkeypatch.setattr(KafkaBroker, "stop", drivers.broker_stop)
+    monkeypatch.setenv("PYTHONPATH", os.environ.get("PYTHONPATH", ""))
+    monkeypatch.delenv("RAY_ADDRESS", raising=False)
+    return drivers
 
 
 def test_runtime_platform_module_is_not_the_repository_namespace() -> None:
@@ -60,15 +132,18 @@ class _Resolver:
     """Resolves every test schema to one configured source."""
 
     def __init__(self) -> None:
-        self.registry = _Registry()
-        self.registry_client = cast(AsyncSchemaRegistryClient, self.registry)
+        self.registry_client = AsyncSchemaRegistryClient(
+            {"url": "http://unused"}
+        )
+        self.closed = False
 
     async def resolve_event_type(self, raw_bytes: bytes) -> str:
         assert raw_bytes == b"avro-wire"
         return "image_source"
 
     async def close(self) -> None:
-        await self.registry.close()
+        await self.registry_client.aclose()
+        self.closed = True
 
 
 class _Deserializer:
@@ -80,28 +155,21 @@ class _Deserializer:
         return {
             "id": "record-1",
             "timestamp": datetime(2026, 1, 1, tzinfo=UTC),
+            "observations": [
+                {"timestamp": datetime(2026, 1, 2), "value": None},
+                {"timestamp": None, "value": 0.125},
+            ],
         }
 
 
 class _RawMessage:
-    """Provides the raw topic method used by the Confluent decoder."""
-
-    def topic(self) -> str:
-        return "raw"
-
-    def headers(self) -> list[tuple[str, bytes]]:
-        return [
-            ("galadril-tenant-id", b"tenant_a"),
-            ("galadril-pipeline-id", b"daily"),
-            ("galadril-pipeline-revision", b"revision_a"),
-        ]
-
-
-class _HeadersMessage:
-    """Provides caller-selected Kafka headers for fail-closed tests."""
+    """Supplies one Kafka topic and its wire-format headers."""
 
     def __init__(self, headers: list[tuple[str, bytes | None]]) -> None:
         self._headers = headers
+
+    def topic(self) -> str:
+        return "raw"
 
     def headers(self) -> list[tuple[str, bytes | None]]:
         return self._headers
@@ -114,11 +182,27 @@ async def _deserializer_factory(
     return _Deserializer()
 
 
-def _config() -> VisionConfig:
+def _config(*, name: str = "vision", scheduled: bool = False) -> VisionConfig:
     """Creates a minimal application configuration with real schema paths."""
+    pipeline = (
+        {
+            "step": "causal",
+            "type": "causal",
+            "input_from": ["image_source"],
+            "params": {"trigger": "cron", "cron": "0 * * * *"},
+        }
+        if scheduled
+        else {
+            "step": "infer",
+            "type": "inference",
+            "model": "models.Face",
+            "input_from": ["image_source"],
+        }
+    )
     return VisionConfig.model_validate(
         {
-            "name": "vision",
+            "name": name,
+            "runtime_tenant_id": "tenant_a" if scheduled else None,
             "connectors": {
                 "kafka": {
                     "brokers": ["localhost:9092"],
@@ -151,14 +235,7 @@ def _config() -> VisionConfig:
                     "schema_path": "schemas/avro/image.avsc",
                 }
             ],
-            "pipeline": [
-                {
-                    "step": "infer",
-                    "type": "inference",
-                    "model": "models.Face",
-                    "input_from": ["image_source"],
-                }
-            ],
+            "pipeline": [pipeline],
         }
     )
 
@@ -174,7 +251,13 @@ async def test_avro_decoder_normalizes_logical_types_once() -> None:
         deserializer_factory=_deserializer_factory,
     )
     message = StreamMessage(
-        raw_message=_RawMessage(),
+        raw_message=_RawMessage(
+            [
+                ("galadril-tenant-id", b"tenant_a"),
+                ("galadril-pipeline-id", b"daily"),
+                ("galadril-pipeline-revision", b"revision_a"),
+            ]
+        ),
         body=b"avro-wire",
     )
 
@@ -188,9 +271,14 @@ async def test_avro_decoder_normalizes_logical_types_once() -> None:
     payload = decoded["payload"]
     assert isinstance(payload, dict)
     assert payload["timestamp"] == "2026-01-01T00:00:00+00:00"
-    assert resolver.registry.closed is True
+    assert payload["observations"] == [
+        {"timestamp": "2026-01-02T00:00:00+00:00", "value": None},
+        {"timestamp": None, "value": 0.125},
+    ]
+    assert resolver.closed is True
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "headers, message",
     [
@@ -222,146 +310,400 @@ async def test_avro_decoder_normalizes_logical_types_once() -> None:
         ),
     ],
 )
-def test_pipeline_identity_headers_fail_closed(
+async def test_pipeline_identity_headers_fail_closed(
     headers: list[tuple[str, bytes | None]], message: str
 ) -> None:
     """Rejects incomplete, ambiguous, or malformed immutable identities."""
-    raw_message = cast(Message, _HeadersMessage(headers))
-
-    with pytest.raises(ValueError, match=message):
-        _pipeline_identity(raw_message)
-
-
-def test_app_registers_role_specific_and_unified_subscribers() -> None:
-    """Supports split KubeRay deployments and one unified local process."""
-    ingress = build_stream_app(
-        _config(),
-        role=ServiceRole.INGRESS,
+    decoder = AvroMessageDecoder(
+        sources=[],
+        schema_registry_url="http://unused",
+        resolver=_Resolver(),
+        deserializer_factory=_deserializer_factory,
     )
-    gpu = build_stream_app(
-        _config(),
-        role=ServiceRole.GPU,
-    )
-    unified = build_stream_app(
-        _config(),
-        role=ServiceRole.ALL,
+    stream_message = StreamMessage(
+        raw_message=_RawMessage(headers), body=b"avro-wire"
     )
 
-    assert ingress.broker is not None
-    assert gpu.broker is not None
-    assert unified.broker is not None
-    assert len(ingress.broker._subscribers) == 1
-    assert len(gpu.broker._subscribers) == 1
-    assert len(unified.broker._subscribers) == 4
-    assert ingress.logger is faststream_logger
-    assert isinstance(ingress.logger, logging.Logger)
+    try:
+        with pytest.raises(ValueError, match=message):
+            await decoder(stream_message)
+    finally:
+        await decoder.close()
+
+
+@pytest.mark.parametrize(
+    ("role", "expected_topics"),
+    [
+        (ServiceRole.INGRESS, {"raw"}),
+        (ServiceRole.CPU, {"pipeline.commands.cpu.v1"}),
+        (ServiceRole.GPU, {"pipeline.commands.gpu.v1"}),
+        (ServiceRole.CAUSAL, {"pipeline.commands.causal.v1"}),
+        (
+            ServiceRole.ALL,
+            {
+                "raw",
+                "pipeline.commands.cpu.v1",
+                "pipeline.commands.gpu.v1",
+                "pipeline.commands.causal.v1",
+            },
+        ),
+    ],
+)
+def test_app_registers_the_topics_owned_by_its_role(
+    role: ServiceRole, expected_topics: set[str]
+) -> None:
+    """Keeps ingress and execution-class subscriptions isolated by role."""
+    app = build_stream_app(_config(), role=role)
+    broker = app.broker
+    assert isinstance(broker, KafkaBroker)
+    assert len(broker.subscribers) == len(expected_topics)
+    schema = app.schema.to_specification()
+    assert isinstance(schema, ApplicationSchema)
+    assert {
+        channel.address for channel in schema.channels.values()
+    } == expected_topics
+    assert app.logger is faststream_logger
+    assert isinstance(app.logger, logging.Logger)
 
 
 @pytest.mark.anyio
-async def test_app_lifespan_owns_authz_worker_lifecycle() -> None:
-    """Keeps outbox startup on the lifecycle path used by FastStream run()."""
-    start = AsyncMock()
-    start_background = AsyncMock()
-    stop_background = AsyncMock()
-    close = AsyncMock()
+async def test_app_lifespan_owns_authz_worker_lifecycle(
+    dependencies: _RuntimeDependencies,
+) -> None:
+    """Keeps the outbox between broker startup and broker shutdown."""
+    phases: list[str] = []
 
-    with (
-        patch.object(_Runtime, "start", start),
-        patch.object(_Runtime, "start_background", start_background),
-        patch.object(_Runtime, "stop_background", stop_background),
-        patch.object(_Runtime, "close", close),
-    ):
-        app = build_stream_app(_config(), role=ServiceRole.CPU)
-        async with app.lifespan_context():
-            start.assert_awaited_once()
-            start_background.assert_awaited_once()
+    async def connect(*, initialize_database_infrastructure: bool) -> None:
+        assert initialize_database_infrastructure
+        phases.append("database connected")
 
-    stop_background.assert_awaited_once_with()
-    close.assert_awaited_once_with()
+    async def start_broker() -> None:
+        phases.append("broker started")
+
+    async def flush(*, conn: object, stop_event: asyncio.Event) -> None:
+        assert conn is dependencies.connection
+        phases.append("outbox started")
+        await stop_event.wait()
+        phases.append("outbox stopped")
+
+    async def stop_broker() -> None:
+        phases.append("broker stopped")
+
+    async def close() -> None:
+        phases.append("database closed")
+
+    dependencies.connect.side_effect = connect
+    dependencies.broker_start.side_effect = start_broker
+    dependencies.flush.side_effect = flush
+    dependencies.broker_stop.side_effect = stop_broker
+    dependencies.close.side_effect = close
+
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
+    async with _app_lifespan(app):
+        await app.start()
+        await app.stop()
+
+    assert phases == [
+        "database connected",
+        "broker started",
+        "outbox started",
+        "outbox stopped",
+        "broker stopped",
+        "database closed",
+    ]
 
 
 @pytest.mark.anyio
+async def test_failing_timer_does_not_skip_peer_drain_or_broker_shutdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reports the timer error after its healthy peer and Kafka stop."""
+    phases: list[str] = []
+    starts = 0
+    both_started = asyncio.Event()
+
+    async def run_timer(_timer: object, stop: asyncio.Event) -> None:
+        nonlocal starts
+        starts += 1
+        first = starts == 1
+        if not first:
+            both_started.set()
+        await stop.wait()
+        if first:
+            raise RuntimeError("fixture timer failed")
+        await asyncio.sleep(0)
+        phases.append("peer drained")
+
+    async def start_broker(_broker: KafkaBroker) -> None:
+        return None
+
+    async def stop_broker(_broker: KafkaBroker) -> None:
+        phases.append("broker stopped")
+
+    monkeypatch.setattr(
+        "galadril_vision.streaming.app.CronCommandPublisher.run", run_timer
+    )
+    monkeypatch.setattr(KafkaBroker, "start", start_broker)
+    monkeypatch.setattr(KafkaBroker, "stop", stop_broker)
+    first = _config(name="first", scheduled=True)
+    second = _config(name="second", scheduled=True)
+    app = build_stream_app(
+        first, role=ServiceRole.INGRESS, pipelines=(first, second)
+    )
+
+    with pytest.raises(RuntimeError, match="fixture timer failed"):
+        async with _app_lifespan(app):
+            await app.start()
+            await asyncio.wait_for(both_started.wait(), timeout=1)
+            await app.stop()
+
+    assert phases == ["peer drained", "broker stopped"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("cancelled", "broker_cleanup_fails"),
+    [(False, False), (True, False), (True, True)],
+)
+async def test_app_run_stops_broker_once_after_cron_drains(
+    monkeypatch: pytest.MonkeyPatch,
+    cancelled: bool,
+    broker_cleanup_fails: bool,
+) -> None:
+    """Keeps Kafka available until cron drains, including caller cancellation."""
+    phases: list[str] = []
+    timer_started = asyncio.Event()
+
+    async def start_broker(_broker: KafkaBroker) -> None:
+        phases.append("broker started")
+
+    async def stop_broker(_broker: KafkaBroker) -> None:
+        phases.append("broker stopped")
+        if broker_cleanup_fails:
+            raise RuntimeError("fixture broker cleanup failed")
+
+    async def run_timer(_publisher: object, stopped: asyncio.Event) -> None:
+        phases.append("timer started")
+        timer_started.set()
+        try:
+            await stopped.wait()
+        finally:
+            phases.append("timer drained")
+
+    async def close_decoder(_decoder: AvroMessageDecoder) -> None:
+        phases.append("decoder closed")
+
+    monkeypatch.setattr("faststream.app.set_exit", MagicMock())
+    monkeypatch.setattr(KafkaBroker, "start", start_broker)
+    monkeypatch.setattr(KafkaBroker, "stop", stop_broker)
+    monkeypatch.setattr(
+        "galadril_vision.streaming.app.CronCommandPublisher.run", run_timer
+    )
+    monkeypatch.setattr(AvroMessageDecoder, "close", close_decoder)
+    app = build_stream_app(_config(scheduled=True), role=ServiceRole.INGRESS)
+
+    async with asyncio.TaskGroup() as serving_tasks:
+        serve = serving_tasks.create_task(app.run(sleep_time=0.01))
+        await asyncio.wait_for(timer_started.wait(), timeout=1)
+        if cancelled:
+            serve.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(serve, timeout=1)
+        else:
+            app.exit()
+            await asyncio.wait_for(serve, timeout=1)
+
+    assert phases == [
+        "broker started",
+        "timer started",
+        "timer drained",
+        "broker stopped",
+        "decoder closed",
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("exceptional_exit", [False, True])
+async def test_lifespan_drains_inflight_timer_before_releasing_resources(
+    monkeypatch: pytest.MonkeyPatch,
+    exceptional_exit: bool,
+) -> None:
+    """Cancels and joins a stuck publication on normal and exceptional exit."""
+    phases: list[str] = []
+    timer_started = asyncio.Event()
+    release_timer = asyncio.Event()
+
+    async def run_timer(_timer: object, stop: asyncio.Event) -> None:
+        timer_started.set()
+        try:
+            await stop.wait()
+            await release_timer.wait()
+        finally:
+            phases.append("timer drained")
+
+    async def start_broker(_broker: KafkaBroker) -> None:
+        return None
+
+    async def stop_broker(_broker: KafkaBroker) -> None:
+        phases.append("broker stopped")
+
+    async def close_decoder(_decoder: AvroMessageDecoder) -> None:
+        phases.append("decoder closed")
+
+    monkeypatch.setattr(
+        "galadril_vision.streaming.app.CronCommandPublisher.run", run_timer
+    )
+    monkeypatch.setattr(KafkaBroker, "start", start_broker)
+    monkeypatch.setattr(KafkaBroker, "stop", stop_broker)
+    monkeypatch.setattr(AvroMessageDecoder, "close", close_decoder)
+    monkeypatch.setattr(
+        "galadril_vision.streaming.app._BACKGROUND_DRAIN_TIMEOUT_SECONDS",
+        0.01,
+        raising=False,
+    )
+    app = build_stream_app(_config(scheduled=True), role=ServiceRole.INGRESS)
+
+    async def run_lifespan() -> None:
+        async with _app_lifespan(app):
+            await app.start()
+            await timer_started.wait()
+            if exceptional_exit:
+                raise RuntimeError("fixture lifespan failed")
+            await app.stop()
+
+    try:
+        if exceptional_exit:
+            with pytest.raises(RuntimeError, match="fixture lifespan failed"):
+                await asyncio.wait_for(run_lifespan(), timeout=1)
+        else:
+            await asyncio.wait_for(run_lifespan(), timeout=1)
+        assert phases == ["timer drained", "broker stopped", "decoder closed"]
+    finally:
+        release_timer.set()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("run_shutdown_hooks", [False, True])
 async def test_app_lifespan_releases_resources_when_outbox_shutdown_fails(
     monkeypatch: pytest.MonkeyPatch,
+    dependencies: _RuntimeDependencies,
+    run_shutdown_hooks: bool,
 ) -> None:
     shutdown: list[str] = []
 
-    async def start(_runtime: object, _broker: object) -> None:
-        return None
-
-    async def stop_outbox(_runtime: object) -> None:
+    async def flush(*, conn: object, stop_event: asyncio.Event) -> None:
+        await stop_event.wait()
         shutdown.append("outbox")
         raise RuntimeError("fixture outbox failed")
+
+    async def stop_broker() -> None:
+        shutdown.append("broker")
 
     async def close_decoder(_decoder: object) -> None:
         shutdown.append("decoder")
 
-    async def close_runtime(_runtime: object) -> None:
-        shutdown.append("runtime")
+    async def close_database() -> None:
+        shutdown.append("database")
 
-    monkeypatch.setattr(_Runtime, "start", start)
-    monkeypatch.setattr(_Runtime, "start_background", start)
-    monkeypatch.setattr(_Runtime, "stop_background", stop_outbox)
+    dependencies.flush.side_effect = flush
+    dependencies.broker_stop.side_effect = stop_broker
+    dependencies.close.side_effect = close_database
     monkeypatch.setattr(AvroMessageDecoder, "close", close_decoder)
-    monkeypatch.setattr(_Runtime, "close", close_runtime)
 
     app = build_stream_app(_config(), role=ServiceRole.ALL)
     with pytest.raises(RuntimeError, match="fixture outbox failed"):
-        async with app.lifespan_context():
-            assert shutdown == []
+        async with _app_lifespan(app):
+            await app.start()
+            if run_shutdown_hooks:
+                await app.stop()
 
-    assert shutdown == ["outbox", "decoder", "runtime"]
+    assert shutdown == ["outbox", "broker", "decoder", "database"]
+
+
+@pytest.mark.anyio
+async def test_app_closes_started_broker_when_outbox_startup_fails(
+    dependencies: _RuntimeDependencies,
+) -> None:
+    phases: list[str] = []
+
+    async def start_broker() -> None:
+        phases.append("broker started")
+
+    async def open_maintenance() -> object:
+        raise RuntimeError("fixture outbox startup failed")
+
+    async def stop_broker() -> None:
+        phases.append("broker stopped")
+        raise RuntimeError("fixture broker cleanup failed")
+
+    dependencies.broker_start.side_effect = start_broker
+    dependencies.open_maintenance.side_effect = open_maintenance
+    dependencies.broker_stop.side_effect = stop_broker
+
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
+    with pytest.raises(RuntimeError, match="fixture outbox startup failed"):
+        async with _app_lifespan(app):
+            await app.start()
+
+    assert phases == ["broker started", "broker stopped"]
+    dependencies.flush.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_lifespan_closes_a_partially_started_broker(
+    dependencies: _RuntimeDependencies,
+) -> None:
+    """Releases broker resources when Kafka raises during its own startup."""
+    dependencies.broker_start.side_effect = OSError(
+        "fixture Kafka startup failed"
+    )
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
+
+    with pytest.raises(OSError, match="fixture Kafka startup failed"):
+        async with _app_lifespan(app):
+            await app.start()
+
+    dependencies.broker_stop.assert_awaited_once_with()
+    dependencies.open_maintenance.assert_not_awaited()
+    dependencies.close.assert_awaited_once_with()
 
 
 @pytest.mark.anyio
 async def test_runtime_releases_postgres_when_ray_shutdown_fails(
-    monkeypatch: pytest.MonkeyPatch,
+    dependencies: _RuntimeDependencies,
 ) -> None:
-    runtime = _Runtime(
-        config=_config(),
-        resources=(ResourceClass.CPU,),
-        registry=MagicMock(configs=()),
-        topics=MagicMock(),
-        metrics=MagicMock(),
+    dependencies.ray_initialized.return_value = False
+    dependencies.ray_shutdown.side_effect = RuntimeError(
+        "fixture Ray shutdown failed"
     )
-    postgres = MagicMock()
-    close = AsyncMock()
-    postgres.close = close
-    runtime.postgres = postgres
-    runtime.ray_started = True
-
-    def shutdown_ray() -> None:
-        raise RuntimeError("fixture Ray shutdown failed")
-
-    monkeypatch.setattr(
-        "galadril_vision.streaming.app._shutdown_ray", shutdown_ray
-    )
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
     with pytest.raises(RuntimeError, match="fixture Ray shutdown failed"):
-        await runtime.close()
+        async with _app_lifespan(app):
+            dependencies.close.assert_not_awaited()
 
-    close.assert_awaited_once_with()
-    assert runtime.postgres is None
+    dependencies.ray_shutdown.assert_called_once_with()
+    dependencies.close.assert_awaited_once_with()
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize("metrics_port", [None, "18089"])
-def test_ray_initializes_process_local_runtime_without_dashboard(
+async def test_ray_initializes_process_local_runtime_without_dashboard(
     monkeypatch: pytest.MonkeyPatch,
+    dependencies: _RuntimeDependencies,
     metrics_port: str | None,
 ) -> None:
     """Starts embedded Ray when neither environment nor YAML has an address."""
-    ray_module = MagicMock()
-    ray_module.is_initialized.return_value = False
-    monkeypatch.delenv("RAY_ADDRESS", raising=False)
+    dependencies.ray_initialized.return_value = False
     if metrics_port:
         monkeypatch.setenv("RAY_METRICS_EXPORT_PORT", metrics_port)
     else:
         monkeypatch.delenv("RAY_METRICS_EXPORT_PORT", raising=False)
 
-    with patch.dict(sys.modules, {"ray": ray_module}):
-        started = _initialize_ray(_config())
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
+    async with _app_lifespan(app):
+        dependencies.ray_shutdown.assert_not_called()
 
-    assert started is True
-    ray_module.init.assert_called_once_with(
+    dependencies.ray_init.assert_called_once_with(
         address=None,
         num_cpus=None,
         num_gpus=None,
@@ -372,271 +714,233 @@ def test_ray_initializes_process_local_runtime_without_dashboard(
         _system_config={"agent_register_timeout_ms": 120_000},
         _metrics_export_port=int(metrics_port) if metrics_port else None,
     )
+    dependencies.ray_shutdown.assert_called_once_with()
 
 
-def test_ray_probe_failure_releases_new_runtime(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.anyio
+async def test_ray_probe_failure_releases_new_runtime(
+    dependencies: _RuntimeDependencies,
 ) -> None:
-    shutdown = MagicMock()
-    ray_module = MagicMock(shutdown=shutdown)
-    ray_module.is_initialized.return_value = False
-    monkeypatch.delenv("RAY_ADDRESS", raising=False)
-    monkeypatch.delenv("RAY_METRICS_EXPORT_PORT", raising=False)
+    dependencies.ray_initialized.return_value = False
+    dependencies.ray_get.side_effect = RuntimeError("Ray probe failed")
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
 
-    with (
-        patch.dict(sys.modules, {"ray": ray_module}),
-        patch(
-            "galadril_vision.streaming.app._verify_ray_runtime",
-            side_effect=RuntimeError("Ray probe failed"),
-        ),
-        pytest.raises(RuntimeError, match="Ray probe failed"),
-    ):
-        _initialize_ray(_config())
+    with pytest.raises(RuntimeError, match="Ray probe failed"):
+        async with _app_lifespan(app):
+            await app.start()
 
-    shutdown.assert_called_once_with()
+    dependencies.ray_shutdown.assert_called_once_with()
+    dependencies.close.assert_awaited_once_with()
+    dependencies.actor_options.assert_not_called()
+    dependencies.broker_start.assert_not_awaited()
 
 
-def test_ray_readiness_requires_two_successful_driver_probes() -> None:
+@pytest.mark.anyio
+async def test_ray_readiness_requires_two_successful_driver_probes(
+    dependencies: _RuntimeDependencies,
+) -> None:
     """Prevents a newly started raylet from exposing broker consumers early."""
-    ray_module = MagicMock()
-    ray_module.remote.return_value.remote.side_effect = ("first", "second")
-    ray_module.get.side_effect = (True, True)
+    dependencies.ray_initialized.return_value = False
+    dependencies.ray_schedule.side_effect = ("first", "second")
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
 
-    with patch("galadril_vision.streaming.app.time.sleep") as sleep:
-        _verify_ray_runtime(ray_module)
+    async with _app_lifespan(app):
+        dependencies.broker_start.assert_not_awaited()
+        assert dependencies.ray_bind.call_count == 2
+        assert dependencies.ray_schedule.call_count == 2
+        assert dependencies.ray_get.call_args_list == [
+            (("first",), {}),
+            (("second",), {}),
+        ]
+        dependencies.ray_sleep.assert_called_once_with(5.0)
 
-    assert ray_module.remote.call_count == 2
-    assert ray_module.remote.return_value.remote.call_count == 2
-    assert ray_module.get.call_args_list == [
-        (("first",), {}),
-        (("second",), {}),
-    ]
-    sleep.assert_called_once_with(5.0)
+        await app.start()
+        await app.stop()
 
 
 @pytest.mark.anyio
-async def test_runtime_initializes_embedded_ray_on_the_main_thread() -> None:
+async def test_runtime_initializes_embedded_ray_on_the_main_thread(
+    dependencies: _RuntimeDependencies,
+) -> None:
     """Keeps Ray's process and signal lifecycle on its owning main thread."""
-    runtime = _Runtime(
-        config=_config(),
-        resources=(ResourceClass.CPU,),
-        registry=MagicMock(configs=()),
-        topics=MagicMock(),
-        metrics=MagicMock(),
-    )
-    postgres = MagicMock()
-    postgres.connect = AsyncMock()
+    from threading import current_thread, main_thread
 
-    with (
-        patch(
-            "galadril_vision.streaming.app.PostgresClient",
-            return_value=postgres,
-        ),
-        patch(
-            "galadril_vision.streaming.app._initialize_ray",
-            return_value=True,
-        ) as initialize_ray,
-        patch(
-            "galadril_vision.streaming.app._create_actor_pool",
-            return_value=(MagicMock(),),
-        ),
-        patch("galadril_vision.streaming.app.asyncio.to_thread") as to_thread,
-    ):
-        await runtime.start(MagicMock())
+    def initialize(**_options: object) -> None:
+        assert current_thread() is main_thread()
 
-    initialize_ray.assert_called_once_with(runtime.config)
-    to_thread.assert_not_called()
+    dependencies.ray_initialized.return_value = False
+    dependencies.ray_init.side_effect = initialize
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
+    async with _app_lifespan(app):
+        dependencies.ray_init.assert_called_once()
 
 
 @pytest.mark.anyio
-async def test_authz_worker_acquires_maintenance_connection_before_ready() -> (
-    None
-):
+async def test_authz_worker_acquires_maintenance_connection_before_ready(
+    dependencies: _RuntimeDependencies,
+) -> None:
     """Prevents an unobserved background connection failure after startup."""
-    runtime = _Runtime(
-        config=_config(),
-        resources=(ResourceClass.CPU,),
-        registry=MagicMock(configs=()),
-        topics=MagicMock(),
-        metrics=MagicMock(),
-    )
-    connection = MagicMock()
-    connection_context = MagicMock()
-    connection_context.__aenter__ = AsyncMock(return_value=connection)
-    connection_context.__aexit__ = AsyncMock(return_value=None)
-    postgres = MagicMock()
-    postgres.maintenance_connection.return_value = connection_context
-    runtime.postgres = postgres
+    maintenance_entered = asyncio.Event()
+    maintenance_ready = asyncio.Event()
+    outbox_running = asyncio.Event()
 
-    async def run_until_stopped(
-        *, conn: object, stop_event: asyncio.Event
-    ) -> None:
-        assert conn is connection
+    async def open_maintenance() -> object:
+        maintenance_entered.set()
+        await maintenance_ready.wait()
+        return dependencies.connection
+
+    async def flush(*, conn: object, stop_event: asyncio.Event) -> None:
+        assert conn is dependencies.connection
+        outbox_running.set()
         await stop_event.wait()
 
-    flusher = MagicMock()
-    flusher.run_forever = AsyncMock(side_effect=run_until_stopped)
+    dependencies.open_maintenance.side_effect = open_maintenance
+    dependencies.flush.side_effect = flush
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
 
-    with patch(
-        "galadril_vision.streaming.app.AuthzOutboxFlusher",
-        return_value=flusher,
-    ):
-        await runtime.start_background(MagicMock())
-        postgres.maintenance_connection.assert_called_once_with()
-        connection_context.__aenter__.assert_awaited_once_with()
-        assert runtime.authz_task is not None
-        assert not runtime.authz_task.done()
-        await runtime.stop_background()
+    async with _app_lifespan(app):
+        async with asyncio.TaskGroup() as startup_tasks:
+            startup = startup_tasks.create_task(app.start())
+            try:
+                await asyncio.wait_for(maintenance_entered.wait(), timeout=1)
+                dependencies.broker_start.assert_awaited_once_with()
+                dependencies.flush.assert_not_awaited()
+                assert not startup.done()
+            finally:
+                maintenance_ready.set()
+        await asyncio.wait_for(outbox_running.wait(), timeout=1)
+        await app.stop()
 
-    flusher.run_forever.assert_awaited_once_with(
-        conn=connection,
-        stop_event=runtime.authz_stop,
-    )
-    connection_context.__aexit__.assert_awaited_once()
+    dependencies.open_maintenance.assert_awaited_once_with()
+    dependencies.flush.assert_awaited_once()
+    dependencies.close_maintenance.assert_awaited_once()
 
 
 @pytest.mark.anyio
-async def test_cancelled_authz_startup_stops_background_worker() -> None:
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_cancelled_authz_startup_stops_background_worker(
+    dependencies: _RuntimeDependencies, cleanup_fails: bool
+) -> None:
     """Prevents a cancelled startup from leaving an orphaned authz flusher."""
-    runtime = _Runtime(
-        config=_config(),
-        resources=(ResourceClass.CPU,),
-        registry=MagicMock(configs=()),
-        topics=MagicMock(),
-        metrics=MagicMock(),
-    )
     entered = asyncio.Event()
-    connection_context = MagicMock()
+    released = asyncio.Event()
 
-    async def wait_for_connection() -> object:
-        entered.set()
-        await asyncio.Event().wait()
-        return object()
-
-    connection_context.__aenter__ = AsyncMock(side_effect=wait_for_connection)
-    connection_context.__aexit__ = AsyncMock(return_value=None)
-    postgres = MagicMock()
-    postgres.maintenance_connection.return_value = connection_context
-    runtime.postgres = postgres
-
-    with patch("galadril_vision.streaming.app.AuthzOutboxFlusher"):
-        startup = asyncio.create_task(runtime.start_background(MagicMock()))
-        await entered.wait()
-        startup.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await startup
-
-    assert runtime.authz_task is None
-
-
-@pytest.mark.anyio
-async def test_authz_startup_preserves_cancellation_on_cleanup_error() -> None:
-    runtime = _Runtime(
-        config=_config(),
-        resources=(ResourceClass.CPU,),
-        registry=MagicMock(configs=()),
-        topics=MagicMock(),
-        metrics=MagicMock(),
-    )
-    entered = asyncio.Event()
-    postgres = MagicMock()
-
-    async def open_connection() -> object:
+    async def open_maintenance() -> object:
         entered.set()
         try:
             await asyncio.Event().wait()
         finally:
-            raise OSError("fixture connection cleanup failed")
+            released.set()
+            if cleanup_fails:
+                raise OSError("fixture connection cleanup failed")
+        return dependencies.connection
 
-    connection_context = MagicMock()
-    connection_context.__aenter__ = AsyncMock(side_effect=open_connection)
-    postgres.maintenance_connection.return_value = connection_context
-    runtime.postgres = postgres
+    dependencies.open_maintenance.side_effect = open_maintenance
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
 
-    with patch("galadril_vision.streaming.app.AuthzOutboxFlusher"):
-        startup = asyncio.create_task(runtime.start_background(MagicMock()))
-        await entered.wait()
-        startup.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await startup
+    async with _app_lifespan(app):
+        async with asyncio.TaskGroup() as startup_tasks:
+            startup = startup_tasks.create_task(app.start())
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=1)
+            finally:
+                startup.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await startup
+            assert released.is_set()
+            dependencies.broker_stop.assert_awaited_once_with()
+            dependencies.flush.assert_not_awaited()
+    dependencies.close.assert_awaited_once_with()
 
-    assert runtime.authz_task is None
 
-
-def test_ray_connects_to_environment_cluster_without_local_resources(
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("environment_address", "configured_address", "expected_address"),
+    [
+        (
+            "ray://vision-ray-head-svc:10001",
+            None,
+            "ray://vision-ray-head-svc:10001",
+        ),
+        (
+            "",
+            "ray://configured-ray-head-svc:10001",
+            "ray://configured-ray-head-svc:10001",
+        ),
+    ],
+)
+async def test_ray_connects_to_cluster_without_local_resources(
     monkeypatch: pytest.MonkeyPatch,
+    dependencies: _RuntimeDependencies,
+    environment_address: str,
+    configured_address: str | None,
+    expected_address: str,
 ) -> None:
-    """Uses the KubeRay endpoint without starting local workers or dashboard."""
-    ray_module = MagicMock()
-    ray_module.is_initialized.return_value = False
-    monkeypatch.setenv("RAY_ADDRESS", "ray://vision-ray-head-svc:10001")
-
-    with patch.dict(sys.modules, {"ray": ray_module}):
-        started = _initialize_ray(_config())
-
-    assert started is True
-    ray_module.init.assert_called_once_with(
-        address="ray://vision-ray-head-svc:10001",
-        namespace="galadril",
-        ignore_reinit_error=True,
-        log_to_driver=False,
-    )
-
-
-def test_empty_environment_uses_configured_cluster_address(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Treats an empty Compose variable as absent instead of disabling YAML."""
-    ray_module = MagicMock()
-    ray_module.is_initialized.return_value = False
+    """Resolves the cluster address without starting local workers or dashboard."""
+    dependencies.ray_initialized.return_value = False
     config = _config()
-    config.ray.address = "ray://configured-ray-head-svc:10001"
-    monkeypatch.setenv("RAY_ADDRESS", "")
+    config.ray.address = configured_address
+    monkeypatch.setenv("RAY_ADDRESS", environment_address)
 
-    with patch.dict(sys.modules, {"ray": ray_module}):
-        started = _initialize_ray(config)
+    app = build_stream_app(config, role=ServiceRole.CPU)
+    async with _app_lifespan(app):
+        dependencies.ray_shutdown.assert_not_called()
 
-    assert started is True
-    ray_module.init.assert_called_once_with(
-        address="ray://configured-ray-head-svc:10001",
+    dependencies.ray_init.assert_called_once_with(
+        address=expected_address,
         namespace="galadril",
         ignore_reinit_error=True,
         log_to_driver=False,
     )
+    dependencies.ray_shutdown.assert_called_once_with()
 
 
-def test_local_gpu_actor_uses_cpu_when_ray_detects_no_gpu(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.anyio
+async def test_local_gpu_actor_uses_cpu_when_ray_detects_no_gpu(
+    dependencies: _RuntimeDependencies,
 ) -> None:
     """Keeps the single Compose worker runnable on CPU-only small systems."""
-    ray_module = MagicMock()
-    ray_module.cluster_resources.return_value = {"CPU": 4.0}
-    monkeypatch.delenv("RAY_ADDRESS", raising=False)
+    dependencies.ray_resources.return_value = {"CPU": 4.0}
+    app = build_stream_app(_config(), role=ServiceRole.GPU)
+    async with _app_lifespan(app):
+        dependencies.actor_options.assert_called_once_with(
+            name="vision-gpu-0",
+            namespace="galadril",
+            get_if_exists=True,
+            max_concurrency=1,
+            num_cpus=1,
+        )
+    dependencies.ray_resources.assert_called_once_with()
 
-    with patch.dict(sys.modules, {"ray": ray_module}):
-        requirement = _gpu_actor_requirement(_config())
 
-    assert requirement == 0.0
-
-
-def test_cluster_gpu_actor_requests_autoscalable_gpu(
+@pytest.mark.anyio
+async def test_cluster_gpu_actor_requests_autoscalable_gpu(
     monkeypatch: pytest.MonkeyPatch,
+    dependencies: _RuntimeDependencies,
 ) -> None:
     """Creates GPU resource demand when dispatching against KubeRay."""
     monkeypatch.setenv("RAY_ADDRESS", "ray://vision-ray-head-svc:10001")
 
-    assert _gpu_actor_requirement(_config()) == 1.0
+    app = build_stream_app(_config(), role=ServiceRole.GPU)
+    async with _app_lifespan(app):
+        dependencies.actor_options.assert_called_once_with(
+            name="vision-gpu-0",
+            namespace="galadril",
+            get_if_exists=True,
+            max_concurrency=1,
+            num_cpus=1,
+            num_gpus=1.0,
+        )
+    dependencies.ray_resources.assert_not_called()
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "--import-mode=prepend"]))
-
-
-def test_embedded_ray_children_use_the_driver_dependency_paths(
+@pytest.mark.anyio
+async def test_embedded_ray_children_use_the_driver_dependency_paths(
     monkeypatch: pytest.MonkeyPatch,
+    dependencies: _RuntimeDependencies,
 ) -> None:
-    from galadril_vision.streaming.app import _inherit_ray_pythonpath
-
+    dependencies.ray_initialized.return_value = False
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
     monkeypatch.setenv(
         "PYTHONPATH",
         os.pathsep.join(["/e2e/site-packages", "", "/bundle/site-packages"]),
@@ -646,18 +950,21 @@ def test_embedded_ray_children_use_the_driver_dependency_paths(
         "path",
         ["/bundle/site-packages", "/stdlib", "", "/bundle/site-packages"],
     )
-    _inherit_ray_pythonpath()
-    assert os.environ["PYTHONPATH"] == os.pathsep.join(
-        ["/bundle/site-packages", "/stdlib", "/e2e/site-packages"]
-    )
+    async with _app_lifespan(app):
+        assert os.environ["PYTHONPATH"] == os.pathsep.join(
+            ["/bundle/site-packages", "/stdlib", "/e2e/site-packages"]
+        )
 
 
-def test_embedded_ray_child_imports_configured_models_after_bundled_wheels(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.anyio
+async def test_embedded_ray_child_imports_configured_models_after_bundled_wheels(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    dependencies: _RuntimeDependencies,
 ) -> None:
     """Isolated drivers must retain deployment modules in child interpreters."""
-    from galadril_vision.streaming.app import _inherit_ray_pythonpath
-
+    dependencies.ray_initialized.return_value = False
+    app = build_stream_app(_config(), role=ServiceRole.CPU)
     bundle = tmp_path / "bundle"
     extension = tmp_path / "extension"
     bundle.mkdir()
@@ -667,7 +974,9 @@ def test_embedded_ray_child_imports_configured_models_after_bundled_wheels(
     (extension / "fixture_model.py").write_text("NAME = 'configured_model'\n")
     monkeypatch.setattr(sys, "path", [str(bundle), *sys.path])
     monkeypatch.setenv("PYTHONPATH", str(extension))
-    _inherit_ray_pythonpath()
+
+    async with _app_lifespan(app):
+        pass
     child = subprocess.run(
         [
             sys.executable,
@@ -680,3 +989,7 @@ def test_embedded_ray_child_imports_configured_models_after_bundled_wheels(
         timeout=15,
     )
     assert child.stdout.strip() == "configured_model bundled"
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=prepend"]))

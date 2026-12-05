@@ -35,6 +35,8 @@ from galadril_inference.models.base import BaseModel, validate_model_schema
 logger = get_logger(__name__)
 _MODEL_NAME = "qwen_embedding"
 _MODEL_VERSION = "3.1.0"
+_MAX_TEXT_BYTES = 131_072
+_MAX_CONTEXTUAL_VALUES = 2_097_152
 _DIMENSIONS = {"0.6b": 1024, "4b": 2560, "8b": 4096}
 _TIERS = {"0.6b": "0.6B", "4b": "4B", "8b": "8B"}
 _REVISIONS = {
@@ -52,6 +54,7 @@ class EmbeddingContext(Protocol):
     def tokenize(
         self, text: bytes, *, add_bos: bool = True, special: bool = False
     ) -> list[int]: ...
+    def detokenize(self, tokens: list[int]) -> bytes: ...
     def embed(
         self, text: str, /, *, normalize: bool = False, truncate: bool = True
     ) -> object: ...
@@ -60,7 +63,7 @@ class EmbeddingContext(Protocol):
 
 class Features(Payload):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    text: StrictStr = Field(min_length=1, max_length=131072)
+    text: StrictStr = Field(min_length=1, max_length=_MAX_TEXT_BYTES)
     task: StrictStr | None = Field(default=None, min_length=1, max_length=512)
     dimensions: StrictInt | None = Field(default=None, ge=1, le=4096)
     token_spans: tuple[tuple[StrictInt, StrictInt], ...] = Field(
@@ -262,6 +265,67 @@ class Qwen3EmbeddingModel(BaseModel):
             if loaded is not None:
                 loaded.context.close()
 
+    def token_byte_offsets(self, text: str) -> tuple[int, ...]:
+        """Return the UTF-8 byte offset after each contextual document token.
+
+        Offsets begin at zero, retain zero-width tokens such as BOS, and use
+        the same unprefixed native tokenization and budgets as contextual
+        prediction. Token boundaries may fall inside a UTF-8 code point.
+        """
+        if len(text) > _MAX_TEXT_BYTES or not text.strip():
+            raise SchemaValidationError(_MODEL_NAME, ["Invalid text"])
+        raw_text = text.encode("utf-8")
+        if len(raw_text) > _MAX_TEXT_BYTES:
+            raise SchemaValidationError(_MODEL_NAME, ["Invalid text"])
+
+        with self._lock:
+            loaded = self._loaded
+            if loaded is None:
+                raise ModelLoadError(
+                    _MODEL_NAME, "Embedding context is uninitialized"
+                )
+            configuration = loaded.configuration
+            if configuration.mode is not _EmbeddingMode.TOKENS:
+                raise SchemaValidationError(
+                    _MODEL_NAME,
+                    ["Offsets require a contextual-token document profile"],
+                )
+            tokens = loaded.context.tokenize(raw_text)
+            if len(tokens) > min(
+                configuration.context_tokens,
+                _MAX_CONTEXTUAL_VALUES // _DIMENSIONS[configuration.model_tier],
+            ):
+                raise SchemaValidationError(
+                    _MODEL_NAME,
+                    [
+                        "Embedding exceeds the context or token-output memory budget"
+                    ],
+                )
+
+            return self._byte_offsets(loaded.context, tokens, raw_text)
+
+    @staticmethod
+    def _byte_offsets(
+        context: EmbeddingContext, tokens: list[int], raw_text: bytes
+    ) -> tuple[int, ...]:
+        offsets = [0]
+        for end in range(1, len(tokens) + 1):
+            # Decode prefixes because native detokenization handles BOS using
+            # the preceding context, including its effect on leading spaces.
+            decoded = context.detokenize(tokens[:end])
+            if len(decoded) < offsets[-1] or not raw_text.startswith(decoded):
+                raise SchemaValidationError(
+                    _MODEL_NAME,
+                    ["Token offsets do not align with the source bytes"],
+                )
+            offsets.append(len(decoded))
+
+        if offsets[-1] != len(raw_text):
+            raise SchemaValidationError(
+                _MODEL_NAME, ["Token offsets do not cover the source bytes"]
+            )
+        return tuple(offsets)
+
     def predict(self, request: PredictionRequest) -> PredictionResult:
         """Read native output under exclusive access and publish owned vectors.
 
@@ -276,7 +340,7 @@ class Qwen3EmbeddingModel(BaseModel):
             ) from None
 
         raw_text = features.text.encode()
-        if not features.text.strip() or len(raw_text) > 131072:
+        if not features.text.strip() or len(raw_text) > _MAX_TEXT_BYTES:
             raise SchemaValidationError(_MODEL_NAME, ["Invalid text"])
 
         text = (
@@ -314,7 +378,8 @@ class Qwen3EmbeddingModel(BaseModel):
                 )
             )
             if token_count > configuration.context_tokens or (
-                contextual and token_count * native_dimensions > 2097152
+                contextual
+                and token_count * native_dimensions > _MAX_CONTEXTUAL_VALUES
             ):
                 raise SchemaValidationError(
                     _MODEL_NAME,

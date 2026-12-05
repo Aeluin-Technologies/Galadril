@@ -9,7 +9,7 @@ dependencies = ["torch==2.14.1", "torchvision==0.29.1"]
 members = []
 
 [tool.uv]
-constraint-dependencies = ["filelock==3.32.7", "fsspec==2026.9.0", "markupsafe==3.0.4", "networkx==3.7", "numpy==2.5.4", "pillow==13.0.0"]
+constraint-dependencies = ["filelock==4.2.1", "fsspec==2026.9.0", "markupsafe==3.0.4", "networkx==3.7", "numpy==2.5.4", "pillow==13.0.0"]
 environments = ["sys_platform == 'linux'"]
 required-environments = [
     "sys_platform == 'linux' and platform_machine == 'aarch64'",

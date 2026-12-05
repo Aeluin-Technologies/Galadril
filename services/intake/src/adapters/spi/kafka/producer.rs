@@ -43,6 +43,11 @@ struct SchemaDescriptor {
 
 impl KafkaProducerAdapter {
     /// Creates a producer and registers local schemas with the registry.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the producer or registry settings are invalid, or
+    /// schema planning, compilation, or registration fails.
     pub async fn new(
         brokers: &str,
         registry_url: &str,

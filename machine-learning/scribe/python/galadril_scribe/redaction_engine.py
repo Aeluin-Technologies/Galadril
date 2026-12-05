@@ -5,12 +5,15 @@ import ctypes
 import io
 import math
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
+from typing import Literal, Protocol, runtime_checkable
 
 import pypdfium2 as pdfium
 import re2
 from pdf_oxide import PdfDocument
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galadril_scribe.redaction_contracts import (
     MAX_DOCUMENT_BYTES,
@@ -27,12 +30,16 @@ from galadril_scribe.redaction_names import (
     initials,
 )
 from galadril_scribe.redaction_pdf import (
+    GlyphKey,
     Mask,
     character_text,
     remove_pdf_glyphs,
+    require_handle,
+    utf16_buffer,
 )
 
 _NAME_CONTINUATION = re2.compile(r"[\p{L}\p{M}\p{N}_'’\-]")
+_MAX_PDF_PAGES = 128
 
 
 def _whole_name(text: str, start: int, end: int) -> bool:
@@ -76,7 +83,10 @@ def _find_spans(text: str, rules: tuple[RedactionRule, ...]) -> list[_Span]:
         options.case_sensitive = rule.case_sensitive
         options.max_mem = 8 * 1024 * 1024
         options.log_errors = False
-        compiled = re2.compile(pattern, options=options)
+        try:
+            compiled = re2.compile(pattern, options=options)
+        except re2.error:
+            raise ValueError("Invalid redaction pattern") from None
         for match in compiled.finditer(text):
             start, end = match.span()
             whole_name = alias is not None and match.group(1) is not None
@@ -157,9 +167,11 @@ def _glyphs(document: pdfium.PdfDocument, page: int) -> list[_Glyph]:
         closing(document[page]) as current,
         closing(current.get_textpage()) as text,
     ):
-        if text.count_chars() > MAX_TEXT_CHARS:
+        handle = require_handle(text.raw)
+        count = text.count_chars()
+        if not 0 <= count <= MAX_TEXT_CHARS:
             raise ValueError("PDF text limit")
-        for index in range(text.count_chars()):
+        for index in range(count):
             char = character_text(text, index)
             if char.isspace():
                 previous = result[-1] if result else _Glyph("", 0, 0, 0, 1, 1)
@@ -176,11 +188,11 @@ def _glyphs(document: pdfium.PdfDocument, page: int) -> list[_Glyph]:
                 continue
             x, y = ctypes.c_double(), ctypes.c_double()
             if not char.isprintable() or not pdfium.raw.FPDFText_GetCharOrigin(
-                text.raw, index, x, y
+                handle, index, x, y
             ):
                 raise ValueError("Unsupported PDF character mapping")
             left, bottom, right, top = text.get_charbox(index, loose=True)
-            size = pdfium.raw.FPDFText_GetFontSize(text.raw, index)
+            size = pdfium.raw.FPDFText_GetFontSize(handle, index)
             if (
                 not all(
                     math.isfinite(value)
@@ -210,21 +222,27 @@ def _glyphs(document: pdfium.PdfDocument, page: int) -> list[_Glyph]:
     return result
 
 
-def _counters(source: bytes) -> list[Counter[tuple[str, int, int]]]:
+def _require_page_count(actual: int, expected: int) -> None:
+    if actual != expected:
+        raise ValueError("PDF page count changed")
+
+
+def _counters(source: bytes, pages: int) -> list[Counter[tuple[str, int, int]]]:
+    """Verify every page position against the admitted document shape."""
     with pdfium.PdfDocument(source) as document:
+        _require_page_count(len(document), pages)
         return [
             Counter(
                 _key(glyph)
                 for glyph in _glyphs(document, page)
                 if glyph.char.strip()
             )
-            for page in range(len(document))
+            for page in range(pages)
         ]
 
 
 @dataclass(frozen=True, slots=True)
 class _Label:
-    page: int
     x: float
     y: float
     width: float
@@ -232,12 +250,47 @@ class _Label:
     text: str
 
 
+def _insert_label(
+    document: pdfium.raw.FPDF_DOCUMENT,
+    page: pdfium.raw.FPDF_PAGE,
+    label: _Label,
+) -> None:
+    """Insert a measured label and transfer ownership to the destination page."""
+    obj = pdfium.raw.FPDFPageObj_NewTextObj(document, b"Helvetica", label.size)
+    if not obj:
+        raise ValueError("Public label unavailable")
+
+    transferred = False
+    try:
+        if not pdfium.raw.FPDFText_SetText(obj, utf16_buffer(label.text)):
+            raise ValueError("Public label unavailable")
+        left, bottom, right, top = (ctypes.c_float() for _ in range(4))
+        if not pdfium.raw.FPDFPageObj_GetBounds(obj, left, bottom, right, top):
+            raise ValueError("Public label measurement failed")
+        if right.value - left.value > label.width + 0.1:
+            raise ValueError("Public label does not fit")
+
+        pdfium.raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, label.x, label.y)
+        if not pdfium.raw.FPDFPageObj_SetFillColor(obj, 0, 0, 0, 255):
+            raise ValueError("Public label color unavailable")
+        # With a live page PDFium can take ownership before reporting failure.
+        transferred = True
+        if not pdfium.raw.FPDFPage_InsertObject(page, obj):
+            raise ValueError("Public label insertion failed")
+    finally:
+        if not transferred:
+            pdfium.raw.FPDFPageObj_Destroy(obj)
+
+
 def _edit_pdf(
-    source: bytes, labels: list[_Label], remove_annotations: bool
+    source: bytes,
+    labels: Mapping[int, Sequence[_Label]],
+    remove_annotations: bool,
 ) -> tuple[bytes, bool]:
     removed = False
     with pdfium.PdfDocument(source) as document:
-        if pdfium.raw.FPDF_GetFormType(document.raw) != 0:
+        document_handle = require_handle(document.raw)
+        if pdfium.raw.FPDF_GetFormType(document_handle) != 0:
             raise ValueError("Interactive PDF forms require private review")
         attachments = document.count_attachments()
         if attachments > 64:
@@ -247,89 +300,53 @@ def _edit_pdf(
             removed = True
         for number in range(len(document)):
             with closing(document[number]) as page:
-                if pdfium.raw.FPDFPage_GetRawThumbnailData(page.raw, None, 0):
-                    raise ValueError("PDF thumbnail sanitization unavailable")
-                if any(
-                    pdfium.raw.FPDFPageObj_CountMarks(obj.raw) != 0
-                    for obj in page.get_objects()
+                page_handle = require_handle(page.raw)
+                if pdfium.raw.FPDFPage_GetRawThumbnailData(
+                    page_handle, None, 0
                 ):
-                    raise ValueError("Unsupported PDF marked content")
-                # Raster images may carry separate private metadata. They need
-                # a dedicated sanitizer before this text-only contract admits them.
-                if any(
-                    obj.type
-                    in {
+                    raise ValueError("PDF thumbnail sanitization unavailable")
+                contains_image_or_form = False
+                for obj in page.get_objects():
+                    if pdfium.raw.FPDFPageObj_CountMarks(
+                        require_handle(obj.raw)
+                    ):
+                        raise ValueError("Unsupported PDF marked content")
+                    contains_image_or_form |= obj.type in (
                         pdfium.raw.FPDF_PAGEOBJ_IMAGE,
                         pdfium.raw.FPDF_PAGEOBJ_FORM,
-                    }
-                    for obj in page.get_objects()
-                ):
+                    )
+
+                # Raster images and forms need a dedicated sanitizer before
+                # this text-only contract admits their private metadata.
+                if contains_image_or_form:
                     raise ValueError(
                         "Image and Form XObject sanitization unavailable"
                     )
                 if remove_annotations:
-                    count = pdfium.raw.FPDFPage_GetAnnotCount(page.raw)
+                    count = pdfium.raw.FPDFPage_GetAnnotCount(page_handle)
                     if count < 0 or count > MAX_MATCHES:
                         raise ValueError("PDF annotation limit")
                     for index in reversed(range(count)):
-                        if not pdfium.raw.FPDFPage_RemoveAnnot(page.raw, index):
+                        if not pdfium.raw.FPDFPage_RemoveAnnot(
+                            page_handle, index
+                        ):
                             raise ValueError("PDF annotation removal failed")
                         removed = True
-                for label in labels:
-                    if label.page != number:
-                        continue
-                    obj = pdfium.raw.FPDFPageObj_NewTextObj(
-                        document.raw, b"Helvetica", label.size
-                    )
-                    if not obj:
-                        raise ValueError("Public label unavailable")
-                    inserted = False
-                    try:
-                        text = label.text.encode("utf-16-le") + b"\0\0"
-                        buffer = ctypes.create_string_buffer(text)
-                        if not pdfium.raw.FPDFText_SetText(
-                            obj,
-                            ctypes.cast(
-                                buffer, ctypes.POINTER(ctypes.c_ushort)
-                            ),
-                        ):
-                            raise ValueError("Public label unavailable")
-                        left, bottom, right, top = (
-                            ctypes.c_float() for _ in range(4)
-                        )
-                        if not pdfium.raw.FPDFPageObj_GetBounds(
-                            obj,
-                            ctypes.byref(left),
-                            ctypes.byref(bottom),
-                            ctypes.byref(right),
-                            ctypes.byref(top),
-                        ):
-                            raise ValueError("Public label measurement failed")
-                        if right.value - left.value > label.width + 0.1:
-                            raise ValueError("Public label does not fit")
-                        pdfium.raw.FPDFPageObj_Transform(
-                            obj, 1, 0, 0, 1, label.x, label.y
-                        )
-                        if not pdfium.raw.FPDFPageObj_SetFillColor(
-                            obj, 0, 0, 0, 255
-                        ):
-                            raise ValueError("Public label color unavailable")
-                        inserted = True
-                        if not pdfium.raw.FPDFPage_InsertObject(page.raw, obj):
-                            raise ValueError("Public label insertion failed")
-                    finally:
-                        if not inserted:
-                            pdfium.raw.FPDFPageObj_Destroy(obj)
+                for label in labels.get(number, ()):
+                    _insert_label(document_handle, page_handle, label)
                 page.gen_content()
         output = io.BytesIO()
         document.save(output, flags=pdfium.raw.FPDF_NO_INCREMENTAL)
         return output.getvalue(), removed
 
 
-def _redact_pdf(
-    source: bytes, rules: tuple[RedactionRule, ...]
-) -> tuple[bytes, int, int, bool]:
+def _admit_pdf(source: bytes, rules: tuple[RedactionRule, ...]) -> int:
+    """Bound the document shape and reject private text in unsupported outlines."""
     with pdfium.PdfDocument(source) as original:
+        pages = len(original)
+        if not 1 <= pages <= _MAX_PDF_PAGES:
+            raise ValueError("PDF page limit")
+
         outline_chars = 0
         for index, bookmark in enumerate(original.get_toc()):
             title = bookmark.get_title()
@@ -338,19 +355,38 @@ def _redact_pdf(
                 raise ValueError("PDF outline limit")
             if _find_spans(title, rules):
                 raise ValueError("Private PDF outline requires review")
-    source, annotations_removed = _edit_pdf(source, [], True)
+    return pages
+
+
+@dataclass(frozen=True, slots=True)
+class _RedactionPlan:
+    """Record the original glyphs that must be removed or preserved."""
+
+    survivors: Sequence[Counter[GlyphKey]]
+    removed_glyphs: Sequence[set[GlyphKey]]
+    labels: Mapping[int, Sequence[_Label]]
+    masks: Sequence[Mask]
+    secrets: set[tuple[str, bool]]
+    match_count: int
+
+
+def _plan_pdf(
+    source: bytes, pages: int, rules: tuple[RedactionRule, ...]
+) -> _RedactionPlan:
+    """Map all admitted matches to PDF glyphs before modifying page content."""
     document = PdfDocument.from_bytes(source)
-    pages = int(document.page_count)
-    if not 1 <= pages <= 128 or document.get_layers():
+    _require_page_count(int(document.page_count), pages)
+    if document.get_layers():
         raise ValueError("Unsupported PDF structure")
-    survivors: list[Counter[tuple[str, int, int]]] = []
-    removed_glyphs: list[set[tuple[str, int, int]]] = []
-    labels: list[_Label] = []
+    survivors: list[Counter[GlyphKey]] = []
+    removed_glyphs: list[set[GlyphKey]] = []
+    labels: dict[int, list[_Label]] = {}
     masks: list[Mask] = []
     secrets: set[tuple[str, bool]] = set()
     count = 0
     characters = 0
     with pdfium.PdfDocument(source) as native:
+        _require_page_count(len(native), pages)
         for page in range(pages):
             glyphs = _glyphs(native, page)
             text, mapping = _glyph_text(glyphs)
@@ -402,9 +438,8 @@ def _redact_pdf(
                     if len(lines) != 1 or not matched:
                         raise ValueError("Multiline label requires review")
                     first = matched[0]
-                    labels.append(
+                    labels.setdefault(page, []).append(
                         _Label(
-                            page,
                             first.x,
                             first.y,
                             max(g.x + g.width for g in matched) - first.x,
@@ -422,32 +457,31 @@ def _redact_pdf(
                     if glyph not in selected and glyph.char.strip()
                 )
             )
-    output = remove_pdf_glyphs(source, removed_glyphs, masks)
-    for page, remaining in enumerate(_counters(output)):
-        if any(key in remaining for key in removed_glyphs[page]):
-            raise ValueError("Selected PDF glyphs remain")
-        if survivors[page] - remaining:
-            raise ValueError("Unrelated PDF content changed")
-    if labels:
-        output, _ = _edit_pdf(output, labels, False)
-    cleaned = PdfDocument.from_bytes(output)
-    cleaned.sanitize_document()
-    output = cleaned.to_bytes(compress=False, garbage_collect=True)
+    return _RedactionPlan(
+        survivors, removed_glyphs, labels, masks, secrets, count
+    )
+
+
+def _verify_pdf(output: bytes, pages: int, plan: _RedactionPlan) -> None:
+    """Verify the emitted bytes independently after labels and metadata cleanup."""
     verifier = PdfDocument.from_bytes(output)
-    if int(verifier.page_count) != pages or verifier.xmp_metadata():
+    _require_page_count(int(verifier.page_count), pages)
+    if verifier.xmp_metadata():
         raise ValueError("PDF verification failed")
-    final_text = ""
-    for page, actual in enumerate(_counters(output)):
-        if survivors[page] - actual:
+    verified_text: list[str] = []
+    for page, actual in enumerate(_counters(output, pages)):
+        if plan.survivors[page] - actual:
             raise ValueError("Unrelated PDF content changed")
-        final_text += verifier.extract_text(page, extract_tables=False) + "\n"
-    if any(label.text not in final_text for label in labels):
-        raise ValueError("Public initials could not be preserved")
-    folded = final_text.casefold()
-    if any(secret in folded for secret, bounded in secrets if not bounded):
+        page_text = verifier.extract_text(page, extract_tables=False)
+        for label in plan.labels.get(page, ()):
+            if label.text not in page_text:
+                raise ValueError("Public initials could not be preserved")
+        verified_text.append(page_text)
+    folded = "\n".join(verified_text).casefold() + "\n"
+    if any(secret in folded for secret, bounded in plan.secrets if not bounded):
         raise ValueError("Private text remains")
     with pdfium.PdfDocument(output) as verification:
-        aliases = tuple(secret for secret, bounded in secrets if bounded)
+        aliases = tuple(secret for secret, bounded in plan.secrets if bounded)
         if aliases:
             # PDF Oxide can split a compound surname at its hyphen after glyph reconstruction.
             for page in range(pages):
@@ -462,19 +496,89 @@ def _redact_pdf(
         if (
             any(verification.get_metadata_dict().values())
             or verification.count_attachments()
-            or pdfium.raw.FPDFDoc_GetJavaScriptActionCount(verification.raw)
+            or pdfium.raw.FPDFDoc_GetJavaScriptActionCount(
+                require_handle(verification.raw)
+            )
         ):
             raise ValueError("Private PDF metadata remains")
-    return output, count, pages, annotations_removed
+
+
+@runtime_checkable
+class _PdfSanitizer(Protocol):
+    def __call__(
+        self,
+        *,
+        scrub_metadata: bool,
+        remove_javascript: bool,
+        remove_embedded_files: bool,
+    ) -> object: ...
+
+
+class _PdfSanitizationReport(BaseModel):
+    model_config = ConfigDict(
+        strict=True, hide_input_in_errors=True, frozen=True
+    )
+
+    bytes_removed: int = Field(ge=0)
+
+
+def _sanitize_pdf(document: PdfDocument) -> None:
+    """Request all cleanup passes and validate the native report before saving."""
+    sanitize: object = getattr(document, "sanitize_document", None)
+    if not isinstance(sanitize, _PdfSanitizer):
+        raise ValueError("PDF sanitization unavailable")
+
+    report = sanitize(
+        scrub_metadata=True, remove_javascript=True, remove_embedded_files=True
+    )
+    try:
+        _PdfSanitizationReport.model_validate(report)
+    except ValidationError:
+        raise ValueError("Invalid PDF sanitization report") from None
+
+
+def _redact_pdf(
+    source: bytes, rules: tuple[RedactionRule, ...]
+) -> tuple[bytes, int, int, bool]:
+    pages = _admit_pdf(source, rules)
+    source, annotations_removed = _edit_pdf(source, {}, True)
+    plan = _plan_pdf(source, pages, rules)
+
+    output = remove_pdf_glyphs(source, plan.removed_glyphs, plan.masks)
+    for page, remaining in enumerate(_counters(output, pages)):
+        if any(key in remaining for key in plan.removed_glyphs[page]):
+            raise ValueError("Selected PDF glyphs remain")
+        if plan.survivors[page] - remaining:
+            raise ValueError("Unrelated PDF content changed")
+    if plan.labels:
+        output, _ = _edit_pdf(output, plan.labels, False)
+
+    cleaned = PdfDocument.from_bytes(output)
+    _sanitize_pdf(cleaned)
+    output = cleaned.to_bytes(compress=False, garbage_collect=True)
+    _verify_pdf(output, pages, plan)
+    return output, plan.match_count, pages, annotations_removed
 
 
 def project_document(request: RedactionInput) -> RedactionResult:
+    """Project supported text and PDF input without releasing partial output.
+
+    Args:
+        request: Validated source content and deterministic redaction rules.
+
+    Returns:
+        A complete result with match counts and warnings for private review.
+
+    Raises:
+        ValueError: The input, rule, resource limit, or output verification
+            does not satisfy the redaction contract.
+    """
     source = base64.b64decode(
         request.content_base64.get_secret_value(), validate=True
     )
     if not source or len(source) > MAX_DOCUMENT_BYTES:
         raise ValueError("Document limit")
-    warnings = []
+    warnings: list[Literal["annotations_removed", "no_matches"]] = []
     pages = 0
     if request.mime == "application/pdf":
         if not source.startswith(b"%PDF-"):
@@ -483,19 +587,21 @@ def project_document(request: RedactionInput) -> RedactionResult:
         if removed:
             warnings.append("annotations_removed")
     else:
-        projected, count = apply_rules(source.decode("utf-8"), request.rules)
+        try:
+            content = source.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("Invalid UTF-8 document") from None
+        projected, count = apply_rules(content, request.rules)
         output = projected.encode("utf-8")
     if len(output) > MAX_DOCUMENT_BYTES:
         raise ValueError("Output limit")
     if count == 0:
         warnings.append("no_matches")
-    return RedactionResult.model_validate(
-        {
-            "mime": request.mime,
-            "content_base64": base64.b64encode(output).decode("ascii"),
-            "match_count": count,
-            "pages": pages,
-            "warnings": warnings,
-            "layout_preserved": True,
-        }
+    return RedactionResult(
+        mime=request.mime,
+        content_base64=base64.b64encode(output).decode("ascii"),
+        match_count=count,
+        pages=pages,
+        warnings=tuple(warnings),
+        layout_preserved=True,
     )

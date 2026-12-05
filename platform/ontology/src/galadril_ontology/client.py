@@ -45,14 +45,17 @@ def _log_rpc_failure(phase: _RpcPhase, reason: str) -> None:
 
 def _response_failure(response: httpx.Response) -> GolError:
     """Reads bounded correlation fields from the authenticated worker channel."""
+    diagnostic_code = None
     occurrence_id = None
-    code = response.headers.get("x-galadril-error-code", "")
-    raw_occurrence = response.headers.get("x-galadril-error-occurrence-id", "")
-    if _DIAGNOSTIC_CODE.fullmatch(code) and len(raw_occurrence) == 36:
-        try:
+    try:
+        code = response.headers["x-galadril-error-code"]
+        raw_occurrence = response.headers["x-galadril-error-occurrence-id"]
+        if _DIAGNOSTIC_CODE.fullmatch(code) and len(raw_occurrence) == 36:
             occurrence_id = UUID(raw_occurrence)
-        except ValueError:
-            pass
+            diagnostic_code = code
+    except (KeyError, ValueError):
+        pass
+
     kind = (
         GolUnavailable
         if response.status_code >= 500 or response.status_code == 429
@@ -60,9 +63,27 @@ def _response_failure(response: httpx.Response) -> GolError:
     )
     return kind(
         "GOL operation unavailable",
-        diagnostic_code=code if occurrence_id is not None else None,
+        diagnostic_code=diagnostic_code,
         occurrence_id=occurrence_id,
     )
+
+
+def _correlate_receipts(
+    values: JsonValue, effects: tuple[GolEffect, ...]
+) -> tuple[str | None, ...]:
+    """Validate each receipt against the effect at the same batch position."""
+    if not isinstance(values, list) or len(values) != len(effects):
+        raise GolDenied("GOL effect permit unavailable")
+
+    receipts: list[str | None] = []
+    for effect, receipt in zip(effects, values, strict=True):
+        if receipt is None:
+            if effect.operation in {"write", "execute"}:
+                raise GolDenied("GOL effect permit unavailable")
+        elif not isinstance(receipt, str) or not 1 <= len(receipt) <= 65536:
+            raise GolDenied("GOL effect permit unavailable")
+        receipts.append(receipt)
+    return tuple(receipts)
 
 
 class GatewayGolClient:
@@ -113,7 +134,7 @@ class GatewayGolClient:
         return key.hex()
 
     async def _post(
-        self, path: str, body: dict[str, object], *, phase: _RpcPhase
+        self, path: str, payload: bytes, *, phase: _RpcPhase
     ) -> bytes:
         credential = await asyncio.to_thread(self._worker_key)
         if self._client is None:
@@ -132,7 +153,7 @@ class GatewayGolClient:
             async with self._client.stream(
                 "POST",
                 self._endpoint + path,
-                content=orjson.dumps(body),
+                content=payload,
                 headers=headers,
             ) as response:
                 if response.status_code != 200:
@@ -156,16 +177,18 @@ class GatewayGolClient:
         }
         if request.metadata_target is not None:
             scope["metadataTarget"] = request.metadata_target
+
+        content = orjson.dumps(scope)
         try:
             async with asyncio.timeout(35.0):
                 try:
                     response = await self._post(
-                        "/internal/gol/runtime", scope, phase="open"
+                        "/internal/gol/runtime", content, phase="open"
                     )
                 except GolUnavailable:
                     # The exact admission is rechecked before a worker can run any effect.
                     response = await self._post(
-                        "/internal/gol/runtime", scope, phase="open"
+                        "/internal/gol/runtime", content, phase="open"
                     )
         except TimeoutError:
             _log_rpc_failure("open", "overall_deadline")
@@ -181,11 +204,13 @@ class GatewayGolClient:
         """Exchanges signed ancestry for an admission owned by Gateway."""
         response = await self._post(
             "/internal/gol/runtime",
-            {
-                **request.model_dump(by_alias=True),
-                "lineage": lineage,
-                "commandId": str(command_id),
-            },
+            orjson.dumps(
+                {
+                    **request.model_dump(by_alias=True),
+                    "lineage": lineage,
+                    "commandId": str(command_id),
+                }
+            ),
             phase="resume",
         )
         try:
@@ -205,7 +230,11 @@ class GatewayGolClient:
         *,
         effects: Sequence[GolEffect | Mapping[str, object]],
     ) -> AsyncGenerator[tuple[str | None, ...], None]:
-        """Retains the host's exclusion boundary until real I/O has completed."""
+        """Retain the host's exclusion boundary until I/O completes.
+
+        A recognized permit is completed as failed if its receipts are unusable
+        or the caller raises. A completion error is reported if I/O succeeds.
+        """
         async with self._protected_batch(
             request, selected, admission, effects=effects, select_readable=False
         ) as (receipts, _):
@@ -220,7 +249,10 @@ class GatewayGolClient:
         *,
         effects: Sequence[GolEffect],
     ) -> AsyncGenerator[tuple[bool, ...], None]:
-        """Returns a positional mask only while the live read scope is held."""
+        """Yield a positional mask while the live read scope is held.
+
+        If the returned mask is unusable, complete the permit as failed.
+        """
         async with self._protected_batch(
             request, selected, admission, effects=effects, select_readable=True
         ) as (_, allowed):
@@ -278,41 +310,35 @@ class GatewayGolClient:
             }
             if select_readable:
                 body["selectReadable"] = True
-            if len(orjson.dumps(body)) > 160 * 1024:
+
+            content = orjson.dumps(body)
+            if len(content) > 160 * 1024:
                 raise GolDenied("GOL effect batch exceeds limit")
         except (ValidationError, TypeError, ValueError):
             raise GolDenied("GOL effect batch unavailable") from None
-        response = await self._post("/internal/gol/effect", body, phase="begin")
+
+        response = await self._post(
+            "/internal/gol/effect", content, phase="begin"
+        )
+        # The permit can outlive its encoded request and wire projection.
+        del content, body
+
         try:
             result = _EFFECT.validate_json(response)
         except ValueError:
             raise GolDenied("GOL effect permit unavailable") from None
         permit = result.get("permit")
-        receipts = result.get("receipts")
         if (
             result.get("allowed") is not True
             or not isinstance(permit, str)
             or not permit
             or len(permit) > 4096
-            or not isinstance(receipts, list)
-            or len(receipts) != len(checked)
-            or any(
-                receipt is not None
-                and (
-                    not isinstance(receipt, str)
-                    or not receipt
-                    or len(receipt) > 65536
-                )
-                for receipt in receipts
-            )
-            or any(
-                effect.operation in {"write", "execute"} and not receipt
-                for effect, receipt in zip(checked, receipts, strict=True)
-            )
         ):
             raise GolDenied("GOL effect permit unavailable")
-        succeeded = False
+
+        completion = {**scope, "completion": permit, "succeeded": False}
         try:
+            receipts = _correlate_receipts(result.get("receipts"), checked)
             allowed_reads = result.get("allowedReads")
             mask = None
             if select_readable:
@@ -325,23 +351,23 @@ class GatewayGolClient:
                 ):
                     raise GolDenied("GOL read selection unavailable")
                 mask = tuple(allowed is True for allowed in allowed_reads)
-            yield (
-                tuple(
-                    receipt if isinstance(receipt, str) else None
-                    for receipt in receipts
-                ),
-                mask,
-            )
-            succeeded = True
-        finally:
-            await self._finish(
-                {**scope, "completion": permit, "succeeded": succeeded}
-            )
+            yield receipts, mask
+        except BaseException:
+            try:
+                await self._finish(completion)
+            except GolError:
+                _log_rpc_failure("finish", "after_effect_error")
+            raise
+        else:
+            completion["succeeded"] = True
+            await self._finish(completion)
 
     async def _finish(self, body: dict[str, object]) -> None:
         """Cancellation cannot silently release a calculation as successful."""
         task = asyncio.create_task(
-            self._post("/internal/gol/effect", body, phase="finish")
+            self._post(
+                "/internal/gol/effect", orjson.dumps(body), phase="finish"
+            )
         )
         cancelled = False
         while not task.done():

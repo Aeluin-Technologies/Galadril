@@ -1,8 +1,17 @@
-"""Unit tests targeting the SpiceDB relationship writer and gRPC payload generators."""
+"""Verifies SpiceDB connection, relationship encoding and write isolation."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from authzed.api.v1 import (
+    ObjectReference,
+    Relationship,
+    RelationshipUpdate,
+    SubjectReference,
+    WriteRelationshipsRequest,
+    WriteRelationshipsResponse,
+    ZedToken,
+)
 from galadril_vision.common.config import SpiceDBConnectorConfig
 from galadril_vision.common.exceptions import TenantIsolationError
 from galadril_vision.connectors.authz.spicedb import (
@@ -13,8 +22,8 @@ from galadril_vision.connectors.authz.spicedb import (
 
 
 @pytest.fixture
-def mock_spicedb_config() -> SpiceDBConnectorConfig:
-    """Provides a base configuration template for SpiceDB connection profiles."""
+def spicedb_config() -> SpiceDBConnectorConfig:
+    """Supplies the default local database connection profile."""
     return SpiceDBConnectorConfig(
         endpoint="spicedb:50051",
         token="secret_grpc_token",
@@ -26,13 +35,17 @@ def mock_spicedb_config() -> SpiceDBConnectorConfig:
 
 
 @pytest.mark.anyio
-async def test_writer_client_initialization_insecure(
-    mock_spicedb_config: SpiceDBConnectorConfig,
+async def test_plaintext_channel_is_lazy_and_reused(
+    spicedb_config: SpiceDBConnectorConfig,
 ) -> None:
-    """Uses an explicit plaintext channel for a Docker-network endpoint."""
-    writer = SpiceDBWriter(cfg=mock_spicedb_config)
-    channel = MagicMock()
-    client = MagicMock()
+    """Uses the configured local endpoint and reuses the established stub."""
+    writer = SpiceDBWriter(cfg=spicedb_config)
+    channel = object()
+    write = AsyncMock(return_value=WriteRelationshipsResponse())
+    client = MagicMock(WriteRelationships=write)
+    relationship = AuthzTuple(
+        "tenant_alpha", "raw:tenant_alpha/doc", "reader", "user:bob"
+    )
     with (
         patch(
             "galadril_vision.connectors.authz.spicedb.grpc.aio.insecure_channel",
@@ -43,32 +56,44 @@ async def test_writer_client_initialization_insecure(
             return_value=client,
         ) as client_type,
     ):
-        client = await writer._ensure_client()
+        assert await writer.write_relationships("tenant_alpha", []) is None
+        insecure_channel.assert_not_called()
+        write.assert_not_awaited()
+
+        await writer.write_relationships("tenant_alpha", [relationship])
+        await writer.write_relationships("tenant_alpha", [relationship])
 
     insecure_channel.assert_called_once_with("spicedb:50051")
     client_type.assert_called_once_with(channel)
-    assert client is client_type.return_value
+    assert write.await_count == 2
 
 
 @pytest.mark.anyio
-async def test_writer_client_initialization_secure(
-    mock_spicedb_config: SpiceDBConnectorConfig,
+async def test_production_channel_uses_tls_and_token_credentials(
+    spicedb_config: SpiceDBConnectorConfig,
 ) -> None:
-    """Validates secure certificate negotiation for production cloud infrastructure routing."""
-    mock_spicedb_config.endpoint = "spicedb.production.internal:443"
-    mock_spicedb_config.insecure = False
-    writer = SpiceDBWriter(cfg=mock_spicedb_config)
-    channel = MagicMock()
-    client = MagicMock()
+    """Keeps credentials on the TLS channel for remote writes."""
+    spicedb_config.endpoint = "spicedb.production.internal:443"
+    spicedb_config.insecure = False
+    writer = SpiceDBWriter(cfg=spicedb_config)
+    channel = object()
+    tls_credentials = object()
+    call_credentials = object()
+    channel_credentials = object()
+    write = AsyncMock(return_value=WriteRelationshipsResponse())
+    client = MagicMock(WriteRelationships=write)
     with (
         patch(
-            "galadril_vision.connectors.authz.spicedb.grpc.ssl_channel_credentials"
+            "galadril_vision.connectors.authz.spicedb.grpc.ssl_channel_credentials",
+            return_value=tls_credentials,
         ) as tls,
         patch(
-            "galadril_vision.connectors.authz.spicedb.grpc.access_token_call_credentials"
+            "galadril_vision.connectors.authz.spicedb.grpc.access_token_call_credentials",
+            return_value=call_credentials,
         ) as bearer,
         patch(
-            "galadril_vision.connectors.authz.spicedb.grpc.composite_channel_credentials"
+            "galadril_vision.connectors.authz.spicedb.grpc.composite_channel_credentials",
+            return_value=channel_credentials,
         ) as composite,
         patch(
             "galadril_vision.connectors.authz.spicedb.grpc.aio.secure_channel",
@@ -79,50 +104,159 @@ async def test_writer_client_initialization_secure(
             return_value=client,
         ) as client_type,
     ):
-        client = await writer._ensure_client()
+        await writer.write_relationships(
+            "tenant_alpha",
+            [
+                AuthzTuple(
+                    "tenant_alpha", "raw:tenant_alpha/doc", "reader", "user:bob"
+                )
+            ],
+        )
 
     tls.assert_called_once_with()
     bearer.assert_called_once_with("secret_grpc_token")
-    composite.assert_called_once_with(tls.return_value, bearer.return_value)
+    composite.assert_called_once_with(tls_credentials, call_credentials)
     secure_channel.assert_called_once_with(
-        "spicedb.production.internal:443", composite.return_value
+        "spicedb.production.internal:443", channel_credentials
     )
     client_type.assert_called_once_with(channel)
-    assert client is client_type.return_value
+    write.assert_awaited_once()
 
 
-def test_split_reference_valid_and_invalid_formats(
-    mock_spicedb_config: SpiceDBConnectorConfig,
+@pytest.mark.parametrize(
+    ("resource", "relation", "message"),
+    [
+        ("invalid_plain_resource", "reader", "resource is missing object type"),
+        ("123_invalid_type:id", "reader", "resource object type is invalid"),
+        ("raw:", "reader", "resource object id is empty"),
+        (
+            "folder:tenant_alpha/doc",
+            "reader",
+            "Vision does not own this relationship category",
+        ),
+        (
+            "raw:tenant_alpha/doc",
+            "invalid-relation-name!",
+            "relation is invalid",
+        ),
+        (
+            "raw:tenant_beta/doc",
+            "reader",
+            "resource object id is not tenant scoped",
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_write_rejects_malformed_and_foreign_relationships_before_connecting(
+    spicedb_config: SpiceDBConnectorConfig,
+    resource: str,
+    relation: str,
+    message: str,
 ) -> None:
-    """Checks reference parser constraint enforcements for regular names and system IDs."""
-    writer = SpiceDBWriter(
-        cfg=mock_spicedb_config, subject_normalization_type="user"
+    """Rejects invalid relationship batches before opening a channel."""
+    writer = SpiceDBWriter(cfg=spicedb_config)
+    relationship = AuthzTuple("tenant_alpha", resource, relation, "user:bob")
+    with (
+        patch(
+            "galadril_vision.connectors.authz.spicedb.grpc.aio.insecure_channel"
+        ) as connect,
+        pytest.raises(TenantIsolationError, match=message),
+    ):
+        await writer.write_relationships("tenant_alpha", [relationship])
+
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "raw:tenant_alpha",
+        "raw:tenant_alpha/",
+        "raw:tenant_alphabet/report",
+        "group:tenant_alpha/member",
+        "raw:tenant_alpha/report#member",
+    ],
+)
+@pytest.mark.anyio
+async def test_source_reference_must_identify_a_raw_object_in_its_tenant(
+    spicedb_config: SpiceDBConnectorConfig, subject: str
+) -> None:
+    """Reject unsupported source references before any transport call."""
+    writer = SpiceDBWriter(cfg=spicedb_config)
+    relationship = AuthzTuple(
+        "tenant_alpha", "event:tenant_alpha/observation", "source", subject
     )
+    with (
+        patch(
+            "galadril_vision.connectors.authz.spicedb.grpc.aio.insecure_channel"
+        ) as connect,
+        patch(
+            "galadril_vision.connectors.authz.spicedb.PermissionsServiceStub"
+        ),
+        pytest.raises(TenantIsolationError, match="source relationship"),
+    ):
+        await writer.write_relationships("tenant_alpha", [relationship])
 
-    obj_type, obj_id = writer._split_reference("workspace:12345", "resource")
-    assert obj_type == "workspace"
-    assert obj_id == "12345"
+    connect.assert_not_called()
 
-    fallback_type, fallback_id = writer._split_reference(
-        "plain_username", "subject"
+
+@pytest.mark.parametrize(
+    ("resource", "resource_type", "resource_id"),
+    [
+        ("event:tenant_alpha/observation", "event", "tenant_alpha/observation"),
+        (
+            "entity_state:tenant_alpha:state",
+            "entity_state",
+            "tenant_alpha=3Astate",
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_valid_source_preserves_a_tenant_scoped_raw_reference(
+    spicedb_config: SpiceDBConnectorConfig,
+    resource: str,
+    resource_type: str,
+    resource_id: str,
+) -> None:
+    """Write the schema's distinct resource kinds and a raw source reference."""
+    writer = SpiceDBWriter(cfg=spicedb_config)
+    relationship = AuthzTuple(
+        "tenant_alpha", resource, "source", "raw:tenant_alpha/docs/report.txt"
     )
-    assert fallback_type == "user"
-    assert fallback_id == "plain_username"
-
-    with pytest.raises(
-        TenantIsolationError, match="resource is missing object type"
+    write = AsyncMock(return_value=WriteRelationshipsResponse())
+    with (
+        patch(
+            "galadril_vision.connectors.authz.spicedb.grpc.aio.insecure_channel"
+        ),
+        patch(
+            "galadril_vision.connectors.authz.spicedb.PermissionsServiceStub",
+            return_value=MagicMock(WriteRelationships=write),
+        ),
     ):
-        writer._split_reference("invalid_plain_resource", "resource")
+        await writer.write_relationships("tenant_alpha", [relationship])
 
-    with pytest.raises(
-        TenantIsolationError, match="resource object type is invalid"
-    ):
-        writer._split_reference("123_invalid_type:id", "resource")
-
-    with pytest.raises(
-        TenantIsolationError, match="resource object id is empty"
-    ):
-        writer._split_reference("workspace:", "resource")
+    write.assert_awaited_once_with(
+        WriteRelationshipsRequest(
+            updates=[
+                RelationshipUpdate(
+                    operation=RelationshipUpdate.Operation.OPERATION_TOUCH,
+                    relationship=Relationship(
+                        resource=ObjectReference(
+                            object_type=resource_type, object_id=resource_id
+                        ),
+                        relation="source",
+                        subject=SubjectReference(
+                            object=ObjectReference(
+                                object_type="raw",
+                                object_id="tenant_alpha/docs/report=2Etxt",
+                            ),
+                        ),
+                    ),
+                ),
+            ],
+        ),
+        metadata=(("authorization", "Bearer secret_grpc_token"),),
+    )
 
 
 def test_spicedb_object_ids_escape_unsupported_bytes_without_collisions() -> (
@@ -143,82 +277,78 @@ def test_spicedb_object_ids_escape_unsupported_bytes_without_collisions() -> (
     )
 
 
-def test_validate_tuple_tenant_isolation_boundaries(
-    mock_spicedb_config: SpiceDBConnectorConfig,
-) -> None:
-    """Enforces strict structural containment checks across tenant tenancy barriers."""
-    writer = SpiceDBWriter(cfg=mock_spicedb_config)
-
-    valid_tuple = AuthzTuple(
-        tenant_id="tenant_alpha",
-        resource="raw:tenant_alpha/doc_1",
-        relation="reader",
-        subject="user:bob",
-    )
-
-    with patch(
-        "galadril_vision.connectors.authz.spicedb.require_same_tenant",
-        return_value="tenant_alpha",
-    ):
-        assert (
-            writer._validate_tuple("tenant_alpha", valid_tuple) is valid_tuple
-        )
-
-    invalid_relation_tuple = AuthzTuple(
-        tenant_id="tenant_alpha",
-        resource="document:tenant_alpha/doc_1",
-        relation="invalid-relation-name!",
-        subject="user:bob",
-    )
-    with patch(
-        "galadril_vision.connectors.authz.spicedb.require_same_tenant",
-        return_value="tenant_alpha",
-    ):
-        with pytest.raises(TenantIsolationError, match="relation is invalid"):
-            writer._validate_tuple("tenant_alpha", invalid_relation_tuple)
-
-    unscoped_resource_tuple = AuthzTuple(
-        tenant_id="tenant_alpha",
-        resource="document:tenant_beta/doc_1",
-        relation="viewer",
-        subject="user:bob",
-    )
-    with patch(
-        "galadril_vision.connectors.authz.spicedb.require_same_tenant",
-        return_value="tenant_alpha",
-    ):
-        with pytest.raises(
-            TenantIsolationError,
-            match="resource object id is not tenant scoped",
-        ):
-            writer._validate_tuple("tenant_alpha", unscoped_resource_tuple)
-
-
 @pytest.mark.anyio
-async def test_write_relationships_empty_and_populated(
-    mock_spicedb_config: SpiceDBConnectorConfig,
+async def test_write_encodes_relationships_and_returns_the_revision_token(
+    spicedb_config: SpiceDBConnectorConfig,
 ) -> None:
-    """Tests full relationship write sequencing including data formatting and gRPC dispatching."""
-    writer = SpiceDBWriter(cfg=mock_spicedb_config)
-    await writer.write_relationships("tenant_alpha", [])
-
-    tuples = [
+    """Verifies scoped protobuf references, subject fallback and the bearer metadata."""
+    writer = SpiceDBWriter(
+        cfg=spicedb_config, subject_normalization_type="user"
+    )
+    relationships = [
         AuthzTuple(
-            tenant_id="tenant_alpha",
-            resource="folder:tenant_alpha/f1",
-            relation="owner",
-            subject="user:alice#member",
-        )
+            "tenant_alpha",
+            "raw:tenant_alpha/report.txt",
+            "owner",
+            "group:editors#member",
+        ),
+        AuthzTuple(
+            "tenant_alpha", "raw:tenant_alpha/report.txt", "reader", "bob"
+        ),
     ]
-
-    mock_client = AsyncMock()
-    with patch.object(writer, "_validate_tuple", return_value=tuples[0]):
-        writer._client = mock_client
-        await writer.write_relationships("tenant_alpha", tuples)
-        _, kwargs = mock_client.WriteRelationships.call_args
-        assert kwargs["metadata"] == (
-            ("authorization", "Bearer secret_grpc_token"),
+    write = AsyncMock(
+        return_value=WriteRelationshipsResponse(
+            written_at=ZedToken(token="revision")
         )
+    )
+    client = MagicMock(WriteRelationships=write)
+    with (
+        patch(
+            "galadril_vision.connectors.authz.spicedb.grpc.aio.insecure_channel"
+        ),
+        patch(
+            "galadril_vision.connectors.authz.spicedb.PermissionsServiceStub",
+            return_value=client,
+        ),
+    ):
+        token = await writer.write_relationships("tenant_alpha", relationships)
+
+    assert token == "revision"
+    resource = ObjectReference(
+        object_type="raw", object_id="tenant_alpha/report=2Etxt"
+    )
+    write.assert_awaited_once_with(
+        WriteRelationshipsRequest(
+            updates=[
+                RelationshipUpdate(
+                    operation=RelationshipUpdate.Operation.OPERATION_TOUCH,
+                    relationship=Relationship(
+                        resource=resource,
+                        relation="owner",
+                        subject=SubjectReference(
+                            object=ObjectReference(
+                                object_type="group", object_id="editors"
+                            ),
+                            optional_relation="member",
+                        ),
+                    ),
+                ),
+                RelationshipUpdate(
+                    operation=RelationshipUpdate.Operation.OPERATION_TOUCH,
+                    relationship=Relationship(
+                        resource=resource,
+                        relation="reader",
+                        subject=SubjectReference(
+                            object=ObjectReference(
+                                object_type="user", object_id="bob"
+                            ),
+                        ),
+                    ),
+                ),
+            ],
+        ),
+        metadata=(("authorization", "Bearer secret_grpc_token"),),
+    )
 
 
 @pytest.fixture

@@ -6,7 +6,7 @@ import contextlib
 import fcntl
 import os
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
 
 
@@ -58,7 +58,7 @@ def read(path: Path) -> bytes:
 
 
 @contextlib.contextmanager
-def locked(path: Path) -> Iterator[None]:
+def locked(path: Path) -> Generator[None]:
     """Serialize setup across processes before reading or creating private keys."""
     if path.is_symlink():
         raise BootstrapError("Development lock must not be symlinked")

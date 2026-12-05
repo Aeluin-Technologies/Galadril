@@ -7,12 +7,54 @@ import hashlib
 import json
 import logging
 import re
+from dataclasses import dataclass
+from typing import Literal
 
 import structlog
 from opentelemetry import trace
-from pydantic import JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 from galadril_plugins import PluginRegistry
+from galadril_plugins.registry import PluginServiceUnavailableError
+
+
+class _DeploymentOptions(BaseModel):
+    """CLI inputs for the selected deployment renderer."""
+
+    model_config = ConfigDict(strict=True)
+
+    plugin: str
+    service: str
+    image: str
+    secret: str | None
+    format: Literal["kubernetes", "compose"]
+    environment_file: str | None
+    namespace: str
+
+
+@dataclass(frozen=True, slots=True)
+class _DeploymentTarget:
+    name: str
+    native_command: tuple[str, ...] | None
+
+
+def _deployment_target(
+    registry: PluginRegistry, plugin: str, service: str, image: str
+) -> _DeploymentTarget:
+    """Resolve the current packaged service and its stable deployment identity."""
+    try:
+        native = registry.native_command(plugin, service)
+    except PluginServiceUnavailableError:
+        raise ValueError("Unknown packaged plugin service") from None
+    if len(image) > 2048:
+        raise ValueError("Plugin service image exceeds limit")
+    if not re.fullmatch(r"[A-Za-z0-9./:_-]+@sha256:[0-9a-f]{64}", image):
+        raise ValueError("Plugin service image must be pinned by digest")
+
+    identity = f"{plugin}-{service}"
+    suffix = hashlib.sha256(identity.encode()).hexdigest()[:10]
+    prefix = re.sub(r"[^a-z0-9-]", "-", identity.lower())[:40]
+    return _DeploymentTarget(f"plugin-{prefix}-{suffix}", native)
 
 
 def service_deployment(
@@ -25,23 +67,15 @@ def service_deployment(
     namespace: str,
 ) -> dict[str, JsonValue]:
     """Keeps launch commands and credentials outside tenant-authored pipelines."""
-    if (plugin, service) not in registry.services():
-        raise ValueError("Unknown packaged plugin service")
-    if len(image) > 2048:
-        raise ValueError("Plugin service image exceeds limit")
+    target = _deployment_target(registry, plugin, service, image)
     if not all(
         re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", value)
         for value in (secret, namespace)
     ):
         raise ValueError("Invalid deployment namespace or credential reference")
-    if not re.fullmatch(r"[A-Za-z0-9./:_-]+@sha256:[0-9a-f]{64}", image):
-        raise ValueError("Plugin service image must be pinned by digest")
-    native = registry.native_command(plugin, service)
-    identity = f"{plugin}-{service}"
-    suffix = hashlib.sha256(identity.encode()).hexdigest()[:10]
-    name = (
-        f"plugin-{re.sub(r'[^a-z0-9-]', '-', identity.lower())[:40]}-{suffix}"
-    )
+
+    name = target.name
+    native = target.native_command
     labels: dict[str, JsonValue] = {
         "app": name,
         "galadril.io/component": "plugin",
@@ -130,25 +164,15 @@ def compose_service(
         or any(char in environment_file for char in "\r\n\x00")
     ):
         raise ValueError("Invalid deployment environment file")
-    deployment = service_deployment(
-        registry,
-        plugin,
-        service,
-        image=image,
-        secret="unused",
-        namespace="galadril",
-    )
-    metadata = deployment.get("metadata")
-    name = metadata.get("name") if isinstance(metadata, dict) else None
-    if not isinstance(name, str):
-        raise ValueError("Invalid deployment identity")
+    target = _deployment_target(registry, plugin, service, image)
+    native = target.native_command
     return {
         "services": {
-            name: {
+            target.name: {
                 "image": image,
                 **(
                     {"entrypoint": list(native), "command": []}
-                    if (native := registry.native_command(plugin, service))
+                    if native is not None
                     else {"command": [plugin, service]}
                 ),
                 "profiles": ["plugins"],
@@ -195,8 +219,8 @@ def main() -> None:
     )
     parser.add_argument("--environment-file")
     parser.add_argument("--namespace", default="galadril")
-    args = parser.parse_args()
     try:
+        args = _DeploymentOptions.model_validate(vars(parser.parse_args()))
         registry = PluginRegistry.discover()
         deployment = (
             compose_service(

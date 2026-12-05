@@ -17,6 +17,8 @@
     clippy::extra_unused_lifetimes,
     clippy::undocumented_unsafe_blocks,
     clippy::unwrap_used,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
     clippy::missing_safety_doc,
     reason = "flatc 25.12.19 generates these bindings; archive readers verify the buffer before access"
 )]

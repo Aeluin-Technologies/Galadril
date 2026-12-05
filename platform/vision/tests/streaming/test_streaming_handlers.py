@@ -34,7 +34,7 @@ from galadril_pipeline.events import (
     ResourceClass,
     StepResult,
 )
-from galadril_pipeline.routing import PipelineRouteTable
+from galadril_pipeline.routing import PipelineRouteTable, RouteCompilationError
 from galadril_pipeline.telemetry_contract import ErrorCode, VisionPhase
 from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.common.config import PipelineStepConfig, VisionConfig
@@ -580,8 +580,9 @@ async def test_failed_command_retains_a_safe_diagnostic_code() -> None:
     assert "private receipt" not in str(dead_letter)
 
 
-@pytest.mark.anyio
-async def test_routing_decision_survives_replay_without_reclassifying() -> None:
+@pytest.fixture
+def classification_routes() -> PipelineRouteTable:
+    """Provides two immutable destinations for replaying a classifier result."""
     config = _pipeline()
     config.pipeline[:] = [
         PipelineStep.model_validate(
@@ -596,6 +597,13 @@ async def test_routing_decision_survives_replay_without_reclassifying() -> None:
         PipelineStep(step="legal", type=StepType.SINK, input_from=["classify"]),
         PipelineStep(step="other", type=StepType.SINK, input_from=["classify"]),
     ]
+    return PipelineRouteTable(config)
+
+
+@pytest.mark.anyio
+async def test_routing_decision_survives_replay_without_reclassifying(
+    classification_routes: PipelineRouteTable,
+) -> None:
 
     class Classifier(_Dispatcher):
         async def dispatch(self, command: PipelineCommand) -> StepResult:
@@ -616,7 +624,7 @@ async def test_routing_decision_survives_replay_without_reclassifying() -> None:
     publisher = _Publisher()
     topics = TopicLayout()
     handler = CommandHandler(
-        routes=PipelineRouteTable(config),
+        routes=classification_routes,
         publisher=publisher,
         dispatcher=dispatcher,
         ledger=MemoryExecutionLedger(),
@@ -647,6 +655,43 @@ async def test_routing_decision_survives_replay_without_reclassifying() -> None:
         and command.payload["routing_fallback"] is True
         for command in successors
     )
+
+
+@pytest.mark.anyio
+async def test_replay_with_an_unroutable_result_does_not_publish(
+    classification_routes: PipelineRouteTable,
+) -> None:
+    """Rejects an invalid cached branch before sending any broker events."""
+    command = PipelineCommand(
+        correlation_id=uuid4(),
+        pipeline="vision",
+        step="classify",
+        step_type=StepType.ROUTE,
+        resource_class=ResourceClass.CPU,
+    )
+    cached = await _Dispatcher().dispatch(command)
+    ledger = MemoryExecutionLedger()
+    await ledger.claim(command)
+    await ledger.complete(
+        command, cached.model_copy(update={"output": {"branch": "unknown"}})
+    )
+    publisher = _Publisher()
+    dispatcher = _Dispatcher()
+    handler = CommandHandler(
+        routes=classification_routes,
+        publisher=publisher,
+        dispatcher=dispatcher,
+        ledger=ledger,
+        topics=TopicLayout(),
+        metrics=PipelineMetrics(),
+        publication_gate=_PublicationGate(),
+    )
+
+    with pytest.raises(RouteCompilationError, match="declared branch label"):
+        await handler.handle(command)
+
+    assert publisher.items == []
+    assert dispatcher.calls == 0
 
 
 class _PublicationGate:

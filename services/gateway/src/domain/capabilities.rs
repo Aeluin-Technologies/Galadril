@@ -154,6 +154,11 @@ fn valid_segment(value: &str) -> bool {
 }
 
 impl CapabilityCatalog {
+    /// Borrows the execution context selected by its canonical ID or alias.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the catalog contains no matching context.
     pub fn resolve_execution_context(
         &self,
         value: &str,
@@ -279,6 +284,11 @@ impl CapabilityCatalog {
 
     /// Rejects malformed deployment metadata before it enters public
     /// discovery.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for malformed JSON, unsupported schema versions,
+    /// exceeded limits, or invalid capability and execution metadata.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         ensure!(bytes.len() <= 262144, "Capability catalog exceeds limit");
         let catalog: Self = serde_json::from_slice(bytes)
@@ -422,6 +432,10 @@ impl CapabilityCatalog {
 
 /// Shares the exact packaged Python manifest without importing
 /// implementations.
+///
+/// # Errors
+///
+/// Returns the cached validation failure if the packaged manifest is invalid.
 pub fn builtin_catalog() -> Result<&'static CapabilityCatalog> {
     static CATALOG: OnceLock<Result<CapabilityCatalog, String>> =
         OnceLock::new();

@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Mapping
 
 import pytest
-from assertions import eventually, require_mapping
+from assertions import eventually, require_json_object, require_mapping
 from authentication import initialize_authentication, login_user
 from clients import (
     POSTGRES_DSN,
@@ -124,7 +124,7 @@ async def test_pengolo_checkpoint_smoke() -> None:
                 result.get("message"), "published message"
             ).get("text")
             assert isinstance(text, str)
-            answer = require_mapping(json.loads(text), "published calculation")
+            answer = require_json_object(text, "published calculation")
             assert answer.get("run_python") == 2
             await environment.start_vision()
             await eventually(
@@ -170,7 +170,7 @@ async def test_pengolo_checkpoint_smoke() -> None:
                 "text"
             )
             assert isinstance(text, str)
-            answer = require_mapping(json.loads(text), "MCP tool results")
+            answer = require_json_object(text, "MCP tool results")
             search = require_mapping(
                 answer.get("search"), "real MCP search result"
             )

@@ -117,18 +117,16 @@ def test_database_preparation_closes_its_pool_even_on_failure() -> None:
     import galadril_vision.runtime as runtime
 
     config = _vision_config(telemetry_enabled=False)
-    client = MagicMock()
-    client.connect = AsyncMock(side_effect=RuntimeError("schema rejected"))
-    client.close = AsyncMock()
+    connect = AsyncMock(side_effect=RuntimeError("schema rejected"))
+    close = AsyncMock()
+    client = MagicMock(connect=connect, close=close)
     with patch.object(
         runtime, "PostgresClient", return_value=client, create=True
     ):
         with pytest.raises(RuntimeError, match="schema rejected"):
             asyncio.run(runtime.prepare_database(config))
-    client.connect.assert_awaited_once_with(
-        initialize_database_infrastructure=True
-    )
-    client.close.assert_awaited_once_with()
+    connect.assert_awaited_once_with(initialize_database_infrastructure=True)
+    close.assert_awaited_once_with()
 
 
 @pytest.mark.parametrize(
@@ -139,16 +137,16 @@ def test_database_cleanup_preserves_the_original_outcome(
     startup_error: RuntimeError | asyncio.CancelledError,
 ) -> None:
     config = _vision_config(telemetry_enabled=False)
-    client = MagicMock()
-    client.connect = AsyncMock(side_effect=startup_error)
-    client.close = AsyncMock(side_effect=RuntimeError("cleanup failed"))
+    connect = AsyncMock(side_effect=startup_error)
+    close = AsyncMock(side_effect=RuntimeError("cleanup failed"))
+    client = MagicMock(connect=connect, close=close)
 
     with patch("galadril_vision.runtime.PostgresClient", return_value=client):
         with pytest.raises(type(startup_error)) as failure:
             asyncio.run(prepare_database(config))
 
     assert failure.value is startup_error
-    client.close.assert_awaited_once_with()
+    close.assert_awaited_once_with()
 
 
 if __name__ == "__main__":

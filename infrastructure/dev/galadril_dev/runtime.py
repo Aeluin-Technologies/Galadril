@@ -9,6 +9,7 @@ import platform
 import re
 import shutil
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 
 from opentelemetry import trace
@@ -16,6 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from .bootstrap import Bootstrap
 from .files import BootstrapError
+
+_IMAGE_DIGEST = re.compile(r"(?:[^@\s]+@)?sha256:([0-9a-f]{64})")
 
 
 class CommandError(BootstrapError):
@@ -25,11 +28,14 @@ class CommandError(BootstrapError):
 
 
 def redact(text: str, environment: Mapping[str, str]) -> str:
-    for name, value in environment.items():
-        if value and any(
-            part in name for part in ("KEY", "SECRET", "PASSWORD", "TOKEN")
-        ):
-            text = text.replace(value, "[redacted]")
+    credentials = (
+        value
+        for name, value in environment.items()
+        if value
+        and any(part in name for part in ("KEY", "SECRET", "PASSWORD", "TOKEN"))
+    )
+    for value in sorted(credentials, key=len, reverse=True):
+        text = text.replace(value, "[redacted]")
     return text
 
 
@@ -40,10 +46,18 @@ async def run(
     root: Path | None = None,
     timeout: float = 600,
 ) -> str:
+    """Run a local command with bounded, credential-redacted failure details.
+
+    Raises:
+        CommandError: The command failed or exceeded its time limit.
+        OSError: The command could not be started or supervised.
+        asyncio.CancelledError: The caller cancelled the command.
+    """
+    child_environment = {**os.environ, **environment}
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=root,
-        env={**os.environ, **environment},
+        env=child_environment,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -51,7 +65,8 @@ async def run(
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
     except (TimeoutError, asyncio.CancelledError) as error:
-        process.kill()
+        with suppress(ProcessLookupError):
+            process.kill()
         await process.communicate()
         if isinstance(error, asyncio.CancelledError):
             raise
@@ -59,7 +74,9 @@ async def run(
             124, "Command timed out and was terminated"
         ) from None
     if process.returncode:
-        detail = redact(stderr.decode(errors="replace"), environment)[-4000:]
+        detail = redact(stderr.decode(errors="replace"), child_environment)[
+            -4000:
+        ]
         raise CommandError(
             process.returncode,
             f"{command[0]} failed (exit {process.returncode}): {detail}",
@@ -141,6 +158,13 @@ async def containers(bootstrap: Bootstrap) -> list[ContainerStatus]:
 
 
 async def pin_compiler_images(bootstrap: Bootstrap, *, pull: bool) -> None:
+    """Resolve immutable image provenance before publishing the runtime revision.
+
+    Raises:
+        BootstrapError: An image digest is invalid or absent, the bundle
+            digest is invalid, or the container runtime cannot be contacted.
+        ValidationError: Docker returned an invalid repository-digest list.
+    """
     environment = bootstrap.environment()
     updates: dict[str, str] = {}
     for name in (
@@ -148,8 +172,13 @@ async def pin_compiler_images(bootstrap: Bootstrap, *, pull: bool) -> None:
         "GALADRIL_DOCUMENT_WORKER_IMAGE",
     ):
         image = environment[name]
-        if "@sha256:" in image or re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        if _IMAGE_DIGEST.fullmatch(image):
             continue
+        if "@" in image or image.startswith("sha256:"):
+            raise BootstrapError(
+                f"{name} requires a valid SHA-256 image digest"
+            )
+
         if pull:
             await run(("docker", "pull", image), environment=environment)
         raw = await run(
@@ -165,12 +194,13 @@ async def pin_compiler_images(bootstrap: Bootstrap, *, pull: bool) -> None:
             timeout=30,
         )
         digests = TypeAdapter(list[str]).validate_json(raw)
-        repository = image.rsplit(":", 1)[0]
+        repository = re.sub(r":[^/:]+$", "", image)
         digest = next(
             (
                 item
                 for item in digests
-                if item.startswith(repository + "@sha256:")
+                if item.startswith(repository + "@")
+                and _IMAGE_DIGEST.fullmatch(item)
             ),
             None,
         )
@@ -190,12 +220,12 @@ async def pin_compiler_images(bootstrap: Bootstrap, *, pull: bool) -> None:
         updates["DOCUMENT_COMPILER_RUNTIME_REVISION"] = revision
         trace.get_current_span().add_event("compiler.runtime.selected")
     if updates:
-        bootstrap.update_environment(updates)
+        await asyncio.to_thread(bootstrap.update_environment, updates)
 
 
 def _runtime_revision(worker: str, bundle: str) -> str:
     """Keep immutable runtime volumes separate across image or bundle updates."""
-    match = re.fullmatch(r"(?:[^@\s]+@)?sha256:([0-9a-f]{64})", worker)
+    match = _IMAGE_DIGEST.fullmatch(worker)
     if match is None or re.fullmatch(r"[0-9a-f]{64}", bundle) is None:
         raise BootstrapError(
             "A pinned worker and verified bundle digest are required"

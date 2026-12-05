@@ -8,10 +8,14 @@ from uuid import uuid4
 import pytest
 from galadril_ontology import (
     GolBlockContract,
+    GolDenied,
+    GolError,
     GolRequest,
+    GolUnavailable,
 )
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand, ResourceClass
+from galadril_pipeline.telemetry_contract import ErrorCode, VisionPhase
 from galadril_vision.application.execution import (
     CommandProcessingError,
     ExecutionRoute,
@@ -103,6 +107,9 @@ def _route(name: str, tenant: str, handler: RecordingHandler) -> ExecutionRoute:
 
 
 class Admitted:
+    def __init__(self) -> None:
+        self.requests: list[GolRequest] = []
+
     @asynccontextmanager
     async def bind(
         self,
@@ -112,6 +119,7 @@ class Admitted:
         admission: str | None,
     ) -> AsyncGenerator[None]:
         assert admission == "opaque"
+        self.requests.append(request)
         yield
 
 
@@ -134,24 +142,138 @@ def test_selects_backend_by_published_route() -> None:
 
 
 @pytest.mark.parametrize(
-    "updates",
+    ("updates", "message"),
     [
-        {"tenant_id": "tenant-b"},
-        {"pipeline": "tenant-a/daily/stale"},
-        {"step": "unpublished"},
-        {"step_type": StepType.RESOLVE},
+        ({"tenant_id": "tenant-b"}, "does not match a loaded tenant"),
+        (
+            {"pipeline": "tenant-a/daily/stale"},
+            "does not match a loaded tenant",
+        ),
+        ({"step": "unpublished"}, "Unknown configured step"),
+        ({"step_type": StepType.RESOLVE}, "does not match 'sink'"),
     ],
 )
 def test_rejects_invalid_command_before_handler(
-    updates: dict[str, object],
+    updates: dict[str, object], message: str
 ) -> None:
+    handler = RecordingHandler("unused")
+    admission = Admitted()
+    executor = PipelineExecutor(
+        (_route("tenant-a/daily/rev1", "tenant-a", handler),),
+        ontology_runtime=admission,
+    )
+
+    with pytest.raises(CommandProcessingError, match=message):
+        asyncio.run(executor.process(_command(**updates)))
+    assert not admission.requests
+    assert not handler.commands
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"record": "non-object"},
+        {"record": {}},
+        {"record": {"storage_path": "s3://lake/tenant-b/source/object"}},
+    ],
+)
+def test_rejects_a_missing_or_mismatched_source_before_admission(
+    payload: dict[str, JsonValue],
+) -> None:
+    handler = RecordingHandler("unused")
+    admission = Admitted()
+    executor = PipelineExecutor(
+        (_route("tenant-a/daily/rev1", "tenant-a", handler),),
+        ontology_runtime=admission,
+    )
+    command = PipelineCommand.model_validate(
+        _command().model_dump() | {"payload": payload}
+    )
+
+    with pytest.raises(
+        CommandProcessingError, match="GOL source object unavailable"
+    ):
+        asyncio.run(executor.process(command))
+    assert not admission.requests
+    assert not handler.commands
+
+
+def test_unavailable_runtime_is_reported_at_admission() -> None:
     handler = RecordingHandler("unused")
     executor = PipelineExecutor(
         (_route("tenant-a/daily/rev1", "tenant-a", handler),)
     )
-    with pytest.raises(CommandProcessingError):
-        asyncio.run(executor.process(_command(**updates)))
+
+    with pytest.raises(CommandProcessingError) as raised:
+        asyncio.run(executor.process(_command()))
+
+    assert raised.value.failure.code is ErrorCode.UNAVAILABLE
+    assert raised.value.failure.phase is VisionPhase.RUNTIME_OPEN
     assert not handler.commands
+
+
+@pytest.mark.parametrize(
+    "phase", [VisionPhase.RUNTIME_OPEN, VisionPhase.HANDLER]
+)
+@pytest.mark.parametrize(
+    ("error_type", "diagnostic_code", "use_occurrence", "code"),
+    [
+        (GolError, None, False, ErrorCode.INTERNAL),
+        (GolUnavailable, None, False, ErrorCode.UNAVAILABLE),
+        (GolDenied, None, True, ErrorCode.ACCESS_DENIED),
+        (GolDenied, "future_authorization_code", True, ErrorCode.ACCESS_DENIED),
+        (GolDenied, "ifc_violation", True, ErrorCode.IFC_VIOLATION),
+    ],
+)
+def test_gol_failure_preserves_phase_and_upstream_correlation(
+    phase: VisionPhase,
+    error_type: type[GolError],
+    diagnostic_code: str | None,
+    use_occurrence: bool,
+    code: ErrorCode,
+) -> None:
+    occurrence_id = uuid4() if use_occurrence else None
+    error = error_type(
+        "GOL decision failed",
+        diagnostic_code=diagnostic_code,
+        occurrence_id=occurrence_id,
+    )
+
+    class Admission:
+        @asynccontextmanager
+        async def bind(
+            self,
+            request: GolRequest,
+            contract: GolBlockContract,
+            *,
+            admission: str | None,
+        ) -> AsyncGenerator[None]:
+            if phase is VisionPhase.RUNTIME_OPEN:
+                raise error
+            yield
+
+    class Handler(RecordingHandler):
+        async def execute(
+            self, command: PipelineCommand, step: PipelineStep
+        ) -> dict[str, JsonValue]:
+            await super().execute(command, step)
+            raise error
+
+    handler = Handler("unused")
+    executor = PipelineExecutor(
+        (_route("tenant-a/daily/rev1", "tenant-a", handler),),
+        ontology_runtime=Admission(),
+    )
+
+    with pytest.raises(CommandProcessingError) as raised:
+        asyncio.run(executor.process(_command()))
+
+    assert raised.value.failure.code is code
+    assert raised.value.failure.phase is phase
+    if occurrence_id is not None:
+        assert raised.value.failure.occurrence_id == occurrence_id
+    assert len(handler.commands) == int(phase is VisionPhase.HANDLER)
 
 
 def test_snapshots_step_definitions_and_bindings() -> None:

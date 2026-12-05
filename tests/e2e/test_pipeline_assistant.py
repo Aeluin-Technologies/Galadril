@@ -11,7 +11,7 @@ from gateway_scenario import (
     provision_fixture_administrator,
     revoke_fixture_admin,
 )
-from pengolo import exercise_pengolo
+from pengolo import PENGOLO_DENIAL_TENANTS, exercise_pengolo
 from pipeline_causal import exercise_causal_branch
 from pipeline_ingestion import ingest_record
 from pipeline_publication import start_streaming_pipeline
@@ -29,7 +29,7 @@ def anyio_backend() -> str:
 async def test_pipeline_assistant() -> None:
     """Checks durable replay, scoped tool evidence, revocation and Chromium flows."""
     async with gateway_scenario(
-        tenant_aliases=("other_tenant",), models=True
+        tenant_aliases=PENGOLO_DENIAL_TENANTS, models=True
     ) as scenario:
         await start_streaming_pipeline(scenario)
         state, _, _ = await ingest_record(scenario)

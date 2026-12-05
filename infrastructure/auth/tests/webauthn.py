@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from typing import cast
 from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives import hashes
@@ -17,6 +18,16 @@ from fido2.webauthn import (
     AttestedCredentialData,
     AuthenticatorData,
     CollectedClientData,
+)
+
+# Project the typed positional API used by this fixture. FIDO2 leaves only its
+# unused extra client fields and authenticator extensions untyped.
+_client_data = cast(
+    Callable[[str, str, str], CollectedClientData], CollectedClientData.create
+)
+_authenticator_data = cast(
+    Callable[[bytes, AuthenticatorData.FLAG, int, bytes], AuthenticatorData],
+    AuthenticatorData.create,
 )
 
 
@@ -34,13 +45,19 @@ class VirtualAuthenticator:
         self, step: Mapping[str, object], origin: str, *, verified: bool = True
     ) -> dict[str, object]:
         """Creates enrollment or assertion data bound to one origin and challenge."""
-        options = step["options"]
+        options = step.get("options")
         if not isinstance(options, dict):
             raise TypeError("Expected authenticator options")
-        registration = step["operation"] == "registration"
-        client = CollectedClientData.create(
+        challenge = cast(dict[object, object], options).get("challenge")
+        if not isinstance(challenge, str) or not challenge:
+            raise TypeError("Expected a nonempty WebAuthn challenge")
+        operation = step.get("operation")
+        if operation != "registration" and operation != "authentication":
+            raise ValueError("Unsupported WebAuthn operation")
+        registration = operation == "registration"
+        client = _client_data(
             "webauthn.create" if registration else "webauthn.get",
-            str(options["challenge"]),
+            challenge,
             origin,
         )
         flags = AuthenticatorData.FLAG.UP
@@ -56,7 +73,7 @@ class VirtualAuthenticator:
             )
         else:
             self._counter += 1
-        data = AuthenticatorData.create(
+        data = _authenticator_data(
             hashlib.sha256((urlsplit(origin).hostname or "").encode()).digest(),
             flags,
             0 if registration else self._counter,

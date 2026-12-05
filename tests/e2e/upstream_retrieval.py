@@ -6,12 +6,12 @@ import csv
 import math
 import statistics
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
-from typing import TypedDict
+from typing import Protocol, TypedDict, TypeGuard, runtime_checkable
 
-import igraph
 import numpy as np
 from graph_reference import (
     HippoRAGGraphReference,
@@ -21,7 +21,7 @@ from graph_reference import (
 )
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, FiniteFloat
-from retrieval_benchmark import Benchmark, Query, recall_at
+from retrieval_benchmark import Benchmark, Document, Query, recall_at
 
 UPSTREAM_COMMIT = "d5c8329422e0a0b834a15874545cb6a74b4f9b26"
 
@@ -58,11 +58,116 @@ class _Store:
         return np.asarray([self.vectors[key] for key in keys], dtype=np.float32)
 
 
+@runtime_checkable
+class _VertexAttributes(Protocol):
+    def __getitem__(self, key: str) -> object: ...
+
+
+@runtime_checkable
+class _Graph(Protocol):
+    @property
+    def vs(self) -> object: ...
+
+    def add_vertices(self, names: list[str], /) -> object: ...
+
+    def add_edges(
+        self,
+        edges: list[tuple[str, str]],
+        /,
+        *,
+        attributes: dict[str, list[float]],
+    ) -> object: ...
+
+
+@runtime_checkable
+class _GraphModule(Protocol):
+    def Graph(self, *, directed: bool) -> object: ...
+
+
+def _new_graph() -> _Graph:
+    module = import_module("igraph")
+    if not isinstance(module, _GraphModule):
+        raise TypeError("igraph graph factory unavailable")
+    graph = module.Graph(directed=False)
+    if not isinstance(graph, _Graph):
+        raise TypeError("igraph returned an unsupported graph")
+    return graph
+
+
+def _vertex_indices(graph: _Graph) -> dict[str, int]:
+    vertices = graph.vs
+    if not isinstance(vertices, _VertexAttributes):
+        raise TypeError("igraph vertex attributes unavailable")
+    names = vertices["name"]
+    if not _is_list(names):
+        raise TypeError("igraph vertex names must be an array")
+    indices: dict[str, int] = {}
+    for index, name in enumerate(names):
+        if not isinstance(name, str) or name in indices:
+            raise ValueError("igraph vertex names must be unique strings")
+        indices[name] = index
+    return indices
+
+
+def _is_list(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
+@runtime_checkable
+class _IndexVector(Protocol):
+    @property
+    def ndim(self) -> int: ...
+
+    @property
+    def dtype(self) -> np.dtype[np.generic]: ...
+
+    def tolist(self) -> object: ...
+
+
+def _ranked_indices(value: object) -> list[int]:
+    if (
+        not isinstance(value, _IndexVector)
+        or value.ndim != 1
+        or value.dtype.kind != "i"
+    ):
+        raise TypeError("Upstream ranking must use a signed integer vector")
+    indices = value.tolist()
+    if not _is_list(indices):
+        raise TypeError("Upstream ranking must decode to an index array")
+    result: list[int] = []
+    for index in indices:
+        if type(index) is not int:
+            raise TypeError("Upstream ranking index must be an integer")
+        result.append(index)
+    return result
+
+
+@runtime_checkable
+class _GraphRanker(Protocol):
+    # The pinned method indexes its NumPy score vector with these integers.
+    # Its upstream annotation declares strings despite that behavior.
+    def graph_search_with_fact_entities(
+        self,
+        query: str,
+        link_top_k: int,
+        query_fact_scores: NDArray[np.float32],
+        top_k_facts: list[tuple[str, str, str]],
+        top_k_fact_indices: list[int],
+        /,
+    ) -> tuple[object, object]: ...
+
+
+def _graph_ranker(value: object) -> _GraphRanker:
+    if not isinstance(value, _GraphRanker):
+        raise TypeError("Upstream graph ranking method unavailable")
+    return value
+
+
 class _Reference(HippoRAGGraphReference):
     """Inject cached stores into unmodified upstream graph methods only."""
 
     def __init__(self) -> None:
-        self.graph = igraph.Graph(directed=False)
+        self.graph = _new_graph()
         self.global_config = _Config()
         self.entity_embedding_store = _Store()
         self.chunk_embedding_store = _Store()
@@ -95,13 +200,13 @@ def _phrase_vectors(data: Benchmark) -> PhraseVectors:
 
 
 def _eskg_links(
-    data: Benchmark,
+    documents: Sequence[Document],
     bindings: Mapping[tuple[int, int], str] | None = None,
 ) -> dict[str, str]:
     with (Path(__file__).parent / "fixtures" / "retail.csv").open() as source:
         rows = {int(row["source_row"]): row for row in csv.DictReader(source)}
-    links = {}
-    for document in data.documents:
+    links: dict[str, str] = {}
+    for document in documents:
         row = rows.get(document.source_row)
         if (
             row is None
@@ -145,8 +250,8 @@ def rank_upstream(
         raise ValueError("Reference corpus budget exceeded")
     phrases = _phrase_vectors(data)
     reference = _Reference()
-    triples = []
-    entities = []
+    triples: list[list[tuple[str, str, str]]] = []
+    entities: list[list[str]] = []
     facts: dict[tuple[str, str, str], tuple[float, ...]] = {}
     keys: dict[str, str] = {}
     for document in documents:
@@ -159,7 +264,7 @@ def rank_upstream(
         reference.chunk_embedding_store.vectors[key] = data.vector(
             document.text
         )
-        normalized = []
+        normalized: list[tuple[str, str, str]] = []
         names: set[str] = set()
         for fact in document.facts:
             triple = (
@@ -186,16 +291,14 @@ def rank_upstream(
     reference.add_new_nodes()
     reference.add_new_edges()
     if eskg:
-        links = _eskg_links(data, eskg_bindings)
+        links = _eskg_links(documents, eskg_bindings)
         canonical = sorted({links[document.id] for document in documents})
         reference.graph.add_vertices(canonical)
         reference.graph.add_edges(
             [(key, links[identifier]) for key, identifier in keys.items()],
             attributes={"weight": [1.0] * len(keys)},
         )
-    reference.node_name_to_vertex_idx = {
-        vertex["name"]: vertex.index for vertex in reference.graph.vs
-    }
+    reference.node_name_to_vertex_idx = _vertex_indices(reference.graph)
     reference.passage_node_idxs = [
         reference.node_name_to_vertex_idx[key]
         for key in reference.passage_node_keys
@@ -216,7 +319,7 @@ def rank_upstream(
             np.asarray(list(facts.values()), dtype=np.float32)
             @ np.asarray(data.vector(query.text, True), dtype=np.float32)
         )
-        candidates = np.argsort(scores)[-5:][::-1].tolist()
+        candidates = _ranked_indices(np.argsort(scores)[-5:][::-1])
         recognized = {
             tuple(
                 text_processing(value)
@@ -228,7 +331,7 @@ def rank_upstream(
             index for index in candidates if fact_list[index] in recognized
         ]
         if selected:
-            order, _ = reference.graph_search_with_fact_entities(
+            order, _ = _graph_ranker(reference).graph_search_with_fact_entities(
                 query.text,
                 5,
                 scores,
@@ -237,7 +340,12 @@ def rank_upstream(
             )
         else:
             order, _ = reference.dense_passage_retrieval(query.text)
-    return [keys[reference.passage_node_keys[int(index)]] for index in order]
+    indices = _ranked_indices(order)
+    if len(indices) != len(documents) or set(indices) != set(
+        range(len(documents))
+    ):
+        raise ValueError("Upstream ranking must cover the authorized passages")
+    return [keys[reference.passage_node_keys[index]] for index in indices]
 
 
 class UpstreamReport(TypedDict):
@@ -257,7 +365,7 @@ def compare_upstream(
     eskg_bindings: Mapping[tuple[int, int], str] | None = None,
 ) -> UpstreamReport:
     """Report graph-only ablations without asserting an improvement on a tiny corpus."""
-    links = _eskg_links(data, eskg_bindings)
+    links = _eskg_links(data.documents, eskg_bindings)
     allowed = frozenset(document.id for document in data.documents)
     recalls: dict[str, float] = {}
     selections: dict[str, dict[str, list[str]]] = {}
@@ -266,8 +374,8 @@ def compare_upstream(
         ("upstream_graph", False),
         ("upstream_graph_eskg", True),
     ):
-        values = []
-        times = []
+        values: list[float] = []
+        times: list[float] = []
         selections[label] = {}
         for query in data.queries:
             started = time.perf_counter()

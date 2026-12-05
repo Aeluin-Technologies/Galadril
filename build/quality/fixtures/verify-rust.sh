@@ -10,13 +10,15 @@ expect_failure() {
         printf 'Expected failure from %s\n' "$*" >&2
         return 1
     fi
-    if ! grep -Fq -- "$diagnostic" <<< "$output"; then
-        printf '%s\n' "$output" >&2
-        return 1
-    fi
+    while IFS= read -r expected; do
+        if ! grep -Fq -- "$expected" <<< "$output"; then
+            printf 'Missing expected diagnostic %s\n%s\n' "$expected" "$output" >&2
+            return 1
+        fi
+    done <<< "$diagnostic"
 }
 
 expect_failure 'Diff in ' bazel build //build/quality/fixtures:format_violation --config=engineering-rust --output_groups=rustfmt_checks "$@"
-expect_failure 'clippy::unwrap-used' bazel build //build/quality/fixtures:lint_violation --config=engineering-rust --output_groups=clippy_checks "$@"
+expect_failure $'clippy::unwrap-used\nclippy::missing-errors-doc\nclippy::missing-panics-doc\nclippy::missing-safety-doc' bazel build //build/quality/fixtures:lint_violation --config=engineering-rust --output_groups=clippy_checks "$@"
 expect_failure 'mismatched types' bazel build //build/quality/fixtures:type_violation "$@"
 expect_failure 'unresolved link' bazel build //build/quality/fixtures:documentation_violation "$@"

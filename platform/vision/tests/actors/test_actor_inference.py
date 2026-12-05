@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
+from pathlib import Path
+from threading import Event
 
 import pytest
+from galadril_inference.common.types import PredictionRequest, PredictionResult
 from galadril_vision.adapters import inference
 
 
@@ -200,6 +204,108 @@ async def test_equal_model_names_at_distinct_origins_do_not_share_an_engine(
     assert primary is not secondary
     assert await _request_engine("http://model-store-a:9000") is primary
     assert await _request_engine("http://model-store-b:9000") is secondary
+
+
+@pytest.fixture
+def prediction_engine(tmp_path: Path) -> inference.InferenceEngine:
+    """Provide an engine whose native prediction can be exercised in isolation."""
+    return inference.InferenceEngine(
+        inference.S3Loader("models", cache_dir=tmp_path)
+    )
+
+
+@pytest.mark.anyio
+async def test_native_prediction_returns_the_result_and_copies_context(
+    monkeypatch: pytest.MonkeyPatch,
+    prediction_engine: inference.InferenceEngine,
+) -> None:
+    """The offloaded call sees command context and returns its original result."""
+    trace = ContextVar[str]("trace")
+    trace.set("command-context")
+    request = PredictionRequest(model_name="models.Face", features={})
+    result = PredictionResult(
+        model_name=request.model_name, model_version="1", prediction={}
+    )
+
+    def predict(received: PredictionRequest) -> PredictionResult:
+        assert received is request
+        assert trace.get() == "command-context"
+        return result
+
+    monkeypatch.setattr(prediction_engine, "predict", predict)
+
+    assert (
+        await inference.predict_with_admission(prediction_engine, request)
+        is result
+    )
+
+
+@pytest.mark.anyio
+async def test_native_cancellation_finishes_without_reawaiting_terminal_future(
+    monkeypatch: pytest.MonkeyPatch,
+    prediction_engine: inference.InferenceEngine,
+) -> None:
+    """A cancellation raised inside the native call is a terminal outcome."""
+
+    def predict(_request: PredictionRequest) -> PredictionResult:
+        raise asyncio.CancelledError("prediction stopped")
+
+    shield = asyncio.shield
+    waits = 0
+
+    def shield_pending_prediction(
+        native: asyncio.Future[PredictionResult],
+    ) -> asyncio.Future[PredictionResult]:
+        nonlocal waits
+        waits += 1
+        if waits > 1 and native.done():
+            pytest.fail(
+                "A terminal native cancellation must not be awaited again"
+            )
+        return shield(native)
+
+    monkeypatch.setattr(prediction_engine, "predict", predict)
+    monkeypatch.setattr(asyncio, "shield", shield_pending_prediction)
+    request = PredictionRequest(model_name="models.Face", features={})
+
+    with pytest.raises(asyncio.CancelledError, match="prediction stopped"):
+        await inference.predict_with_admission(prediction_engine, request)
+
+
+@pytest.mark.anyio
+async def test_repeated_cancellation_drains_failed_native_prediction(
+    monkeypatch: pytest.MonkeyPatch,
+    prediction_engine: inference.InferenceEngine,
+) -> None:
+    """Repeated cancellation waits for the native thread and keeps cancellation."""
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = Event()
+    request = PredictionRequest(model_name="models.Face", features={})
+
+    def predict(_request: PredictionRequest) -> PredictionResult:
+        loop.call_soon_threadsafe(started.set)
+        if not release.wait(timeout=5):
+            pytest.fail("The native prediction was not released")
+        raise RuntimeError("native prediction failed during cancellation")
+
+    monkeypatch.setattr(prediction_engine, "predict", predict)
+    pending = asyncio.create_task(
+        inference.predict_with_admission(prediction_engine, request)
+    )
+    try:
+        async with asyncio.timeout(5):
+            await started.wait()
+            pending.cancel("command cancelled")
+            await asyncio.sleep(0)
+            pending.cancel("cancellation repeated")
+            await asyncio.sleep(0)
+            assert not pending.done()
+    finally:
+        release.set()
+
+    with pytest.raises(asyncio.CancelledError, match="command cancelled"):
+        await pending
 
 
 @pytest.fixture

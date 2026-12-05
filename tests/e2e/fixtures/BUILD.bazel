@@ -1,6 +1,6 @@
 # gazelle:ignore
 
-load("@rules_python//python:defs.bzl", "py_library")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("@aspect_rules_py//py:defs.bzl", "py_binary", "py_image_layer")
 load("@rules_oci//oci:defs.bzl", "oci_image")
 
@@ -15,6 +15,19 @@ filegroup(
     name = "retrieval_data",
     srcs = ["retail.csv", "retrieval.json", "retrieval_phrases.json"],
     visibility = ["//tests/e2e:__pkg__"],
+)
+
+py_library(
+    name = "retrieval_fixture_builder",
+    testonly = True,
+    srcs = ["build_retrieval_fixture.py"],
+    imports = ["."],
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//tests/e2e:retrieval_benchmark",
+        "@pip//pydantic",
+    ],
 )
 
 filegroup(
@@ -98,4 +111,46 @@ filegroup(
         "trial.csv",
     ],
     visibility = ["//tests/e2e:__pkg__"],
+)
+
+py_test(
+    name = "retrieval_builders_test",
+    srcs = [
+        "build_chunking_fixture.py",
+        "build_official_memory_fixture.py",
+        "build_reranker_fixture.py",
+        "test_retrieval_builders.py",
+    ],
+    main = "test_retrieval_builders.py",
+    imports = ["."],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//tests/e2e:chunking_benchmark",
+        "//tests/e2e:official_memory",
+        "//tests/e2e:retrieval_benchmark",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "retrieval_cache_builders_test",
+    srcs = [
+        "build_eru_fixture.py",
+        "build_hotpot_fixture.py",
+        "build_phrase_fixture.py",
+        "test_retrieval_cache_builders.py",
+    ],
+    main = "test_retrieval_cache_builders.py",
+    imports = ["."],
+    deps = [
+        "//machine-learning/eru/src/eru:documents",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//tests/e2e:hotpot_benchmark",
+        "//tests/e2e:retrieval_benchmark",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
 )

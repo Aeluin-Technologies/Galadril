@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import dataclass
 from time import monotonic
+from typing import cast
 
 import psycopg
 import pytest
@@ -29,6 +31,7 @@ from clients import (
 )
 from empirical_data import load_retail_rows
 from environment import EMPIRICAL_STATE_TIMEOUT_SECONDS
+from psycopg.rows import class_row
 from scenario import (
     ADMIN,
     RetailState,
@@ -246,61 +249,108 @@ async def _grant_readers(
     await spicedb.touch(*grants)
 
 
-async def _retail_states(expected: int) -> tuple[RetailState, ...] | None:
+@dataclass(frozen=True, slots=True)
+class _RetailStateRow:
+    entity_id: str
+    event_id: str
+    customer_id: str | None
+    source_row: str | None
+
+    def retail_state(self) -> RetailState:
+        if self.customer_id is None or self.source_row is None:
+            raise EmpiricalPipelineFailure(
+                "Retail state is missing source identity evidence"
+            )
+        try:
+            return RetailState(
+                self.entity_id,
+                self.event_id,
+                int(self.customer_id),
+                int(self.source_row),
+            )
+        except ValueError:
+            raise EmpiricalPipelineFailure(
+                "Retail state source identity evidence is invalid"
+            ) from None
+
+
+@dataclass(frozen=True, slots=True)
+class _OutboxCount:
+    total: int
+
+
+@dataclass(frozen=True, slots=True)
+class _ExecutionProgress:
+    step: str
+    status: str
+    total: int
+    error: str | None
+
+
+async def _retail_states(expected: int) -> tuple[RetailState, ...]:
     """Reports empirical DAG progress and fails on terminal worker errors."""
     async with await psycopg.AsyncConnection.connect(
         POSTGRES_DSN
     ) as connection:
-        cursor = await connection.execute(
-            """
-            SELECT entity_id, event_id, state_value->>'source_field',
-                   state_value->'scalar_evidence'->>'source_row'
-            FROM entity_states
-            WHERE tenant_id = %s AND state_value->>'label' = 'retail-customer'
-            """,
-            (TENANT_ID,),
-        )
-        rows = await cursor.fetchall()
-        outbox = await connection.execute(
-            "SELECT COUNT(*) FROM authz_outbox WHERE tenant_id = %s",
-            (TENANT_ID,),
-        )
-        outbox_row = await outbox.fetchone()
-        progress = await connection.execute(
-            """
-            SELECT step, status, COUNT(*), MAX(error)
-            FROM pipeline_executions
-            WHERE tenant_id = %s AND step IN (
-                'empirical_infer', 'empirical_resolve', 'empirical_sink'
+        async with connection.cursor(
+            row_factory=class_row(_RetailStateRow)
+        ) as cursor:
+            await cursor.execute(
+                """
+                SELECT entity_id::text AS entity_id, event_id::text AS event_id,
+                       state_value->>'source_field' AS customer_id,
+                       state_value->'scalar_evidence'->>'source_row' AS source_row
+                FROM entity_states
+                WHERE tenant_id = %s AND state_value->>'label' = 'retail-customer'
+                """,
+                (TENANT_ID,),
             )
-            GROUP BY step, status
-            ORDER BY step, status
-            """,
-            (TENANT_ID,),
-        )
-        executions = await progress.fetchall()
+            rows = await cursor.fetchall()
+        async with connection.cursor(
+            row_factory=class_row(_OutboxCount)
+        ) as cursor:
+            await cursor.execute(
+                "SELECT COUNT(*) AS total FROM authz_outbox WHERE tenant_id = %s",
+                (TENANT_ID,),
+            )
+            outbox_row = await cursor.fetchone()
+        async with connection.cursor(
+            row_factory=class_row(_ExecutionProgress)
+        ) as cursor:
+            await cursor.execute(
+                """
+                SELECT step, status, COUNT(*) AS total, MAX(error) AS error
+                FROM pipeline_executions
+                WHERE tenant_id = %s AND step IN (
+                    'empirical_infer', 'empirical_resolve', 'empirical_sink'
+                )
+                GROUP BY step, status
+                ORDER BY step, status
+                """,
+                (TENANT_ID,),
+            )
+            executions = await cursor.fetchall()
+
     summary = ", ".join(
-        f"{step}/{status}={count}" for step, status, count, _ in executions
+        f"{execution.step}/{execution.status}={execution.total}"
+        for execution in executions
     )
-    for step, status, _, error in executions:
-        if status == "failed":
+    for execution in executions:
+        if execution.status == "failed":
             raise EmpiricalPipelineFailure(
-                f"Vision {step} failed: {str(error)[-2000:]}"
+                f"Vision {execution.step} failed: {str(execution.error)[-2000:]}"
             )
     if len(rows) > expected:
         raise EmpiricalPipelineFailure(
             f"Intake duplicated empirical observations: {len(rows)} states"
         )
-    outbox_count = int(outbox_row[0]) if outbox_row is not None else -1
+    outbox_count = outbox_row.total if outbox_row is not None else -1
     if len(rows) < expected or outbox_count != 0:
         raise RuntimeError(
             f"Empirical progress: states={len(rows)}/{expected}, "
             f"authz_outbox={outbox_count}, executions=[{summary}]"
         )
-    return tuple(
-        RetailState(str(entity), str(event), int(customer), int(source_row))
-        for entity, event, customer, source_row in rows
-    )
+    return tuple(row.retail_state() for row in rows)
 
 
 async def _assert_gateway_projection(
@@ -335,18 +385,16 @@ async def _assert_gateway_projection(
         """Decodes the public JSON scalar without trusting its wire representation."""
         payload = require_mapping(hit, "state hit").get("payload")
         if isinstance(payload, str):
-            payload = json.loads(payload)
+            payload = cast(object, json.loads(payload))
         event = require_mapping(payload, "state payload").get("event_id")
         assert isinstance(event, str)
         return event
 
     for actor, names in access.items():
         token = await login_user(actor)
-        visible = (
-            set().union(*(expected_events[name] for name in names))
-            if names
-            else set()
-        )
+        visible = {
+            event_id for name in names for event_id in expected_events[name]
+        }
         for entity_id, events in entity_events.items():
             hits = await gateway.execute(
                 token,

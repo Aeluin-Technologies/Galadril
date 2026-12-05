@@ -1,13 +1,51 @@
 """Tests for persistable causal-link enrichment."""
 
+from __future__ import annotations
+
+from collections.abc import Hashable
+from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock, patch
+
 import networkx as nx
 import pytest
+from amarth.observations import Observation, ObservationWindow
 from amarth.router import AmarthRouter
 
 
+def _window(scope: str) -> ObservationWindow:
+    """Gives repeated observations consistent, scope-specific ESKG provenance."""
+    start = datetime(2026, 8, 24, tzinfo=UTC)
+    observations = tuple(
+        observation
+        for offset in range(30)
+        for observation in (
+            Observation(
+                observation_id=f"{scope}:face:{offset}",
+                graph_node_id=f"{scope}:vision-event",
+                observed_at=start + timedelta(seconds=offset),
+                observation_type="FacialExpressionShift",
+                scalar_values={"confidence": offset / 30.0},
+            ),
+            Observation(
+                observation_id=f"{scope}:text:{offset}",
+                graph_node_id=f"{scope}:text-state",
+                observed_at=start + timedelta(seconds=offset),
+                observation_type="TextSentimentChange",
+                scalar_values={"sentiment": offset / 60.0},
+            ),
+        )
+    )
+    return ObservationWindow(
+        start=start,
+        end=start + timedelta(seconds=29),
+        bucket=timedelta(seconds=1),
+        observations=observations,
+    )
+
+
 def test_causal_link_contains_lag_confidence_and_eskg_provenance() -> None:
-    """Converts a discovered lag into the required first-class graph contract."""
-    graph: nx.DiGraph[str] = nx.DiGraph()
+    """Converts lagged links without carrying provenance across evidence windows."""
+    graph: nx.DiGraph[Hashable] = nx.DiGraph()
     graph.add_edge(
         "FacialExpressionShift.confidence",
         "TextSentimentChange.sentiment",
@@ -19,23 +57,25 @@ def test_causal_link_contains_lag_confidence_and_eskg_provenance() -> None:
         stability=1.0,
         method="tigramite.pcmci",
     )
+    router = AmarthRouter()
+    with (
+        patch("amarth.router.discover_graph", return_value=graph),
+        patch(
+            "amarth.router.DowhyEstimator",
+            return_value=Mock(estimate_effect=Mock(return_value=None)),
+        ),
+    ):
+        for scope in ("first", "second"):
+            result = router.analyze_observation_window(
+                _window(scope), "TextSentimentChange.sentiment"
+            )
 
-    links = AmarthRouter()._build_causal_links(
-        graph,
-        sampling_interval_seconds=1.0,
-        feature_node_ids={
-            "FacialExpressionShift": ("vision-event",),
-            "TextSentimentChange": ("text-state",),
-        },
-    )
-
-    assert len(links) == 1
-    link = links[0]
-    assert link.confidence_score == 0.87
-    assert link.time_lag_seconds == 3.0
-    assert link.source_node_ids == ("vision-event",)
-    assert link.target_node_ids == ("text-state",)
-    assert link.supports_counterfactual is True
+            [link] = result["causal_links"]
+            assert link.confidence_score == 0.87
+            assert link.time_lag_seconds == 3.0
+            assert link.source_node_ids == (f"{scope}:vision-event",)
+            assert link.target_node_ids == (f"{scope}:text-state",)
+            assert link.supports_counterfactual is True
 
 
 if __name__ == "__main__":

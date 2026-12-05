@@ -75,12 +75,16 @@ impl DocumentCompiler for CompilerGrpc {
         request: Request<proto::TemplateArtifact>,
     ) -> Result<Response<proto::TemplateRef>, Status> {
         let capability = token(&request)?;
-        let payload = request.into_inner().manifest_json;
-        if payload.len() > MAX_PROJECT_BYTES * 5 {
-            return Err(Status::resource_exhausted("Template exceeds limit"));
-        }
-        let template = serde_json::from_slice(&payload)
-            .map_err(|_| Status::invalid_argument("Invalid template"))?;
+        let template = {
+            let payload = request.into_inner().manifest_json;
+            if payload.len() > MAX_PROJECT_BYTES * 5 {
+                return Err(Status::resource_exhausted(
+                    "Template exceeds limit",
+                ));
+            }
+            serde_json::from_slice(&payload)
+                .map_err(|_| Status::invalid_argument("Invalid template"))?
+        };
         Ok(Response::new(
             self.0
                 .put_template(&capability, template)
@@ -122,9 +126,13 @@ impl DocumentCompiler for CompilerGrpc {
         request: Request<proto::CompileRequest>,
     ) -> Result<Response<proto::Job>, Status> {
         let capability = token(&request)?;
+        let submission = request.into_inner();
+        if submission.document_json.len() > MAX_PROJECT_BYTES * 2 {
+            return Err(Status::resource_exhausted("Document exceeds limit"));
+        }
         Ok(Response::new(
             self.0
-                .submit(&capability, request.into_inner())
+                .submit(&capability, submission)
                 .await
                 .map_err(denied)?,
         ))

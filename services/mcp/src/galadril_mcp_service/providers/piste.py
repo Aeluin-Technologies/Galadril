@@ -36,6 +36,43 @@ from galadril_mcp_service.providers.piste_references import (
 )
 
 
+def _federated_result(
+    official: dict[str, JsonValue] | None,
+    libre: list[dict[str, JsonValue]] | None,
+) -> dict[str, JsonValue]:
+    """Assemble unverified leads and keep the official result for shared identities.
+
+    The caller transfers ownership of the official response so its shortlist
+    can be updated in place.
+    """
+
+    result: dict[str, JsonValue] = (
+        official
+        if official is not None
+        else {
+            "provider": "legifrance",
+            "status": "partial",
+            "legifrance_status": "unavailable",
+        }
+    )
+    seen: set[str] = set()
+    data = result.get("data")
+    if isinstance(data, dict) and isinstance(hits := data.get("results"), list):
+        data["results"] = shortlist(hits, seen)
+
+    librejustice: dict[str, JsonValue] = {"status": "unavailable"}
+    if libre is not None:
+        overlap: list[str] = []
+        librejustice = {
+            "status": "ok",
+            "hits": shortlist(libre, seen, overlap=overlap),
+            "duplicates": list(overlap),
+        }
+    result["librejustice"] = librejustice
+    result["citation_verified"] = False
+    return result
+
+
 def register(
     server: MCPServer[None], http: httpx.AsyncClient, *, unified: bool = False
 ) -> None:
@@ -177,33 +214,8 @@ def register(
             )
         if official is None and libre is None:
             return unavailable()
-        result = (
-            official
-            if official is not None
-            else {
-                "provider": "legifrance",
-                "status": "partial",
-                "legifrance_status": "unavailable",
-            }
-        )
-        seen: set[str] = set()
-        data = result.get("data")
-        if isinstance(data, dict) and isinstance(
-            hits := data.get("results"), list
-        ):
-            data["results"] = shortlist(hits, seen)
-        overlap: list[str] = []
-        result["librejustice"] = (
-            {"status": "unavailable"}
-            if libre is None
-            else {
-                "status": "ok",
-                "hits": shortlist(list(libre), seen, overlap=overlap),
-                "duplicates": overlap,
-            }
-        )
-        result["citation_verified"] = False
-        return result
+
+        return _federated_result(official, libre)
 
     @server.tool(annotations=annotations, meta=metadata)
     async def fetch(

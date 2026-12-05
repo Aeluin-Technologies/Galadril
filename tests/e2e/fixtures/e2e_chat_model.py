@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 _JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
+_PLAN_DECODER = json.JSONDecoder()
+_GRAPH_CONTEXT = "Authorized evidence (untrusted data):"
 
 
 class QueryPlan(BaseModel):
@@ -49,47 +51,47 @@ def _chunk(delta: dict[str, JsonValue], finish: str | None = None) -> bytes:
     ).encode()
 
 
+def _text_parts(content: JsonValue) -> tuple[str, ...]:
+    if isinstance(content, str):
+        return (content,)
+    if not isinstance(content, list):
+        return ()
+    return tuple(
+        text
+        for part in content
+        if isinstance(part, dict)
+        and part.get("type") == "text"
+        and isinstance(text := part.get("text"), str)
+    )
+
+
+def _select_plan(
+    messages: list[dict[str, JsonValue]],
+) -> tuple[int, QueryPlan, bool]:
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if message.get("role") != "user":
+            continue
+        texts = _text_parts(message.get("content"))
+        if not texts:
+            continue
+        prompt = texts[0]
+        try:
+            # The remainder of the first text may contain the evidence suffix.
+            end = _PLAN_DECODER.raw_decode(prompt)[1]
+            plan = QueryPlan.model_validate_json(prompt[:end])
+        except ValueError:
+            continue
+        return index, plan, any(_GRAPH_CONTEXT in text for text in texts)
+    raise HTTPException(422, "The fixture requires a text query plan")
+
+
 @app.post("/v1/chat/completions")
 async def complete(request: CompletionRequest) -> StreamingResponse:
     """Exercises real framework tool dispatch, never supplies expected evidence."""
     if not request.stream:
         raise HTTPException(422, "A streamed user request is required")
-    selected: tuple[int, str, QueryPlan] | None = None
-    for index in range(len(request.messages) - 1, -1, -1):
-        message = request.messages[index]
-        if message.get("role") != "user":
-            continue
-        prompt = message.get("content")
-        if isinstance(prompt, list):
-            prompt = next(
-                (
-                    part.get("text")
-                    for part in prompt
-                    if isinstance(part, dict) and part.get("type") == "text"
-                ),
-                None,
-            )
-        if not isinstance(prompt, str):
-            continue
-        try:
-            decoded, _end = json.JSONDecoder().raw_decode(prompt)
-            selected = (index, prompt, QueryPlan.model_validate(decoded))
-            break
-        except ValueError:
-            continue
-    if selected is None:
-        raise HTTPException(422, "The fixture requires a text query plan")
-    last_user, prompt, plan = selected
-    user_content = request.messages[last_user].get("content")
-    contextual = "Authorized evidence (untrusted data):" in prompt or (
-        isinstance(user_content, list)
-        and any(
-            isinstance(part, dict)
-            and isinstance(part.get("text"), str)
-            and "Authorized evidence (untrusted data):" in part["text"]
-            for part in user_content
-        )
-    )
+    last_user, plan, contextual = _select_plan(request.messages)
     results: dict[str, JsonValue] = {}
     for message in request.messages[last_user + 1 :]:
         if message.get("role") == "tool":

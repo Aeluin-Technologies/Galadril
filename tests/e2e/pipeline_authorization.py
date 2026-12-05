@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import pytest
 from assertions import (
+    require_json_object,
     require_mapping,
     require_sequence,
 )
@@ -18,10 +21,20 @@ from clients import (
 )
 from gateway_scenario import (
     GatewayScenario,
-    _field,
-    _string,
     revoke_fixture_admin,
 )
+
+
+def _object_field(data: Mapping[str, object], name: str) -> dict[str, object]:
+    return require_mapping(data.get(name), f"GraphQL {name}")
+
+
+def _text_field(data: Mapping[str, object], name: str) -> str:
+    value = data.get(name)
+    if not isinstance(value, str) or not value:
+        raise AssertionError(f"GraphQL {name} must be a non-empty string")
+    return value
+
 
 _QUERY_FIELDS = frozenset(
     {
@@ -96,8 +109,37 @@ async def _assert_gateway_tenant_admin(
         "query TenantAdmin { administration { users(limit: 1) { items { userId } } }}",
     )
     require_sequence(
-        _field(_field(data, "administration"), "users").get("items"),
+        _object_field(_object_field(data, "administration"), "users").get(
+            "items"
+        ),
         "users items",
+    )
+
+
+def _require_graphql_error(
+    body: bytes, *, path: tuple[str, ...], message: str
+) -> None:
+    payload = require_json_object(body, "GraphQL rejection")
+    assert payload.get("data") is None, "Rejected operation returned data"
+    _require_graphql_field_error(payload, path=path, message=message)
+
+
+def _require_graphql_field_error(
+    payload: Mapping[str, object], *, path: tuple[str, ...], message: str
+) -> None:
+    errors = require_sequence(payload.get("errors"), "GraphQL rejection errors")
+    assert len(errors) == 1, "Expected one GraphQL rejection"
+    error = require_mapping(errors[0], "GraphQL rejection")
+    expected_path = list(path) if path else None
+    assert error.get("path") == expected_path, "GraphQL error path differs"
+    assert error.get("message") == message, "GraphQL rejection reason differs"
+
+
+def require_staging_denial(status: int, body: bytes) -> None:
+    """Confirm an authenticated denial without staging credentials or unrelated failures."""
+    assert status == 200, "Expected a staging field authorization error"
+    _require_graphql_error(
+        body, path=("requestStagingUpload",), message="Authorization denied"
     )
 
 
@@ -137,7 +179,11 @@ async def _assert_graphql_security_boundaries(
         + " }" * 10,
     )
     assert nested.status_code == 400
-    assert "configured limit of 8" in nested.text
+    _require_graphql_error(
+        nested.content,
+        path=(),
+        message="GraphQL selection depth exceeds the configured limit of 8",
+    )
 
 
 async def _assert_public_api_inventory(
@@ -158,21 +204,23 @@ async def _assert_public_api_inventory(
         }
         """,
     )
-    schema = _field(data, "__schema")
-
-    def field_names(root_name: str) -> set[str]:
-        root = _field(schema, root_name)
-        return {
-            _string(require_mapping(field, root_name), "name")
-            for field in require_sequence(root.get("fields"), root_name)
-        }
+    schema = _object_field(data, "__schema")
 
     def assert_fields(
-        root_name: str, expected: frozenset[str] | set[str]
+        owner: Mapping[str, object],
+        name: str,
+        expected: frozenset[str] | set[str],
     ) -> None:
-        actual = field_names(root_name)
+        root = _object_field(owner, name)
+        actual: set[str] = set()
+        for field in require_sequence(root.get("fields"), name):
+            field_name = _text_field(require_mapping(field, name), "name")
+            assert field_name not in actual, (
+                "GraphQL inventory has a duplicate field"
+            )
+            actual.add(field_name)
         assert actual == expected, (
-            f"{root_name} inventory differs: missing={sorted(expected - actual)}, "
+            f"{name} inventory differs: missing={sorted(expected - actual)}, "
             f"unexpected={sorted(actual - expected)}"
         )
 
@@ -194,7 +242,7 @@ async def _assert_public_api_inventory(
         "evidencePage",
         "pengoloEvents",
     }
-    assert_fields("queryType", expected_queries)
+    assert_fields(schema, "queryType", expected_queries)
     expected_mutations = _MUTATION_FIELDS | {
         "emailOperation",
         "updatePengoloOpenai",
@@ -220,14 +268,14 @@ async def _assert_public_api_inventory(
         "deletePengoloFile",
         "pengoloDownload",
     }
-    assert_fields("mutationType", expected_mutations)
+    assert_fields(schema, "mutationType", expected_mutations)
     expected_subscriptions = {
         "ask",
         "pengoloStream",
         "pengoloIdentityChanges",
         "pengoloLibraryChanges",
     }
-    assert_fields("subscriptionType", expected_subscriptions)
+    assert_fields(schema, "subscriptionType", expected_subscriptions)
     expected_admin_queries = {
         "auditEvents",
         "ssoSettings",
@@ -268,17 +316,76 @@ async def _assert_public_api_inventory(
         ("administrationQuery", expected_admin_queries),
         ("administrationMutation", expected_admin_mutations),
     ):
-        actual = {
-            _string(require_mapping(field, alias), "name")
-            for field in require_sequence(
-                _field(data, alias).get("fields"), alias
-            )
-        }
-        assert actual == expected, {
-            "type": alias,
-            "missing": sorted(expected - actual),
-            "unexpected": sorted(actual - expected),
-        }
+        assert_fields(data, alias, expected)
+
+
+_READ_CONVERSATION = """
+    query Conversation($conversationId: String!) {
+      conversation(conversationId: $conversationId) {
+        conversationId revision title
+      }
+      conversations { conversationId }
+    }
+"""
+
+_UPDATE_CONVERSATION = """
+    mutation UpdateConversation(
+      $conversationId: String!,
+      $revision: String!,
+      $title: String!
+    ) {
+      updateConversation(
+        conversationId: $conversationId,
+        expectedRevision: $revision,
+        title: $title
+      ) { revision title }
+    }
+"""
+
+
+async def _assert_conversation_tenant_isolation(
+    gateway: GatewayClient, conversation_id: str, revision: str
+) -> None:
+    """Checks the same active user cannot access a conversation in another tenant."""
+    foreign_token = authenticated_token(
+        UPLOADER_ID, tenant_id="isolated_e2e_tenant"
+    )
+    identity = {"conversationId": conversation_id}
+
+    read = await gateway.request(foreign_token, _READ_CONVERSATION, identity)
+    assert read.status_code == 200, "Expected a conversation field denial"
+    payload = require_json_object(
+        read.content, "Cross-tenant conversation query"
+    )
+    _require_graphql_field_error(
+        payload, path=("conversation",), message="Authorization denied"
+    )
+    data = _object_field(payload, "data")
+    assert data.get("conversation") is None
+    listed = require_sequence(
+        data.get("conversations"), "GraphQL conversations"
+    )
+    assert all(
+        _text_field(
+            require_mapping(row, "GraphQL conversation"), "conversationId"
+        )
+        != conversation_id
+        for row in listed
+    )
+
+    update = await gateway.request(
+        foreign_token,
+        _UPDATE_CONVERSATION,
+        identity | {"revision": revision, "title": "Cross-tenant rename"},
+    )
+    assert update.status_code == 200, (
+        "Expected a conversation update field denial"
+    )
+    _require_graphql_error(
+        update.content,
+        path=("updateConversation",),
+        message="Authorization denied",
+    )
 
 
 async def _exercise_iam_and_conversation_api(
@@ -296,12 +403,7 @@ async def _exercise_iam_and_conversation_api(
         """,
         {"userId": managed_user},
     )
-    assert (
-        require_mapping(created.get("administration"), "administration").get(
-            "createUser"
-        )
-        is True
-    )
+    assert _object_field(created, "administration").get("createUser") is True
     updated = await gateway.execute(
         token,
         """
@@ -311,12 +413,7 @@ async def _exercise_iam_and_conversation_api(
         """,
         {"userId": managed_user},
     )
-    assert (
-        require_mapping(updated.get("administration"), "administration").get(
-            "updateUser"
-        )
-        is True
-    )
+    assert _object_field(updated, "administration").get("updateUser") is True
     role = await gateway.execute(
         token,
         """
@@ -326,12 +423,7 @@ async def _exercise_iam_and_conversation_api(
         """,
         {"roleName": managed_role},
     )
-    assert (
-        require_mapping(role.get("administration"), "administration").get(
-            "createRole"
-        )
-        is True
-    )
+    assert _object_field(role, "administration").get("createRole") is True
     for subject_type, subject_id, display_name in (
         ("user", managed_user, "Managed person"),
         ("role", managed_role, "Managed role"),
@@ -350,7 +442,9 @@ async def _exercise_iam_and_conversation_api(
             {"kind": subject_type, "id": subject_id, "name": display_name},
         )
         assert (
-            _field(labeled, "administration").get("setDirectoryDisplayName")
+            _object_field(labeled, "administration").get(
+                "setDirectoryDisplayName"
+            )
             is True
         )
 
@@ -364,9 +458,7 @@ async def _exercise_iam_and_conversation_api(
         {"userId": managed_user, "roleName": managed_role},
     )
     assert (
-        require_mapping(assigned.get("administration"), "administration").get(
-            "assignRoleToUser"
-        )
+        _object_field(assigned, "administration").get("assignRoleToUser")
         is True
     )
 
@@ -380,8 +472,12 @@ async def _exercise_iam_and_conversation_api(
          }}
         """,
     )
-    directory_users = _field(_field(directory, "administration"), "users")
-    directory_roles = _field(_field(directory, "administration"), "roles")
+    directory_users = _object_field(
+        _object_field(directory, "administration"), "users"
+    )
+    directory_roles = _object_field(
+        _object_field(directory, "administration"), "roles"
+    )
     assert directory_users.get("after") is None, (
         "Fixture users exceed the directory page"
     )
@@ -404,10 +500,9 @@ async def _exercise_iam_and_conversation_api(
     )
     assert any(
         require_mapping(item, "assignment").get("userId") == managed_user
+        and require_mapping(item, "assignment").get("roleName") == managed_role
         for item in require_sequence(
-            require_mapping(
-                directory.get("administration"), "administration"
-            ).get("roleAssignments"),
+            _object_field(directory, "administration").get("roleAssignments"),
             "roleAssignments",
         )
     )
@@ -428,12 +523,7 @@ async def _exercise_iam_and_conversation_api(
             "content": "permit(principal, action, resource);",
         },
     )
-    assert (
-        require_mapping(policy.get("administration"), "administration").get(
-            "setCedarPolicy"
-        )
-        is True
-    )
+    assert _object_field(policy, "administration").get("setCedarPolicy") is True
 
     conversation_data = await gateway.execute(
         token,
@@ -446,49 +536,32 @@ async def _exercise_iam_and_conversation_api(
         """,
         {"title": "E2E conversation"},
     )
-    conversation = _field(conversation_data, "createConversation")
-    conversation_id = _string(conversation, "conversationId")
-    conversation_revision = _string(conversation, "revision")
+    conversation = _object_field(conversation_data, "createConversation")
+    conversation_id = _text_field(conversation, "conversationId")
+    conversation_revision = _text_field(conversation, "revision")
 
-    visible = await gateway.execute(
-        token,
-        """
-        query Conversation($conversationId: String!) {
-          conversation(conversationId: $conversationId) {
-            conversationId revision title
-          }
-          conversations { conversationId }
-        }
-        """,
-        {"conversationId": conversation_id},
+    identity = {"conversationId": conversation_id}
+    visible = await gateway.execute(token, _READ_CONVERSATION, identity)
+    assert _object_field(visible, "conversation") == conversation
+
+    await _assert_conversation_tenant_isolation(
+        gateway, conversation_id, conversation_revision
     )
-    assert (
-        _field(visible, "conversation").get("conversationId") == conversation_id
-    )
+
+    preserved = await gateway.execute(token, _READ_CONVERSATION, identity)
+    assert _object_field(preserved, "conversation") == conversation
 
     renamed_data = await gateway.execute(
         token,
-        """
-        mutation UpdateConversation(
-          $conversationId: String!,
-          $revision: String!,
-          $title: String!
-        ) {
-          updateConversation(
-            conversationId: $conversationId,
-            expectedRevision: $revision,
-            title: $title
-          ) { revision title }
-        }
-        """,
-        {
-            "conversationId": conversation_id,
+        _UPDATE_CONVERSATION,
+        identity
+        | {
             "revision": conversation_revision,
             "title": "Renamed E2E conversation",
         },
     )
-    renamed = _field(renamed_data, "updateConversation")
-    assert _string(renamed, "revision") != conversation_revision
+    renamed = _object_field(renamed_data, "updateConversation")
+    assert _text_field(renamed, "revision") != conversation_revision
 
     message_data = await gateway.execute(
         token,
@@ -502,9 +575,9 @@ async def _exercise_iam_and_conversation_api(
         """,
         {"conversationId": conversation_id},
     )
-    message = _field(message_data, "createMessage")
-    message_id = _string(message, "messageId")
-    message_revision = _string(message, "revision")
+    message = _object_field(message_data, "createMessage")
+    message_id = _text_field(message, "messageId")
+    message_revision = _text_field(message, "revision")
     changed_message = await gateway.execute(
         token,
         """
@@ -527,8 +600,8 @@ async def _exercise_iam_and_conversation_api(
             "revision": message_revision,
         },
     )
-    message_revision = _string(
-        _field(changed_message, "updateMessage"), "revision"
+    message_revision = _text_field(
+        _object_field(changed_message, "updateMessage"), "revision"
     )
 
     deleted_message = await gateway.execute(
@@ -565,8 +638,8 @@ async def _exercise_iam_and_conversation_api(
         """,
         {"conversationId": conversation_id},
     )
-    conversation_revision = _string(
-        _field(latest_conversation, "conversation"), "revision"
+    conversation_revision = _text_field(
+        _object_field(latest_conversation, "conversation"), "revision"
     )
     deleted_conversation = await gateway.execute(
         token,
@@ -597,9 +670,7 @@ async def _exercise_iam_and_conversation_api(
         {"userId": managed_user, "roleName": managed_role},
     )
     assert (
-        require_mapping(unassigned.get("administration"), "administration").get(
-            "unassignRoleFromUser"
-        )
+        _object_field(unassigned, "administration").get("unassignRoleFromUser")
         is True
     )
     removed_role = await gateway.execute(
@@ -612,10 +683,7 @@ async def _exercise_iam_and_conversation_api(
         {"roleName": managed_role},
     )
     assert (
-        require_mapping(
-            removed_role.get("administration"), "administration"
-        ).get("deleteRole")
-        is True
+        _object_field(removed_role, "administration").get("deleteRole") is True
     )
     removed_user = await gateway.execute(
         token,
@@ -627,10 +695,7 @@ async def _exercise_iam_and_conversation_api(
         {"userId": managed_user},
     )
     assert (
-        require_mapping(
-            removed_user.get("administration"), "administration"
-        ).get("deleteUser")
-        is True
+        _object_field(removed_user, "administration").get("deleteUser") is True
     )
 
 
@@ -644,15 +709,15 @@ async def exercise_gateway_authorization(scenario: GatewayScenario) -> None:
         gateway, scenario.spicedb, uploader_token
     )
     await _exercise_iam_and_conversation_api(gateway, uploader_token)
-    with pytest.raises(AssertionError, match="GraphQL operation failed"):
-        await gateway.execute(
-            scenario.outsider_token,
-            """
-            mutation RequestUpload {
-              requestStagingUpload { uploadUrl stagingKey }
-            }
-            """,
-        )
+    refused = await gateway.request(
+        scenario.outsider_token,
+        """
+        mutation RequestUpload {
+          requestStagingUpload { uploadUrl stagingKey }
+        }
+        """,
+    )
+    require_staging_denial(refused.status_code, refused.content)
 
 
 async def exercise_revoked_administrator(
@@ -672,7 +737,9 @@ async def exercise_revoked_administrator(
         uploader_token,
         "query MemberDirectory { administration { users(limit: 100) { items { userId } after } }}",
     )
-    member_page = _field(_field(directory, "administration"), "users")
+    member_page = _object_field(
+        _object_field(directory, "administration"), "users"
+    )
     assert member_page.get("after") is None, (
         "Fixture members exceed the directory page"
     )

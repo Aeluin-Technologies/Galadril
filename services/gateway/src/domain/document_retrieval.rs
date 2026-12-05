@@ -288,6 +288,34 @@ pub struct SearchHit {
     pub eskg_refs: Vec<GraphReference>,
 }
 
+impl SearchHit {
+    /// Checks the indexed checksum and published projection against the live
+    /// authoritative file. Revisions of unrelated file metadata may change.
+    pub(crate) fn matches_live_source(
+        &self,
+        live: &crate::domain::pengolo::Record,
+    ) -> bool {
+        const PUBLISHED_REVISION: &str = "/retrieval/revision";
+        let indexed_revision = self
+            .file
+            .data
+            .pointer(PUBLISHED_REVISION)
+            .and_then(Value::as_str);
+
+        live.id == self.source_id &&
+            self.file.id == self.source_id &&
+            live.data.get("checksum").and_then(Value::as_str) ==
+                Some(self.source_checksum.as_str()) &&
+            indexed_revision.is_some_and(|revision| {
+                !revision.is_empty() &&
+                    live.data
+                        .pointer(PUBLISHED_REVISION)
+                        .and_then(Value::as_str) ==
+                        Some(revision)
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GraphReference {
@@ -312,6 +340,53 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn search_evidence_rejects_replaced_published_revision_with_same_checksum()
+    {
+        let file = crate::domain::pengolo::Record {
+            id: "fixture".into(),
+            owner_id: "reader".into(),
+            project_id: None,
+            expires_at: None,
+            revision: 1,
+            updated_at: 1,
+            data: json!({"checksum": "fixture-checksum", "retrieval": {"revision": "published-a"}}),
+        };
+        let hit = SearchHit {
+            file: file.clone(),
+            source_id: file.id.clone(),
+            source_checksum: "fixture-checksum".into(),
+            unit_id: "seed".into(),
+            filename: "fixture.txt".into(),
+            mime: "text/plain".into(),
+            text: "appeal".into(),
+            page: None,
+            start: 0,
+            end: 6,
+            similarity: None,
+            relevance: None,
+            rank_score: 0.0,
+            graph_score: None,
+            facts: Vec::new(),
+            eskg_refs: Vec::new(),
+        };
+
+        assert!(hit.matches_live_source(&file));
+
+        let mut live = file;
+        live.revision += 1;
+        assert!(hit.matches_live_source(&live));
+        live.data = json!({"checksum": "fixture-checksum", "retrieval": {"revision": "published-b"}});
+        assert!(!hit.matches_live_source(&live));
+        live.data = json!({"checksum": "fixture-checksum"});
+        assert!(!hit.matches_live_source(&live));
+        live.data = json!({"checksum": "changed", "retrieval": {"revision": "published-a"}});
+        assert!(!hit.matches_live_source(&live));
+        live.data = json!({"checksum": "fixture-checksum", "retrieval": {"revision": "published-a"}});
+        live.id = "different-file".into();
+        assert!(!hit.matches_live_source(&live));
+    }
 
     #[test]
     fn index_fallback_only_changes_semantic_search_without_a_vector()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Hashable
 from dataclasses import dataclass
 
 import networkx as nx
@@ -93,9 +94,9 @@ def generate_intelligence_scenario(days: int = 600) -> pd.DataFrame:
     )
 
 
-def build_prior_graph() -> nx.DiGraph[str]:
+def build_prior_graph() -> nx.DiGraph[Hashable]:
     """Builds ontology evidence independently of the generated observations."""
-    prior: nx.DiGraph[str] = nx.DiGraph()
+    prior: nx.DiGraph[Hashable] = nx.DiGraph()
     for expected in EXPECTED_RELATIONS:
         prior.add_edge(
             expected.source, expected.target, source="analyst_ontology"

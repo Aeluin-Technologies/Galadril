@@ -2,20 +2,37 @@
 
 import json
 import unittest
-from types import SimpleNamespace
-from typing import cast
+from unittest.mock import patch
 
+import httpx
 from galadril_plugins.document_templates import TemplateDraft
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.document_tools import (
     Compilation,
     DocumentCase,
+    Invoker,
+    JobRequest,
+    RedactDocument,
+    RedactRule,
+    TemplateList,
     TemplateRequest,
     document_tools,
 )
-from galadril_scribe.runtime import ToolFailure
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from galadril_scribe.errors import ToolFailure, UnavailableToolResult
+from galadril_scribe.media import StorageMedia
+from pydantic import InstanceOf, JsonValue, TypeAdapter, ValidationError
 from pydantic_ai import RunContext
+from pydantic_ai.models.test import TestModel
+from pydantic_ai.toolsets import FunctionToolset
+from pydantic_ai.usage import RunUsage
+from pydantic_ai_harness.ask_user import (
+    AskUserAnswer,
+    AskUserRequest,
+    AskUserResponse,
+)
+
+_TEXT_RESULT = TypeAdapter(InstanceOf[str])
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
 class DocumentToolsTests(unittest.TestCase):
@@ -89,23 +106,80 @@ class DocumentToolsTests(unittest.TestCase):
 
 
 class DocumentExecutionTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        client = await self.enterAsyncContext(
+            httpx.AsyncClient(
+                transport=httpx.MockTransport(
+                    lambda request: self.fail("Unexpected network request")
+                )
+            )
+        )
+        self.context = RunContext(
+            deps=Dependencies(
+                client=client,
+                tools_url="https://gateway.example/tools",
+                capability="fixture-capability",
+                sandbox=None,
+                media=StorageMedia(client),
+            ),
+            model=TestModel(),
+            usage=RunUsage(),
+            tool_call_id="fixture-call",
+        )
+
+    async def call_tool(
+        self, invoke: Invoker, name: str, arguments: dict[str, object]
+    ) -> str:
+        toolset = FunctionToolset[Dependencies](document_tools(invoke))
+        tool = (await toolset.get_tools(self.context))[name]
+        return _TEXT_RESULT.validate_python(
+            await toolset.call_tool(name, arguments, self.context, tool)
+        )
+
+    async def test_malformed_job_status_returns_unavailable_without_publication(
+        self,
+    ) -> None:
+        operations: list[str] = []
+
+        async def invoke(
+            ctx: RunContext[Dependencies],
+            operation: str,
+            payload: dict[str, JsonValue],
+        ) -> str:
+            operations.append(operation)
+            if operation == "compile_document":
+                return json.dumps({"job_id": "c" * 64})
+            self.assertEqual(
+                payload, {"request": {"action": "status", "job_id": "c" * 64}}
+            )
+            return '{"status":{"private":"provider detail"}}'
+
+        request = Compilation.model_validate(
+            {"documents": [{"template_id": "a" * 32, "version": "b" * 64}]}
+        )
+        result = await self.call_tool(
+            invoke, "compile_document", {"request": request}
+        )
+
+        self.assertIsInstance(result, UnavailableToolResult)
+        self.assertEqual(
+            _JSON_OBJECT.validate_json(result)["status"], "unavailable"
+        )
+        self.assertNotIn("provider detail", result)
+        self.assertEqual(operations, ["compile_document", "document_job"])
+
     async def test_catalog_denial_does_not_abort_the_agent(self) -> None:
         async def denied(*args: object) -> str:
             raise ToolFailure("Authorization refused")
 
-        selected = next(
-            tool
-            for tool in document_tools(invoke=denied)
-            if tool.name == "document_templates"
+        result = await self.call_tool(
+            denied,
+            "document_templates",
+            {"request": TemplateList(action="list")},
         )
-        context = cast(
-            RunContext[Dependencies], SimpleNamespace(deps=SimpleNamespace())
+        self.assertEqual(
+            _JSON_OBJECT.validate_json(result)["status"], "unavailable"
         )
-        result = await selected.function(
-            context,
-            TypeAdapter(TemplateRequest).validate_python({"action": "list"}),
-        )
-        self.assertEqual(json.loads(result)["status"], "unavailable")
         self.assertNotIn("Authorization refused", result)
 
     async def test_document_case_update_requires_interactive_confirmation(
@@ -114,32 +188,25 @@ class DocumentExecutionTests(unittest.IsolatedAsyncioTestCase):
         async def invoke(*args: object) -> str:
             self.fail("An unconfirmed case update reached Gateway")
 
-        context = cast(
-            RunContext[Dependencies],
-            SimpleNamespace(deps=SimpleNamespace(answerer=None)),
-        )
-        tool = next(
-            tool
-            for tool in document_tools(invoke)
-            if tool.name == "document_templates"
-        )
-        response = await tool.function(
-            context,
-            DocumentCase(
-                action="document_case",
-                template_id="a" * 32,
-                fields={"administration_name": "Fictional Administration"},
-            ),
+        response = await self.call_tool(
+            invoke,
+            "document_templates",
+            {
+                "request": DocumentCase(
+                    action="document_case",
+                    template_id="a" * 32,
+                    fields={"administration_name": "Fictional Administration"},
+                )
+            },
         )
         self.assertEqual(
-            json.loads(response), {"status": "confirmation_required"}
+            _JSON_OBJECT.validate_json(response),
+            {"status": "confirmation_required"},
         )
 
     async def test_redaction_forwards_only_document_reference_and_rules(
         self,
     ) -> None:
-        from galadril_scribe.document_tools import RedactDocument
-
         calls: list[dict[str, JsonValue]] = []
 
         async def invoke(
@@ -151,34 +218,130 @@ class DocumentExecutionTests(unittest.IsolatedAsyncioTestCase):
             calls.append(arguments)
             return '{"download":{"url":"/pengolo/files/result","name":"redacted.pdf"}}'
 
-        tool = next(
-            tool
-            for tool in document_tools(invoke)
-            if tool.name == "redact_document"
-        )
-        context = cast(
-            RunContext[Dependencies], SimpleNamespace(tool_call_id="call")
-        )
-        result = await tool.function(
-            context,
-            RedactDocument(
-                file_id="a" * 32,
-                rules=[{"kind": "regex", "pattern": r"\b\w*sal\w*\b"}],
-            ),
+        result = await self.call_tool(
+            invoke,
+            "redact_document",
+            {
+                "request": RedactDocument(
+                    file_id="a" * 32,
+                    rules=(RedactRule(kind="regex", pattern=r"\b\w*sal\w*\b"),),
+                )
+            },
         )
         self.assertIn("/pengolo/files/result", result)
         self.assertEqual(calls[0]["file_id"], "a" * 32)
         self.assertNotIn("content_base64", calls[0])
 
+    async def test_document_case_sends_only_a_fully_confirmed_update(
+        self,
+    ) -> None:
+        confirm_all = False
+        calls: list[dict[str, JsonValue]] = []
+
+        async def answerer(questionnaire: AskUserRequest) -> AskUserResponse:
+            self.assertEqual(len(questionnaire.questions), 2)
+            for question in questionnaire.questions:
+                self.assertEqual(
+                    tuple(option.label for option in question.options),
+                    ("Confirmer", "Refuser"),
+                )
+            return AskUserResponse(
+                answers=tuple(
+                    AskUserAnswer(
+                        header=question.header,
+                        selected=(
+                            "Confirmer"
+                            if confirm_all or index == 0
+                            else "Refuser",
+                        ),
+                    )
+                    for index, question in enumerate(questionnaire.questions)
+                )
+            )
+
+        async def invoke(
+            ctx: RunContext[Dependencies],
+            operation: str,
+            payload: dict[str, JsonValue],
+        ) -> str:
+            self.assertEqual(operation, "document_templates")
+            calls.append(payload)
+            return '{"profile_ready":true}'
+
+        self.context.deps.answerer = answerer
+        fields = {
+            "court_name": "Fixture court",
+            "administration_name": "Fixture administration",
+        }
+        request = DocumentCase(
+            action="document_case", template_id="a" * 32, fields=fields
+        )
+        declined = await self.call_tool(
+            invoke, "document_templates", {"request": request}
+        )
+        self.assertEqual(
+            _JSON_OBJECT.validate_json(declined), {"status": "not_confirmed"}
+        )
+        self.assertEqual(calls, [])
+
+        confirm_all = True
+        confirmed = await self.call_tool(
+            invoke, "document_templates", {"request": request}
+        )
+        self.assertEqual(
+            _JSON_OBJECT.validate_json(confirmed), {"profile_ready": True}
+        )
+        self.assertEqual(
+            calls,
+            [
+                {
+                    "request": {
+                        "action": "document_case",
+                        "template_id": "a" * 32,
+                        "fields": fields,
+                    }
+                }
+            ],
+        )
+
+    async def test_failed_or_cancelled_job_is_not_published(self) -> None:
+        request = Compilation.model_validate(
+            {"documents": [{"template_id": "a" * 32, "version": "b" * 64}]}
+        )
+        for state in ("failed", "cancelled"):
+            with self.subTest(state=state):
+                operations: list[str] = []
+
+                async def invoke(
+                    ctx: RunContext[Dependencies],
+                    operation: str,
+                    payload: dict[str, JsonValue],
+                    job_state: str = state,
+                    operations: list[str] = operations,
+                ) -> str:
+                    operations.append(operation)
+                    if operation == "compile_document":
+                        return json.dumps({"job_id": "c" * 64})
+                    self.assertEqual(
+                        payload,
+                        {"request": {"action": "status", "job_id": "c" * 64}},
+                    )
+                    return json.dumps({"status": job_state})
+
+                response = await self.call_tool(
+                    invoke, "compile_document", {"request": request}
+                )
+                self.assertEqual(
+                    _JSON_OBJECT.validate_json(response),
+                    {"status": state, "job_ids": ["c" * 64]},
+                )
+                self.assertEqual(
+                    operations, ["compile_document", "document_job"]
+                )
+
     async def test_unavailable_compilation_or_poll_returns_a_tool_result(
         self,
     ) -> None:
-        context = cast(
-            RunContext[Dependencies],
-            SimpleNamespace(
-                deps=SimpleNamespace(capability="fixture"), tool_call_id="call"
-            ),
-        )
         request = Compilation.model_validate(
             {"documents": [{"template_id": "a" * 32, "version": "b" * 64}]}
         )
@@ -198,12 +361,10 @@ class DocumentExecutionTests(unittest.IsolatedAsyncioTestCase):
                         raise ToolFailure("Fixture service unavailable")
                     return json.dumps({"job_id": "c" * 64})
 
-                tool = next(
-                    tool
-                    for tool in document_tools(invoke)
-                    if tool.name == "compile_document"
+                response = await self.call_tool(
+                    invoke, "compile_document", {"request": request}
                 )
-                result = json.loads(await tool.function(context, request))
+                result = _JSON_OBJECT.validate_json(response)
                 self.assertEqual(result["status"], "unavailable")
                 self.assertEqual(result["operation"], blocked)
                 self.assertEqual(calls[-1], blocked)
@@ -229,27 +390,17 @@ class DocumentExecutionTests(unittest.IsolatedAsyncioTestCase):
                         "status": "queued",
                     }
                 )
+            arguments = payload.get("request")
             if (
                 operation == "document_job"
-                and payload.get("request", {}).get("action") == "status"
+                and isinstance(arguments, dict)
+                and arguments.get("action") == "status"
             ):
                 return json.dumps({"status": "completed"})
             return json.dumps(
                 {"file": {"name": "letters.zip", "expiresAt": 604800000}}
             )
 
-        context = cast(
-            RunContext[Dependencies],
-            SimpleNamespace(
-                deps=SimpleNamespace(capability="private-delegation"),
-                tool_call_id="call",
-            ),
-        )
-        compile_tool = next(
-            tool
-            for tool in document_tools(invoke)
-            if tool.name == "compile_document"
-        )
         request = Compilation.model_validate(
             {
                 "documents": [
@@ -259,7 +410,7 @@ class DocumentExecutionTests(unittest.IsolatedAsyncioTestCase):
                 "name": "letters.pdf",
             }
         )
-        await compile_tool.function(context, request)
+        await self.call_tool(invoke, "compile_document", {"request": request})
         first = [
             payload
             for operation, payload in calls
@@ -279,7 +430,7 @@ class DocumentExecutionTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
         calls.clear()
-        await compile_tool.function(context, request)
+        await self.call_tool(invoke, "compile_document", {"request": request})
         self.assertEqual(
             first,
             [
@@ -287,6 +438,135 @@ class DocumentExecutionTests(unittest.IsolatedAsyncioTestCase):
                 for operation, payload in calls
                 if operation == "compile_document"
             ],
+        )
+
+    async def test_unfinished_job_is_returned_without_saving_after_poll_budget(
+        self,
+    ) -> None:
+        operations: list[str] = []
+
+        async def submit(
+            ctx: RunContext[Dependencies],
+            operation: str,
+            payload: dict[str, JsonValue],
+        ) -> str:
+            operations.append(operation)
+            self.assertEqual(operation, "compile_document")
+            return json.dumps({"job_id": "c" * 64})
+
+        request = Compilation.model_validate(
+            {"documents": [{"template_id": "a" * 32, "version": "b" * 64}]}
+        )
+        with patch(
+            "galadril_scribe.document_tools.monotonic", side_effect=[10.0, 81.0]
+        ):
+            response = await self.call_tool(
+                submit, "compile_document", {"request": request}
+            )
+
+        result = _JSON_OBJECT.validate_json(response)
+        self.assertEqual(result["status"], "queued")
+        self.assertEqual(result["job_ids"], ["c" * 64])
+        self.assertEqual(operations, ["compile_document"])
+
+    async def test_job_actions_forward_only_the_requested_ids(self) -> None:
+        calls: list[dict[str, JsonValue]] = []
+
+        async def invoke(
+            ctx: RunContext[Dependencies],
+            operation: str,
+            payload: dict[str, JsonValue],
+        ) -> str:
+            self.assertEqual(operation, "document_job")
+            calls.append(payload)
+            return '{"accepted":true}'
+
+        first, second = "c" * 64, "d" * 64
+        for request, expected in (
+            (
+                JobRequest(action="status", job_id=first),
+                {"action": "status", "job_id": first},
+            ),
+            (
+                JobRequest(action="cancel", job_id=first),
+                {"action": "cancel", "job_id": first},
+            ),
+            (
+                JobRequest(action="save", job_id=first, name="reply.pdf"),
+                {"action": "save", "job_id": first, "name": "reply.pdf"},
+            ),
+            (
+                JobRequest(
+                    action="save_batch",
+                    job_ids=(first, second),
+                    name="replies.zip",
+                ),
+                {
+                    "action": "save_batch",
+                    "job_ids": [first, second],
+                    "name": "replies.zip",
+                },
+            ),
+        ):
+            with self.subTest(action=request.action):
+                response = await self.call_tool(
+                    invoke, "document_job", {"request": request}
+                )
+                self.assertEqual(
+                    _JSON_OBJECT.validate_json(response), {"accepted": True}
+                )
+                self.assertEqual(calls[-1], {"request": expected})
+
+        for request, error in (
+            (JobRequest(action="status"), "Job ID is required"),
+            (JobRequest(action="save_batch"), "Job IDs are required"),
+        ):
+            with (
+                self.subTest(action=request.action),
+                self.assertRaisesRegex(ValueError, error),
+            ):
+                await self.call_tool(
+                    invoke,
+                    "document_job",
+                    {"request": request},
+                )
+        self.assertEqual(len(calls), 4)
+
+    async def test_read_document_preserves_the_published_version_and_offset(
+        self,
+    ) -> None:
+        async def invoke(
+            ctx: RunContext[Dependencies],
+            operation: str,
+            payload: dict[str, JsonValue],
+        ) -> str:
+            self.assertEqual(operation, "document_templates")
+            self.assertEqual(
+                payload,
+                {
+                    "request": {
+                        "action": "read",
+                        "template_id": "a" * 32,
+                        "version": "b" * 64,
+                        "path": "support/example.cls",
+                        "offset": 4096,
+                    }
+                },
+            )
+            return '{"text":"Fixture class"}'
+
+        result = await self.call_tool(
+            invoke,
+            "read_document",
+            {
+                "template_id": "a" * 32,
+                "version": "b" * 64,
+                "path": "support/example.cls",
+                "offset": 4096,
+            },
+        )
+        self.assertEqual(
+            _JSON_OBJECT.validate_json(result), {"text": "Fixture class"}
         )
 
 

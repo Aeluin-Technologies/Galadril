@@ -1,0 +1,89 @@
+# Align CPython 3.13 coverage identities with the workspace pin in uv.lock.
+# coverage.py 7.17 ships a pure Python wheel for CPython 3.13 without the GIL.
+diff --git a/python/private/coverage_deps.bzl b/python/private/coverage_deps.bzl
+--- a/python/private/coverage_deps.bzl
++++ b/python/private/coverage_deps.bzl
+@@ -77,28 +77,28 @@
+     },
+     "cp313": {
+         "aarch64-apple-darwin": (
+-            "https://files.pythonhosted.org/packages/b9/67/e1413d5a8591622a46dd04ff80873b04c849268831ed5c304c16433e7e30/coverage-7.6.1-cp313-cp313-macosx_11_0_arm64.whl",
+-            "a6d3adcf24b624a7b778533480e32434a39ad8fa30c315208f6d3e5542aeb6e9",
++            "https://files.pythonhosted.org/packages/4f/f5/2c48d47abec0e4590b302920334be5ee3854f96bbd22524feabb8d92b220/coverage-7.17.0-cp313-cp313-macosx_11_0_arm64.whl",
++            "8d823d66afd59566030539c49c7a6acaf3083996682be2dda760c63555842094",
+         ),
+         "aarch64-apple-darwin-freethreaded": (
+-            "https://files.pythonhosted.org/packages/c4/ae/b5d58dff26cade02ada6ca612a76447acd69dccdbb3a478e9e088eb3d4b9/coverage-7.6.1-cp313-cp313t-macosx_11_0_arm64.whl",
+-            "502753043567491d3ff6d08629270127e0c31d4184c4c8d98f92c26f65019962",
++            "https://files.pythonhosted.org/packages/c9/17/48032919343afa2906112d458aceda2043afdb24a2ee8eb4c60904d8ddf1/coverage-7.17.0-py3-none-any.whl",
++            "bac487dce0d2aff28ddf1a533a916f771416eee0e493960f611e49037b878e9d",
+         ),
+         "aarch64-unknown-linux-gnu": (
+-            "https://files.pythonhosted.org/packages/14/5b/9dec847b305e44a5634d0fb8498d135ab1d88330482b74065fcec0622224/coverage-7.6.1-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+-            "d0c212c49b6c10e6951362f7c6df3329f04c2b1c28499563d4035d964ab8e08c",
++            "https://files.pythonhosted.org/packages/9a/a2/8d4c6055efb32099b15c9cc33d007b8aabebc4832f372a3274de5ba0afc5/coverage-7.17.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
++            "dfb12891a773cbc2132349c77c690a045a882fe3f98b4bda50dfabb01893f9bd",
+         ),
+         "aarch64-unknown-linux-gnu-freethreaded": (
+-            "https://files.pythonhosted.org/packages/b8/d7/62095e355ec0613b08dfb19206ce3033a0eedb6f4a67af5ed267a8800642/coverage-7.6.1-cp313-cp313t-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+-            "6a89ecca80709d4076b95f89f308544ec8f7b4727e8a547913a35f16717856cb",
++            "https://files.pythonhosted.org/packages/c9/17/48032919343afa2906112d458aceda2043afdb24a2ee8eb4c60904d8ddf1/coverage-7.17.0-py3-none-any.whl",
++            "bac487dce0d2aff28ddf1a533a916f771416eee0e493960f611e49037b878e9d",
+         ),
+         "x86_64-unknown-linux-gnu": (
+-            "https://files.pythonhosted.org/packages/f7/95/d2fd31f1d638df806cae59d7daea5abf2b15b5234016a5ebb502c2f3f7ee/coverage-7.6.1-cp313-cp313-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+-            "78b260de9790fd81e69401c2dc8b17da47c8038176a79092a89cb2b7d945d060",
++            "https://files.pythonhosted.org/packages/92/e2/eb0927ba93809f76eee69fa1e47999825fc7dbbabc3e0e1a2744f2677acb/coverage-7.17.0-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
++            "045c1eeb19fb4eae949850a761102fffb3a5f638b97f977912f95843e54f6669",
+         ),
+         "x86_64-unknown-linux-gnu-freethreaded": (
+-            "https://files.pythonhosted.org/packages/8b/61/a7a6a55dd266007ed3b1df7a3386a0d760d014542d72f7c2c6938483b7bd/coverage-7.6.1-cp313-cp313t-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+-            "13b0a73a0896988f053e4fbb7de6d93388e6dd292b0d87ee51d106f2c11b465b",
++            "https://files.pythonhosted.org/packages/c9/17/48032919343afa2906112d458aceda2043afdb24a2ee8eb4c60904d8ddf1/coverage-7.17.0-py3-none-any.whl",
++            "bac487dce0d2aff28ddf1a533a916f771416eee0e493960f611e49037b878e9d",
+         ),
+     },
+     "cp38": {
+@@ -141,6 +141,7 @@
+ # END: maintained by 'bazel run //tools/private/update_deps:update_coverage_deps <version>'
+
+ _coverage_patch = Label("//python/private:coverage.patch")
++_coverage_313_patch = Label("//python/private:coverage_7_17.patch")
+
+ def coverage_dep(name, python_version, platform, visibility):
+     """Register a single coverage dependency based on the python version and platform.
+@@ -181,7 +182,7 @@
+             visibility = visibility,
+         ),
+         patch_args = ["-p1"],
+-        patches = [_coverage_patch],
++        patches = [_coverage_313_patch if abi == "cp313" else _coverage_patch],
+         sha256 = sha256,
+         type = "zip",
+         urls = [url],
+diff --git a/python/private/BUILD.bazel b/python/private/BUILD.bazel
+--- a/python/private/BUILD.bazel
++++ b/python/private/BUILD.bazel
+@@ -757,6 +757,7 @@
+ exports_files(
+     [
+         "coverage.patch",
++        "coverage_7_17.patch",
+         "repack_whl.py",
+         "py_package.bzl",
+         "py_wheel.bzl",
+diff --git a/python/private/coverage_7_17.patch b/python/private/coverage_7_17.patch
+new file mode 100644
+--- /dev/null
++++ b/python/private/coverage_7_17.patch
+@@ -0,0 +1,10 @@
++# Keep the selected tool's package ahead of the target directory.
++diff --git a/coverage/__main__.py b/coverage/__main__.py
++--- a/coverage/__main__.py
+++++ b/coverage/__main__.py
++@@ -8,3 +8,4 @@
++ import sys
++-
+++sys.path.append(sys.path.pop(0))
+++
++ from coverage.cmdline import main

@@ -1,12 +1,14 @@
 """Runs adversarial snippets against the real subprocess sandbox."""
 
 import asyncio
+import socket
 import sys
 from importlib.metadata import PathDistribution
 from pathlib import Path
 
 import pytest
 from galadril_scribe.sandbox import Sandbox, SandboxFailure
+from galadril_scribe.scientific import Numbers, Plot, scientific_source
 
 
 def test_worker_resolution_does_not_require_installer_records(
@@ -27,8 +29,12 @@ def test_worker_resolution_does_not_require_installer_records(
     worker.write_bytes(b"wheel-worker")
     runtime = PathDistribution(metadata)
     assert runtime.files is None
+
+    def installed_runtime(_: str) -> PathDistribution:
+        return runtime
+
     monkeypatch.setattr(
-        "galadril_scribe.sandbox.distribution", lambda _: runtime
+        "galadril_scribe.sandbox.distribution", installed_runtime
     )
     assert Path(runtime_binary()).resolve() == worker.resolve()
     worker.unlink()
@@ -39,6 +45,104 @@ def test_worker_resolution_does_not_require_installer_records(
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+def test_scientific_numbers_reject_values_that_cannot_produce_finite_samples() -> (
+    None
+):
+    numbers = Numbers()
+
+    with pytest.raises(ValueError, match="finite"):
+        numbers.linspace(-1e308, 1e308, 2)
+    with pytest.raises(ValueError, match="finite"):
+        numbers.array([10**400])
+    with pytest.raises(ValueError, match="finite"):
+        numbers.exp(1000)
+
+    assert numbers.linspace(-1e308, 1e308, 1) == [-1e308]
+    assert numbers.linspace(1, 3, 3) == [1, 2, 3]
+    assert numbers.arange(3, -1, -1) == [3, 2, 1, 0]
+
+
+def test_refused_chart_style_leaves_grid_unchanged() -> None:
+    plot = Plot()
+    plot.grid(True, color="#456789", alpha=0.25)
+
+    with pytest.raises(ValueError, match="exceeds limit"):
+        plot.grid(False, alpha=2)
+
+    assert plot.gridlines is True
+    assert plot.grid_style == {"color": "#456789", "alpha": 0.25}
+
+
+def test_scientific_chart_renders_approved_shapes_to_png_without_output_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def reject_connection(_: object, address: object) -> None:
+        pytest.fail("Scientific rendering attempted a network connection")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(socket.socket, "connect", reject_connection)
+    plot = Plot()
+    assert plot.render() is None
+
+    plot.scatter([0, 1], [1, 2], marker="o", alpha=0.25, label="Samples")
+    plot.bar([0, 1], [2, 3], color="#456789", label="Counts")
+    plot.axvline(0.5, color="gray")
+    plot.set(title="$ literal", xlabel="X", ylabel="Y")
+    plot.grid(True, alpha=0.25)
+    plot.legend()
+    plot.savefig("chart.png")
+    png = plot.render()
+
+    assert png is not None
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert len(png) <= 131_072
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("style", "error"),
+    [
+        ({"color": "inexistent-color"}, "named color"),
+        ({"linewidth": -1}, "exceeds limit"),
+        ({"markersize": 31}, "exceeds limit"),
+        ({"linestyle": "solid"}, "Unsupported line style"),
+        ({"marker": "diamond"}, "Unsupported marker"),
+        ({"thickness": 2}, "Unsupported chart style"),
+    ],
+)
+def test_refused_scientific_styles_leave_plot_empty(
+    style: dict[str, object], error: str
+) -> None:
+    plot = Plot()
+
+    with pytest.raises(ValueError, match=error):
+        plot.plot([0, 1], [1, 2], **style)
+
+    assert plot.render() is None
+
+
+def test_scientific_import_rewrite_preserves_regular_imports_and_refuses_wildcards() -> (
+    None
+):
+    source, bindings = scientific_source(
+        "from math import floor\n"
+        "from numpy import mean as average\n"
+        "from matplotlib import pyplot as chart\n"
+        "from matplotlib.pyplot import show as draw",
+        Plot(),
+    )
+
+    assert source.splitlines() == [
+        "from math import floor",
+        "average = __galadril_numpy.mean",
+        "chart = __galadril_pyplot",
+        "draw = __galadril_pyplot.show",
+    ]
+    assert set(bindings) == {"__galadril_numpy", "__galadril_pyplot"}
+    with pytest.raises(ValueError, match="explicit public scientific imports"):
+        scientific_source("from numpy import *", Plot())
 
 
 @pytest.mark.anyio

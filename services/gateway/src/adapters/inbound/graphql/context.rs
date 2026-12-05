@@ -1,9 +1,9 @@
 //! GraphQL execution context tracking request invariants and domain ports.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use crate::application::usecases::authorization::QueryContext;
 use crate::application::usecases::control_plane::ControlPlaneService;
@@ -41,23 +41,36 @@ pub struct AppContext {
 
 impl AppContext {
     /// Rejects work started after the JWT used for this connection expired.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the credential is expired or the current clock
+    /// cannot express a Unix timestamp.
     pub fn verify_authentication(&self) -> Result<()> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .context("System clock is before the Unix epoch")?;
-        verify_expiration(self.authn_expires_at, now.as_secs())
+        remaining_authentication(self.authn_expires_at, now).map(|_| ())
     }
 }
 
-/// Compares signed JWT expiration with an explicit clock for deterministic
-/// tests.
-fn verify_expiration(expires_at: usize, now: u64) -> Result<()> {
-    let expires_at = u64::try_from(expires_at)
-        .context("JWT expiration does not fit the platform clock")?;
-    if expires_at <= now {
-        bail!("Authentication expired");
-    }
-    Ok(())
+/// Measures the remaining validity of a signed JWT against the Unix clock.
+///
+/// # Errors
+///
+/// Returns an error when the expiration is invalid or is at or before now.
+pub(super) fn remaining_authentication(
+    expires_at: usize,
+    now: Duration,
+) -> Result<Duration> {
+    let expires_at = Duration::from_secs(
+        u64::try_from(expires_at)
+            .context("JWT expiration does not fit the platform clock")?,
+    );
+    expires_at
+        .checked_sub(now)
+        .filter(|remaining| !remaining.is_zero())
+        .context("Authentication expired")
 }
 
 impl juniper::Context for AppContext {}
@@ -67,9 +80,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn websocket_authentication_expires_fail_closed() {
-        assert!(verify_expiration(101, 100).is_ok());
-        assert!(verify_expiration(100, 100).is_err());
-        assert!(verify_expiration(99, 100).is_err());
+    fn websocket_authentication_expires_fail_closed() -> Result<()> {
+        let now = Duration::from_millis(100_750);
+        assert_eq!(
+            remaining_authentication(101, now)?,
+            Duration::from_millis(250)
+        );
+        assert!(remaining_authentication(100, now).is_err());
+        assert!(
+            remaining_authentication(100, Duration::from_secs(100)).is_err()
+        );
+        Ok(())
     }
 }

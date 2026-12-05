@@ -15,7 +15,7 @@ def initials(name: str) -> str:
     if len(name) > 512:
         raise ValueError("Name match exceeds limit")
     title = _TITLE.match(name)
-    prefix = title.group(1) + " " if title is not None else ""
+    prefix = title.group().rstrip(" \t") + " " if title is not None else ""
     words = _WORDS.findall(name[title.end() if title is not None else 0 :])
     if not 1 <= len(words) <= 8:
         raise ValueError("Name match requires review")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 
 import yaml
 from pydantic import ValidationError
@@ -23,7 +24,7 @@ class PipelineParser:
                 f"Configuration file target missing: {path}"
             )
         with path.open("r", encoding="utf-8") as file:
-            data = yaml.safe_load(file)
+            data = cast(object, yaml.safe_load(file))
         if data is None:
             raise ValueError(f"Empty context matching: {path}")
         try:

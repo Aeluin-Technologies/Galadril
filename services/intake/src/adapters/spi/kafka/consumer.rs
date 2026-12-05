@@ -132,6 +132,11 @@ fn parent_context<H: Headers>(headers: Option<&H>) -> OtelContext {
 
 impl<'service> KafkaConsumerAdapter<'service> {
     /// Connects and registers consumer groups against a target topic.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the topic cannot be ensured or the consumer cannot
+    /// be created or subscribed.
     pub async fn new(
         brokers: &str,
         group_id: &str,

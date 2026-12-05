@@ -1,13 +1,27 @@
 """Pin source attribution and review boundaries with synthetic legal fixtures."""
 
 import unittest
+from datetime import date
+from importlib.resources import files
+from typing import Literal
+from uuid import uuid4
 
+from galadril_pipeline.config import PipelineStep
+from galadril_pipeline.events import PipelineCommand
+from galadril_plugins.law.dossier import Dossier
 from galadril_plugins.law.instruction import (
     Decomposition,
     Ground,
     IncidenceCheck,
 )
-from pydantic import ValidationError
+from galadril_plugins.law.writings import render_filing
+from galadril_plugins.registry import (
+    PluginExecutionError,
+    PluginManifest,
+    PluginRegistry,
+    PluginScope,
+)
+from pydantic import JsonValue, ValidationError
 
 
 class InstructionTest(unittest.TestCase):
@@ -73,10 +87,13 @@ class InstructionTest(unittest.TestCase):
             premise_refs=("piece1:p2",),
         )
         self.assertEqual(check.status, "human_review_required")
-        for mechanism, vice in (
-            ("el_bahi", "motif"),
-            ("hallal", "base_legale"),
-        ):
+        category_mismatches: tuple[
+            tuple[
+                Literal["el_bahi", "hallal"], Literal["base_legale", "motif"]
+            ],
+            ...,
+        ] = (("el_bahi", "motif"), ("hallal", "base_legale"))
+        for mechanism, vice in category_mismatches:
             with (
                 self.subTest(mechanism=mechanism),
                 self.assertRaises(ValidationError),
@@ -87,10 +104,13 @@ class InstructionTest(unittest.TestCase):
                     scope_verified=True,
                     premise_refs=("piece1:p2",),
                 )
-        for mechanism, vice in (
-            ("el_bahi", "base_legale"),
-            ("hallal", "motif"),
-        ):
+        applicable_categories: tuple[
+            tuple[
+                Literal["el_bahi", "hallal"], Literal["base_legale", "motif"]
+            ],
+            ...,
+        ] = (("el_bahi", "base_legale"), ("hallal", "motif"))
+        for mechanism, vice in applicable_categories:
             self.assertEqual(
                 IncidenceCheck(
                     mechanism=mechanism,
@@ -100,6 +120,294 @@ class InstructionTest(unittest.TestCase):
                 ).status,
                 "human_review_required",
             )
+
+
+def _proceeding(
+    identifier: str, regime: str, **fields: JsonValue
+) -> dict[str, JsonValue]:
+    return {
+        "id": identifier,
+        "regime": regime,
+        "court": "Tribunal de référence",
+        "defendant_ids": ["administration"],
+        "claimant_ids": ["claimant"],
+        **fields,
+    }
+
+
+def _dossier(**fields: JsonValue) -> dict[str, JsonValue]:
+    return {
+        "id": "dossier",
+        "parties": [
+            {"id": "administration", "name": "Administration publique"},
+            {"id": "claimant", "name": "PRIVATE_CLAIMANT"},
+        ],
+        "proceedings": [
+            _proceeding("merits", "fond"),
+            _proceeding("urgent", "refere_suspension"),
+        ],
+        "petition": {
+            "id": "petition",
+            "proceeding_id": "merits",
+            "filed_on": "2026-01-03",
+            "subject": " Décision contestée ",
+            "facts": "Faits de la fixture.",
+            "discussion": "Raisons de la contestation.",
+            "relief": "Annulation.",
+            "exhibit_ids": ["notice"],
+        },
+        "briefs": [
+            {
+                "id": "brief",
+                "proceeding_id": "merits",
+                "kind": "replique",
+                "body": "Mémoire de réponse.",
+                "responds_to": "petition",
+            },
+        ],
+        "exhibits": [
+            {
+                "id": "notice",
+                "title": "Notification reçue",
+                "source_ref": "one",
+            },
+            {"id": "internal", "title": "UNCITED_EXHIBIT", "source_ref": "two"},
+        ],
+        "events": [
+            {
+                "id": "notification",
+                "proceeding_id": "merits",
+                "kind": "notification",
+                "exhibit_ids": ["notice"],
+            },
+        ],
+        "links": [
+            {"source_id": "urgent", "target_id": "merits", "kind": "suspends"},
+        ],
+        **fields,
+    }
+
+
+class DossierTest(unittest.IsolatedAsyncioTestCase):
+    def test_filing_render_uses_only_the_current_dossier_and_cited_exhibits(
+        self,
+    ) -> None:
+        dossier = Dossier.model_validate(_dossier())
+        petition = render_filing(dossier, "petition")
+        self.assertIn("Décision contestée", petition)
+        self.assertIn("Administration publique", petition)
+        self.assertIn(r"\DeclarerPiece{1}{Notification reçue}", petition)
+        self.assertNotIn("PRIVATE", petition)
+        self.assertNotIn("UNCITED", petition)
+
+        brief = render_filing(dossier, "brief")
+        self.assertIn("Mémoire de réponse.", brief)
+        self.assertNotIn(r"\DeclarerPiece", brief)
+        with self.assertRaisesRegex(ValueError, "Unknown litigation filing"):
+            render_filing(dossier, "filing-in-another-dossier")
+
+    def test_dossier_rejects_duplicate_ids_and_invalid_party_roles(
+        self,
+    ) -> None:
+        cases: tuple[tuple[str, list[JsonValue]], ...] = (
+            (
+                "Duplicate dossier identifier",
+                [_proceeding("merits", "fond"), _proceeding("merits", "fond")],
+            ),
+            (
+                "Invalid party in proceeding",
+                [
+                    _proceeding(
+                        "merits", "fond", claimant_ids=["administration"]
+                    )
+                ],
+            ),
+            (
+                "Invalid party in proceeding",
+                [_proceeding("merits", "fond", defendant_ids=["unknown"])],
+            ),
+        )
+        for message, proceedings in cases:
+            with (
+                self.subTest(proceedings=proceedings),
+                self.assertRaisesRegex(ValidationError, message),
+            ):
+                Dossier.model_validate(_dossier(proceedings=proceedings))
+
+    def test_filings_resolve_unique_exhibits_and_earlier_responses(
+        self,
+    ) -> None:
+        cases: tuple[tuple[str, dict[str, JsonValue]], ...] = (
+            (
+                "Unknown proceeding or exhibit in filing",
+                {"proceeding_id": "outside"},
+            ),
+            (
+                "Unknown proceeding or exhibit in filing",
+                {"exhibit_ids": ["outside"]},
+            ),
+            (
+                "Unknown proceeding or exhibit in filing",
+                {"exhibit_ids": ["notice", "notice"]},
+            ),
+            (
+                "Response must cite an earlier filing",
+                {"proceeding_id": "urgent", "responds_to": "petition"},
+            ),
+            (
+                "Response must cite an earlier filing",
+                {"responds_to": "later"},
+            ),
+        )
+        for message, fields in cases:
+            brief: dict[str, JsonValue] = {
+                "id": "brief",
+                "proceeding_id": "merits",
+                "kind": "replique",
+                "body": "Réponse.",
+                **fields,
+            }
+            later: dict[str, JsonValue] = {
+                "id": "later",
+                "proceeding_id": "merits",
+                "kind": "observations",
+                "body": "Observations.",
+            }
+            with (
+                self.subTest(fields=fields),
+                self.assertRaisesRegex(ValidationError, message),
+            ):
+                Dossier.model_validate(_dossier(briefs=[brief, later]))
+
+    def test_events_require_local_proceedings_and_unique_local_exhibits(
+        self,
+    ) -> None:
+        cases: tuple[tuple[str, list[JsonValue], str], ...] = (
+            ("outside", ["notice"], "Unknown proceeding or exhibit"),
+            ("merits", ["outside"], "Unknown proceeding or exhibit"),
+            ("merits", ["notice", "notice"], "Duplicate exhibit"),
+        )
+        for proceeding_id, exhibit_ids, message in cases:
+            with (
+                self.subTest(
+                    proceeding_id=proceeding_id, exhibit_ids=exhibit_ids
+                ),
+                self.assertRaisesRegex(ValidationError, message),
+            ):
+                Dossier.model_validate(
+                    _dossier(
+                        events=[
+                            {
+                                "id": "notification",
+                                "proceeding_id": proceeding_id,
+                                "kind": "notification",
+                                "exhibit_ids": exhibit_ids,
+                            }
+                        ]
+                    )
+                )
+
+    def test_link_relationships_enforce_endpoints_regimes_and_direction(
+        self,
+    ) -> None:
+        cases = (
+            ("Invalid proceeding relationship", "merits", "merits", "related"),
+            ("Invalid proceeding relationship", "merits", "outside", "appeals"),
+            ("Suspension requires", "merits", "urgent", "suspends"),
+            ("Suspension requires", "urgent", "interim", "suspends"),
+        )
+        for message, source, target, kind in cases:
+            with (
+                self.subTest(source=source, target=target, kind=kind),
+                self.assertRaisesRegex(ValidationError, message),
+            ):
+                Dossier.model_validate(
+                    _dossier(
+                        proceedings=[
+                            _proceeding("merits", "fond"),
+                            _proceeding("urgent", "refere_suspension"),
+                            _proceeding("interim", "refere_liberte"),
+                        ],
+                        links=[
+                            {
+                                "source_id": source,
+                                "target_id": target,
+                                "kind": kind,
+                            }
+                        ],
+                    )
+                )
+        for kind in ("joined", "related", "appeals"):
+            links: list[JsonValue] = [
+                {"source_id": "merits", "target_id": "urgent", "kind": kind},
+                {"source_id": "urgent", "target_id": "merits", "kind": kind},
+            ]
+            if kind == "appeals":
+                dossier = Dossier.model_validate(_dossier(links=links))
+                self.assertEqual(len(dossier.links), 2)
+            else:
+                with self.assertRaisesRegex(
+                    ValidationError, "Duplicate proceeding"
+                ):
+                    Dossier.model_validate(_dossier(links=links))
+
+    async def test_published_handler_pins_command_and_normalizes_the_dossier(
+        self,
+    ) -> None:
+        manifest = PluginManifest.model_validate_json(
+            files("galadril_plugins.law").joinpath("plugin.json").read_bytes()
+        )
+        step = PipelineStep.model_validate(
+            {
+                "step": "validate",
+                "type": "algorithm",
+                "capability_id": "law.algorithm.dossier",
+            }
+        )
+        handler = PluginRegistry((manifest,)).handler(
+            PluginScope("tenant-a", "pipeline", "revision", "execution-a"), step
+        )
+        command = PipelineCommand.model_validate(
+            {
+                "correlation_id": uuid4(),
+                "tenant_id": "tenant-a",
+                "pipeline": "execution-a",
+                "step": "validate",
+                "step_type": "algorithm",
+                "resource_class": "cpu",
+                "payload": {"law_dossier": _dossier(), "keep": True},
+            }
+        )
+        invalid = command.model_copy(
+            update={"payload": {"law_dossier": _dossier(id="PRIVATE_DOSSIER!")}}
+        )
+        with self.assertRaisesRegex(
+            PluginExecutionError, "^Plugin step execution failed$"
+        ):
+            await handler.execute(invalid, step)
+        with self.assertRaisesRegex(ValueError, "tenant does not match"):
+            await handler.execute(
+                invalid.model_copy(update={"tenant_id": "tenant-b"}), step
+            )
+        with self.assertRaisesRegex(ValueError, "published binding"):
+            await handler.execute(
+                command.model_copy(update={"pipeline": "execution-b"}), step
+            )
+        with self.assertRaisesRegex(ValueError, "published binding"):
+            await handler.execute(
+                command.model_copy(update={"step": "other"}), step
+            )
+
+        output = await handler.execute(command, step)
+        self.assertEqual(output["keep"], True)
+        wire = Dossier.model_validate(output["law_dossier"])
+        self.assertEqual(wire.id, "dossier")
+        self.assertEqual(wire.petition.filed_on, date(2026, 1, 3))
+        self.assertEqual(wire.petition.subject, "Décision contestée")
+        self.assertNotEqual(
+            output["law_dossier"], command.payload["law_dossier"]
+        )
+        self.assertEqual(output["law_dossier"], wire.wire())
 
 
 if __name__ == "__main__":

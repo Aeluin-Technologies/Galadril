@@ -17,6 +17,13 @@ import httpx
 from opentelemetry import trace
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
 
+from galadril_mcp_service.providers.response import (
+    JSON_OBJECT,
+    LEGAL_RESPONSE_LIMIT,
+    ResponseTooLarge,
+    read_json,
+)
+
 Provider = Literal["legifrance", "judilibre"]
 Fund = Literal["CETAT", "JURI", "CODE_DATE", "LODA_DATE", "JORF"]
 
@@ -202,7 +209,11 @@ class PisteClient:
                         raise PisteUnavailable(
                             f"PISTE returned HTTP {response.status_code}"
                         )
-                    return await _response_object(response)
+                    return await read_json(
+                        response, JSON_OBJECT, limit=LEGAL_RESPONSE_LIMIT
+                    )
+            except ResponseTooLarge:
+                raise PisteUnavailable("PISTE response exceeds limit") from None
             except (httpx.HTTPError, ValueError):
                 raise PisteUnavailable(
                     "PISTE transport or response unavailable"
@@ -339,19 +350,6 @@ class PisteClient:
                 },
             )
         return self._envelope(provider, "consult", body, identifier=identifier)
-
-
-async def _response_object(response: httpx.Response) -> dict[str, JsonValue]:
-    """Bound decompressed API responses before JSON allocation."""
-    body = bytearray()
-    async for chunk in response.aiter_bytes():
-        if len(body) + len(chunk) > 2 * 1024 * 1024:
-            raise PisteUnavailable("PISTE response exceeds limit")
-        body.extend(chunk)
-    value: JsonValue = json.loads(body)
-    if not isinstance(value, dict):
-        raise PisteUnavailable("PISTE returned an invalid object")
-    return value
 
 
 def _legifrance_search(

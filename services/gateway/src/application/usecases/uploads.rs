@@ -60,7 +60,8 @@ impl UploadService {
         }
     }
 
-    /// Persists an attempt before applying identity, SpiceDB, and Cedar.
+    /// Persists an attempt before checking live identity and ingest access.
+    /// Checks group access only after a negative tenant permission decision.
     async fn begin_authorized(
         &self,
         tenant_id: &str,
@@ -125,6 +126,12 @@ impl UploadService {
     }
 
     /// Creates a short-lived staging URL scoped to one tenant and principal.
+    /// Uses the selected group and a 15-minute presigning lifetime.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid group, denied or unavailable identity
+    /// or ingest authorization, failed URL signing, or an audit append error.
     pub async fn request_staging_upload(
         &self,
         tenant_id: &str,
@@ -167,6 +174,16 @@ impl UploadService {
     }
 
     /// Promotes an upload and establishes raw-resource ownership.
+    /// Checks the staging key against the tenant, principal, and destination
+    /// group and binds ingress admission to the exact staged object revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid destination or staging scope, missing
+    /// authentication provenance, denied or unavailable authorization or GOL
+    /// admission, an unavailable staging revision, or storage, SpiceDB, or
+    /// audit failure. A relationship or terminal audit failure can occur
+    /// after the object has been promoted.
     pub async fn complete_upload(
         &self,
         tenant_id: &str,

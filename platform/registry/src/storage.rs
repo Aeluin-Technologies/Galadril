@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -19,7 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::state::{
     GolBindingRecord, GolSourceRecord, PipelineRecord, TenantState,
@@ -137,8 +136,12 @@ pub trait RevisionStore: Send + Sync {
         revision_id: Option<&str>,
     ) -> Result<Snapshot>;
 
-    /// Opens one admitted source package; callers must apply source disclosure
-    /// first.
+    /// Opens the matching source record at one immutable tenant revision.
+    /// Callers must admit disclosure for the package before opening it.
+    ///
+    /// # Errors
+    /// Returns an error when the revision or package is unavailable, the
+    /// record is fenced for deletion, or its source fails validation.
     async fn load_gol_sources(
         &self,
         tenant_id: &str,
@@ -150,6 +153,10 @@ pub trait RevisionStore: Send + Sync {
             .state
             .ontologies
             .remove(ontology_id)
+            .filter(|record| {
+                record.ontology_id == ontology_id &&
+                    record.deletion_base.is_none()
+            })
             .context("ontology unavailable")?;
         crate::gol::validate_files(&record.files)?;
         Ok(record.files)
@@ -174,7 +181,7 @@ pub struct LakeFsStore {
     directory: S3TenantDirectory,
     tenant_cache: Cache<String, Option<TenantMarker>>,
     lock_hasher: RandomState,
-    locks: [Arc<Mutex<()>>; TENANT_LOCK_STRIPES],
+    locks: [Mutex<()>; TENANT_LOCK_STRIPES],
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -241,6 +248,12 @@ impl LakeFsStore {
     }
 
     /// Validates storage configuration and builds a bounded HTTP client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid lakeFS endpoint, repository prefix,
+    /// branch, credentials, or S3 namespace or client configuration. HTTP
+    /// client construction errors are propagated.
     pub fn new(config: LakeFsConfig, s3: S3Config) -> Result<Self> {
         let endpoint = reqwest::Url::parse(&config.endpoint)?;
         ensure!(
@@ -286,11 +299,16 @@ impl LakeFsStore {
                 .time_to_live(TENANT_CACHE_TTL)
                 .build(),
             lock_hasher: RandomState::new(),
-            locks: std::array::from_fn(|_| Arc::new(Mutex::new(()))),
+            locks: std::array::from_fn(|_| Mutex::new(())),
         })
     }
 
     /// Derives an opaque repository name from a validated tenant identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `tenant_id` does not use the bounded Registry
+    /// tenant ID format.
     pub fn repository_for_tenant(&self, tenant_id: &str) -> Result<String> {
         ensure!(valid_tenant(tenant_id), "invalid tenant ID");
         let digest = Sha256::digest(tenant_id.as_bytes());
@@ -368,7 +386,7 @@ impl LakeFsStore {
     async fn tenant_lock(
         &self,
         tenant_id: &str,
-    ) -> Result<OwnedMutexGuard<()>> {
+    ) -> Result<MutexGuard<'_, ()>> {
         ensure!(valid_tenant(tenant_id), "invalid tenant ID");
         let hash = self.lock_hasher.hash_one(tenant_id);
         let stripe = usize::try_from(
@@ -379,9 +397,8 @@ impl LakeFsStore {
         let lock = self
             .locks
             .get(stripe)
-            .context("tenant lock stripe unavailable")?
-            .clone();
-        Ok(lock.lock_owned().await)
+            .context("tenant lock stripe unavailable")?;
+        Ok(lock.lock().await)
     }
 
     async fn ensure_repository(&self, tenant_id: &str) -> Result<String> {
@@ -570,6 +587,10 @@ impl LakeFsStore {
             .get(ontology_id)
             .filter(|record| record.deletion_base.is_none())
             .context("ontology unavailable")?;
+        ensure!(
+            record.ontology_id == ontology_id,
+            "invalid Registry source catalog"
+        );
         ensure!(
             valid_source_digest(&record.source_digest),
             "invalid Registry source digest"
@@ -803,6 +824,12 @@ impl LakeFsStore {
 
 impl S3TenantDirectory {
     /// Builds a path-style S3 client scoped to the Registry namespace.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid endpoint, region, credentials, or S3
+    /// namespace. The namespace must identify a valid bucket and a
+    /// well-formed prefix.
     pub fn new(config: S3Config, storage_namespace: &str) -> Result<Self> {
         let S3Config {
             endpoint: endpoint_value,
@@ -1139,7 +1166,7 @@ impl RevisionStore for LakeFsStore {
             !message.is_empty() && message.len() <= 4096,
             "invalid message"
         );
-        let _guard = self.tenant_lock(tenant_id).await?;
+        let guard = self.tenant_lock(tenant_id).await?;
         let repository = self.require_tenant(tenant_id).await?.repository;
         let head = self.branch_head(&repository).await?;
         ensure!(head == expected_revision_id, "registry revision changed");
@@ -1160,6 +1187,10 @@ impl RevisionStore for LakeFsStore {
                 message,
             )
             .await;
+
+        // The write attempt has finished. Cleanup addresses only this
+        // write's branch and can run alongside later tenant operations.
+        drop(guard);
         if let Err(_cleanup_error) =
             self.discard_write_branch(&repository, &branch).await
         {
@@ -1233,6 +1264,7 @@ mod tests {
     use anyhow::Context;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
 
     use super::*;
@@ -1269,18 +1301,26 @@ mod tests {
             for response in responses {
                 let (mut stream, _) = listener.accept().await?;
                 requests.push(read_request(&mut stream).await?);
-                let message = format!(
-                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    response.status,
-                    response.body.len(),
-                    response.body
-                );
-                stream.write_all(message.as_bytes()).await?;
-                stream.shutdown().await?;
+                send_response(&mut stream, response).await?;
             }
             Ok(requests)
         });
         Ok((format!("http://{address}"), handle))
+    }
+
+    async fn send_response(
+        stream: &mut TcpStream,
+        response: MockResponse,
+    ) -> Result<()> {
+        let message = format!(
+            "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response.status,
+            response.body.len(),
+            response.body
+        );
+        stream.write_all(message.as_bytes()).await?;
+        stream.shutdown().await?;
+        Ok(())
     }
 
     async fn read_request(stream: &mut TcpStream) -> Result<String> {
@@ -1729,6 +1769,90 @@ mod tests {
                 .starts_with("DELETE ")
         );
         assert!(commit.contains(r#""tenant_digest":"galadril-"#));
+        assert_eq!(s3_handle.await??.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replay_reads_the_committed_head_while_branch_cleanup_is_pending()
+    -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let (s3_endpoint, s3_handle) =
+            mock_lakefs(vec![response("200 OK", tenant_marker("tenant_a"))])
+                .await?;
+        let store =
+            LakeFsStore::new(config(&endpoint), s3_config(&s3_endpoint))?;
+        let (cleanup_requested, wait_for_cleanup) = oneshot::channel();
+        let (writer_cancelled, wait_for_cancellation) = oneshot::channel();
+
+        let server = async {
+            for response in [
+                branch_response(HEAD),
+                response("201 Created", "{}"),
+                response("201 Created", "{}"),
+                response("201 Created", "{}"),
+                response("201 Created", "{}"),
+                response("201 Created", format!(r#"{{"id":"{NEXT}"}}"#)),
+                branch_response(HEAD),
+                response("200 OK", format!(r#"{{"reference":"{NEXT}"}}"#)),
+            ] {
+                let (mut request, _) = listener.accept().await?;
+                read_request(&mut request).await?;
+                send_response(&mut request, response).await?;
+            }
+            let (mut cleanup, _) = listener.accept().await?;
+            assert!(read_request(&mut cleanup).await?.starts_with("DELETE "));
+            cleanup_requested.send(()).map_err(|()| {
+                anyhow::anyhow!("writer ended before cleanup")
+            })?;
+
+            let (mut replay, _) = listener.accept().await?;
+            let replay_request = read_request(&mut replay).await?;
+            assert!(
+                replay_request.starts_with("GET ") &&
+                    replay_request.contains("/branches/main ")
+            );
+            send_response(&mut replay, branch_response(NEXT)).await?;
+            wait_for_cancellation.await?;
+            drop(cleanup);
+            Ok::<_, anyhow::Error>(())
+        };
+
+        let requests = async {
+            let state = TenantState::default();
+            {
+                let write =
+                    store.commit("tenant_a", HEAD, &state, "author", "write");
+                tokio::pin!(write);
+                tokio::select! {
+                    result = &mut write => bail!("writer returned before cleanup: {result:?}"),
+                    result = wait_for_cleanup => result?,
+                }
+
+                let replay =
+                    store.commit("tenant_a", HEAD, &state, "author", "replay");
+                let error = tokio::select! {
+                    result = &mut write => bail!("writer returned while cleanup waited: {result:?}"),
+                    result = tokio::time::timeout(Duration::from_secs(2), replay) => {
+                        result.context("cleanup prevented the replay from reading the new head")?
+                    }
+                };
+                assert_eq!(
+                    error.err().context("stale replay committed")?.to_string(),
+                    "registry revision changed"
+                );
+            }
+            writer_cancelled.send(()).map_err(|()| {
+                anyhow::anyhow!("fixture closed before cancellation")
+            })?;
+            Ok::<_, anyhow::Error>(())
+        };
+
+        tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::try_join!(server, requests)
+        })
+        .await??;
         assert_eq!(s3_handle.await??.len(), 1);
         Ok(())
     }

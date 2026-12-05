@@ -52,6 +52,17 @@ _PROBABILITIES = TypeAdapter(list[tuple[str, float]])
 _SCALAR_EVIDENCE = TypeAdapter(dict[str, int | float])
 
 
+def _derived_state_payload(
+    proposal: dict[str, JsonValue], receipt: str
+) -> dict[str, JsonValue]:
+    """Bind the exact derived state proposal to its durable receipt."""
+    return {
+        **proposal,
+        "gol_value": proposal,
+        "gol_receipt": receipt,
+    }
+
+
 def _cypher_identifier(value: str) -> LiteralString:
     """Validates alphanumeric formatting of a Cypher label or relationship identifier."""
     if not _CYPHER_IDENTIFIER_RE.fullmatch(value):
@@ -319,7 +330,16 @@ class GraphStore:
     async def ensure_vertex_on_connection(
         self, conn: AsyncConnection[TupleRow], vertex: GraphVertex
     ) -> None:
-        """Inserts or updates a vertex using an open connection transaction block."""
+        """Publish a vertex under the caller's tenant transaction and live permit.
+
+        The transaction lock serializes changes to one tenant-scoped vertex
+        across structural labels. A replay may update properties while keeping
+        the vertex kind and any typed business provenance identical.
+
+        Raises:
+            GraphOperationError: If the receipt, existing identity, or AGE
+                mutation does not satisfy the vertex contract.
+        """
         props = self._vertex_params(vertex)
         async with self._vertex_scope(vertex, props) as receipt:
             if not receipt:
@@ -341,6 +361,7 @@ class GraphStore:
                 FROM cypher({graph}, $$
                     MATCH (v {{tenant_id: $tenant_id, id: $id}})
                     RETURN label(v), v.ontology_ref, v.gol_value
+                    LIMIT 2
                 $$, %s::agtype) AS (kind agtype, ontology_ref agtype, gol_value agtype)
             """).format(graph=sql.Literal(self._graph_name))
             existing = await conn.execute(
@@ -743,21 +764,24 @@ class GraphStore:
         relationship_types: list[str],
         tenant_id: str,
     ) -> list[str]:
-        """Queries for neighbor vertex IDs within specified step distance constraints.
+        """Finds tenant-scoped neighbors with a bounded breadth-first traversal.
 
         Args:
             entity_id: Source node identifier.
             k_min: Minimum hop depth limit.
             k_max: Maximum hop depth limit.
-            max_vertices: Caps the number of records returned.
+            max_vertices: Maximum number of returned neighbors across all hops.
+                Hops below `k_min` may each expand up to this limit.
             relationship_types: Permitted relationship names to traverse.
             tenant_id: Tenant context filtering identifier.
 
         Returns:
-            A list of unique neighbor vertex identifiers.
+            Unique neighbor IDs ordered by hop, then by ID using the PostgreSQL
+            C collation.
 
         Raises:
-            GraphOperationError: If the traversal query fails.
+            GraphOperationError: If the bounds or relationship types are invalid,
+                or the traversal query fails.
         """
         async with protected_gol_state_effect(
             operation="read",
@@ -782,7 +806,9 @@ class GraphStore:
                 ) as conn:
                     # AGE cannot alternate relationship labels in a variable-length pattern.
                     query = sql.SQL("""
-                          SELECT * FROM cypher({graph}, $$
+                          SELECT (ag_catalog.agtype_to_jsonb(id) #>> '{{}}')
+                              COLLATE "C" AS vertex_id
+                          FROM cypher({graph}, $$
                               MATCH (e)-[r]->(n)
                               WHERE e.tenant_id = $tenant_id
                                 AND e.id IN $frontier_ids
@@ -803,10 +829,10 @@ class GraphStore:
                                 AND NOT (n.id IN $seen_ids)
                               RETURN DISTINCT n.id
                           $$, %s::agtype) AS (id agtype)
-                          LIMIT {max_vertices}
+                          ORDER BY vertex_id
+                          LIMIT %s
                     """).format(
                         graph=sql.Literal(self._graph_name),
-                        max_vertices=sql.Literal(max_vertices_val),
                         contract=_relation_predicate("e", "n", "r"),
                         reverse_contract=_relation_predicate("n", "e", "r"),
                     )
@@ -816,7 +842,8 @@ class GraphStore:
                     out: list[str] = []
                     async with conn.cursor() as cur:
                         for depth in range(1, k_max_val + 1):
-                            if not frontier or len(out) >= max_vertices_val:
+                            remaining = max_vertices_val - len(out)
+                            if not frontier or remaining == 0:
                                 break
                             params = orjson.dumps(
                                 {
@@ -826,22 +853,26 @@ class GraphStore:
                                     "relationship_types": permitted,
                                 }
                             ).decode()
-                            await cur.execute(query, (params,))
-                            rows = await cur.fetchall()
+                            await cur.execute(query, (params, remaining))
+                            rows: list[
+                                tuple[object, ...]
+                            ] = await cur.fetchall()
                             next_frontier: list[str] = []
-                            for row in cast("list[tuple[object, ...]]", rows):
-                                if not row or row[0] is None:
+                            for row in rows:
+                                if not row:
                                     continue
-                                node_id = str(row[0]).strip('"')
-                                if not node_id or node_id in seen:
+                                node_id = row[0]
+                                if (
+                                    not isinstance(node_id, str)
+                                    or not node_id
+                                    or node_id in seen
+                                ):
                                     continue
                                 seen.add(node_id)
                                 visited_ids.append(node_id)
                                 next_frontier.append(node_id)
-                                if depth >= k_min_val:
-                                    out.append(node_id)
-                                if len(next_frontier) >= max_vertices_val:
-                                    break
+                            if depth >= k_min_val:
+                                out.extend(next_frontier)
                             frontier = next_frontier
             except Exception as exc:
                 raise GraphOperationError(
@@ -1097,11 +1128,7 @@ class GraphStore:
                     "graph_contract", "GOL receipt unavailable"
                 )
             state_json = orjson.dumps(
-                {
-                    **state.state_value,
-                    "gol_value": state.state_value,
-                    "gol_receipt": receipt,
-                }
+                _derived_state_payload(state.state_value, receipt)
             ).decode()
 
             geom_wkt = None
@@ -1150,11 +1177,27 @@ class GraphStore:
         gol_target: str | None = None,
         business_values: list[tuple[dict[str, JsonValue], str]] | None = None,
     ) -> None:
-        """Executes a batch multi-row insertion into a database state hyper-table connection."""
+        """Appends states and their GOL receipts within an open transaction.
+
+        Args:
+            conn: Connection bound to the tenant transaction by the caller.
+            states: Ordered batch of states from the same tenant.
+            expected_tenant_id: Tenant bound to the caller's transaction.
+            gol_target: Optional symbol that authorizes a distinct state value.
+            business_values: Entity proposals and receipts aligned with states
+                when a separate state symbol is configured.
+
+        Raises:
+            ValueError: A state belongs to a different tenant.
+            GolDenied: The batch cannot be authorized by the active GOL scope.
+            GraphOperationError: Required state provenance is unavailable.
+        """
         if not states:
             return
 
         tenant_id = normalize_tenant_id(expected_tenant_id)
+        for state in states:
+            require_same_tenant(tenant_id, state.tenant_id)
         if gol_target and (
             business_values is None or len(business_values) != len(states)
         ):
@@ -1185,15 +1228,14 @@ class GraphStore:
                 zip(states, effects, receipts, strict=True)
             ):
                 require_same_tenant(tenant_id, state.tenant_id)
-                value = state.state_value
+                if not receipt:
+                    raise GraphOperationError(
+                        "graph_contract", "GOL state receipt unavailable"
+                    )
                 if gol_target and business_values is not None:
-                    if not receipt:
-                        raise GraphOperationError(
-                            "graph_contract", "GOL state receipt unavailable"
-                        )
                     business_value, business_receipt = business_values[index]
                     value = {
-                        **value,
+                        **state.state_value,
                         "gol_value": business_value,
                         "gol_receipt": business_receipt,
                         "gol_state_symbol_key": gol_target,
@@ -1201,10 +1243,17 @@ class GraphStore:
                         "gol_state_value": effect.proposal,
                         "gol_state_receipt": receipt,
                     }
+                else:
+                    proposal = effect.proposal
+                    if proposal is None:
+                        raise GraphOperationError(
+                            "graph_contract", "GOL state proposal unavailable"
+                        )
+                    value = _derived_state_payload(proposal, receipt)
                 state_json = orjson.dumps(value).decode()
                 geom_wkt = None
-                if "lat" in state.state_value and "lon" in state.state_value:
-                    geom_wkt = f"SRID=4326;POINT({state.state_value['lon']} {state.state_value['lat']})"
+                if "lat" in value and "lon" in value:
+                    geom_wkt = f"SRID=4326;POINT({value['lon']} {value['lat']})"
 
                 params.append(
                     (
@@ -1231,11 +1280,13 @@ class GraphStore:
     async def insert_entity_states_batch(
         self, states: list[EntityStateRecord]
     ) -> None:
-        """Executes a transactional batch insert for state hyper-table metric entities."""
+        """Appends one tenant's states in an authorized transaction."""
         if not states:
             return
 
         tenant_id = normalize_tenant_id(states[0].tenant_id)
+        for state in states:
+            require_same_tenant(tenant_id, state.tenant_id)
         effects = [
             make_gol_state_effect(
                 operation="write",

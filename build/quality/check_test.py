@@ -1,19 +1,100 @@
 """Prove the quality gate rejects violations and accepts valid controls."""
 
+import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from check import Finding, architecture_violations
-from main import advisory_typing_succeeded, basedpyright_command, print_findings
+from main import basedpyright_command, check_python_ci, main, print_findings
 from metrics import crap_violations
 from tools import tool_command
 
 
 class EngineeringGateTest(unittest.TestCase):
     """Use actual parsers and LCOV records to exercise rejection paths."""
+
+    def test_quality_cli_rejects_retired_advisory_commands(self) -> None:
+        """A CI invocation cannot select a mode that accepts blocking findings."""
+
+        def unexpected_source_discovery(_root: Path) -> list[str]:
+            self.fail("An unsupported mode reached source discovery")
+
+        for command in ("crap-ci",):
+            with (
+                self.subTest(command=command),
+                patch.object(sys, "argv", ["check", command]),
+                patch.dict(os.environ, {"BUILD_WORKSPACE_DIRECTORY": "."}),
+                patch("main.source_paths", new=unexpected_source_discovery),
+                self.assertRaises(SystemExit) as failure,
+            ):
+                main()
+            self.assertEqual(failure.exception.code, 2)
+
+    def test_ci_python_reports_diagnostics_without_accepting_tool_failures(
+        self,
+    ) -> None:
+        report = json.dumps(
+            {
+                "summary": {
+                    "filesAnalyzed": 1,
+                    "errorCount": 1,
+                    "warningCount": 0,
+                    "informationCount": 0,
+                },
+                "generalDiagnostics": [
+                    {
+                        "severity": "error",
+                        "message": "Type mismatch",
+                        "file": "a.py",
+                    }
+                ],
+            }
+        ).encode()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "report.json"
+            cases = (
+                (1, report, b"", False, False),
+                (1, report, b"", True, True),
+                (2, report, b"", False, True),
+                (1, report, b"Invalid configuration", False, True),
+                (1, b"", b"", False, True),
+                (
+                    1,
+                    report.replace(
+                        b'"filesAnalyzed": 1', b'"filesAnalyzed": 0'
+                    ),
+                    b"",
+                    False,
+                    True,
+                ),
+                (0, report, b"", False, True),
+            )
+            for status, data, stderr, ruff_failed, blocked in cases:
+                with (
+                    self.subTest(
+                        status=status,
+                        data=data,
+                        stderr=stderr,
+                        ruff_failed=ruff_failed,
+                    ),
+                    patch("main._check_ruff", return_value=ruff_failed),
+                    patch(
+                        "main.subprocess.run",
+                        return_value=subprocess.CompletedProcess(
+                            ["basedpyright"], status, data, stderr
+                        ),
+                    ),
+                ):
+                    self.assertEqual(
+                        check_python_ci(root, ["a.py"], output), blocked
+                    )
+                    self.assertEqual(output.read_bytes(), data)
 
     def test_basedpyright_passes_option_like_names_as_source_paths(
         self,
@@ -26,30 +107,35 @@ class EngineeringGateTest(unittest.TestCase):
                 basedpyright_command(root, [name])[-1], str(root / name)
             )
 
-    def test_advisory_metrics_preserve_other_errors(self) -> None:
-        high_score = Finding("rule.py", 1, "crap-block", "CRAP=31")
-        missing = Finding("rule.py", 9, "coverage-missing", "unmeasured")
-        invalid = Finding("rule.py", 10, "architecture", "invalid")
-        self.assertTrue(print_findings([high_score, missing]))
-        self.assertFalse(
-            print_findings([high_score, missing], advisory_metrics=True)
-        )
-        self.assertTrue(
-            print_findings(
-                [high_score, missing, invalid], advisory_metrics=True
-            )
+    def test_basedpyright_uses_safe_module_search_path(self) -> None:
+        """Launching the pinned analyzer cannot prepend the checkout."""
+        self.assertEqual(
+            tool_command("basedpyright"),
+            [sys.executable, "-B", "-P", "-m", "basedpyright"],
         )
 
-    def test_typing_advisory_requires_a_completed_diagnostic_report(
-        self,
-    ) -> None:
-        report = '{"summary":{"filesAnalyzed":1,"errorCount":1},"generalDiagnostics":[{"severity":"error","rule":"reportAny"}]}'
-        self.assertTrue(advisory_typing_succeeded(1, report))
-        self.assertFalse(advisory_typing_succeeded(2, report))
-        self.assertFalse(advisory_typing_succeeded(3, report))
-        self.assertFalse(advisory_typing_succeeded(1, "launcher failed"))
-        self.assertFalse(
-            advisory_typing_succeeded(1, report.replace('"reportAny"', "null"))
+    def test_high_scores_and_missing_coverage_each_block_the_gate(self) -> None:
+        high_score = Finding("rule.py", 1, "crap-block", "CRAP=31")
+        missing = Finding("rule.py", 9, "coverage-missing", "unmeasured")
+        intermediate = Finding("rule.py", 10, "crap-target", "CRAP=15")
+        self.assertTrue(print_findings([high_score]))
+        self.assertTrue(print_findings([missing]))
+        self.assertFalse(print_findings([intermediate]))
+
+    def test_ci_warns_on_high_crap_but_blocks_missing_evidence(self) -> None:
+        high_score = Finding("rule.py", 1, "crap-block", "CRAP=31")
+        missing = Finding("rule.py", 9, "coverage-missing", "unmeasured")
+
+        with (
+            patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
+            patch("builtins.print") as output,
+        ):
+            self.assertFalse(print_findings([high_score], warn_high_crap=True))
+            output.assert_called_once_with(
+                "warning: rule.py:1: crap-high: CRAP=31"
+            )
+        self.assertTrue(
+            print_findings([high_score, missing], warn_high_crap=True)
         )
 
     def test_python_analyzers_reject_explicit_and_inferred_any(self) -> None:

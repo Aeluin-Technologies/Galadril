@@ -1,12 +1,33 @@
-"""OpenAI Whisper model with optional Diarization and Speaker Embeddings."""
+"""Transcribe audio with Whisper and optionally identify speaker turns."""
 
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from importlib import import_module
+from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import (
+    Annotated,
+    Literal,
+    NotRequired,
+    Protocol,
+    TypedDict,
+    TypeIs,
+    runtime_checkable,
+)
 
 import numpy as np
+from numpy.typing import NDArray
+from pydantic import BaseModel as BoundaryModel
+from pydantic import (
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
@@ -26,16 +47,449 @@ logger = get_logger(__name__)
 
 _MODEL_NAME = "whisper"
 _MODEL_VERSION = "1.1.0"
+_SAMPLE_RATE = 16_000
+_SEGMENTATION_REPO = "onnx-community/pyannote-segmentation-3.0"
+_DEFAULT_SEGMENTATION_PATH = "onnx/model.onnx"
+_MIN_SPEAKER_DURATION = 0.4
+_MIN_ANCHOR_DURATION = 1.5
+_CLUSTER_DISTANCE_THRESHOLD = 0.75
+_ASSIGNMENT_DISTANCE_THRESHOLD = 0.80
+type _Waveform = NDArray[np.float32]
+type _SpeakerVector = NDArray[np.float32]
+type _Task = Literal["transcribe", "translate"]
+
+
+class _AudioInput(BoundaryModel):
+    """Validated mono samples or a sample-by-channel matrix."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, strict=True)
+
+    waveform: NDArray[np.generic]
+    sample_rate: Annotated[int, Field(gt=0)] = _SAMPLE_RATE
+
+    @field_validator("waveform")
+    @classmethod
+    def _validate_waveform(
+        cls, waveform: NDArray[np.generic]
+    ) -> NDArray[np.generic]:
+        if not (
+            waveform.ndim in (1, 2)
+            and waveform.size
+            and (
+                np.issubdtype(waveform.dtype, np.integer)
+                or np.issubdtype(waveform.dtype, np.floating)
+            )
+        ):
+            raise ValueError(
+                "Waveform must contain mono or multichannel real audio."
+            )
+        return waveform
+
+
+class _PredictionFeatures(BoundaryModel):
+    """Request fields accepted by the Whisper wrapper."""
+
+    model_config = ConfigDict(strict=True)
+
+    audio: _AudioInput
+    task: _Task = "transcribe"
+    language: str | None = None
+    enable_diarization: bool = False
+
+
+class _Segment(BoundaryModel):
+    """Validated text and interval returned by the native transcriber."""
+
+    model_config = ConfigDict(
+        from_attributes=True, strict=True, allow_inf_nan=False
+    )
+
+    start: Annotated[float, Field(ge=0)]
+    end: Annotated[float, Field(ge=0)] | None
+    text: str
+
+    @model_validator(mode="after")
+    def _validate_interval(self) -> _Segment:
+        if self.end is not None and self.end < self.start:
+            raise ValueError("The segment ends before it starts.")
+        return self
+
+
+class _Chunk(TypedDict):
+    timestamp: list[float | None]
+    text: str
+    speaker: NotRequired[str]
+    speaker_embedding: NotRequired[list[float] | None]
+
+
+@runtime_checkable
+class _Transcriber(Protocol):
+    def transcribe(
+        self,
+        audio: _Waveform,
+        /,
+        *,
+        task: _Task,
+        language: str | None,
+        vad_filter: bool,
+    ) -> tuple[Iterable[object], object]: ...
+
+
+@runtime_checkable
+class _WhisperRuntime(Protocol):
+    def WhisperModel(
+        self,
+        *,
+        model_size_or_path: str,
+        device: str,
+        compute_type: str,
+        download_root: str,
+    ) -> object: ...
+
+
+@runtime_checkable
+class _Speaker(Protocol):
+    # WeSpeaker forwards the WAV buffer unchanged to torchaudio.load.
+    def extract_embedding(self, wav: BytesIO, /) -> object: ...
+
+
+@runtime_checkable
+class _SpeakerRuntime(Protocol):
+    def Speaker(self, *, lang: str) -> object: ...
+
+
+class _Clusterer(Protocol):
+    def fit_predict(self, values: _SpeakerVector, /) -> object: ...
+
+
+@runtime_checkable
+class _ClusteringRuntime(Protocol):
+    def AgglomerativeClustering(
+        self,
+        *,
+        n_clusters: int | None,
+        metric: str,
+        linkage: str,
+        distance_threshold: float,
+    ) -> _Clusterer: ...
+
+
+@runtime_checkable
+class _WaveWriter(Protocol):
+    def write(self, file: BytesIO, rate: int, data: _Waveform, /) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Diarization:
+    """Keep the optional native resources alive as one usable backend."""
+
+    segmentation: OnnxSession
+    speaker: _Speaker
+
+
+@dataclass(frozen=True, slots=True)
+class _LoadedWhisper:
+    """Keep the backends of one successful load together for each prediction."""
+
+    transcriber: _Transcriber
+    diarization: _Diarization | None
+
+
+@dataclass(frozen=True, slots=True)
+class WhisperRuntimeStatus:
+    """Observable capabilities of one loaded Whisper generation."""
+
+    diarization_enabled: bool
+    providers: tuple[str, ...]
+
+
+def _requested_segmentation_artifact(compute_type: str) -> str:
+    if compute_type in ("float16", "fp16"):
+        return "onnx/model_fp16.onnx"
+    if compute_type == "int8":
+        return "onnx/model_int8.onnx"
+    return _DEFAULT_SEGMENTATION_PATH
+
+
+def _download_segmentation(directory: Path, compute_type: str) -> str:
+    from huggingface_hub import hf_hub_download
+
+    directory.mkdir(parents=True, exist_ok=True)
+    artifact = _requested_segmentation_artifact(compute_type)
+    try:
+        return hf_hub_download(
+            repo_id=_SEGMENTATION_REPO,
+            filename=artifact,
+            local_dir=str(directory),
+        )
+    except Exception:
+        logger.info("segmentation_artifact_fallback", artifact=artifact)
+        return hf_hub_download(
+            repo_id=_SEGMENTATION_REPO,
+            filename=_DEFAULT_SEGMENTATION_PATH,
+            local_dir=str(directory),
+        )
+
+
+def _create_transcriber(
+    directory: Path, device: str, compute_type: str
+) -> object:
+    runtime = import_module("faster_whisper")
+    if not isinstance(runtime, _WhisperRuntime):
+        raise ModelLoadError(
+            _MODEL_NAME, "faster-whisper has no WhisperModel factory."
+        )
+    directory.mkdir(parents=True, exist_ok=True)
+    return runtime.WhisperModel(
+        model_size_or_path="base",
+        device=device,
+        compute_type=compute_type,
+        download_root=str(directory),
+    )
+
+
+def _create_speaker() -> _Speaker:
+    runtime = import_module("wespeakerruntime")
+    if not isinstance(runtime, _SpeakerRuntime):
+        raise ModelLoadError(_MODEL_NAME, "WeSpeaker has no Speaker factory.")
+    speaker = runtime.Speaker(lang="en")
+    if not isinstance(speaker, _Speaker):
+        raise ModelLoadError(
+            _MODEL_NAME, "WeSpeaker has no embedding interface."
+        )
+    return speaker
+
+
+def _load_diarization(path: str, device: str) -> _Diarization | None:
+    if not Path(path).exists():
+        logger.warning("segmentation_artifact_missing")
+        return None
+    try:
+        speaker = _create_speaker()
+        segmentation = create_session(path, device=device)
+    except ImportError:
+        logger.warning("diarization_dependency_missing")
+        return None
+    return _Diarization(segmentation, speaker)
+
+
+def _prepare_waveform(audio: _AudioInput) -> _Waveform:
+    array = audio.waveform
+    if array.ndim == 1 and audio.sample_rate == _SAMPLE_RATE:
+        waveform = array.astype(np.float32, copy=False)
+    else:
+        if array.dtype.type is np.float32:
+            waveform = _resample_audio(
+                array.astype(np.float32, copy=False), audio.sample_rate
+            )
+        elif array.dtype.type is np.float16:
+            waveform = _resample_audio(
+                array.astype(np.float16, copy=False), audio.sample_rate
+            )
+        elif array.dtype.type is np.longdouble:
+            waveform = _resample_audio(
+                array.astype(np.longdouble, copy=False), audio.sample_rate
+            )
+        else:
+            waveform = _resample_audio(
+                array.astype(np.float64, copy=False), audio.sample_rate
+            )
+    if not np.isfinite(waveform).all():
+        raise SchemaValidationError(
+            _MODEL_NAME, ["audio.waveform must contain finite float32 samples."]
+        )
+    return waveform
+
+
+def _resample_audio(
+    samples: NDArray[np.float16]
+    | NDArray[np.float32]
+    | NDArray[np.float64]
+    | NDArray[np.longdouble],
+    sample_rate: int,
+) -> _Waveform:
+    if samples.ndim == 2:
+        samples = samples.mean(axis=1)
+    if sample_rate != _SAMPLE_RATE:
+        import librosa
+        from librosa.util.exceptions import ParameterError
+
+        try:
+            samples = librosa.resample(
+                y=samples, orig_sr=sample_rate, target_sr=_SAMPLE_RATE
+            )
+        except ParameterError:
+            raise SchemaValidationError(
+                _MODEL_NAME,
+                [
+                    "audio could not be resampled from the supplied waveform and sample rate."
+                ],
+            ) from None
+    return samples.astype(np.float32, copy=False)
+
+
+def _trim_silence(waveform: _Waveform) -> _Waveform:
+    """Retain the interval between the first and last energetic 100 ms frames."""
+    frame_length = _SAMPLE_RATE // 10
+    if not waveform.size:
+        return waveform
+    energies = [
+        float(np.sum(waveform[start : start + frame_length] ** 2))
+        for start in range(0, waveform.size, frame_length)
+    ]
+    threshold = float(np.float32(max(energies)) * 0.1)
+    active_frames = [
+        index for index, energy in enumerate(energies) if energy > threshold
+    ]
+    if not active_frames:
+        return waveform
+    start = active_frames[0] * frame_length
+    end = (active_frames[-1] + 1) * frame_length
+    return waveform[start:end]
+
+
+def _speaker_embedding(
+    speaker: _Speaker, writer: _WaveWriter, waveform: _Waveform
+) -> _SpeakerVector:
+    with BytesIO() as wav:
+        writer.write(wav, _SAMPLE_RATE, waveform)
+        wav.seek(0)
+        raw = speaker.extract_embedding(wav)
+    vector = _as_speaker_vector(raw)
+    norm = float(np.linalg.norm(vector))
+    if not vector.size or not np.isfinite(norm) or norm == 0.0:
+        raise ValueError("WeSpeaker returned an empty or invalid embedding.")
+    return vector / (norm + 1e-8)
+
+
+def _is_numpy_array(raw: object) -> TypeIs[NDArray[np.generic]]:
+    return isinstance(raw, np.ndarray)
+
+
+def _is_list(raw: object) -> TypeIs[list[object]]:
+    return isinstance(raw, list)
+
+
+def _as_speaker_vector(raw: object) -> _SpeakerVector:
+    if _is_numpy_array(raw):
+        if not (
+            np.issubdtype(raw.dtype, np.floating)
+            or np.issubdtype(raw.dtype, np.integer)
+        ):
+            raise ValueError("WeSpeaker returned a non-numeric embedding.")
+        return raw.astype(np.float32, copy=False).reshape(-1)
+    if _is_list(raw):
+        # The pinned runtime returns a NumPy array. Some providers use a list.
+        numbers: list[float] = []
+        for value in raw:
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                raise ValueError("WeSpeaker returned a non-numeric embedding.")
+            numbers.append(value)
+        return np.asarray(numbers, dtype=np.float32)
+    raise ValueError("WeSpeaker did not return an embedding vector.")
+
+
+def _cluster_anchor_embeddings(
+    embeddings: list[_SpeakerVector],
+) -> list[int]:
+    if len(embeddings) == 1:
+        return [0]
+    runtime = import_module("sklearn.cluster")
+    if not isinstance(runtime, _ClusteringRuntime):
+        raise RuntimeError(
+            "scikit-learn does not expose agglomerative clustering."
+        )
+    clusterer = runtime.AgglomerativeClustering(
+        n_clusters=None,
+        metric="cosine",
+        linkage="average",
+        distance_threshold=_CLUSTER_DISTANCE_THRESHOLD,
+    )
+    raw = clusterer.fit_predict(np.stack(embeddings))
+    if (
+        not _is_numpy_array(raw)
+        or raw.shape != (len(embeddings),)
+        or not np.issubdtype(raw.dtype, np.signedinteger)
+    ):
+        raise RuntimeError(
+            "Clustering did not return one integer label per anchor."
+        )
+    return list(raw.astype(np.intp, copy=False))
+
+
+def _speaker_centroids(
+    anchor_indices: list[int], embeddings: dict[int, _SpeakerVector]
+) -> tuple[dict[int, str], dict[str, _SpeakerVector]]:
+    groups: dict[str, list[_SpeakerVector]] = {}
+    assignment: dict[int, str] = {}
+    labels = _cluster_anchor_embeddings(
+        [embeddings[index] for index in anchor_indices]
+    )
+    for index, label in zip(anchor_indices, labels, strict=True):
+        name = f"SPEAKER_{label + 1:02d}"
+        assignment[index] = name
+        groups.setdefault(name, []).append(embeddings[index])
+
+    centroids: dict[str, _SpeakerVector] = {}
+    for name, vectors in groups.items():
+        mean = np.mean(vectors, axis=0, dtype=np.float32)
+        centroids[name] = mean / (float(np.linalg.norm(mean)) + 1e-8)
+    return assignment, centroids
+
+
+def _collect_speaker_embeddings(
+    speaker: _Speaker, segments: list[_Segment], waveform: _Waveform
+) -> tuple[dict[int, _SpeakerVector], list[int]]:
+    """Extract consistent embeddings only for intervals inside the audio buffer."""
+    writer = import_module("scipy.io.wavfile")
+    if not isinstance(writer, _WaveWriter):
+        raise RuntimeError("SciPy does not expose WAV encoding.")
+
+    embeddings: dict[int, _SpeakerVector] = {}
+    anchor_indices: list[int] = []
+    waveform_duration = waveform.size / _SAMPLE_RATE
+    expected_shape: tuple[int, ...] | None = None
+    for index, segment in enumerate(segments):
+        if segment.start >= waveform_duration:
+            continue
+        start = int(segment.start * _SAMPLE_RATE)
+        end_time = (
+            segment.end if segment.end is not None else segment.start + 1.0
+        )
+        end = (
+            waveform.size
+            if end_time >= waveform_duration
+            else int(end_time * _SAMPLE_RATE)
+        )
+        trimmed = _trim_silence(waveform[start:end])
+        duration = trimmed.size / _SAMPLE_RATE
+        if duration < _MIN_SPEAKER_DURATION:
+            continue
+        try:
+            embedding = _speaker_embedding(speaker, writer, trimmed)
+            if expected_shape is not None and embedding.shape != expected_shape:
+                raise ValueError(
+                    "WeSpeaker returned an inconsistent embedding dimension."
+                )
+        except Exception as exc:
+            logger.warning(
+                "speaker_embedding_failed", error_type=type(exc).__name__
+            )
+            continue
+
+        expected_shape = embedding.shape
+        embeddings[index] = embedding
+        if duration >= _MIN_ANCHOR_DURATION:
+            anchor_indices.append(index)
+    return embeddings, anchor_indices
 
 
 class WhisperModel(BaseModel):
-    """Whisper pipeline using faster-whisper, ONNX segmentation, and wespeakerruntime."""
+    """Whisper transcription with optional WeSpeaker embeddings and diarization."""
 
     def __init__(self) -> None:
-        """Initialize the Whisper model wrapper."""
-        self._pipe: Any | None = None
-        self._segmentation_session: OnnxSession | None = None
-        self._embedding_inference: Any | None = None
+        """Initialize an unloaded model."""
+        self._loaded: _LoadedWhisper | None = None
 
     def meta(self) -> ModelMeta:
         """Return the immutable identity of this model."""
@@ -56,382 +510,208 @@ class WhisperModel(BaseModel):
         compute_type: str = "default",
         device: str = "auto",
     ) -> None:
-        """Load the faster-whisper model and ONNX pipelines. Downloads them to artifact_path if missing."""
+        """Load Whisper and the optional diarization backends into the wrapper."""
         try:
-            from faster_whisper import WhisperModel as FasterWhisper
-            from huggingface_hub import hf_hub_download
-        except ImportError as exc:
-            raise ModelLoadError(
-                _MODEL_NAME,
-                "faster-whisper or huggingface_hub is not installed.",
-            ) from exc
-
-        try:
-            os.makedirs(artifact_path, exist_ok=True)
-
-            if compute_type in ["float16", "fp16"]:
-                seg_file_target = "onnx/model_fp16.onnx"
-            elif compute_type == "int8":
-                seg_file_target = "onnx/model_int8.onnx"
-            else:
-                seg_file_target = "onnx/model.onnx"
-
-            whisper_dir = os.path.join(artifact_path, "whisper")
-            os.makedirs(whisper_dir, exist_ok=True)
+            artifacts = Path(artifact_path)
             requested_device = os.getenv("GALADRIL_DEVICE", device).lower()
-            transcription_device = (
-                "cpu" if requested_device == "cpu" else "auto"
+            native_device = "cpu" if requested_device == "cpu" else "auto"
+            transcriber = _create_transcriber(
+                artifacts / "whisper", native_device, compute_type
+            )
+            if not isinstance(transcriber, _Transcriber):
+                raise ModelLoadError(
+                    _MODEL_NAME,
+                    "faster-whisper has no transcription interface.",
+                )
+            segmentation_path = _download_segmentation(
+                artifacts / "diarization", compute_type
             )
 
-            self._pipe = FasterWhisper(
-                model_size_or_path="base",
-                device=transcription_device,
-                compute_type=compute_type,
-                download_root=whisper_dir,
+            diarization = _load_diarization(segmentation_path, device)
+            providers: Sequence[str] = (
+                []
+                if diarization is None
+                else diarization.segmentation.get_providers()
             )
-
-            diarization_dir = os.path.join(artifact_path, "diarization")
-            os.makedirs(diarization_dir, exist_ok=True)
-
-            def safe_download(repo: str, target_file: str, fallback_file: str):
-                """Download model."""
-                try:
-                    return hf_hub_download(
-                        repo_id=repo,
-                        filename=target_file,
-                        local_dir=diarization_dir,
-                    )
-                except Exception:
-                    logger.info(
-                        f"File {target_file} not found in {repo}, falling back to {fallback_file}..."
-                    )
-                    return hf_hub_download(
-                        repo_id=repo,
-                        filename=fallback_file,
-                        local_dir=diarization_dir,
-                    )
-
-            seg_model_path = safe_download(
-                "onnx-community/pyannote-segmentation-3.0",
-                seg_file_target,
-                "onnx/model.onnx",
-            )
-
-            if os.path.exists(seg_model_path):
-                try:
-                    import wespeakerruntime as wespeaker
-
-                    self._segmentation_session = create_session(
-                        seg_model_path, device=device
-                    )
-                    self._embedding_inference = wespeaker.Speaker(lang="en")
-
-                except ImportError:
-                    logger.warning(
-                        "onnxruntime or wespeakerruntime not installed, diarization disabled."
-                    )
-            else:
-                logger.warning("ONNX files missing. Diarization disabled.")
-
+            self._loaded = _LoadedWhisper(transcriber, diarization)
             logger.info(
                 "model_loaded",
                 model_name=_MODEL_NAME,
                 backend="faster-whisper",
-                diarization_enabled=self._segmentation_session is not None,
-                embeddings_enabled=self._embedding_inference is not None,
-                providers=(
-                    self._segmentation_session.get_providers()
-                    if self._segmentation_session is not None
-                    else []
-                ),
+                diarization_enabled=diarization is not None,
+                embeddings_enabled=diarization is not None,
+                providers=providers,
             )
+        except ModelLoadError:
+            raise
         except Exception as exc:
             raise ModelLoadError(_MODEL_NAME, str(exc)) from exc
 
     def download(self, target_path: str, compute_type: str = "default") -> None:
-        """Download the Whisper and diarization artifacts into target_path."""
+        """Download the Whisper and segmentation artifacts into target_path."""
         try:
-            from faster_whisper import WhisperModel as FasterWhisper
-            from huggingface_hub import hf_hub_download
-        except ImportError as exc:
-            raise ModelLoadError(
-                _MODEL_NAME,
-                "faster-whisper or huggingface_hub is not installed.",
-            ) from exc
-
-        try:
-            Path(target_path).mkdir(parents=True, exist_ok=True)
-
-            whisper_dir = os.path.join(target_path, "whisper")
-            os.makedirs(whisper_dir, exist_ok=True)
-            FasterWhisper(
-                model_size_or_path="base",
-                device="cpu",
-                compute_type=compute_type,
-                download_root=whisper_dir,
-            )
-
-            diarization_dir = os.path.join(target_path, "diarization")
-            os.makedirs(diarization_dir, exist_ok=True)
-
-            if compute_type in ["float16", "fp16"]:
-                seg_file_target = "onnx/model_fp16.onnx"
-            elif compute_type == "int8":
-                seg_file_target = "onnx/model_int8.onnx"
-            else:
-                seg_file_target = "onnx/model.onnx"
-
-            try:
-                hf_hub_download(
-                    repo_id="onnx-community/pyannote-segmentation-3.0",
-                    filename=seg_file_target,
-                    local_dir=diarization_dir,
-                )
-            except Exception:
-                hf_hub_download(
-                    repo_id="onnx-community/pyannote-segmentation-3.0",
-                    filename="onnx/model.onnx",
-                    local_dir=diarization_dir,
-                )
+            artifacts = Path(target_path)
+            _create_transcriber(artifacts / "whisper", "cpu", compute_type)
+            _download_segmentation(artifacts / "diarization", compute_type)
+        except ModelLoadError:
+            raise
         except Exception as exc:
             raise ModelLoadError(_MODEL_NAME, str(exc)) from exc
 
     def cleanup(self) -> None:
-        """Release models and memory."""
-        self._pipe = None
-        self._segmentation_session = None
-        self._embedding_inference = None
+        """Release the active backends once any in-flight call finishes."""
+        self._loaded = None
         logger.info("model_cleaned_up", model_name=_MODEL_NAME)
 
-    def predict(self, request: PredictionRequest) -> PredictionResult:
-        """Run inference on the raw audio waveform."""
-        self._ensure_loaded()
+    def runtime_status(self) -> WhisperRuntimeStatus | None:
+        """Report ONNX providers and diarization support, or None when unloaded."""
+        loaded = self._loaded
+        if loaded is None:
+            return None
 
-        audio_data = request.features.get("audio")
-        if (
-            not audio_data
-            or not isinstance(audio_data, dict)
-            or "waveform" not in audio_data
-        ):
+        diarization = loaded.diarization
+        return WhisperRuntimeStatus(
+            diarization_enabled=diarization is not None,
+            providers=(
+                tuple(diarization.segmentation.get_providers())
+                if diarization is not None
+                else ()
+            ),
+        )
+
+    def predict(self, request: PredictionRequest) -> PredictionResult:
+        """Run inference on a mono waveform or a sample-by-channel matrix.
+
+        Keep the selected backends alive for the duration of this call. The
+        caller must keep the waveform stable while inference reads it.
+
+        Raises:
+            ModelLoadError: Whisper has not been loaded.
+            SchemaValidationError: The request fails the audio feature contract.
+            RuntimeError: Native preprocessing, transcription or diarization fails.
+        """
+        loaded = self._loaded
+        if loaded is None:
+            raise ModelLoadError(_MODEL_NAME, "Model is not loaded.")
+        try:
+            features = _PredictionFeatures.model_validate(
+                dict(request.features)
+            )
+        except ValidationError as exc:
             raise SchemaValidationError(
                 _MODEL_NAME,
                 [
-                    "Feature 'audio' must be a dict containing 'waveform' (NumPy array) and 'sample_rate' (int)."
+                    f"{'.'.join(map(str, issue['loc']))}: {issue['msg']}"
+                    for issue in exc.errors(
+                        include_url=False,
+                        include_input=False,
+                        include_context=False,
+                    )
                 ],
-            )
-
-        raw_waveform = audio_data["waveform"]
-        orig_sr = audio_data.get("sample_rate", 16000)
-
-        enable_diarization = request.features.get("enable_diarization", False)
-        task = request.features.get("task", "transcribe")
-        language = request.features.get("language")
+            ) from None
 
         try:
-            import librosa
-
-            if len(raw_waveform.shape) > 1:
-                raw_waveform = raw_waveform.mean(axis=1)
-
-            if orig_sr != 16000:
-                waveform_16k = librosa.resample(
-                    y=raw_waveform, orig_sr=orig_sr, target_sr=16000
-                )
-            else:
-                waveform_16k = raw_waveform
-
-            waveform_16k = waveform_16k.astype(np.float32)
-
-            segments_gen, info = self._pipe.transcribe(
-                waveform_16k, task=task, language=language, vad_filter=True
+            waveform = _prepare_waveform(features.audio)
+            native_segments, info = loaded.transcriber.transcribe(
+                waveform,
+                task=features.task,
+                language=features.language,
+                vad_filter=True,
             )
-
-            chunks = []
-            full_text = ""
-            for segment in segments_gen:
-                chunks.append(
-                    {
-                        "timestamp": [segment.start, segment.end],
-                        "text": segment.text,
-                    }
+            try:
+                segments = [
+                    _Segment.model_validate(segment)
+                    for segment in native_segments
+                ]
+            except ValidationError:
+                raise RuntimeError(
+                    "Whisper returned an invalid transcript segment."
+                ) from None
+            chunks: list[_Chunk] = [
+                {
+                    "timestamp": [segment.start, segment.end],
+                    "text": segment.text,
+                }
+                for segment in segments
+            ]
+            if features.enable_diarization and chunks:
+                self._annotate_diarization(
+                    chunks, segments, waveform, loaded.diarization
                 )
-                full_text += segment.text + " "
-
-            full_text = full_text.strip()
-
-            if enable_diarization and chunks:
-                chunks = self._align_diarization(chunks, waveform=waveform_16k)
-
+            language: object = getattr(info, "language", None)
             return PredictionResult(
                 model_name=_MODEL_NAME,
                 model_version=_MODEL_VERSION,
                 prediction={
-                    "text": full_text,
+                    "text": " ".join(
+                        segment.text for segment in segments
+                    ).strip(),
                     "chunks": chunks,
-                    "language": info.language
-                    if hasattr(info, "language")
-                    else language,
+                    "language": language
+                    if isinstance(language, str)
+                    else features.language,
                 },
                 confidence=1.0,
             )
+        except SchemaValidationError:
+            raise
         except Exception as exc:
-            raise RuntimeError(f"Whisper inference failed: {exc}") from exc
+            raise RuntimeError("Whisper inference failed.") from exc
 
-    def _align_diarization(
-        self, chunks: list[dict[str, Any]], waveform: np.ndarray
-    ) -> list[dict[str, Any]]:
-        """Align Whisper chunks using Anchor Clustering and Energy Trimming."""
-        import io
-
-        import numpy as np
-        import scipy.io.wavfile as wavfile
-        from scipy.spatial.distance import cdist
-        from sklearn.cluster import AgglomerativeClustering
-
-        sr = 16000
-        MIN_ANCHOR_DURATION = 1.5
-
-        chunk_embeddings = {}
-        anchor_indices = []
-        anchor_embeddings = []
-
-        for i, chunk in enumerate(chunks):
-            start, end = chunk["timestamp"]
-            if end is None:
-                end = start + 1.0
-
-            start_sample = int(start * sr)
-            end_sample = int(end * sr)
-            chunk_waveform = waveform[start_sample:end_sample]
-
-            if len(chunk_waveform) > 0:
-                frame_length = int(0.1 * sr)
-                energies = np.array(
-                    [
-                        np.sum(chunk_waveform[j : j + frame_length] ** 2)
-                        for j in range(0, len(chunk_waveform), frame_length)
-                    ]
-                )
-                if len(energies) > 0:
-                    threshold = np.max(energies) * 0.1
-                    valid_frames = np.where(energies > threshold)[0]
-
-                    if len(valid_frames) > 0:
-                        trim_start = valid_frames[0] * frame_length
-                        trim_end = (valid_frames[-1] + 1) * frame_length
-                        chunk_waveform = chunk_waveform[trim_start:trim_end]
-
-            duration = len(chunk_waveform) / sr
-
-            if duration < 0.4:
-                continue
-
-            if self._embedding_inference:
-                wav_buffer = io.BytesIO()
-                wavfile.write(wav_buffer, sr, chunk_waveform)
-                wav_buffer.seek(0)
-
-                try:
-                    emb = self._embedding_inference.extract_embedding(
-                        wav_buffer
-                    )
-                    if isinstance(emb, list):
-                        emb = np.array(emb)
-
-                    emb = emb.flatten()
-                    emb = emb / (np.linalg.norm(emb) + 1e-8)
-
-                    chunk_embeddings[i] = emb
-
-                    if duration >= MIN_ANCHOR_DURATION:
-                        anchor_indices.append(i)
-                        anchor_embeddings.append(emb)
-
-                except Exception as e:
-                    logger.warning(f"Failed to extract embedding: {e}")
-
-        if not anchor_embeddings and chunk_embeddings:
-            anchor_indices = list(chunk_embeddings.keys())
-            anchor_embeddings = list(chunk_embeddings.values())
-
-        if not anchor_embeddings:
-            for chunk in chunks:
-                chunk.update({"speaker": "UNKNOWN", "speaker_embedding": None})
-            return chunks
-
-        X = np.array(anchor_embeddings)
-        DISTANCE_THRESHOLD = 0.75
-
-        clusterer = AgglomerativeClustering(
-            n_clusters=None,
-            metric="cosine",
-            linkage="average",
-            distance_threshold=DISTANCE_THRESHOLD,
+    @staticmethod
+    def _annotate_diarization(
+        chunks: list[_Chunk],
+        segments: list[_Segment],
+        waveform: _Waveform,
+        diarization: _Diarization | None,
+    ) -> None:
+        """Attach cluster identities while preserving transcription and order."""
+        embeddings, anchor_indices = (
+            ({}, [])
+            if diarization is None
+            else _collect_speaker_embeddings(
+                diarization.speaker, segments, waveform
+            )
         )
-        labels = clusterer.fit_predict(X)
 
-        speaker_embs_groups = {}
-        anchor_assignments = {}
+        if not embeddings:
+            for chunk in chunks:
+                chunk["speaker"] = "UNKNOWN"
+                chunk["speaker_embedding"] = None
+            return
 
-        for idx, label in enumerate(labels):
-            spk = f"SPEAKER_{label + 1:02d}"
-            original_chunk_idx = anchor_indices[idx]
-            anchor_assignments[original_chunk_idx] = spk
+        assignment, centroids = _speaker_centroids(
+            anchor_indices or list(embeddings), embeddings
+        )
+        from scipy.spatial.distance import cdist
 
-            if spk not in speaker_embs_groups:
-                speaker_embs_groups[spk] = []
-            speaker_embs_groups[spk].append(anchor_embeddings[idx])
-
-        speaker_centroids = {}
-        centroid_matrix = []
-        speaker_names = []
-
-        for spk, embs in speaker_embs_groups.items():
-            mean_emb = np.mean(embs, axis=0)
-            centroid = mean_emb / (np.linalg.norm(mean_emb) + 1e-8)
-            speaker_centroids[spk] = centroid
-            centroid_matrix.append(centroid)
-            speaker_names.append(spk)
-
-        centroid_matrix = np.array(centroid_matrix)
-
-        aligned_chunks = []
-        last_known_speaker = "UNKNOWN"
-
-        for i, chunk in enumerate(chunks):
-            if i in anchor_assignments:
-                assigned_spk = anchor_assignments[i]
-            elif i in chunk_embeddings:
-                emb = chunk_embeddings[i].reshape(1, -1)
-                distances = cdist(emb, centroid_matrix, metric="cosine")[0]
-                closest_idx = np.argmin(distances)
-
-                if distances[closest_idx] < 0.80:
-                    assigned_spk = speaker_names[closest_idx]
-                else:
-                    assigned_spk = last_known_speaker
-            else:
-                assigned_spk = last_known_speaker
-
-            last_known_speaker = assigned_spk
-
-            final_emb_list = (
-                speaker_centroids[assigned_spk].tolist()
-                if assigned_spk in speaker_centroids
-                else None
+        names = list(centroids)
+        matrix = np.stack(list(centroids.values()))
+        speaker_embeddings: dict[str, list[float]] = {
+            name: [float(value) for value in centroid.flat]
+            for name, centroid in centroids.items()
+        }
+        last_speaker = "UNKNOWN"
+        for index, chunk in enumerate(chunks):
+            name = assignment.get(index)
+            if (
+                name is None
+                and (embedding := embeddings.get(index)) is not None
+            ):
+                distances = cdist(
+                    embedding.reshape(1, -1), matrix, metric="cosine"
+                ).ravel()
+                if float(distances.min()) < _ASSIGNMENT_DISTANCE_THRESHOLD:
+                    name = names[int(np.argmin(distances))]
+            last_speaker = name if name is not None else last_speaker
+            chunk["speaker"] = last_speaker
+            centroid = speaker_embeddings.get(last_speaker)
+            chunk["speaker_embedding"] = (
+                centroid.copy() if centroid is not None else None
             )
 
-            chunk_data = {
-                "timestamp": chunk["timestamp"],
-                "text": chunk["text"],
-                "speaker": assigned_spk,
-                "speaker_embedding": final_emb_list,
-            }
-            aligned_chunks.append(chunk_data)
-
-        return aligned_chunks
-
     def input_schema(self) -> ModelSchema:
+        """Describe the validated Whisper features without serializing arrays."""
         return {
             "type": "object",
             "required": ["audio"],
@@ -442,24 +722,30 @@ class WhisperModel(BaseModel):
                         "waveform": {
                             "description": "NumPy ndarray of the audio"
                         },
-                        "sample_rate": {"type": "integer"},
+                        "sample_rate": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "default": _SAMPLE_RATE,
+                        },
                     },
                 },
-                "task": {"type": "string"},
-                "language": {"type": "string"},
+                "task": {
+                    "type": "string",
+                    "enum": ["transcribe", "translate"],
+                    "default": "transcribe",
+                },
+                "language": {"type": ["string", "null"]},
                 "enable_diarization": {"type": "boolean", "default": False},
             },
         }
 
     def output_schema(self) -> ModelSchema:
+        """Describe named transcription and optional diarization outputs."""
         return {
             "type": "object",
             "properties": {
                 "text": {"type": "string"},
                 "chunks": {"type": "array"},
+                "language": {"type": ["string", "null"]},
             },
         }
-
-    def _ensure_loaded(self) -> None:
-        if self._pipe is None:
-            raise ModelLoadError(_MODEL_NAME, "Model is not loaded.")

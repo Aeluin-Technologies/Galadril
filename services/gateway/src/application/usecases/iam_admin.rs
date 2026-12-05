@@ -16,7 +16,9 @@ use crate::application::usecases::audit::{
 use crate::application::usecases::authorization::{
     Authorization, Permission, QueryContext, validate_cedar_policy,
 };
-use crate::application::usecases::identity::IdentityService;
+use crate::application::usecases::identity::{
+    IdentityService, IdentityUnavailable,
+};
 use crate::domain::directory_label::{
     DirectorySubject, validate_display_name,
 };
@@ -125,6 +127,9 @@ pub(crate) mod tests {
     use super::*;
     use crate::application::ports::iam_store::{
         IamRole, IamUser, RoleAssignment, UserMutationDenied,
+    };
+    use crate::application::ports::user_directory::{
+        UserDirectory, UserStatus,
     };
     use crate::application::test_support::{
         AuthorizationDecision, TestAuthorization, audit, identity,
@@ -433,7 +438,28 @@ pub(crate) mod tests {
 
     struct MemoryAccessStore {
         tuples: Vec<AccessTuple>,
-        writes: Mutex<Vec<AccessTuple>>,
+        writes: Mutex<Vec<(String, AccessTuple, bool)>>,
+    }
+
+    struct GrantDirectory;
+
+    #[async_trait::async_trait]
+    impl UserDirectory for GrantDirectory {
+        async fn get_user_status(
+            &self,
+            tenant: &str,
+            user: &str,
+        ) -> Result<UserStatus> {
+            Ok(match (tenant, user) {
+                ("tenant_a", "admin") => UserStatus::Active,
+                ("tenant_a", "suspended") => UserStatus::Disabled,
+                ("tenant_b", "foreign") => UserStatus::Active,
+                ("tenant_a", "directory-error") => {
+                    bail!("Directory unavailable")
+                },
+                _ => UserStatus::NotFound,
+            })
+        }
     }
 
     struct DirectoryAuthorization;
@@ -512,16 +538,103 @@ pub(crate) mod tests {
 
         async fn set(
             &self,
-            _: &str,
+            tenant: &str,
             tuple: &AccessTuple,
-            _: bool,
+            enabled: bool,
         ) -> Result<()> {
             self.writes
                 .lock()
                 .map_err(|error| anyhow!("access fixture lock: {error}"))?
-                .push(tuple.clone());
+                .push((tenant.to_owned(), tuple.clone(), enabled));
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn iam_revocation_can_remove_grants_from_a_suspended_tenant_user()
+    -> Result<()> {
+        let access = Arc::new(MemoryAccessStore {
+            tuples: Vec::new(),
+            writes: Mutex::default(),
+        });
+        let authorization =
+            TestAuthorization::new(AuthorizationDecision::Allow);
+        let (audit, _) = audit();
+        let service = IamAdminService::new(
+            Arc::new(MemoryIamStore::default()),
+            Arc::new(IdentityService::new(Arc::new(GrantDirectory))),
+            authorization.clone(),
+            audit,
+        )
+        .with_access_store(access.clone());
+        let ctx = QueryContext::default();
+        let tuple = AccessTuple {
+            resource_type: "document".into(),
+            resource_id: "report".into(),
+            relation: "reader".into(),
+            subject_type: "user".into(),
+            subject_id: "suspended".into(),
+            subject_relation: String::new(),
+        };
+        for (actor, subject, enabled, expected) in [
+            ("admin", "suspended", false, true),
+            ("admin", "suspended", true, false),
+            ("admin", "foreign", false, false),
+            ("admin", "directory-error", false, false),
+            ("suspended", "suspended", false, false),
+        ] {
+            let resource_result = service
+                .set_resource_access(
+                    "tenant_a",
+                    actor,
+                    &ctx,
+                    &AccessTuple {
+                        subject_id: subject.into(),
+                        ..tuple.clone()
+                    },
+                    enabled,
+                )
+                .await;
+            let group_result = service
+                .set_data_domain_grant(
+                    "tenant_a",
+                    actor,
+                    &ctx,
+                    DataDomainGrantRequest {
+                        group_id: "sales",
+                        subject_user_id: subject,
+                        grant: DataDomainGrant::Read,
+                        enabled,
+                    },
+                )
+                .await;
+            assert_eq!(
+                (resource_result.is_ok(), group_result.is_ok()),
+                (expected, expected),
+                "resource and group for {actor}/{subject}"
+            );
+        }
+        assert_eq!(
+            *access
+                .writes
+                .lock()
+                .map_err(|error| anyhow!("access fixture lock: {error}"))?,
+            [("tenant_a".into(), tuple, false)]
+        );
+        let mutations = authorization
+            .mutations
+            .lock()
+            .map_err(|error| anyhow!("authorization fixture lock: {error}"))?;
+        let [mutation] = mutations.as_slice() else {
+            bail!("Expected exactly one group relationship removal");
+        };
+        assert_eq!(mutation.operation, "delete");
+        assert_eq!(mutation.resource_type, "group");
+        assert_eq!(mutation.resource_id, "tenant_a/sales");
+        assert_eq!(mutation.relation, "reader");
+        assert_eq!(mutation.subject_type, "user");
+        assert_eq!(mutation.subject_id, "suspended");
+        Ok(())
     }
 
     #[tokio::test]
@@ -1440,7 +1553,34 @@ impl IamAdminService {
         }
     }
 
+    async fn verify_user_grant_subject(
+        &self,
+        tenant: &str,
+        user: &str,
+        enabled: bool,
+    ) -> Result<()> {
+        match self.identity.verify_user(tenant, user).await {
+            // A disabled directory entry still belongs to the tenant. Remove
+            // its grants before it can be reactivated.
+            Err(error)
+                if !enabled &&
+                    error.downcast_ref::<IdentityUnavailable>() ==
+                        Some(&IdentityUnavailable::Disabled) =>
+            {
+                Ok(())
+            },
+            result => result,
+        }
+    }
+
     /// Modifies only existing tenant resources and current tenant principals.
+    ///
+    /// A suspended user may lose a grant and cannot receive one.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid tuples, unavailable principals or resources, denied
+    /// administration, and authorization, storage or audit failures.
     pub async fn set_resource_access(
         &self,
         tenant: &str,
@@ -1464,7 +1604,12 @@ impl IamAdminService {
             .await?;
         let result = async {
             if tuple.subject_type == "user" {
-                self.identity.verify_user(tenant, &tuple.subject_id).await?;
+                self.verify_user_grant_subject(
+                    tenant,
+                    &tuple.subject_id,
+                    enabled,
+                )
+                .await?;
             } else {
                 anyhow::ensure!(
                     self.iam.role_exists(tenant, &tuple.subject_id).await?,
@@ -1759,6 +1904,13 @@ impl IamAdminService {
 
     /// Delegates one bounded data-domain grant after tenant-admin
     /// authorization.
+    ///
+    /// Revocation also accepts suspended subjects within that tenant.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an invalid group, denied administration, an unavailable
+    /// subject, or an authorization or audit failure.
     pub async fn set_data_domain_grant(
         &self,
         tenant_id: &str,
@@ -1781,8 +1933,11 @@ impl IamAdminService {
             )
             .await?;
         if let Err(error) = self
-            .identity
-            .verify_user(tenant_id, request.subject_user_id)
+            .verify_user_grant_subject(
+                tenant_id,
+                request.subject_user_id,
+                request.enabled,
+            )
             .await
         {
             operation.denied("subject_identity_denied").await?;

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Sequence
 from pathlib import PurePosixPath
-from typing import TypedDict, TypeIs, cast
+from sys import float_info
+from typing import Protocol, TypedDict, TypeGuard, TypeIs, cast
 
 import cv2
 import numpy as np
@@ -17,6 +19,8 @@ from structlog.stdlib import get_logger
 logger = get_logger(__name__)
 _JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 _SOURCE_OBJECT = TypeAdapter(dict[str, JsonValue])
+_DOCUMENT_SOURCE_ID = re.compile(r"[0-9a-f]{32}")
+_DOCUMENT_CHECKSUM = re.compile(r"[0-9a-f]{64}")
 
 
 def source_metadata(payload: object) -> dict[str, JsonValue]:
@@ -62,12 +66,18 @@ class _DocumentEvidence(TypedDict):
 def document_evidence(payload: object) -> list[_DocumentEvidence] | None:
     """Preserve exact document provenance supplied by the source.
 
+    Args:
+        payload: Source object with an optional binding or list of bindings.
+
+    Returns:
+        Unique source and checksum pairs in source order, or None when no
+        document evidence was supplied.
+
     Raises:
-        ValueError: A binding is missing a canonical source ID or checksum.
+        ValueError: If the evidence count, binding fields, or lowercase
+            hexadecimal identifiers are invalid.
     """
-    if not _is_object_dict(payload):
-        return None
-    if "document_evidence" not in payload:
+    if not _is_object_dict(payload) or "document_evidence" not in payload:
         return None
     value = payload["document_evidence"]
     items = value if _is_object_list(value) else [value]
@@ -76,18 +86,17 @@ def document_evidence(payload: object) -> list[_DocumentEvidence] | None:
 
     bindings: dict[tuple[str, str], _DocumentEvidence] = {}
     for item in items:
-        if not _is_object_dict(item):
-            raise ValueError("Invalid document evidence binding")
-        if item.keys() != {"source_id", "checksum"}:
+        if not _is_object_dict(item) or item.keys() != {
+            "source_id",
+            "checksum",
+        }:
             raise ValueError("Invalid document evidence binding")
         source_id, checksum = item["source_id"], item["checksum"]
         if (
             not isinstance(source_id, str)
             or not isinstance(checksum, str)
-            or len(source_id) != 32
-            or len(checksum) != 64
-            or any(char not in "0123456789abcdef" for char in source_id)
-            or any(char not in "0123456789abcdef" for char in checksum)
+            or _DOCUMENT_SOURCE_ID.fullmatch(source_id) is None
+            or _DOCUMENT_CHECKSUM.fullmatch(checksum) is None
         ):
             raise ValueError("Invalid document evidence identifier")
         bindings[(source_id, checksum)] = {
@@ -144,38 +153,77 @@ _TEXT_PAYLOAD_KEYS = (
 )
 
 
+class _ArrayDimensions(Protocol):
+    """NumPy array metadata available before vector conversion."""
+
+    @property
+    def size(self) -> int: ...
+
+    @property
+    def dtype(self) -> object: ...
+
+
+def _is_numpy_array(value: object) -> TypeGuard[_ArrayDimensions]:
+    """Read array dimensions and dtype without assuming a scalar representation."""
+    return isinstance(value, np.ndarray)
+
+
+def _check_embedding_dimension(current_dim: int, expected_dim: int) -> None:
+    """Reject vectors larger than the target storage dimension."""
+    if current_dim > expected_dim:
+        raise ValueError(
+            f"Embedding dimension {current_dim} exceeds maximum allowed limit of {expected_dim}."
+        )
+
+
 def pad_embedding_if_needed(
     vector: object, expected_dim: int = 1024
 ) -> list[float] | None:
-    """Pads 1D numerical embeddings with zero elements to match target array dims.
+    """Align a finite model embedding to the PostgreSQL vector dimension.
+
+    Reject oversized NumPy arrays before conversion can allocate a new buffer.
 
     Args:
-        vector: Input list or numeric array.
-        expected_dim: Required fixed output array sizing.
+        vector: Input list or numeric array in model component order.
+        expected_dim: Required output dimension.
 
     Returns:
-        A padded list representation or None if input evaluates blank.
+        Flattened float32 components with trailing zeroes, or None for absent input.
+
+    Raises:
+        ValueError: The input cannot form a finite float32 vector of the target size.
     """
     if vector is None:
         return None
 
-    v_arr = np.asarray(vector, dtype=np.float32)
-    if v_arr.ndim != 1:
-        v_arr = v_arr.ravel()
+    source_array = vector if _is_numpy_array(vector) else None
+    if source_array is not None:
+        _check_embedding_dimension(source_array.size, expected_dim)
 
-    current_dim = v_arr.shape[0]
-    if current_dim == expected_dim:
-        return cast(list[float], v_arr.tolist())
+    try:
+        if source_array is not None and source_array.dtype == np.float32:
+            components = np.asarray(vector, dtype=np.float32)
+        else:
+            with np.errstate(over="raise"):
+                components = np.asarray(vector, dtype=np.float32)
+    except (FloatingPointError, OverflowError):
+        raise ValueError(
+            "Embedding must contain finite float32 values"
+        ) from None
 
+    current_dim = components.size
+    if source_array is None:
+        _check_embedding_dimension(current_dim, expected_dim)
+    if not np.isfinite(components).all():
+        raise ValueError("Embedding must contain finite float32 values")
+
+    if components.ndim != 1:
+        components = components.ravel()
+    aligned = cast(list[float], components.tolist())
     if current_dim < expected_dim:
-        pad_size = expected_dim - current_dim
-        padded = [float(value) for value in v_arr]
-        padded.extend([0.0] * pad_size)
-        return padded
+        aligned.extend([0.0] * (expected_dim - current_dim))
 
-    raise ValueError(
-        f"Embedding dimension {current_dim} exceeds maximum allowed limit of {expected_dim}."
-    )
+    return aligned
 
 
 def vector_dimensions(postgres_config: object) -> int:
@@ -442,6 +490,19 @@ def extract_embedding_items(
     return extracted
 
 
+def _bounded_spatial_value(
+    value: object, minimum: float, maximum: float
+) -> float | None:
+    """Project a finite JSON number without treating booleans as measurements."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not minimum <= value <= maximum
+    ):
+        return None
+    return float(value)
+
+
 def build_state_value(
     item: dict[str, object],
     *,
@@ -449,7 +510,22 @@ def build_state_value(
     model_name: str,
     event_id: str,
 ) -> dict[str, JsonValue]:
-    """Generates a sanitized state object mapping metrics of extracted entities."""
+    """Projects model evidence into an entity state with JSON values.
+
+    Args:
+        item: Resolved entity evidence from one model result.
+        modality: Normalized modality of the measurement.
+        model_name: Model that produced the evidence.
+        event_id: Observation identifier for the state.
+
+    Returns:
+        State fields with bounded scalar evidence. WGS84 coordinates are
+        emitted together when both are valid. Nonnegative finite accuracy is
+        retained independently.
+
+    Raises:
+        ValidationError: A selected field cannot be represented as JSON.
+    """
     state_value: dict[str, JsonValue] = {
         "modality": modality,
         "model_name": model_name,
@@ -483,16 +559,19 @@ def build_state_value(
             state_value[key] = _JSON_VALUE.validate_python(value)
     spatial = item.get("spatial")
     if _is_object_dict(spatial):
-        latitude = spatial.get("latitude")
-        longitude = spatial.get("longitude")
-        accuracy = spatial.get("accuracy_meters")
-        if isinstance(latitude, (int, float)) and isinstance(
-            longitude, (int, float)
-        ):
-            state_value["lat"] = float(latitude)
-            state_value["lon"] = float(longitude)
-        if isinstance(accuracy, (int, float)):
-            state_value["accuracy_meters"] = float(accuracy)
+        latitude = _bounded_spatial_value(spatial.get("latitude"), -90.0, 90.0)
+        longitude = _bounded_spatial_value(
+            spatial.get("longitude"), -180.0, 180.0
+        )
+        if latitude is not None and longitude is not None:
+            state_value["lat"] = latitude
+            state_value["lon"] = longitude
+        accuracy = _bounded_spatial_value(
+            spatial.get("accuracy_meters"), 0.0, float_info.max
+        )
+        if accuracy is not None:
+            state_value["accuracy_meters"] = accuracy
+
     metadata = item.get("metadata")
     if isinstance(metadata, dict) and metadata:
         state_value["metadata"] = _JSON_VALUE.validate_python(metadata)

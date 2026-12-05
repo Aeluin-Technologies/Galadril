@@ -1,13 +1,15 @@
 """Plugin choices use the same validation and model runtime as native features."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
 import pytest
+from galadril_pipeline.branching import RoutingDecision
 from galadril_pipeline.capabilities import Capability
 from galadril_plugins import PluginRegistry
 from galadril_plugins.registry import Binding, PluginManifest
-from galadril_scribe.contracts import Settings
+from galadril_scribe.contracts import ModelCatalog, ModelConfig, Settings
 from galadril_scribe.runtime import Runtime, create_app
 from pydantic import SecretStr
 from pydantic_ai.models.test import TestModel
@@ -22,7 +24,9 @@ def anyio_backend() -> str:
 def settings() -> Settings:
     return Settings(
         gateway_tools_url="http://gateway/internal/chat/tools",
-        models={"local": {"model": "local", "base_url": "http://model/v1"}},
+        models={
+            "local": ModelConfig(model="local", base_url="http://model/v1")
+        },
         default_model="local",
     )
 
@@ -118,22 +122,22 @@ async def test_plugin_scribe_model_is_selectable_and_can_route_with_native_fallb
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from galadril_plugins import registry as module
-    from galadril_scribe.contracts import ModelConfig
     from galadril_scribe.plugins import RegisteredModel
 
     model = TestModel(custom_output_args={"branch": "legal"}, call_tools=[])
-    monkeypatch.setattr(
-        module,
-        "_load",
-        lambda path: (
-            lambda client: RegisteredModel(
-                model=model,
-                config=ModelConfig(
-                    model="fixture-model", base_url="http://fixture-model/v1"
-                ),
-            )
-        ),
-    )
+
+    def factory(_client: httpx.AsyncClient) -> RegisteredModel:
+        return RegisteredModel(
+            model=model,
+            config=ModelConfig(
+                model="fixture-model", base_url="http://fixture-model/v1"
+            ),
+        )
+
+    def load(_location: str) -> Callable[[httpx.AsyncClient], RegisteredModel]:
+        return factory
+
+    monkeypatch.setattr(module, "_load", load)
     plugins = PluginRegistry.from_manifests(
         (
             {
@@ -178,10 +182,12 @@ async def test_plugin_scribe_model_is_selectable_and_can_route_with_native_fallb
             transport=httpx.ASGITransport(app=create_app(runtime)),
             base_url="http://scribe",
         ) as api:
-            catalog = await api.get("/models")
+            response = await api.get("/models")
+            assert response.status_code == 200
+            catalog = ModelCatalog.model_validate_json(response.content)
             assert any(
-                item["alias"] == "fixture.model.classifier"
-                for item in catalog.json()["models"]
+                item.alias == "fixture.model.classifier"
+                for item in catalog.models
             )
             response = await api.post(
                 "/pipeline/route",
@@ -193,7 +199,13 @@ async def test_plugin_scribe_model_is_selectable_and_can_route_with_native_fallb
                 },
             )
             assert response.status_code == 200
-            assert response.json()["model_alias"] == "fixture.model.classifier"
+            assert RoutingDecision.model_validate_json(
+                response.content
+            ) == RoutingDecision(
+                branch="legal",
+                model_alias="fixture.model.classifier",
+                fallback=False,
+            )
             runtime.models.pop("fixture.model.classifier")
             response = await api.post(
                 "/pipeline/route",
@@ -206,8 +218,11 @@ async def test_plugin_scribe_model_is_selectable_and_can_route_with_native_fallb
                 },
             )
             assert response.status_code == 200
-            assert response.json()["model_alias"] == "local"
-            assert response.json()["fallback"] is True
+            assert RoutingDecision.model_validate_json(
+                response.content
+            ) == RoutingDecision(
+                branch="other", model_alias="local", fallback=True
+            )
 
 
 @pytest.mark.anyio
@@ -240,7 +255,6 @@ async def test_broken_plugin_never_enters_runtime_catalogs(
     failure: str,
 ) -> None:
     from galadril_plugins import registry as module
-    from galadril_scribe.contracts import ModelConfig
     from galadril_scribe.plugins import RegisteredModel
 
     manifests: list[PluginManifest] = []
@@ -320,7 +334,7 @@ async def test_broken_plugin_never_enters_runtime_catalogs(
                 raise ModuleNotFoundError("private deployment detail")
             return FunctionToolset
 
-        def factory(client: httpx.AsyncClient) -> RegisteredModel | object:
+        def factory(_client: httpx.AsyncClient) -> object:
             if broken and (
                 failure == "model-init"
                 or failure == "partial-model"
@@ -340,10 +354,11 @@ async def test_broken_plugin_never_enters_runtime_catalogs(
 
         return factory
 
+    def plugin_resources(package: str) -> Path:
+        return tmp_path / package.rsplit(".", 1)[-1]
+
     monkeypatch.setattr(module, "_load", load)
-    monkeypatch.setattr(
-        module, "files", lambda name: tmp_path / name.rsplit(".", 1)[-1]
-    )
+    monkeypatch.setattr(module, "files", plugin_resources)
     plugins = PluginRegistry(manifests)
     async with httpx.AsyncClient() as client:
         runtime = Runtime(
@@ -363,6 +378,13 @@ async def test_broken_plugin_never_enters_runtime_catalogs(
             transport=httpx.ASGITransport(app=create_app(runtime)),
             base_url="http://scribe",
         ) as api:
+            listing = await api.get("/models")
+            assert listing.status_code == 200
+            catalog = ModelCatalog.model_validate_json(listing.content)
+            aliases = {entry.alias for entry in catalog.models}
+            assert "healthy.model.example" in aliases
+            assert not any(alias.startswith("broken.") for alias in aliases)
+
             response = await api.post(
                 "/pipeline/route",
                 json={
@@ -373,7 +395,13 @@ async def test_broken_plugin_never_enters_runtime_catalogs(
                 },
             )
             assert response.status_code == 200
-            assert response.json()["model_alias"] == "healthy.model.example"
+            assert RoutingDecision.model_validate_json(
+                response.content
+            ) == RoutingDecision(
+                branch="match",
+                model_alias="healthy.model.example",
+                fallback=False,
+            )
 
 
 if __name__ == "__main__":
@@ -520,7 +548,7 @@ async def test_private_chat_projects_provider_context_before_generation(
         self: RedactionRuntime, payload: tuple[tuple[str, str], ...], model: str
     ) -> tuple[str, ...]:
         assert model == str(tmp_path)
-        result = []
+        result: list[str] = []
         for kind, value in payload:
             if kind == "pdf":
                 assert base64.b64decode(value) == b"%PDF-1.7 Marie Testot"

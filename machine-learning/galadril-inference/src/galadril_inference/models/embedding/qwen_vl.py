@@ -5,12 +5,16 @@ from __future__ import annotations
 import hashlib
 import io
 from collections import OrderedDict
-from typing import TYPE_CHECKING, Protocol, cast
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from importlib import import_module
+from typing import TYPE_CHECKING, Protocol, TypeGuard, runtime_checkable
 
 from structlog.stdlib import get_logger
 
 if TYPE_CHECKING:
     import torch
+    from PIL.Image import Image as PillowImage
 
 _REPO = "Qwen/Qwen3-VL-Embedding-2B"
 _REVISION = "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda"
@@ -20,28 +24,89 @@ _MAX_PIXELS = 262144
 _log = get_logger(__name__)
 
 
+@runtime_checkable
 class Encoded(Protocol):
-    last_hidden_state: torch.Tensor
+    """Expose the native encoder output consumed by the pooling contract."""
+
+    last_hidden_state: object
 
 
+@runtime_checkable
 class Encoder(Protocol):
-    device: torch.device
+    """Provide one Transformers multimodal backbone."""
 
-    def __call__(self, **inputs: object) -> Encoded: ...
+    device: object
+
+    def eval(self) -> object: ...
+    def __call__(self, **inputs: object) -> object: ...
 
 
+@runtime_checkable
 class Processor(Protocol):
+    """Render the chat template and create tensors for the encoder."""
+
     def apply_chat_template(
-        self, messages: object, **options: object
-    ) -> str: ...
-    def __call__(self, **inputs: object) -> dict[str, torch.Tensor]: ...
+        self, messages: list[dict[str, object]], **options: object
+    ) -> object: ...
+
+    def __call__(self, **inputs: object) -> object: ...
+
+
+@runtime_checkable
+class _PretrainedLoader(Protocol):
+    def from_pretrained(self, artifact: str, **options: object) -> object: ...
+
+
+@runtime_checkable
+class _Int8Quantization(Protocol):
+    def Int8WeightOnlyConfig(self, *, version: int) -> object: ...
+
+
+class _HostVector(Protocol):
+    def tolist(self) -> object: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Runtime:
+    encoder: Encoder
+    processor: Processor
+
+
+def _load_native(loader: object, artifact: str, **options: object) -> object:
+    if not isinstance(loader, _PretrainedLoader):
+        raise TypeError("Transformers does not provide a Qwen3-VL loader.")
+    return loader.from_pretrained(artifact, **options)
+
+
+def _is_mapping(value: object) -> TypeGuard[Mapping[object, object]]:
+    return isinstance(value, Mapping)
+
+
+def _is_load_pair(value: object) -> TypeGuard[tuple[object, ...]]:
+    return isinstance(value, tuple)
+
+
+def _is_component_list(value: object) -> TypeGuard[Sequence[object]]:
+    return isinstance(value, list)
+
+
+def _host_components(vector: _HostVector) -> tuple[float, ...]:
+    values = vector.tolist()
+    if not _is_component_list(values):
+        raise TypeError("Qwen3-VL must return a flat floating-point embedding.")
+
+    result: list[float] = []
+    for value in values:
+        if not isinstance(value, float):
+            raise TypeError("Qwen3-VL must return floating-point components.")
+        result.append(value)
+    return tuple(result)
 
 
 class Qwen3VLEmbeddingModel:
     __slots__ = (
         "dimensions",
-        "_encoder",
-        "_processor",
+        "_runtime",
         "_compute_type",
         "_cache",
     )
@@ -49,6 +114,7 @@ class Qwen3VLEmbeddingModel:
     def __init__(
         self, *, dimensions: int = 1024, compute_type: str = "bf16"
     ) -> None:
+        """Configure a dimension and precision within the pinned profile."""
         if not 64 <= dimensions <= 2048:
             raise ValueError("Unsupported Qwen3-VL embedding dimension")
         self.dimensions = dimensions
@@ -56,11 +122,11 @@ class Qwen3VLEmbeddingModel:
             raise ValueError("Unsupported Qwen3-VL compute type")
         self._compute_type = compute_type
         self._cache: OrderedDict[bytes, tuple[float, ...]] = OrderedDict()
-        self._encoder: Encoder | None = None
-        self._processor: Processor | None = None
+        self._runtime: _Runtime | None = None
 
     @property
     def profile_id(self) -> str:
+        """Identify compatible vectors without mixing precision profiles."""
         precision = "int8-fp32-v2" if self._compute_type == "int8" else "bf16"
         return hashlib.sha256(
             f"{_REPO}:{_REVISION}:{precision}:{self.dimensions}:{_MAX_LENGTH}:{_MAX_PIXELS}:{_INSTRUCTION}:last-token:mrl-l2:v1".encode()
@@ -68,7 +134,7 @@ class Qwen3VLEmbeddingModel:
 
     def load(self, path: str) -> None:
         """Load the backbone directly; no generative head or remote Python is needed."""
-        if self._encoder is not None:
+        if self._runtime is not None:
             return
         import torch
         from huggingface_hub import snapshot_download
@@ -76,11 +142,15 @@ class Qwen3VLEmbeddingModel:
 
         options: dict[str, object] = {}
         if self._compute_type == "int8":
-            from torchao.quantization import Int8WeightOnlyConfig
             from transformers import TorchAoConfig
 
+            quantization = import_module("torchao.quantization")
+            if not isinstance(quantization, _Int8Quantization):
+                raise TypeError(
+                    "TorchAO does not provide INT8 weight quantization."
+                )
             options["quantization_config"] = TorchAoConfig(
-                Int8WeightOnlyConfig(version=2)
+                quantization.Int8WeightOnlyConfig(version=2)
             )
 
         snapshot = snapshot_download(
@@ -95,10 +165,12 @@ class Qwen3VLEmbeddingModel:
                 "tokenizer.model",
             ],
         )
-        encoder, loading = Qwen3VLModel.from_pretrained(
+        loaded = _load_native(
+            Qwen3VLModel,
             snapshot,
             local_files_only=True,
             trust_remote_code=False,
+            use_safetensors=True,
             # ARM CPUs without BF16 acceleration otherwise emulate vision kernels.
             dtype=torch.float32
             if self._compute_type == "int8"
@@ -107,16 +179,29 @@ class Qwen3VLEmbeddingModel:
             output_loading_info=True,
             **options,
         )
-        if (
-            loading.get("missing_keys")
-            or loading.get("unexpected_keys")
-            or loading.get("mismatched_keys")
+        if not _is_load_pair(loaded) or len(loaded) != 2:
+            raise TypeError(
+                "Qwen3-VL did not report checkpoint loading information."
+            )
+        encoder, loading = loaded
+        if not isinstance(encoder, Encoder) or not _is_mapping(loading):
+            raise TypeError("Qwen3-VL returned an incompatible backbone.")
+        if any(
+            loading.get(key)
+            for key in (
+                "missing_keys",
+                "unexpected_keys",
+                "mismatched_keys",
+                "error_msgs",
+            )
         ):
             raise ValueError(
                 "Qwen3-VL checkpoint does not match the embedding backbone"
             )
+
         encoder.eval()
-        processor = Qwen3VLProcessor.from_pretrained(
+        processor = _load_native(
+            Qwen3VLProcessor,
             snapshot,
             local_files_only=True,
             trust_remote_code=False,
@@ -124,8 +209,9 @@ class Qwen3VLEmbeddingModel:
             min_pixels=4096,
             max_pixels=_MAX_PIXELS,
         )
-        self._processor = cast(Processor, processor)
-        self._encoder = cast(Encoder, encoder)
+        if not isinstance(processor, Processor):
+            raise TypeError("Qwen3-VL returned an incompatible processor.")
+        self._runtime = _Runtime(encoder, processor)
         _log.info(
             "model.loaded",
             model=_REPO,
@@ -136,20 +222,23 @@ class Qwen3VLEmbeddingModel:
 
     def cleanup(self) -> None:
         """Release weights before another native model consumes the memory budget."""
-        self._encoder = None
-        self._processor = None
+        self._runtime = None
 
     def embed(
         self, text: str, *, image: bytes | None = None, query: bool = False
     ) -> tuple[float, ...]:
-        """Follow upstream formatting and MRL pooling without silent truncation."""
-        import torch
-        from PIL import Image
+        """Pool the final active token without silently truncating the context.
 
-        if self._encoder is None or self._processor is None:
+        Raises:
+            ValueError: The model is unloaded or the request or output is invalid.
+            TypeError: Transformers returned a value outside its native contract.
+        """
+        runtime = self._runtime
+        if runtime is None:
             raise ValueError("Qwen3-VL embeddings are not loaded")
         if image is not None and (query or len(image) > 25 * 1024 * 1024):
             raise ValueError("Invalid visual embedding request")
+
         encoded_text = text.encode()
         digest = hashlib.sha256(len(encoded_text).to_bytes(8, "big"))
         digest.update(encoded_text)
@@ -160,72 +249,134 @@ class Qwen3VLEmbeddingModel:
         if cached := self._cache.get(key):
             self._cache.move_to_end(key)
             return cached
-        images: list[Image.Image] = []
-        content: list[dict[str, object]] = []
-        if image is not None:
-            if query or len(image) > 25 * 1024 * 1024:
-                raise ValueError("Invalid visual embedding request")
-            try:
-                with Image.open(io.BytesIO(image)) as decoded:
-                    if (
-                        decoded.width * decoded.height > 16_000_000
-                        or decoded.format not in {"PNG", "JPEG", "WEBP"}
-                    ):
-                        raise ValueError(
-                            "Image pixel budget or format rejected"
-                        )
-                    decoded.thumbnail((512, 512))
-                    images.append(decoded.convert("RGB"))
-            except (OSError, Image.DecompressionBombError):
-                raise ValueError("Image decoding rejected") from None
-            content.append({"type": "image"})
-        content.append({"type": "text", "text": text})
-        messages = [
-            {
-                "role": "system",
-                "content": [{"type": "text", "text": _INSTRUCTION}],
-            },
-            {"role": "user", "content": content},
-        ]
+
+        decoded = None if image is None else self._prepare_image(image)
         try:
-            formatted = self._processor.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True
-            )
-            inputs = self._processor(
-                text=[formatted],
-                images=images or None,
-                padding=True,
-                truncation=False,
-                return_tensors="pt",
-            )
-            if inputs["input_ids"].shape[-1] > _MAX_LENGTH:
-                raise ValueError("Qwen3-VL embedding context exceeded")
-            inputs = {
-                key: value.to(self._encoder.device)
-                for key, value in inputs.items()
-            }
-            with torch.inference_mode():
-                hidden = self._encoder(
-                    **inputs, use_cache=False
-                ).last_hidden_state
-                mask = inputs["attention_mask"]
-                last = mask.shape[1] - mask.flip(dims=[1]).argmax(dim=1) - 1
-                pooled = hidden[
-                    torch.arange(hidden.shape[0], device=hidden.device), last
-                ]
-                vector = pooled[0, : self.dimensions].float()
-                if (
-                    vector.numel() != self.dimensions
-                    or not torch.isfinite(vector).all()
-                    or vector.norm() <= 1e-12
-                ):
-                    raise ValueError("Invalid Qwen3-VL embedding output")
-                vector = torch.nn.functional.normalize(vector, p=2, dim=-1)
-                result = tuple(vector.tolist())
-                self._cache[key] = result
-                if len(self._cache) > 128:
-                    self._cache.popitem(last=False)
-                return result
+            content: list[dict[str, object]] = []
+            if decoded is not None:
+                content.append({"type": "image"})
+            content.append({"type": "text", "text": text})
+            messages: list[dict[str, object]] = [
+                {
+                    "role": "system",
+                    "content": [{"type": "text", "text": _INSTRUCTION}],
+                },
+                {"role": "user", "content": content},
+            ]
+            input_tensors = self._prepare_inputs(runtime, messages, decoded)
+            result = self._pool(runtime.encoder, input_tensors)
         finally:
-            for decoded in images:
+            if decoded is not None:
                 decoded.close()
+
+        self._cache[key] = result
+        if len(self._cache) > 128:
+            self._cache.popitem(last=False)
+        return result
+
+    @staticmethod
+    def _prepare_image(image: bytes) -> PillowImage:
+        """Decode one allowed raster within the pixel and thumbnail budgets."""
+        from PIL import Image
+
+        try:
+            with io.BytesIO(image) as payload, Image.open(payload) as decoded:
+                if (
+                    decoded.width * decoded.height > 16_000_000
+                    or decoded.format not in {"PNG", "JPEG", "WEBP"}
+                ):
+                    raise ValueError("Image pixel budget or format rejected")
+                decoded.thumbnail((512, 512))
+                return decoded.convert("RGB")
+        except (OSError, Image.DecompressionBombError):
+            raise ValueError("Image decoding rejected") from None
+
+    @staticmethod
+    def _prepare_inputs(
+        runtime: _Runtime,
+        messages: list[dict[str, object]],
+        image: PillowImage | None,
+    ) -> dict[str, torch.Tensor]:
+        """Check token and mask alignment before sending tensors to the encoder."""
+        import torch
+
+        formatted = runtime.processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        if not isinstance(formatted, str):
+            raise TypeError("Qwen3-VL must render one chat prompt.")
+        prepared = runtime.processor(
+            text=[formatted],
+            images=[image] if image is not None else None,
+            padding=True,
+            truncation=False,
+            return_tensors="pt",
+        )
+        if not _is_mapping(prepared):
+            raise TypeError(
+                "Qwen3-VL preprocessing must return a tensor mapping."
+            )
+
+        token_ids = prepared.get("input_ids")
+        mask = prepared.get("attention_mask")
+        if (
+            not isinstance(token_ids, torch.Tensor)
+            or not isinstance(mask, torch.Tensor)
+            or token_ids.ndim != 2
+            or token_ids.shape[0] != 1
+            or mask.shape != token_ids.shape
+        ):
+            raise ValueError(
+                "Qwen3-VL must produce one aligned token and mask row."
+            )
+        if token_ids.shape[1] > _MAX_LENGTH:
+            raise ValueError("Qwen3-VL embedding context exceeded")
+        if not torch.all((mask == 0) | (mask == 1)):
+            raise ValueError("Qwen3-VL attention masks must be binary.")
+        if not torch.any(mask):
+            raise ValueError(
+                "Qwen3-VL embeddings require at least one active token."
+            )
+
+        device = runtime.encoder.device
+        if not isinstance(device, torch.device):
+            raise TypeError("Qwen3-VL encoder returned an invalid device.")
+        inputs: dict[str, torch.Tensor] = {}
+        for key, tensor in prepared.items():
+            if not isinstance(key, str) or not isinstance(tensor, torch.Tensor):
+                raise TypeError(
+                    "Qwen3-VL preprocessing returned a non-tensor feature."
+                )
+            inputs[key] = tensor.to(device)
+        return inputs
+
+    def _pool(
+        self, encoder: Encoder, inputs: dict[str, torch.Tensor]
+    ) -> tuple[float, ...]:
+        """Pool one trained hidden state and apply MRL truncation and L2 normalization."""
+        import torch
+
+        with torch.inference_mode():
+            encoded = encoder(**inputs, use_cache=False)
+            if not isinstance(encoded, Encoded):
+                raise TypeError("Qwen3-VL did not return hidden states.")
+            hidden = encoded.last_hidden_state
+            mask = inputs["attention_mask"]
+            if (
+                not isinstance(hidden, torch.Tensor)
+                or hidden.ndim != 3
+                or hidden.shape[:2] != mask.shape
+                or hidden.shape[2] < self.dimensions
+            ):
+                raise ValueError(
+                    "Qwen3-VL hidden states do not align with the attention mask."
+                )
+
+            last = mask.shape[1] - mask.flip(dims=[1]).long().argmax(dim=1) - 1
+            vector = hidden[0, last[0], : self.dimensions].float()
+            norm = vector.square().sum().sqrt()
+            if not torch.isfinite(norm) or norm <= 1e-12:
+                raise ValueError("Invalid Qwen3-VL embedding output")
+            return _host_components(
+                torch.nn.functional.normalize(vector, p=2, dim=-1)
+            )

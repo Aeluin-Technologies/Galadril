@@ -5,9 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from assertions import (
-    eventually,
-)
+from assertions import eventually, require_mapping
 from clients import (
     OUTSIDER_ID,
     TENANT_ID,
@@ -23,7 +21,6 @@ from clients import (
     statuses_by_step,
     upload_presigned,
 )
-from gateway_scenario import _field, _string
 
 _CAUSAL_TRACE_ID = "42124a3e76ba4ef19303cb50267a8c2d"
 _CAUSAL_LINEAGE_TIMEOUT_SECONDS = 600.0
@@ -50,15 +47,24 @@ async def exercise_causal_branch(
             separators=(",", ":"),
         ).encode("utf-8")
         name = f"e2e-record-{index:02d}.txt"
-        staged = _field(
-            await gateway.execute(
-                token,
-                "mutation { requestStagingUpload { uploadUrl stagingKey } }",
-                trace_id=_CAUSAL_TRACE_ID if index == 0 else None,
-            ),
-            "requestStagingUpload",
+        upload_data = await gateway.execute(
+            token,
+            "mutation { requestStagingUpload { uploadUrl stagingKey } }",
+            trace_id=_CAUSAL_TRACE_ID if index == 0 else None,
         )
-        await upload_presigned(_string(staged, "uploadUrl"), content)
+        staged = require_mapping(
+            upload_data.get("requestStagingUpload"),
+            "GraphQL requestStagingUpload",
+        )
+        upload_url = staged.get("uploadUrl")
+        staging_key = staged.get("stagingKey")
+        assert isinstance(upload_url, str) and upload_url, (
+            "Missing staging upload URL"
+        )
+        assert isinstance(staging_key, str) and staging_key, (
+            "Missing staging key"
+        )
+        await upload_presigned(upload_url, content)
         promoted = await gateway.execute(
             token,
             """
@@ -66,12 +72,12 @@ async def exercise_causal_branch(
               completeUpload(stagingKey: $key, targetName: $name)
             }
             """,
-            {"key": _string(staged, "stagingKey"), "name": name},
+            {"key": staging_key, "name": name},
             trace_id=_CAUSAL_TRACE_ID if index == 0 else None,
         )
-        raw_key = _string(promoted, "completeUpload")
-        nonce = _string(staged, "stagingKey").rsplit("/", 1)[-1]
-        assert raw_key == f"{TENANT_ID}/raw/default/{nonce}/{name}"
+        nonce = staging_key.rsplit("/", 1)[-1]
+        raw_key = f"{TENANT_ID}/raw/default/{nonce}/{name}"
+        assert promoted.get("completeUpload") == raw_key
         if index == 0:
             first_source_key = raw_key
         await asyncio.sleep(1.0)
@@ -102,17 +108,22 @@ async def exercise_causal_branch(
     )
     async with capture_tempo_failure(_CAUSAL_TRACE_ID):
         causal = await eventually(
-            lambda: read_causal_state(alpha_entity),
+            lambda: read_causal_state(
+                alpha_entity, correlation_id=correlation_id
+            ),
             timeout_seconds=300.0,
             description="real Amarth causal analysis of Gateway-derived entity",
             abort_on=(PipelineExecutionError,),
         )
-    assert causal.get("observation_count", 0) >= 30
-    assert causal.get("entity_scope_size") == 1
-    assert causal.get("event_scope_size", 0) >= 30
-    assert isinstance(causal.get("causal_links"), int)
-    assert causal["causal_links"] >= 1
-    assert isinstance(causal.get("validated_effects"), int)
+    observation_count = causal.get("observation_count")
+    assert type(observation_count) is int and observation_count >= 30
+    entity_count = causal.get("entity_scope_size")
+    assert type(entity_count) is int and entity_count == 1
+    event_count = causal.get("event_scope_size")
+    assert type(event_count) is int and event_count >= 30
+    causal_links = causal.get("causal_links")
+    assert type(causal_links) is int and causal_links >= 1
+    assert type(causal.get("validated_effects")) is int
     assert causal.get("counterfactual_ready") is True
     async with capture_tempo_failure(_CAUSAL_TRACE_ID):
         lineage = await consume_lineage(

@@ -1,9 +1,12 @@
 """An offline retrieval benchmark shares source identities with the ESKG oracle."""
 
+import hashlib
 import sys
+from pathlib import Path
 
 import pytest
 from retrieval_benchmark import (
+    Benchmark,
     evaluate,
     knowledge_metrics,
     load_benchmark,
@@ -23,6 +26,31 @@ def test_recall_counts_unique_relevant_documents_and_rejects_invalid_qrels() -> 
     assert recall_at(["c", "a", "b"], {"a", "c"}, 2) == 1.0
     with pytest.raises(ValueError):
         recall_at([], set(), 5)
+
+
+def test_benchmark_rejects_duplicate_source_rows(
+    tmp_path: Path,
+) -> None:
+    root = Path(__file__).parent / "fixtures"
+    source_bytes = (root / "retail.csv").read_bytes()
+    source_with_duplicate = (
+        source_bytes + source_bytes.splitlines(keepends=True)[1]
+    )
+    fixture = Benchmark.model_validate_json(
+        (root / "retrieval.json").read_bytes()
+    )
+    updated = fixture.model_copy(
+        update={
+            "source_sha256": hashlib.sha256(source_with_duplicate).hexdigest()
+        }
+    )
+    duplicate_root = tmp_path / "fixtures"
+    duplicate_root.mkdir()
+    (duplicate_root / "retail.csv").write_bytes(source_with_duplicate)
+    (duplicate_root / "retrieval.json").write_text(updated.model_dump_json())
+
+    with pytest.raises(ValueError, match="Duplicate ESKG source row"):
+        load_benchmark(root=duplicate_root)
 
 
 @pytest.mark.anyio

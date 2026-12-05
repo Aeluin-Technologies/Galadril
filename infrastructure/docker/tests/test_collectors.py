@@ -10,13 +10,54 @@ from typing import cast
 import httpx
 from testcontainers.core.container import DockerContainer
 
-from infrastructure.docker.tests.otel_sampling import check_tail_sampling
+from infrastructure.docker.tests.otel_sampling import (
+    check_tail_sampling,
+    wait_for_collector,
+)
 from infrastructure.docker.tests.test_models import model
 
 ROOT = Path(__file__).absolute().parents[2]
 
 
 class CollectorConfigurationTest(unittest.TestCase):
+    def test_collector_waits_for_otlp_after_metrics_are_ready(self) -> None:
+        requests: list[tuple[str, str]] = []
+        otlp_attempts = 0
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            nonlocal otlp_attempts
+            operation = (request.method, request.url.path)
+            requests.append(operation)
+            if operation == ("GET", "/metrics"):
+                return httpx.Response(200)
+            self.assertEqual(operation, ("POST", "/v1/traces"))
+            self.assertEqual(request.content, b'{"resourceSpans":[]}')
+            otlp_attempts += 1
+            if otlp_attempts == 1:
+                raise httpx.ReadError("receiver starting", request=request)
+            return httpx.Response(200, json={})
+
+        with (
+            httpx.Client(
+                base_url="http://collector:8888",
+                transport=httpx.MockTransport(respond),
+            ) as health,
+            httpx.Client(
+                base_url="http://collector:4318",
+                transport=httpx.MockTransport(respond),
+            ) as ingest,
+        ):
+            wait_for_collector(health, ingest)
+
+        self.assertEqual(
+            requests,
+            [
+                ("GET", "/metrics"),
+                ("POST", "/v1/traces"),
+                ("POST", "/v1/traces"),
+            ],
+        )
+
     def test_default_search_service_serves_the_gateway_json_contract(
         self,
     ) -> None:

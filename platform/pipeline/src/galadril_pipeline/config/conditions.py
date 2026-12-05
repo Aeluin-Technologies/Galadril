@@ -32,6 +32,28 @@ class BusinessCondition(BaseModel):
         self._normalized = self.value.casefold()
         return self
 
+    def matches(self, actual: JsonValue) -> bool:
+        """Check all value types before accepting a match from any candidate."""
+        values = actual if isinstance(actual, list) else (actual,)
+        if not values:
+            return False
+
+        matched = False
+        for value in values:
+            if not isinstance(value, str):
+                return False
+            if matched:
+                continue
+            candidate = value[:65536].casefold()
+            if self.operator in {"equals", "not_equals"}:
+                matched = candidate == self._normalized
+            elif self.operator == "contains":
+                matched = self._normalized in candidate
+            else:
+                matched = candidate.startswith(self._normalized)
+
+        return not matched if self.operator == "not_equals" else matched
+
 
 class ConditionParams(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -57,25 +79,6 @@ class ConditionParams(BaseModel):
                 actual = (
                     metadata.get(key) if isinstance(metadata, dict) else None
                 )
-            values = actual if isinstance(actual, list) else (actual,)
-            if not values or any(
-                not isinstance(value, str) for value in values
-            ):
-                return False
-            matched = False
-            for value in values:
-                if not isinstance(value, str):
-                    return False
-                candidate = value[:65536].casefold()
-                expected = condition._normalized
-                if condition.operator in {"equals", "not_equals"}:
-                    matched = matched or candidate == expected
-                elif condition.operator == "contains":
-                    matched = matched or expected in candidate
-                else:
-                    matched = matched or candidate.startswith(expected)
-            if condition.operator == "not_equals":
-                matched = not matched
-            if not matched:
+            if not condition.matches(actual):
                 return False
         return True

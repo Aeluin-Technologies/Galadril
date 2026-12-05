@@ -122,6 +122,11 @@ impl Default for ExportOptions {
 
 impl ExportOptions {
     /// Rejects limits that would make schema processing unbounded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExportError::Limit`] when a depth, property count or byte
+    /// budget is outside the supported range.
     pub fn validate(&self) -> Result<(), ExportError> {
         if !(1..=32).contains(&self.max_depth) ||
             !(1..=1024).contains(&self.max_properties) ||
@@ -188,6 +193,11 @@ impl ExternalMapping {
     ///
     /// The registering host attests to the semantic precision contract.
     /// GOL verifies the JSON shape and profile compatibility.
+    ///
+    /// # Errors
+    ///
+    /// Rejects mappings with unsupported scalar schemas, inexact integer
+    /// bounds or excessive depth or size.
     pub fn new(
         schema: Value,
         contract: VersionedName,
@@ -214,6 +224,10 @@ pub struct ExternalMappings(BTreeMap<ExternalTypeId, ExternalMapping>);
 
 impl ExternalMappings {
     /// Registers an exact type version without replacing an existing mapping.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExportError::Mapping`] if `id` is already registered.
     pub fn register(
         &mut self,
         id: ExternalTypeId,
@@ -284,6 +298,11 @@ impl SchemaDocument {
     ///
     /// This checks the projection's structure. References, invariants, data
     /// freshness, and write permissions need the submission gate.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExportError::Limit`] when the instance exceeds the local
+    /// budget, or [`ExportError::InvalidJson`] if the schema rejects it.
     pub fn validate_json(&self, value: &Value) -> Result<(), ExportError> {
         scalar::bounded_json(
             value,
@@ -348,6 +367,11 @@ fn record_error(error: ExportError) -> ExportError {
 #[cfg(feature = "parser")]
 impl ProjectExporter<'_> {
     /// Generates a schema after current metadata authorization.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if metadata access fails or the selected definitions
+    /// cannot be represented within the requested profile and resource limits.
     pub async fn export_schema(
         &self,
         request: &ExportRequest<'_>,
@@ -361,6 +385,11 @@ impl ProjectExporter<'_> {
 
     /// Rebuilds the authorized schema, checks every supplied write field,
     /// and submits the candidate to the host's complete GOL validator.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the schema cannot be built, the proposal fails
+    /// structural or GOL validation, or a required write check fails.
     pub async fn validate_proposal(
         &self,
         request: &ExportRequest<'_>,
@@ -388,6 +417,12 @@ impl<R: crate::archive::RangeReader + Sync> crate::archive::ArchiveReader<R> {
     /// Validates a replacement instance using separately authorized schema
     /// metadata. Metadata permissions cannot stand in for the instance's
     /// write permissions.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a write intent for the wrong route, owner or tenant, or a
+    /// missing instance identifier. Also reports schema, write authorization
+    /// and validation failures.
     pub async fn validate_proposal_for(
         &self,
         request: &ExportRequest<'_>,
@@ -425,6 +460,11 @@ impl<R: crate::archive::RangeReader + Sync> crate::archive::ArchiveReader<R> {
     }
 
     /// Generates a bounded schema from the pinned archive without a parser.
+    ///
+    /// # Errors
+    ///
+    /// Reports unavailable archive or authorization reads, denied access, and
+    /// types that exceed the profile or its resource limits.
     pub async fn export_schema(
         &self,
         request: &ExportRequest<'_>,
@@ -437,6 +477,12 @@ impl<R: crate::archive::RangeReader + Sync> crate::archive::ArchiveReader<R> {
     }
 
     /// Checks JSON, current write permissions, and the host's GOL validation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a required archive or authorization read fails,
+    /// the authorized schema or host validator rejects the proposal, or a
+    /// supplied field cannot be written.
     pub async fn validate_proposal(
         &self,
         request: &ExportRequest<'_>,

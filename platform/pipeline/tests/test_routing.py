@@ -1,5 +1,7 @@
 """Unit tests for deterministic streaming route compilation."""
 
+from itertools import permutations
+
 import pytest
 from galadril_pipeline.config import (
     PipelineConfig,
@@ -208,10 +210,6 @@ def test_route_table_rejects_implicit_streaming_join() -> None:
         PipelineRouteTable(config)
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
-
-
 def test_explicit_union_forwards_each_input_without_an_implicit_join() -> None:
     config = PipelineConfig.model_validate(
         {
@@ -231,6 +229,87 @@ def test_explicit_union_forwards_each_input_without_an_implicit_join() -> None:
     assert routes.entry_steps("a") == ("union",)
     assert routes.entry_steps("b") == ("union",)
     assert routes.route("union").dependencies == ("a", "b")
+
+
+@pytest.mark.parametrize("repeated_input", ["a", "b", " a "])
+def test_explicit_union_compiles_repeated_edges_only_once(
+    repeated_input: str,
+) -> None:
+    """Published unions retain one route per source in first-seen order."""
+    config = PipelineConfig.model_validate(
+        {
+            "name": "Union",
+            "sources": [_source("a").model_dump(), _source("b").model_dump()],
+            "pipeline": [
+                {
+                    "step": "union",
+                    "type": "forward",
+                    "input_from": ["a", "b", repeated_input],
+                    "params": {"merge": "union"},
+                }
+            ],
+        }
+    )
+
+    routes = PipelineRouteTable(config)
+
+    assert routes.entry_steps("a") == ("union",)
+    assert routes.entry_steps("b") == ("union",)
+    assert routes.route("union").dependencies == ("a", "b")
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "third"), list(permutations(("z", "a", "m")))
+)
+def test_union_repetition_preserves_each_first_occurrence(
+    first: str,
+    second: str,
+    third: str,
+) -> None:
+    """Check every input order against a differently ordered source catalog."""
+    config = PipelineConfig.model_validate(
+        {
+            "name": "Union",
+            "sources": [_source(name).model_dump() for name in ("a", "m", "z")],
+            "pipeline": [
+                {
+                    "step": "union",
+                    "type": "forward",
+                    "input_from": [first, second, first, third, second],
+                    "params": {"merge": "union"},
+                }
+            ],
+        }
+    )
+
+    routes = PipelineRouteTable(config)
+
+    assert routes.route("union").dependencies == (first, second, third)
+    for source in (first, second, third):
+        assert routes.entry_steps(source) == ("union",)
+
+
+def test_completed_upstream_result_has_one_successor_per_union_edge() -> None:
+    config = PipelineConfig.model_validate(
+        {
+            "name": "Union",
+            "sources": [_source().model_dump()],
+            "pipeline": [
+                {"step": "upstream", "type": "forward", "input_from": ["raw"]},
+                {
+                    "step": "union",
+                    "type": "forward",
+                    "input_from": ["upstream", "raw", "upstream"],
+                    "params": {"merge": "union"},
+                },
+            ],
+        }
+    )
+
+    routes = PipelineRouteTable(config)
+
+    assert routes.entry_steps("raw") == ("upstream", "union")
+    assert routes.successors("upstream", {}) == ("union",)
 
 
 def test_filter_must_produce_an_explicit_boolean_decision() -> None:
@@ -289,3 +368,31 @@ def test_business_conditions_match_body_without_metadata_and_missing_fields_fail
         }
     )
     assert not negative.matches({"record": {"raw_payload": {"metadata": {}}}})
+
+
+@pytest.mark.parametrize("operator", ["equals", "not_equals"])
+def test_business_conditions_validate_all_candidates_before_accepting(
+    operator: str,
+) -> None:
+    from galadril_pipeline.config.conditions import ConditionParams
+
+    rule = {
+        "field": "recipient",
+        "operator": operator,
+        "value": "alice@example.org",
+    }
+    conditions = ConditionParams.model_validate({"conditions": [rule]})
+
+    assert not conditions.matches(
+        {
+            "record": {
+                "raw_payload": {
+                    "metadata": {"recipients": ["alice@example.org", 42]}
+                }
+            }
+        }
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

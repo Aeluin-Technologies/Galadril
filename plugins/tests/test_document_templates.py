@@ -1,6 +1,5 @@
 """Packaged template discovery never imports executable plugin bindings."""
 
-import json
 import os
 import re
 import shutil
@@ -12,6 +11,12 @@ from pathlib import Path
 
 import galadril_plugins
 from galadril_plugins import PluginRegistry
+from pydantic import JsonValue, TypeAdapter
+
+from plugins.tests.json_assertions import json_at
+
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+_COORDINATES = TypeAdapter(list[float])
 
 
 class PackagedTemplatesTest(unittest.TestCase):
@@ -96,7 +101,7 @@ Autre extrait.
                     check=True,
                     timeout=60,
                 )
-                pdf = json.loads(
+                pdf = _JSON_OBJECT.validate_json(
                     subprocess.check_output(
                         [
                             "qpdf",
@@ -108,10 +113,15 @@ Autre extrait.
                         timeout=30,
                     )
                 )
-                fields = pdf["acroform"]["fields"]
+                fields = json_at(pdf, "acroform", "fields")
+                assert isinstance(fields, list)
                 self.assertEqual(
                     [
-                        (item["fullname"], item["fieldtype"], item["value"])
+                        (
+                            json_at(item, "fullname"),
+                            json_at(item, "fieldtype"),
+                            json_at(item, "value"),
+                        )
                         for item in fields
                     ],
                     [(field, "/Sig", None)],
@@ -122,13 +132,18 @@ Autre extrait.
                     )
                 )
                 self.assertEqual(
-                    fields[0]["pageposfrom1"],
+                    json_at(fields[0], "pageposfrom1"),
                     pages if draft == "courrier" else pages - 1,
                 )
-                widget = pdf["qpdf"][1][
-                    "obj:" + fields[0]["annotation"]["object"]
-                ]
-                left, bottom, right, top = widget["value"]["/Rect"]
+                annotation = json_at(
+                    fields[0], "annotation", "object", expected=str
+                )
+                rectangle = json_at(
+                    pdf, "qpdf", 1, "obj:" + annotation, "value", "/Rect"
+                )
+                left, bottom, right, top = _COORDINATES.validate_python(
+                    rectangle, strict=True
+                )
                 self.assertAlmostEqual(right - left, 136, places=2)
                 self.assertAlmostEqual(top - bottom, 64, places=2)
 
@@ -172,7 +187,7 @@ Autre extrait.
         assets = template["assets"]
         assert isinstance(assets, list)
         sources = Path(galadril_plugins.__file__).parent / "law" / "latex"
-        paths = set()
+        paths: set[str] = set()
         for asset in assets:
             assert isinstance(asset, dict)
             path, data = asset["path"], asset["data"]
@@ -306,14 +321,17 @@ Autre extrait.
                     ],
                     timeout=30,
                 )
-                fields = json.loads(pdf)["acroform"]["fields"]
+                fields = json_at(
+                    _JSON_OBJECT.validate_json(pdf), "acroform", "fields"
+                )
+                assert isinstance(fields, list)
                 self.assertEqual(
                     [
                         (
-                            f["fullname"],
-                            f["fieldtype"],
-                            f["pageposfrom1"],
-                            f["value"],
+                            json_at(f, "fullname"),
+                            json_at(f, "fieldtype"),
+                            json_at(f, "pageposfrom1"),
+                            json_at(f, "value"),
                         )
                         for f in fields
                     ],

@@ -31,7 +31,7 @@ py_binary(
     name = "check",
     srcs = ["main.py"],
     main = "main.py",
-    deps = [":policy"],
+    deps = [":policy", "@pip//pydantic"],
 )
 
 py_unittest_test(
@@ -39,7 +39,7 @@ py_unittest_test(
     size = "small",
     srcs = ["check_test.py", "coverage_test.py", "main.py"],
     data = ["typing_violation.py.txt", "//:pyproject.toml"],
-    deps = [":policy", "@pip//basedpyright", "@pip//coverage", "@pip//ruff"],
+    deps = [":policy", "@pip//basedpyright", "@pip//coverage", "@pip//pydantic", "@pip//ruff"],
 )
 
 filegroup(
@@ -70,6 +70,7 @@ py_binary(
         "@pip//galadril",
         "@pip//libcst",
         "@pip//pandas_stubs",
+        "@pip//pydantic",
         "@pip//pytest_asyncio",
         "@pip//ruff",
         "@pip//types_aiobotocore",

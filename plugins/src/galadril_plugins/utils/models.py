@@ -229,8 +229,9 @@ class ReplyComposition(Contract):
             if not self.template.strip():
                 raise ValueError("Reply template required")
             if any(
-                name not in {"sender", "recipient", "subject", "body", "date"}
-                for name in SIGNATURE_FIELD.findall(self.template)
+                match.group(1)
+                not in {"sender", "recipient", "subject", "body", "date"}
+                for match in SIGNATURE_FIELD.finditer(self.template)
             ):
                 raise ValueError("Unknown reply template field")
             remainder = SIGNATURE_FIELD.sub("", self.template)
@@ -296,12 +297,14 @@ class ResponseProfile(Contract):
     @classmethod
     def known_signature_fields(cls, value: str) -> str:
         if any(
-            name not in SIGNATURE_FIELDS
-            for name in SIGNATURE_FIELD.findall(value)
+            match.group(1) not in SIGNATURE_FIELDS
+            for match in SIGNATURE_FIELD.finditer(value)
         ):
             raise ValueError("Unknown signature field")
         return value
 
-    _senders = field_validator("allowed_senders")(
-        lambda value: tuple(validate_address(item) for item in value)
-    )
+    @field_validator("allowed_senders")
+    @classmethod
+    def sender_addresses(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        """Check each allowed sender against the mailbox address contract."""
+        return tuple(validate_address(item) for item in value)

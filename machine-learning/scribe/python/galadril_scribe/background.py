@@ -4,7 +4,11 @@ import asyncio
 import hmac
 import json
 from collections.abc import AsyncGenerator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import (
+    AbstractAsyncContextManager,
+    aclosing,
+    asynccontextmanager,
+)
 from typing import TYPE_CHECKING
 
 import httpx
@@ -24,6 +28,12 @@ _CONTENT_BATCH_BYTES = 3072
 _CONTENT_FRAGMENT_CHARS = _CONTENT_BATCH_BYTES // 6
 
 
+def _request_stop(task: asyncio.Task[object] | None) -> None:
+    """Leave the generation owner free to finish asynchronous cancellation cleanup."""
+    if task is not None and not task.cancelling():
+        task.cancel()
+
+
 def lifespan(
     runtime: "Runtime",
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
@@ -32,7 +42,7 @@ def lifespan(
         yield
         tasks = [task for _, task in tuple(runtime.jobs.values())]
         for task in tasks:
-            task.cancel()
+            _request_stop(task)
         await asyncio.gather(*tasks, return_exceptions=True)
         await runtime.documents.close()
 
@@ -84,6 +94,7 @@ async def deliver(
 
 
 async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
+    """Own the model stream and callback tasks for the admitted generation."""
     worker = asyncio.current_task()
 
     async def heartbeat() -> None:
@@ -92,10 +103,8 @@ async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
                 await asyncio.sleep(2)
                 await deliver(runtime, request, 0, "heartbeat")
         except Exception:
-            if worker is not None:
-                worker.cancel()
+            _request_stop(worker)
 
-    monitor = asyncio.create_task(heartbeat())
     sequence = 0
     lock = asyncio.Lock()
     pending: list[str] = []
@@ -146,19 +155,25 @@ async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
                 async with lock:
                     await flush()
         except Exception:
-            if worker is not None:
-                worker.cancel()
-
-    flusher = asyncio.create_task(interval_flush())
+            _request_stop(worker)
 
     async def progress(operation: str) -> None:
         await emit("tool", operation)
 
-    runtime.progress[request.id] = progress
     try:
-        await deliver(runtime, request, 0, "heartbeat")
-        async for chunk in runtime.stream(request):
-            await emit(chunk.kind, chunk.content)
+        async with aclosing(runtime.stream(request)) as chunks:
+            monitor = asyncio.create_task(heartbeat())
+            flusher = asyncio.create_task(interval_flush())
+            runtime.progress[request.id] = progress
+            try:
+                await deliver(runtime, request, 0, "heartbeat")
+                async for chunk in chunks:
+                    await emit(chunk.kind, chunk.content)
+            finally:
+                runtime.progress.pop(request.id, None)
+                monitor.cancel()
+                flusher.cancel()
+                await asyncio.gather(monitor, flusher, return_exceptions=True)
     except asyncio.CancelledError:
         logger.info("scribe.background.cancelled")
     except Exception:
@@ -167,10 +182,6 @@ async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
             await deliver(runtime, request, sequence + 1, "failed")
         except Exception:
             logger.warning("scribe.background.terminal_unavailable")
-    finally:
-        monitor.cancel()
-        flusher.cancel()
-        await asyncio.gather(monitor, flusher, return_exceptions=True)
 
 
 def install_generations(app: FastAPI, runtime: "Runtime") -> None:
@@ -208,7 +219,6 @@ def install_generations(app: FastAPI, runtime: "Runtime") -> None:
 
         def finished(completed: asyncio.Task[None]) -> None:
             runtime.jobs.pop(request.id, None)
-            runtime.progress.pop(request.id, None)
             runtime.release()
             if not completed.cancelled() and completed.exception() is not None:
                 logger.warning("scribe.background.task_failed")
@@ -256,6 +266,8 @@ def install_generations(app: FastAPI, runtime: "Runtime") -> None:
         )
         if job is None or not hmac.compare_digest(job[0], token):
             raise HTTPException(404, "Generation unavailable")
-        job[1].cancel()
-        await asyncio.gather(job[1], return_exceptions=True)
+        _, task = job
+        _request_stop(task)
+        # A disconnected HTTP waiter must leave the generation cleanup running.
+        await asyncio.wait((task,))
         return {"status": "cancelled"}

@@ -11,6 +11,7 @@ import json
 import time
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -33,6 +34,7 @@ from galadril_plugins.utils.discovery import (
 from galadril_plugins.utils.mime import compose_reply
 from galadril_plugins.utils.models import (
     DEFAULT_SIGNATURE,
+    Attachment,
     ConnectionInput,
     Contract,
     Credentials,
@@ -62,8 +64,10 @@ from galadril_plugins.utils.transport import (
 )
 from opentelemetry import metrics, trace
 from pydantic import (
+    BaseModel,
     Field,
     JsonValue,
+    TypeAdapter,
     ValidationError,
     field_validator,
     model_validator,
@@ -74,6 +78,11 @@ logger = get_logger(__name__)
 _OPERATIONS = metrics.get_meter("galadril.plugins.utils").create_counter(
     "utils.email.operations"
 )
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+
+
+def _json_object(model: BaseModel) -> dict[str, JsonValue]:
+    return _JSON_OBJECT.validate_python(model.model_dump(mode="json"))
 
 
 class ServerSettings(Contract):
@@ -89,42 +98,91 @@ class ServerSettings(Contract):
         return normalize_domain(value) if value else ""
 
 
-class Operation(Contract):
-    operation: Literal[
-        "accounts",
-        "contacts",
-        "create",
-        "update",
-        "delete",
-        "reveal",
-        "grant",
-        "grants",
-        "messages",
-        "message",
-        "thread",
-        "attachment",
-        "drafts",
-        "drafts_page",
-        "draft",
-        "save_draft",
-        "approve",
-        "send",
-        "generate",
-        "profile",
-        "save_profile",
-        "sync",
-        "test",
-        "label",
-        "audit",
-        "oauth_start",
-        "oauth_finish",
-        "providers",
-        "discover",
-        "validate_servers",
-        "tracking_status",
-        "proposal_status",
-        "opens",
+type OperationName = Literal[
+    "accounts",
+    "contacts",
+    "create",
+    "update",
+    "delete",
+    "reveal",
+    "grant",
+    "grants",
+    "messages",
+    "message",
+    "thread",
+    "attachment",
+    "drafts",
+    "drafts_page",
+    "draft",
+    "save_draft",
+    "approve",
+    "send",
+    "generate",
+    "profile",
+    "save_profile",
+    "sync",
+    "test",
+    "label",
+    "audit",
+    "oauth_start",
+    "oauth_finish",
+    "providers",
+    "discover",
+    "validate_servers",
+    "tracking_status",
+    "proposal_status",
+    "opens",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class _OperationAccess:
+    section: Literal[
+        "actor", "enrollment", "history", "administration", "workflow"
     ]
+    right: Right | None = None
+    delegated: bool = False
+
+
+_OPERATION_ACCESS: Mapping[OperationName, _OperationAccess] = {
+    "accounts": _OperationAccess("actor", delegated=True),
+    "contacts": _OperationAccess("actor", delegated=True),
+    "proposal_status": _OperationAccess("actor", delegated=True),
+    "tracking_status": _OperationAccess("actor"),
+    "create": _OperationAccess("enrollment"),
+    "discover": _OperationAccess("enrollment"),
+    "validate_servers": _OperationAccess("enrollment"),
+    "oauth_start": _OperationAccess("enrollment"),
+    "oauth_finish": _OperationAccess("enrollment"),
+    "providers": _OperationAccess("enrollment"),
+    "opens": _OperationAccess("history", "read"),
+    "messages": _OperationAccess("history", "read", delegated=True),
+    "message": _OperationAccess("history", "read", delegated=True),
+    "thread": _OperationAccess("history", "read", delegated=True),
+    "attachment": _OperationAccess("history", "read", delegated=True),
+    "drafts": _OperationAccess("history", "read", delegated=True),
+    "drafts_page": _OperationAccess("history", "read"),
+    "draft": _OperationAccess("history", "read", delegated=True),
+    "profile": _OperationAccess("history", "use"),
+    "update": _OperationAccess("administration", "edit"),
+    "delete": _OperationAccess("administration", "delete"),
+    "reveal": _OperationAccess("administration", "reveal"),
+    "grant": _OperationAccess("administration", "share"),
+    "grants": _OperationAccess("administration", "share"),
+    "save_profile": _OperationAccess("administration", "edit"),
+    "sync": _OperationAccess("administration", "use"),
+    "test": _OperationAccess("administration", "use"),
+    "audit": _OperationAccess("administration", "share"),
+    "save_draft": _OperationAccess("workflow", "use", delegated=True),
+    "approve": _OperationAccess("workflow", "approve"),
+    "send": _OperationAccess("workflow", "send"),
+    "generate": _OperationAccess("workflow", "use"),
+    "label": _OperationAccess("workflow", "edit", delegated=True),
+}
+
+
+class Operation(Contract):
+    operation: OperationName
     account: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     revision: int | None = Field(default=None, ge=1)
     config: ConnectionInput | None = None
@@ -154,7 +212,7 @@ class Operation(Contract):
 
     @model_validator(mode="after")
     def exact_fields(self) -> Operation:
-        allowed = {
+        allowed_by_operation: dict[OperationName, set[str]] = {
             "accounts": set(),
             "contacts": {"account", "query"},
             "providers": set(),
@@ -181,23 +239,12 @@ class Operation(Contract):
             "label": {"account", "message", "label"},
             "oauth_start": {"provider", "address"},
             "oauth_finish": {"state", "code"},
-        }.get(self.operation, {"account"})
+        }
+        allowed = allowed_by_operation.get(self.operation, {"account"})
         if self.model_fields_set - {"operation"} - allowed:
             raise ValueError("Unexpected operation fields")
         if (
-            self.operation
-            not in {
-                "accounts",
-                "contacts",
-                "providers",
-                "create",
-                "oauth_start",
-                "oauth_finish",
-                "discover",
-                "validate_servers",
-                "tracking_status",
-                "proposal_status",
-            }
+            _OPERATION_ACCESS[self.operation].right is not None
             and self.account is None
         ):
             raise ValueError("Connection required")
@@ -267,6 +314,32 @@ class PipelineSnapshot(PipelineMail, EmailContextOptions):
 
 class PipelineDecision(PipelineMail, ReplyDecisionOptions):
     pass
+
+
+_SCRIBE_REPLY_SCHEMA = TypeAdapter(dict[str, JsonValue])
+
+
+def _select_reply_attachments(
+    message: MailMessage, composition: ReplyComposition | None
+) -> tuple[Attachment, ...]:
+    """Resolve and bound attachments from the canonical mailbox message."""
+    indices = composition.source_attachment_indices if composition else ()
+    if any(index > len(message.attachments) for index in indices):
+        raise MailError("Selected source attachment unavailable")
+    attachments = tuple(message.attachments[index - 1] for index in indices)
+    if sum(len(item.content) for item in attachments) > 14 * 1024 * 1024:
+        raise MailError("Selected source attachments exceed mail limit")
+    return attachments
+
+
+def _validated_scribe_reply_text(body: JsonValue, *, automatic: bool) -> str:
+    """Keep automatic model replies within the authored content policy."""
+    if not isinstance(body, str) or not body or len(body) > 16384:
+        raise MailError("Invalid Scribe draft")
+    if automatic and contains_contact_address(body):
+        logger.warning("utils.email.reply_contact_address_blocked")
+        raise MailError("Automatic reply contains a contact address")
+    return body
 
 
 def _pipeline_draft(draft: dict[str, JsonValue]) -> dict[str, JsonValue]:
@@ -388,31 +461,72 @@ class MailService:
     async def authorize(
         self, actor: Principal, pipeline: PipelineBinding | None = None
     ) -> None:
-        if self.gateway is None:
+        """Recheck the actor and any pinned pipeline with the live Gateway.
+
+        Raises:
+            MailError: Gateway is unconfigured or its response does not authorize
+                the actor.
+            httpx.HTTPError: Gateway communication fails.
+        """
+        gateway = self.gateway
+        if gateway is None:
             raise MailError("Live identity verification is unavailable")
-        async with self.http() as http:
-            response = await http.post(
-                self.gateway.rstrip("/") + "/internal/utils/authorize",
-                headers={"x-utils-key": self.key},
-                json={
-                    **actor.model_dump(),
-                    **(
-                        {
-                            "pipeline_id": pipeline.pipeline_id,
-                            "revision_id": pipeline.revision_id,
-                        }
-                        if pipeline
-                        else {}
-                    ),
-                },
-                timeout=15,
-            )
-        if (
-            response.status_code != 200
-            or len(response.content) > 1024
-            or response.json() != {"active": True}
-        ):
+
+        payload = await self._gateway_authorization(
+            gateway,
+            actor,
+            pipeline,
+            limit=1024,
+            unavailable="Mail identity is no longer active",
+        )
+        if len(payload) != 1 or payload.get("active") is not True:
             raise MailError("Mail identity is no longer active")
+
+    async def _gateway_authorization(
+        self,
+        gateway: str,
+        actor: Principal,
+        pipeline: PipelineBinding | None,
+        *,
+        limit: int,
+        unavailable: str,
+        account: str | None = None,
+    ) -> dict[str, JsonValue]:
+        request = {"tenant": actor.tenant, "user": actor.user}
+        if pipeline is not None:
+            request["pipeline_id"] = pipeline.pipeline_id
+            request["revision_id"] = pipeline.revision_id
+        if account is not None:
+            request["account_id"] = account
+
+        body = bytearray()
+        async with self.http() as http:
+            async with http.stream(
+                "POST",
+                gateway.rstrip("/") + "/internal/utils/authorize",
+                headers={
+                    "x-utils-key": self.key,
+                    "accept-encoding": "identity",
+                },
+                json=request,
+                timeout=15,
+                follow_redirects=False,
+            ) as response:
+                # Decompression can allocate beyond the limit before yielding.
+                if response.status_code != 200 or (
+                    "content-encoding" in response.headers
+                    and response.headers["content-encoding"].strip().lower()
+                    != "identity"
+                ):
+                    raise MailError(unavailable)
+                async for chunk in response.aiter_bytes():
+                    if len(body) + len(chunk) > limit:
+                        raise MailError(unavailable)
+                    body.extend(chunk)
+        try:
+            return _JSON_OBJECT.validate_json(body)
+        except ValidationError:
+            raise MailError(unavailable) from None
 
     @asynccontextmanager
     async def http(self) -> AsyncGenerator[httpx.AsyncClient, None]:
@@ -423,6 +537,25 @@ class MailService:
                 timeout=130, trust_env=False, follow_redirects=False
             ) as http:
                 yield http
+
+    @asynccontextmanager
+    async def shared_http_session(self) -> AsyncGenerator[None, None]:
+        """Share one HTTP client across concurrent worker tasks for this scope."""
+        previous = self._http
+        async with self.http() as http:
+            self._http = http
+            try:
+                yield
+            finally:
+                self._http = previous
+
+    @asynccontextmanager
+    async def pipeline_budget(
+        self, seconds: float
+    ) -> AsyncGenerator[None, None]:
+        """Apply the request deadline to admission and execution together."""
+        async with asyncio.timeout(seconds), self._semaphore:
+            yield
 
     async def credentials(
         self, actor: Principal, identifier: str, right: Right
@@ -458,7 +591,7 @@ class MailService:
                 selected.append(identifier)
         if account is not None:
             await asyncio.to_thread(
-                self.store.connection, actor, account, "read"
+                self.store.require_account_right, actor, account, "read"
             )
 
         async def lookup(identifier: str) -> ContactPage:
@@ -531,25 +664,18 @@ class MailService:
         account: str,
         binding: PipelineBinding | None = None,
     ) -> tuple[DeployedMailPipeline, ...]:
-        if self.gateway is None:
+        """Read the bounded Gateway policy list for the authorized mailbox."""
+        gateway = self.gateway
+        if gateway is None:
             return ()
-        async with self.http() as http:
-            response = await http.post(
-                self.gateway.rstrip("/") + "/internal/utils/authorize",
-                headers={"x-utils-key": self.key},
-                json={
-                    **actor.model_dump(),
-                    "account_id": account,
-                    **(binding.model_dump() if binding else {}),
-                },
-                timeout=15,
-            )
-        if response.status_code != 200 or len(response.content) > 32768:
-            raise MailError("Deployed email configuration unavailable")
-        from pydantic import TypeAdapter
 
-        payload = TypeAdapter(dict[str, JsonValue]).validate_json(
-            response.content
+        payload = await self._gateway_authorization(
+            gateway,
+            actor,
+            binding,
+            account=account,
+            limit=32768,
+            unavailable="Deployed email configuration unavailable",
         )
         if payload.get("active") is not True:
             raise MailError("Mail identity is no longer active")
@@ -650,118 +776,179 @@ class MailService:
     async def pipeline_reply(
         self, request: PipelineMail
     ) -> dict[str, JsonValue]:
-        """The immutable binding and canonical mailbox state remain authoritative at the effect boundary."""
+        """Reply to a canonical source under its current deployed mailbox policy."""
         actor, policy = await self.pipeline_context(request)
         sender = policy.sender_account_id if policy else request.account_id
         binding = PipelineBinding(
             pipeline_id=request.pipeline_id, revision_id=request.revision_id
         )
         await self.authorize(actor, binding)
+
         async with self.lock(actor, sender):
             message = await asyncio.to_thread(
                 self.store.message, actor, request.account_id, request.email_id
             )
             if message.historical:
                 return {"status": "historical_message"}
-            if (
-                request.decision_id is not None
-                or policy is not None
-                and policy.decision_required
-            ):
-                decision = await asyncio.to_thread(
-                    self.store.reply_decision,
-                    actor,
-                    request.account_id,
-                    request.pipeline_id,
-                    request.revision_id,
-                    request.email_id,
-                )
-                if (
-                    decision is None
-                    or decision.get("decision_id") != request.decision_id
-                ):
-                    raise MailError("FORBIDDEN")
-                if decision.get("status") == "not_required":
-                    return {"status": "not_required"}
-                if decision.get("id") != request.draft_id:
-                    raise MailError("FORBIDDEN")
-            profile = await asyncio.to_thread(self.store.profile, actor, sender)
-            if policy is None and (
-                profile is None or profile.pipeline != binding
-            ):
-                raise MailError("Pipeline email binding changed")
-            profile = profile or ResponseProfile(model="pipeline")
-            if policy:
-                profile = profile.model_copy(
-                    update={
-                        "mode": policy.mode,
-                        "allowed_senders": (message.sender,),
-                    }
-                )
-            source_id = hashlib.sha256(message.message_id.encode()).hexdigest()
+            if not await self._reply_decision_permits(actor, request, policy):
+                return {"status": "not_required"}
+
+            profile = await self._pipeline_reply_profile(
+                actor, sender, binding, policy, message
+            )
+            source_key = hashlib.sha256(message.message_id.encode()).hexdigest()
             if request.draft_id is None and await asyncio.to_thread(
-                self.store.has_response, actor, sender, source_id
+                self.store.has_response, actor, sender, source_key
             ):
                 return {"status": "already_processed"}
             if profile.allowed_senders and message.sender.casefold() not in {
-                sender.casefold() for sender in profile.allowed_senders
+                address.casefold() for address in profile.allowed_senders
             }:
                 return {"status": "sender_not_selected"}
             if not message.reply_allowed:
                 return {"status": "reply_not_allowed"}
-            if request.draft_id is not None:
-                draft = await asyncio.to_thread(
-                    self.store.draft,
-                    actor,
-                    sender,
-                    request.draft_id,
-                    "use",
-                )
-                if (
-                    draft.get("source_id") != source_id
-                    or draft.get("automatic") is not True
-                ):
-                    raise MailError(
-                        "Pipeline draft does not match the source message"
-                    )
-                _verify_attachment_source(draft, request)
-                if draft.get("status") == "sent":
-                    return {"status": "already_processed"}
-            else:
-                draft = await self.generate(
-                    actor,
-                    request.account_id,
-                    request.email_id,
-                    automatic=True,
-                    sender_account=sender,
-                )
-            draft_id = draft.get("id")
-            if not isinstance(draft_id, str):
-                raise MailError("Pipeline draft unavailable")
-            if profile.mode == "automatic":
-                try:
-                    await asyncio.to_thread(
-                        self.store.approve_automatic,
-                        actor,
-                        sender,
-                        draft_id,
-                        message,
-                        policy=profile if policy else None,
-                        source_account=request.account_id if policy else None,
-                    )
-                except MailError:
-                    return {"status": "approval_required"}
-                await self.pipeline_context(request)
-                await self.send(actor, sender, draft_id, 1)
+
+            draft_id = await self._prepare_pipeline_draft(
+                actor, sender, request, source_key
+            )
+            if draft_id is None:
+                return {"status": "already_processed"}
+            automatic = profile.mode == "automatic"
+            if automatic and not await self._deliver_pipeline_draft(
+                actor,
+                sender,
+                draft_id,
+                request,
+                message,
+                profile,
+                policy=policy,
+            ):
+                return {"status": "approval_required"}
             await asyncio.to_thread(
                 self.store.processed,
                 actor,
                 request.account_id,
                 request.email_id,
             )
-            return {
-                "status": "sent" if profile.mode == "automatic" else "draft"
-            }
+            return {"status": "sent" if automatic else "draft"}
+
+    async def _reply_decision_permits(
+        self,
+        actor: Principal,
+        request: PipelineMail,
+        policy: PipelineMailPolicy | None,
+    ) -> bool:
+        """Verify the durable choice for this source and published revision."""
+        if request.decision_id is None and not (
+            policy and policy.decision_required
+        ):
+            return True
+
+        decision = await asyncio.to_thread(
+            self.store.reply_decision,
+            actor,
+            request.account_id,
+            request.pipeline_id,
+            request.revision_id,
+            request.email_id,
+        )
+        if (
+            decision is None
+            or decision.get("decision_id") != request.decision_id
+        ):
+            raise MailError("FORBIDDEN")
+        if decision.get("status") == "not_required":
+            return False
+        if decision.get("id") != request.draft_id:
+            raise MailError("FORBIDDEN")
+        return True
+
+    async def _pipeline_reply_profile(
+        self,
+        actor: Principal,
+        sender: str,
+        binding: PipelineBinding,
+        policy: PipelineMailPolicy | None,
+        message: MailMessage,
+    ) -> ResponseProfile:
+        """Resolve legacy mailbox preferences and apply any deployed override."""
+        profile = await asyncio.to_thread(self.store.profile, actor, sender)
+        if policy is None:
+            if profile is None or profile.pipeline != binding:
+                raise MailError("Pipeline email binding changed")
+            return profile
+
+        return (profile or ResponseProfile(model="pipeline")).model_copy(
+            update={"mode": policy.mode, "allowed_senders": (message.sender,)}
+        )
+
+    async def _prepare_pipeline_draft(
+        self,
+        actor: Principal,
+        sender: str,
+        request: PipelineMail,
+        source_key: str,
+    ) -> str | None:
+        """Find or create a draft for this source while the sender lock is held.
+
+        A previously sent draft returns None so the caller can acknowledge its
+        replay without attempting another delivery.
+        """
+        if request.draft_id is None:
+            draft = await self.generate(
+                actor,
+                request.account_id,
+                request.email_id,
+                automatic=True,
+                sender_account=sender,
+            )
+        else:
+            draft = await asyncio.to_thread(
+                self.store.draft, actor, sender, request.draft_id, "use"
+            )
+            if (
+                draft.get("source_id") != source_key
+                or draft.get("automatic") is not True
+            ):
+                raise MailError(
+                    "Pipeline draft does not match the source message"
+                )
+            _verify_attachment_source(draft, request)
+            if draft.get("status") == "sent":
+                return None
+
+        draft_id = draft.get("id")
+        if not isinstance(draft_id, str):
+            raise MailError("Pipeline draft unavailable")
+        return draft_id
+
+    async def _deliver_pipeline_draft(
+        self,
+        actor: Principal,
+        sender: str,
+        draft_id: str,
+        request: PipelineMail,
+        message: MailMessage,
+        profile: ResponseProfile,
+        *,
+        policy: PipelineMailPolicy | None,
+    ) -> bool:
+        """Apply automatic approval, then recheck the deployed authority before SMTP."""
+        try:
+            await asyncio.to_thread(
+                self.store.approve_automatic,
+                actor,
+                sender,
+                draft_id,
+                message,
+                policy=profile if policy else None,
+                source_account=request.account_id if policy else None,
+            )
+        except MailError:
+            return False
+        await self.pipeline_context(request)
+        await self.send(actor, sender, draft_id, 1)
+        return True
 
     async def generate(
         self,
@@ -773,6 +960,7 @@ class MailService:
         composition: ReplyComposition | None = None,
         sender_account: str | None = None,
     ) -> dict[str, JsonValue]:
+        """Create a draft from canonical evidence and the selected sender profile."""
         message = await asyncio.to_thread(
             self.store.message, actor, identifier, message_id
         )
@@ -780,21 +968,16 @@ class MailService:
             raise MailError(
                 "Historical messages require manual reply generation"
             )
-        indices = composition.source_attachment_indices if composition else ()
-        if any(index > len(message.attachments) for index in indices):
-            raise MailError("Selected source attachment unavailable")
-        attachments = tuple(message.attachments[index - 1] for index in indices)
-        if sum(len(item.content) for item in attachments) > 14 * 1024 * 1024:
-            raise MailError("Selected source attachments exceed mail limit")
+        attachments = _select_reply_attachments(message, composition)
         sender = sender_account or identifier
-        profile = await asyncio.to_thread(self.store.profile, actor, sender)
-        if profile is None:
-            if sender_account is None:
-                raise MailError("Configure a Scribe response profile first")
-            profile = ResponseProfile(
-                model=(composition.model_alias if composition else "")
-                or "pipeline"
-            )
+        profile = await self._generation_profile(
+            actor,
+            sender,
+            composition,
+            pipeline_sender=sender_account is not None,
+        )
+        source = ReplySource(account=identifier, message=message_id)
+
         context = json.dumps(
             await self.context_snapshot(
                 actor,
@@ -811,34 +994,8 @@ class MailService:
         if composition is not None and composition.generation == "template":
             body = composition.render(message)
         else:
-            request = {
-                "model": composition.model_alias
-                if composition and composition.model_alias
-                else profile.model,
-                "fallbacks": profile.fallbacks,
-                "prompt": (
-                    composition.instructions
-                    if composition and composition.instructions
-                    else profile.prompt
-                )
-                + f"\nLanguage: {profile.language}. Tone: {profile.tone}.",
-                "message": context[:32768],
-                "allow_no_reply": bool(
-                    composition and composition.decide_reply
-                ),
-            }
-            async with self.http() as http:
-                response = await http.post(
-                    self.scribe + "/utils/draft",
-                    headers={"x-utils-key": self.key},
-                    json=request,
-                )
-            if response.status_code != 200 or len(response.content) > 65536:
-                raise MailError("Scribe email generation unavailable")
-            from pydantic import TypeAdapter
-
-            result = TypeAdapter(dict[str, JsonValue]).validate_json(
-                response.content
+            result = await self._request_scribe_draft(
+                profile, composition, context
             )
             if composition and composition.decide_reply:
                 choice = result.get("should_reply")
@@ -849,24 +1006,16 @@ class MailService:
                 source_id = hashlib.sha256(
                     message.message_id.encode()
                 ).hexdigest()
-                existing = await asyncio.to_thread(
-                    self.store.response_draft, actor, sender, source_id
+                existing = await self._matching_pipeline_response(
+                    actor, sender, source_id, source
                 )
                 if existing is not None:
-                    content = existing.get("content")
-                    if not isinstance(content, dict) or content.get(
-                        "reply_source"
-                    ) != {"account": identifier, "message": message_id}:
-                        raise MailError("Reply source identity conflict")
                     return existing
-            body = result.get("body")
-            if not isinstance(body, str) or not body or len(body) > 16384:
-                raise MailError("Invalid Scribe draft")
-            if automatic and contains_contact_address(body):
-                logger.warning("utils.email.reply_contact_address_blocked")
-                raise MailError("Automatic reply contains a contact address")
+            body = _validated_scribe_reply_text(
+                result.get("body"), automatic=automatic
+            )
         draft = DraftInput(
-            reply_source=ReplySource(account=identifier, message=message_id),
+            reply_source=source,
             track_opens=profile.track_opens,
             to=(message.sender,),
             subject=(
@@ -896,29 +1045,123 @@ class MailService:
             automatic=automatic,
             source_reference=message.reference,
         )
+        saved["analysis"] = await self._record_draft_analysis(
+            actor, source, result
+        )
+        return saved
+
+    async def _generation_profile(
+        self,
+        actor: Principal,
+        sender: str,
+        composition: ReplyComposition | None,
+        *,
+        pipeline_sender: bool,
+    ) -> ResponseProfile:
+        profile = await asyncio.to_thread(self.store.profile, actor, sender)
+        if profile is not None:
+            return profile
+        if not pipeline_sender:
+            raise MailError("Configure a Scribe response profile first")
+        return ResponseProfile(
+            model=(composition.model_alias if composition else "") or "pipeline"
+        )
+
+    async def _matching_pipeline_response(
+        self, actor: Principal, sender: str, source_id: str, source: ReplySource
+    ) -> dict[str, JsonValue] | None:
+        """Resolve duplicate replies by durable source, beyond the RFC message key."""
+        existing = await asyncio.to_thread(
+            self.store.response_draft, actor, sender, source_id
+        )
+        if existing is not None:
+            content = existing.get("content")
+            if not isinstance(content, dict) or content.get("reply_source") != {
+                "account": source.account,
+                "message": source.message,
+            }:
+                raise MailError("Reply source identity conflict")
+        return existing
+
+    async def _record_draft_analysis(
+        self,
+        actor: Principal,
+        source: ReplySource,
+        result: dict[str, JsonValue],
+    ) -> dict[str, JsonValue]:
+        """Attach bounded display evidence and preserve analysis on the source thread."""
         category = result.get("category")
         if isinstance(category, str):
             await asyncio.to_thread(
                 self.store.label,
                 actor,
-                identifier,
-                message_id,
+                source.account,
+                source.message,
                 category[:128],
                 "use",
             )
-        saved["analysis"] = {
-            "summary": str(result.get("summary", ""))[:4096],
-            "model": str(result.get("model", ""))[:128],
-        }
+        model = str(result.get("model", ""))
+        summary = str(result.get("summary", ""))
         await asyncio.to_thread(
             self.store.record_analysis,
             actor,
-            identifier,
-            message_id,
-            str(result.get("model", "")),
-            str(result.get("summary", "")),
+            source.account,
+            source.message,
+            model,
+            summary,
         )
-        return saved
+        return {"summary": summary[:4096], "model": model[:128]}
+
+    async def _request_scribe_draft(
+        self,
+        profile: ResponseProfile,
+        composition: ReplyComposition | None,
+        context: str,
+    ) -> dict[str, JsonValue]:
+        """Read a complete reply result within the model service's byte budget."""
+        request = {
+            "model": composition.model_alias
+            if composition and composition.model_alias
+            else profile.model,
+            "fallbacks": profile.fallbacks,
+            "prompt": (
+                composition.instructions
+                if composition and composition.instructions
+                else profile.prompt
+            )
+            + f"\nLanguage: {profile.language}. Tone: {profile.tone}.",
+            "message": context[:32768],
+            "allow_no_reply": bool(composition and composition.decide_reply),
+        }
+        unavailable = "Scribe email generation unavailable"
+        body = bytearray()
+        async with self.http() as http:
+            async with http.stream(
+                "POST",
+                self.scribe + "/utils/draft",
+                headers={
+                    "x-utils-key": self.key,
+                    "accept-encoding": "identity",
+                },
+                json=request,
+                follow_redirects=False,
+            ) as response:
+                # A decoder could allocate beyond the limit before yielding.
+                if response.status_code != 200 or (
+                    "content-encoding" in response.headers
+                    and response.headers["content-encoding"].strip().lower()
+                    != "identity"
+                ):
+                    raise MailError(unavailable)
+                async for chunk in response.aiter_bytes():
+                    if len(body) + len(chunk) > 65536:
+                        raise MailError(unavailable)
+                    body.extend(chunk)
+
+        try:
+            return _SCRIBE_REPLY_SCHEMA.validate_json(body)
+        except ValidationError:
+            raise MailError(unavailable) from None
 
     async def send(
         self, actor: Principal, identifier: str, draft_id: str, revision: int
@@ -928,7 +1171,7 @@ class MailService:
         draft = await asyncio.to_thread(
             self.store.draft, actor, identifier, draft_id, "send"
         )
-        if draft is None or not isinstance(draft["delivery_id"], str):
+        if not isinstance(draft["delivery_id"], str):
             raise MailError("Draft unavailable")
         profile = await asyncio.to_thread(self.store.profile, actor, identifier)
         if (
@@ -1328,26 +1571,51 @@ class MailService:
     async def operate(
         self, actor: Principal, value: Operation, *, delegated: bool = False
     ) -> JsonValue:
-        if delegated and value.operation not in {
-            "accounts",
-            "contacts",
-            "messages",
-            "message",
-            "thread",
-            "attachment",
-            "drafts",
-            "draft",
-            "proposal_status",
-            "save_draft",
-            "label",
-        }:
+        """Route an operation under the actor's current mailbox and delegation rights.
+
+        Account operations check rights before allocating or entering a mailbox
+        lock. Their store and provider calls still authorize the actual effect.
+
+        Raises:
+            MailError: The operation is invalid or the actor lacks authority.
+        """
+        access = _OPERATION_ACCESS[value.operation]
+        if delegated and (
+            not access.delegated
+            or (value.content is not None and value.content.track_opens)
+        ):
             raise MailError("FORBIDDEN")
+
+        if access.section == "actor":
+            return await self._actor_operation(
+                actor, value, delegated=delegated
+            )
+        if access.section == "enrollment":
+            return await self._enroll_mailbox(actor, value)
+
+        identifier, right = value.account, access.right
+        if identifier is None or right is None:
+            raise MailError("Invalid email operation")
+        await asyncio.to_thread(
+            self.store.require_account_right, actor, identifier, right
+        )
+        async with self._semaphore, self.lock(actor, identifier):
+            if access.section == "history":
+                return await self._mailbox_history(
+                    actor, identifier, value, delegated=delegated
+                )
+            if access.section == "administration":
+                return await self._administer_mailbox(actor, identifier, value)
+            return await self._mail_workflow(actor, identifier, value)
+
+    async def _actor_operation(
+        self, actor: Principal, value: Operation, *, delegated: bool
+    ) -> JsonValue:
+        """Present actor-level information with the appropriate disclosure scope."""
         if value.operation == "contacts":
-            return (
+            return _json_object(
                 await self.search_contacts(actor, value.query, value.account)
-            ).model_dump(mode="json")
-        if delegated and value.content and value.content.track_opens:
-            raise MailError("FORBIDDEN")
+            )
         if value.operation == "proposal_status" and value.draft:
             return await asyncio.to_thread(
                 self.store.proposal_status, actor, value.draft
@@ -1365,13 +1633,19 @@ class MailService:
                     {"id": item["id"], "rights": item["rights"]}
                     for item in accounts
                 ]
-            return [item for item in accounts]
+            return list(accounts)
+        raise MailError("Invalid email operation")
+
+    async def _enroll_mailbox(
+        self, actor: Principal, value: Operation
+    ) -> JsonValue:
+        """Discover and test providers, or establish a mailbox with explicit consent."""
         if value.operation == "providers":
             return list(self.oauth.clients)
         if value.operation == "discover" and value.domain:
             async with self._semaphore:
                 result = await self.discovery.discover(value.domain)
-                return result.model_dump(mode="json")
+                return _json_object(result)
         if value.operation == "validate_servers" and value.servers:
             async with self._semaphore:
                 await asyncio.to_thread(
@@ -1418,221 +1692,232 @@ class MailService:
             return await asyncio.to_thread(
                 self.store.create, actor, value.config, value.credentials
             )
-        identifier = value.account
-        if identifier is None:
-            raise MailError("Invalid email operation")
-        # Authorize before creating per-account locks; all writes and remote effects serialize.
-        required: dict[str, Right] = {
-            "delete": "delete",
-            "reveal": "reveal",
-            "grant": "share",
-            "grants": "share",
-            "update": "edit",
-            "save_profile": "edit",
-            "messages": "read",
-            "message": "read",
-            "thread": "read",
-            "attachment": "read",
-            "drafts_page": "read",
-            "drafts": "read",
-            "draft": "read",
-            "audit": "share",
-            "opens": "read",
-            "approve": "approve",
-            "send": "send",
-            "label": "edit",
-        }
-        await asyncio.to_thread(
-            self.store.connection,
-            actor,
-            identifier,
-            required.get(value.operation, "use"),
+        raise MailError("Invalid email operation")
+
+    async def _mailbox_history(
+        self,
+        actor: Principal,
+        identifier: str,
+        value: Operation,
+        *,
+        delegated: bool,
+    ) -> JsonValue:
+        """Read authorized content, draft state, and response settings."""
+        match value.operation:
+            case "opens" if value.draft:
+                return await asyncio.to_thread(
+                    self.tracking.history,
+                    actor,
+                    identifier,
+                    value.draft,
+                    before=value.before,
+                )
+            case "messages":
+                return await asyncio.to_thread(
+                    self.store.message_page,
+                    actor,
+                    identifier,
+                    query=value.query,
+                    before=value.before,
+                )
+            case "message" if value.message:
+                offset = (
+                    value.offset if "offset" in value.model_fields_set else None
+                )
+                return await self._message_view(
+                    actor,
+                    identifier,
+                    value.message,
+                    delegated=delegated,
+                    offset=offset,
+                )
+            case "thread" if value.message:
+                return await asyncio.to_thread(
+                    self.store.thread, actor, identifier, value.message
+                )
+            case "attachment" if value.message and value.attachment is not None:
+                return await self.attachment_text(
+                    actor,
+                    identifier,
+                    value.message,
+                    value.attachment,
+                    value.offset,
+                )
+            case "drafts":
+                return list(
+                    await asyncio.to_thread(
+                        self.store.drafts, actor, identifier
+                    )
+                )
+            case "drafts_page":
+                return await asyncio.to_thread(
+                    self.store.draft_page,
+                    actor,
+                    identifier,
+                    before=value.before,
+                )
+            case "draft" if value.draft:
+                return await asyncio.to_thread(
+                    self.store.draft, actor, identifier, value.draft
+                )
+            case "profile":
+                profile = await asyncio.to_thread(
+                    self.store.profile, actor, identifier
+                )
+                return _json_object(profile) if profile is not None else None
+            case _:
+                raise MailError("Invalid email operation")
+
+    async def _message_view(
+        self,
+        actor: Principal,
+        identifier: str,
+        message_id: str,
+        *,
+        delegated: bool,
+        offset: int | None,
+    ) -> dict[str, JsonValue]:
+        """Keep binary contents out of delegated reads and bound each body page."""
+        message = await asyncio.to_thread(
+            self.store.message, actor, identifier, message_id
         )
-        async with self._semaphore, self.lock(actor, identifier):
-            match value.operation:
-                case "opens" if value.draft:
-                    return await asyncio.to_thread(
-                        self.tracking.history,
-                        actor,
-                        identifier,
-                        value.draft,
-                        before=value.before,
+        if delegated:
+            message = message.model_copy(
+                update={
+                    "attachments": tuple(
+                        item.model_copy(update={"content": ""})
+                        for item in message.attachments
                     )
-                case "update" if value.config and value.revision:
-                    return await asyncio.to_thread(
-                        self.store.update,
-                        actor,
-                        identifier,
-                        value.revision,
-                        value.config,
-                        value.credentials,
-                    )
-                case "delete" if value.revision:
+                }
+            )
+
+        result = _json_object(message)
+        if delegated or offset is not None:
+            start = offset or 0
+            end = min(start + 16384, len(message.body))
+            result["body"] = message.body[start:end]
+            result["next_offset"] = end if end < len(message.body) else 0
+        return result
+
+    async def _administer_mailbox(
+        self, actor: Principal, identifier: str, value: Operation
+    ) -> JsonValue:
+        """Manage mailbox settings, grants, audit history, and provider health."""
+        match value.operation:
+            case "update" if value.config and value.revision:
+                return await asyncio.to_thread(
+                    self.store.update,
+                    actor,
+                    identifier,
+                    value.revision,
+                    value.config,
+                    value.credentials,
+                )
+            case "delete" if value.revision:
+                await asyncio.to_thread(
+                    self.store.delete, actor, identifier, value.revision
+                )
+                self._last.pop((actor.tenant, identifier), None)
+                self._locks.pop((actor.tenant, identifier), None)
+            case "reveal":
+                credentials = await asyncio.to_thread(
+                    self.store.reveal, actor, identifier
+                )
+                return {
+                    "username": credentials.username,
+                    "auth": credentials.auth,
+                }
+            case "grant" if value.user:
+                await asyncio.to_thread(
+                    self.store.grant,
+                    actor,
+                    identifier,
+                    value.user,
+                    value.rights,
+                )
+            case "grants":
+                return list(
                     await asyncio.to_thread(
-                        self.store.delete, actor, identifier, value.revision
+                        self.store.grants, actor, identifier
                     )
-                    self._last.pop((actor.tenant, identifier), None)
-                    self._locks.pop((actor.tenant, identifier), None)
-                case "reveal":
-                    credentials = await asyncio.to_thread(
-                        self.store.reveal, actor, identifier
-                    )
-                    return {
-                        "username": credentials.username,
-                        "auth": credentials.auth,
-                    }
-                case "grant" if value.user:
-                    await asyncio.to_thread(
-                        self.store.grant,
-                        actor,
-                        identifier,
-                        value.user,
-                        value.rights,
-                    )
-                case "grants":
-                    return [
-                        item
-                        for item in await asyncio.to_thread(
-                            self.store.grants, actor, identifier
-                        )
-                    ]
-                case "messages":
-                    return await asyncio.to_thread(
-                        self.store.message_page,
-                        actor,
-                        identifier,
-                        query=value.query,
-                        before=value.before,
-                    )
-                case "message" if value.message:
-                    message = await asyncio.to_thread(
-                        self.store.message, actor, identifier, value.message
-                    )
-                    if delegated:
-                        message = message.model_copy(
-                            update={
-                                "attachments": tuple(
-                                    item.model_copy(update={"content": ""})
-                                    for item in message.attachments
-                                )
-                            }
-                        )
-                    result = message.model_dump(mode="json")
-                    if delegated or "offset" in value.model_fields_set:
-                        end = min(value.offset + 16384, len(message.body))
-                        result["body"] = message.body[value.offset : end]
-                        result["next_offset"] = (
-                            end if end < len(message.body) else 0
-                        )
-                    return result
-                case "drafts":
-                    return [
-                        item
-                        for item in await asyncio.to_thread(
-                            self.store.drafts, actor, identifier
-                        )
-                    ]
-                case "thread" if value.message:
-                    return await asyncio.to_thread(
-                        self.store.thread, actor, identifier, value.message
-                    )
-                case "attachment" if (
-                    value.message and value.attachment is not None
-                ):
-                    return await self.attachment_text(
-                        actor,
-                        identifier,
-                        value.message,
-                        value.attachment,
-                        value.offset,
-                    )
-                case "drafts_page":
-                    return await asyncio.to_thread(
-                        self.store.draft_page,
-                        actor,
-                        identifier,
-                        before=value.before,
-                    )
-                case "draft" if value.draft:
-                    return await asyncio.to_thread(
-                        self.store.draft, actor, identifier, value.draft
-                    )
-                case "save_draft" if value.content:
-                    return await asyncio.to_thread(
-                        self.store.save_draft,
-                        actor,
-                        identifier,
-                        value.draft,
-                        value.revision,
-                        value.content,
-                    )
-                case "approve" if value.draft and value.revision:
-                    await asyncio.to_thread(
-                        self.store.approve,
-                        actor,
-                        identifier,
-                        value.draft,
-                        value.revision,
-                    )
-                case "send" if value.draft and value.revision:
-                    await self.send(
-                        actor, identifier, value.draft, value.revision
-                    )
-                case "generate" if value.message:
-                    return await self.generate(actor, identifier, value.message)
-                case "profile":
-                    profile = await asyncio.to_thread(
-                        self.store.profile, actor, identifier
-                    )
-                    return profile.model_dump(mode="json") if profile else None
-                case "save_profile" if value.profile:
-                    if value.profile.pipeline:
-                        await self.authorize(actor, value.profile.pipeline)
-                    await asyncio.to_thread(
-                        self.store.save_profile,
-                        actor,
-                        identifier,
-                        value.profile,
-                    )
-                case "sync":
-                    return {"collected": await self.sync(actor, identifier)}
-                case "test":
-                    config, credentials = await self.credentials(
-                        actor, identifier, "use"
-                    )
-                    try:
-                        await asyncio.to_thread(
-                            self.transport.test, config, credentials
-                        )
-                    except SmtpAuthenticationError:
-                        await asyncio.to_thread(
-                            self.store.sending_status,
-                            actor,
-                            identifier,
-                            "authentication_failed",
-                        )
-                        logger.warning("utils.email.smtp_authentication_failed")
-                        raise
-                    await asyncio.to_thread(
-                        self.store.sending_status, actor, identifier, "verified"
-                    )
-                case "label" if value.message:
-                    await asyncio.to_thread(
-                        self.store.label,
-                        actor,
-                        identifier,
-                        value.message,
-                        value.label,
-                    )
-                case "audit":
-                    return [
-                        item
-                        for item in await asyncio.to_thread(
-                            self.store.audit, actor, identifier
-                        )
-                    ]
-                case _:
-                    raise MailError("Invalid email operation")
+                )
+            case "save_profile" if value.profile:
+                if value.profile.pipeline:
+                    await self.authorize(actor, value.profile.pipeline)
+                await asyncio.to_thread(
+                    self.store.save_profile,
+                    actor,
+                    identifier,
+                    value.profile,
+                )
+            case "sync":
+                return {"collected": await self.sync(actor, identifier)}
+            case "test":
+                await self._test_mailbox_connection(actor, identifier)
+            case "audit":
+                return list(
+                    await asyncio.to_thread(self.store.audit, actor, identifier)
+                )
+            case _:
+                raise MailError("Invalid email operation")
+        return {"ok": True}
+
+    async def _test_mailbox_connection(
+        self, actor: Principal, identifier: str
+    ) -> None:
+        """Record SMTP authentication outcomes without disclosing credentials."""
+        config, credentials = await self.credentials(actor, identifier, "use")
+        try:
+            await asyncio.to_thread(self.transport.test, config, credentials)
+        except SmtpAuthenticationError:
+            await asyncio.to_thread(
+                self.store.sending_status,
+                actor,
+                identifier,
+                "authentication_failed",
+            )
+            logger.warning("utils.email.smtp_authentication_failed")
+            raise
+        await asyncio.to_thread(
+            self.store.sending_status, actor, identifier, "verified"
+        )
+
+    async def _mail_workflow(
+        self, actor: Principal, identifier: str, value: Operation
+    ) -> JsonValue:
+        """Apply draft, delivery, and message actions under the mailbox lock."""
+        match value.operation:
+            case "save_draft" if value.content:
+                return await asyncio.to_thread(
+                    self.store.save_draft,
+                    actor,
+                    identifier,
+                    value.draft,
+                    value.revision,
+                    value.content,
+                )
+            case "approve" if value.draft and value.revision:
+                await asyncio.to_thread(
+                    self.store.approve,
+                    actor,
+                    identifier,
+                    value.draft,
+                    value.revision,
+                )
+            case "send" if value.draft and value.revision:
+                await self.send(actor, identifier, value.draft, value.revision)
+            case "generate" if value.message:
+                return await self.generate(actor, identifier, value.message)
+            case "label" if value.message:
+                await asyncio.to_thread(
+                    self.store.label,
+                    actor,
+                    identifier,
+                    value.message,
+                    value.label,
+                )
+            case _:
+                raise MailError("Invalid email operation")
         return {"ok": True}
 
     async def poll(self, stop: asyncio.Event) -> None:
@@ -1687,7 +1972,7 @@ def create_app(service: MailService) -> FastAPI:
         ):
             raise HTTPException(403, "Email pipeline unavailable")
         try:
-            async with asyncio.timeout(150), service._semaphore:
+            async with service.pipeline_budget(150):
                 body = bytearray()
                 async for chunk in request.stream():
                     if len(body) + len(chunk) > 8192:
@@ -1718,7 +2003,7 @@ def create_app(service: MailService) -> FastAPI:
         ):
             raise HTTPException(403, "Email pipeline unavailable")
         try:
-            async with asyncio.timeout(120), service._semaphore:
+            async with service.pipeline_budget(120):
                 body = bytearray()
                 async for chunk in request.stream():
                     if len(body) + len(chunk) > 4096:
@@ -1851,6 +2136,8 @@ def create_app(service: MailService) -> FastAPI:
                 result,
                 headers={"cache-control": "no-store", "pragma": "no-cache"},
             )
+        except HTTPException:
+            raise
         except ValidationError:
             raise HTTPException(422, "Invalid email request") from None
         except MailError as error:
@@ -1881,104 +2168,168 @@ def create_app(service: MailService) -> FastAPI:
     return app
 
 
+class _WorkerKeyring(BaseModel):
+    active: str
+    keys: dict[str, str] = Field(repr=False)
+
+
+class _IngestionDeployment(BaseModel):
+    settings: IngestionSettings
+    token_file: Path
+
+
+def _read_private_config[T](
+    path: str, schema: TypeAdapter[T], rejection: str
+) -> T:
+    try:
+        return schema.validate_json(Path(path).read_bytes())
+    except ValidationError:
+        raise MailError(rejection) from None
+
+
 class Worker:
+    """Owns the mailbox database and supervises the HTTP server and poller."""
+
     __slots__ = ("service", "host", "port", "_lock")
 
     def __init__(self, environment: Mapping[str, str]) -> None:
         path = Path(environment["UTILS_DATABASE_PATH"])
-        keyring = json.loads(
-            Path(environment["UTILS_KEYRING_FILE"]).read_text()
+        keyring = _read_private_config(
+            environment["UTILS_KEYRING_FILE"],
+            TypeAdapter(_WorkerKeyring),
+            "Invalid encryption keyring",
         )
-        store = MailStore(
-            path,
-            {
-                name: base64.b64decode(value, validate=True)
-                for name, value in keyring["keys"].items()
-            },
-            keyring["active"],
-        )
-        self._lock = path.with_suffix(".lock").open("a")
         try:
-            fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            self._lock.close()
-            raise MailError("Another mail service owns this database") from None
-        oauth = (
-            {
-                name: OAuthClient.model_validate(value)
-                for name, value in json.loads(
-                    Path(environment["UTILS_OAUTH_CLIENTS_FILE"]).read_text()
-                ).items()
+            keys = {
+                name: base64.b64decode(value, validate=True)
+                for name, value in keyring.keys.items()
             }
-            if environment.get("UTILS_OAUTH_CLIENTS_FILE")
+        except ValueError:
+            raise MailError("Invalid encryption keyring") from None
+
+        oauth_path = environment.get("UTILS_OAUTH_CLIENTS_FILE")
+        oauth = (
+            _read_private_config(
+                oauth_path,
+                TypeAdapter(dict[str, OAuthClient]),
+                "Invalid OAuth client configuration",
+            )
+            if oauth_path
             else {}
         )
+
         ingestion: dict[str, tuple[IngestionSettings, Path]] = {}
-        if environment.get("UTILS_INGESTION_FILE"):
-            for tenant, value in json.loads(
-                Path(environment["UTILS_INGESTION_FILE"]).read_text()
-            ).items():
-                settings = IngestionSettings.model_validate(value["settings"])
-                if settings.tenant_id != tenant:
+        if ingestion_path := environment.get("UTILS_INGESTION_FILE"):
+            deployments = _read_private_config(
+                ingestion_path,
+                TypeAdapter(dict[str, _IngestionDeployment]),
+                "Invalid ingestion configuration",
+            )
+            for tenant, deployment in deployments.items():
+                if deployment.settings.tenant_id != tenant:
                     raise MailError("Ingestion tenant mismatch")
-                ingestion[tenant] = (settings, Path(value["token_file"]))
-        self.service = MailService(
-            store,
-            MailTransport(
-                tuple(
-                    filter(
-                        None,
-                        environment.get("UTILS_ALLOWED_NETWORKS", "").split(
-                            ","
-                        ),
-                    )
-                )
-            ),
-            Path(environment["UTILS_SERVICE_KEY_FILE"]).read_text().strip(),
-            environment["UTILS_SCRIBE_URL"],
-            ingestion,
-            oauth,
-            ingestion_origins=tuple(
-                filter(
-                    None,
-                    environment.get(
-                        "UTILS_INGESTION_STORAGE_ORIGINS", ""
-                    ).split(","),
-                )
-            ),
-            tracking_origin=environment.get("UTILS_TRACKING_PUBLIC_URL", ""),
-            tracking_key=(
-                Path(environment["UTILS_TRACKING_KEY_FILE"]).read_text().strip()
-                if environment.get("UTILS_TRACKING_KEY_FILE")
-                else ""
-            ),
+                ingestion[tenant] = (deployment.settings, deployment.token_file)
+
+        networks = tuple(
+            filter(
+                None, environment.get("UTILS_ALLOWED_NETWORKS", "").split(",")
+            )
         )
-        self.service.gateway = environment["UTILS_GATEWAY_URL"]
-        self.host, self.port = (
-            environment.get("UTILS_HOST", "127.0.0.1"),
-            int(environment.get("UTILS_PORT", "8095")),
+        origins = tuple(
+            filter(
+                None,
+                environment.get("UTILS_INGESTION_STORAGE_ORIGINS", "").split(
+                    ","
+                ),
+            )
+        )
+        service_key = (
+            Path(environment["UTILS_SERVICE_KEY_FILE"]).read_text().strip()
+        )
+        tracking_key_path = environment.get("UTILS_TRACKING_KEY_FILE")
+        tracking_key = (
+            Path(tracking_key_path).read_text().strip()
+            if tracking_key_path
+            else ""
+        )
+        transport = MailTransport(networks)
+        host = environment.get("UTILS_HOST", "127.0.0.1")
+        port = int(environment.get("UTILS_PORT", "8095"))
+        gateway = environment["UTILS_GATEWAY_URL"]
+
+        # Acquire the process lock before SQLite creates or migrates the database.
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock = path.with_suffix(".lock").open("a")
+        try:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise MailError(
+                    "Another mail service owns this database"
+                ) from None
+
+            store = MailStore(path, keys, keyring.active)
+            service = MailService(
+                store,
+                transport,
+                service_key,
+                environment["UTILS_SCRIBE_URL"],
+                ingestion,
+                oauth,
+                ingestion_origins=origins,
+                tracking_origin=environment.get(
+                    "UTILS_TRACKING_PUBLIC_URL", ""
+                ),
+                tracking_key=tracking_key,
+            )
+        except BaseException:
+            lock.close()
+            raise
+
+        service.gateway = gateway
+        self.service, self.host, self.port, self._lock = (
+            service,
+            host,
+            port,
+            lock,
         )
 
     async def run(self, stop: asyncio.Event) -> None:
-        config = uvicorn.Config(
-            create_app(self.service),
-            host=self.host,
-            port=self.port,
-            access_log=False,
-            log_config=None,
-            timeout_graceful_shutdown=15,
-        )
-        server = uvicorn.Server(config)
+        """Stop the remaining child and release the database lock on exit.
+
+        Raises:
+            RuntimeError: A child returned before shutdown was requested.
+        """
         try:
-            async with httpx.AsyncClient(
-                timeout=130, trust_env=False, follow_redirects=False
-            ) as http:
-                self.service._http = http
+            config = uvicorn.Config(
+                create_app(self.service),
+                host=self.host,
+                port=self.port,
+                access_log=False,
+                log_config=None,
+                timeout_graceful_shutdown=15,
+            )
+            server = uvicorn.Server(config)
+            unexpected_exit: str | None = None
+            async with self.service.shared_http_session():
                 async with asyncio.TaskGroup() as tasks:
-                    tasks.create_task(server.serve())
-                    tasks.create_task(self.service.poll(stop))
-                    await stop.wait()
+                    serving = tasks.create_task(server.serve())
+                    polling = tasks.create_task(self.service.poll(stop))
+                    stopping = tasks.create_task(stop.wait())
+                    await asyncio.wait(
+                        (serving, polling, stopping),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+
+                    if not stop.is_set():
+                        unexpected_exit = (
+                            "Utils HTTP server stopped before shutdown"
+                            if serving.done()
+                            else "Utils mailbox poller stopped before shutdown"
+                        )
+                        stop.set()
                     server.should_exit = True
+            if unexpected_exit is not None:
+                raise RuntimeError(unexpected_exit)
         finally:
-            self.service._http = None
             self._lock.close()

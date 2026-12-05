@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from opentelemetry import trace
 
 
 @contextmanager
-def operation(name: str) -> Iterator[None]:
+def operation(name: str) -> Generator[None]:
     provider = None
     endpoint = os.environ.get("GALADRIL_DEV_OTLP_ENDPOINT")
     if endpoint:

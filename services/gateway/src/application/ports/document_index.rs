@@ -65,11 +65,16 @@ pub trait DocumentIndex: Send + Sync {
         stage: IndexStage,
         percent: u8,
     ) -> Result<()>;
+    /// Expands the authorized graph seeds within the same live document scope.
     async fn graph_expand(
         &self,
         scope: IndexScope<'_>,
         seeds: &[GraphLink],
     ) -> Result<Vec<SearchHit>>;
+    /// Returns live graph links for the requested passages in this scope.
+    ///
+    /// The caller still authorizes each entity and its originating event under
+    /// the attached state policy before exposing or ranking its evidence.
     async fn graph_links(
         &self,
         scope: IndexScope<'_>,
@@ -118,6 +123,10 @@ pub trait DocumentIndex: Send + Sync {
         job: &IndexJob,
         code: &str,
     ) -> Result<()>;
+    /// Returns candidates belonging to the authorized and live document scope.
+    ///
+    /// Callers may submit a bounded prefix for optional ranking and retain
+    /// the rest for first-stage fallback.
     async fn candidates(
         &self,
         scope: IndexScope<'_>,

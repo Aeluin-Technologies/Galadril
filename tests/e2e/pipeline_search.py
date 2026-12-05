@@ -11,7 +11,7 @@ from clients import (
     PIPELINE_ID,
     GatewayClient,
 )
-from gateway_scenario import _field
+from gateway_scenario import require_graphql_object_field
 
 
 async def exercise_query_api(
@@ -86,11 +86,17 @@ async def exercise_query_api(
     for field in sequence_fields:
         require_sequence(data.get(field), field)
     for field in ("users", "roles"):
-        page = require_mapping(_field(data, "administration").get(field), field)
+        page = require_mapping(
+            require_graphql_object_field(data, "administration").get(field),
+            field,
+        )
         require_sequence(page.get("items"), f"{field} items")
     for field in ("roleAssignments", "auditEvents"):
-        require_sequence(_field(data, "administration").get(field), field)
-    search_page = _field(data, "structuredSearchPage")
+        require_sequence(
+            require_graphql_object_field(data, "administration").get(field),
+            field,
+        )
+    search_page = require_graphql_object_field(data, "structuredSearchPage")
     assert (
         len(require_sequence(search_page.get("items"), "search page items"))
         <= 1
@@ -106,14 +112,16 @@ async def exercise_query_api(
             }""",
             {"after": cursor},
         )
-        next_page = _field(continuation, "structuredSearchPage")
+        next_page = require_graphql_object_field(
+            continuation, "structuredSearchPage"
+        )
         assert (
             len(require_sequence(next_page.get("items"), "next search items"))
             <= 1
         )
         assert next_page.get("after") != cursor
-    _field(data, "entityRelations")
-    assert _field(data, "scribeModels") == {
+    require_graphql_object_field(data, "entityRelations")
+    assert require_graphql_object_field(data, "scribeModels") == {
         "defaultModel": "fixture",
         "models": [
             {

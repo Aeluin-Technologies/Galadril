@@ -2,13 +2,23 @@
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager, nullcontext
-from typing import cast
+from types import MappingProxyType
+from typing import Literal, Never, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from galadril_ontology import GolDenied, GolEffect, GolSymbolKind
+from galadril_ontology import (
+    GolBlockContract,
+    GolDenied,
+    GolEffect,
+    GolLease,
+    GolRequest,
+    GolRuntimeManager,
+    GolSymbolKind,
+    active_gol_source_object_id,
+)
 from galadril_vision.common.config import PostgresConnectorConfig
 from galadril_vision.common.eskg import GolReference
 from galadril_vision.common.exceptions import TenantIsolationError
@@ -20,9 +30,6 @@ from galadril_vision.common.types import (
 from galadril_vision.compute.tasks import (
     PostgresRuntimeState,
     PostgresStores,
-    _clone_postgres_config,
-    _upsert_identity_link,
-    _vector_concurrency_limit,
     get_pg_stores,
     resolve_entities_batch,
     sink_to_db_batch,
@@ -72,15 +79,6 @@ class TestPostgresRuntimeState:
 class TestTasksDatabasePipelines:
     """Systematically evaluates connections, identity lookups, and graph mutation pipelines."""
 
-    def test_clone_postgres_config_pydantic_branch(self) -> None:
-        """Tests cloning logic when processing configuration objects."""
-        cfg = _postgres_config(min_connections=0, max_connections=0)
-
-        res = _clone_postgres_config(cfg)
-        assert res.min_connections == 1
-        assert res.max_connections == 1
-        assert res is not cfg
-
     @pytest.mark.anyio
     async def test_get_pg_stores_cached_return(self) -> None:
         """Ensures active database links return directly from internal state caches."""
@@ -99,7 +97,7 @@ class TestTasksDatabasePipelines:
     async def test_get_pg_stores_initialization_flow(self) -> None:
         """Validates pool limits settings when initializing connection pools."""
         state = PostgresRuntimeState()
-        cfg = _postgres_config()
+        cfg = _postgres_config(min_connections=0, max_connections=0)
 
         with (
             patch(
@@ -108,8 +106,8 @@ class TestTasksDatabasePipelines:
             patch("galadril_vision.compute.tasks.VectorStore") as mock_v_cls,
             patch("galadril_vision.compute.tasks.GraphStore") as mock_g_cls,
         ):
-            mock_client = AsyncMock()
-            mock_client.connect = AsyncMock()
+            connect = AsyncMock()
+            mock_client = AsyncMock(connect=connect)
             mock_client_cls.return_value = mock_client
             vector_store = MagicMock(spec=VectorStore)
             graph_store = MagicMock(spec=GraphStore)
@@ -120,7 +118,13 @@ class TestTasksDatabasePipelines:
             assert c == mock_client
             assert v is vector_store
             assert g is graph_store
-            mock_client.connect.assert_called_once_with(
+            mock_client_cls.assert_called_once_with(
+                cfg.model_copy(
+                    update={"min_connections": 1, "max_connections": 1}
+                )
+            )
+            assert (cfg.min_connections, cfg.max_connections) == (0, 0)
+            connect.assert_awaited_once_with(
                 initialize_database_infrastructure=False
             )
 
@@ -131,10 +135,10 @@ class TestTasksDatabasePipelines:
         with patch(
             "galadril_vision.compute.tasks.PostgresClient"
         ) as mock_client_cls:
-            mock_client = AsyncMock()
-            mock_client.connect.side_effect = RuntimeError(
-                "Pool connection refused"
+            connect = AsyncMock(
+                side_effect=RuntimeError("Pool connection refused")
             )
+            mock_client = AsyncMock(connect=connect)
             mock_client_cls.return_value = mock_client
 
             with pytest.raises(RuntimeError, match="Pool connection refused"):
@@ -224,38 +228,47 @@ class TestTasksDatabasePipelines:
         assert await get_pg_stores(config, state) is stores
         assert opened == 1
 
-    def test_vector_concurrency_limit(self) -> None:
-        """Validates execution slots calculations against max pool constraints."""
-        cfg = _postgres_config(max_connections=10)
-        assert _vector_concurrency_limit(cfg, 5) == 5
-        assert _vector_concurrency_limit(cfg, 20) == 10
-
     @pytest.mark.anyio
-    async def test_identity_link_rejects_identifier_remapping(self) -> None:
-        """Enforces immutable PostgreSQL to LI-ESKG identity correspondence."""
-        conn = MagicMock()
-        conn.execute = AsyncMock()
-        cursor = AsyncMock()
-        conn.execute.return_value = cursor
-        cursor.fetchone.return_value = (42,)
+    @pytest.mark.parametrize(
+        ("item_count", "expected_concurrency"), [(5, 5), (20, 10)]
+    )
+    async def test_resolution_bounds_candidate_searches_by_pool_size(
+        self, item_count: int, expected_concurrency: int
+    ) -> None:
+        """Limits simultaneous searches to the available rows and pool slots."""
+        active = 0
+        peak = 0
 
-        await _upsert_identity_link(
-            conn,
-            tenant_id="tenant-1",
-            entity_id="person-1",
-            licorne_identity_id=42,
-            licorne_version=7,
-        )
+        async def search(**_options: object) -> tuple[IdentityCandidate, ...]:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                await asyncio.sleep(0)
+            finally:
+                active -= 1
+            return ()
 
-        cursor.fetchone.return_value = None
-        with pytest.raises(RuntimeError, match="different LI-ESKG identity"):
-            await _upsert_identity_link(
-                conn,
-                tenant_id="tenant-1",
-                entity_id="person-1",
-                licorne_identity_id=43,
-                licorne_version=8,
+        find_candidates = AsyncMock(side_effect=search)
+        vector_store = AsyncMock(spec_set=VectorStore)
+        vector_store.find_resolution_candidates = find_candidates
+        with patch(
+            "galadril_vision.compute.tasks.get_pg_stores",
+            return_value=(None, vector_store, None),
+        ):
+            result = await resolve_entities_batch(
+                state=PostgresRuntimeState(),
+                postgres_config=_postgres_config(max_connections=10),
+                inference_results=[{"prediction": {"embedding": [0.125]}}]
+                * item_count,
+                tenant_ids=["acme"] * item_count,
+                modality="image",
+                threshold=0.8,
             )
+
+        assert len(result) == item_count
+        assert find_candidates.await_count == item_count
+        assert peak == expected_concurrency
 
     @pytest.mark.anyio
     async def test_resolve_entities_batch(self) -> None:
@@ -526,35 +539,72 @@ class TestTasksDatabasePipelines:
 
     @pytest.mark.anyio
     @pytest.mark.parametrize(
-        ("relation", "subject", "resource", "accepted"),
+        ("relation", "subject", "resource", "outcome"),
         [
-            ("parent", "tenant:acme", "raw:acme/source/object", True),
-            ("owner", "user:alice", "raw:acme/source/object", True),
-            ("reader", "group:acme/legal", "raw:acme/source/object", True),
-            (["parent"], "tenant:acme", "raw:acme/source/object", False),
-            ("parent", "tenant:acme", "raw:acme/", False),
-            ("parent", "tenant:acme", "raw:other/source/object", False),
-            ("parent", "tenant:other", "raw:acme/source/object", False),
-            ("owner", "tenant:acme", "raw:acme/source/object", False),
-            ("reader", "user:", "raw:acme/source/object", False),
-            ("reader", ":alice", "raw:acme/source/object", False),
+            ("parent", "tenant:acme", "raw:acme/source/object", "persisted"),
+            ("owner", "user:alice", "raw:acme/source/object", "persisted"),
+            (
+                "reader",
+                "group:acme/legal",
+                "raw:acme/source/object",
+                "persisted",
+            ),
+            pytest.param(
+                "parent",
+                "tenant:acme",
+                "raw:acme/source/object",
+                "conflict",
+                id="identity-remapping",
+            ),
+            (["parent"], "tenant:acme", "raw:acme/source/object", "rejected"),
+            ("parent", "tenant:acme", "raw:acme/", "rejected"),
+            ("parent", "tenant:acme", "raw:other/source/object", "rejected"),
+            pytest.param(
+                "parent",
+                "tenant:acme",
+                "raw:acme/source/other-object",
+                "rejected",
+                id="different-observation-resource",
+            ),
+            ("parent", "tenant:other", "raw:acme/source/object", "rejected"),
+            ("owner", "tenant:acme", "raw:acme/source/object", "rejected"),
+            ("reader", "user:", "raw:acme/source/object", "rejected"),
+            ("reader", ":alice", "raw:acme/source/object", "rejected"),
         ],
     )
     async def test_sink_to_db_batch(
-        self, relation: object, subject: str, resource: str, accepted: bool
+        self,
+        relation: object,
+        subject: str,
+        resource: str,
+        outcome: Literal["persisted", "rejected", "conflict"],
     ) -> None:
-        """Require structurally valid relationships before any storage effect."""
+        """Require valid relationships and reject identity remapping."""
         state = PostgresRuntimeState()
         cfg = _postgres_config()
 
         writes: list[tuple[str, str, str]] = []
+        identity_links: list[tuple[str, str, int, int]] = []
+        fetch_identity = AsyncMock(
+            return_value=None if outcome == "conflict" else (41,)
+        )
+        identity_cursor = MagicMock(fetchone=fetch_identity)
 
-        async def write_outbox(
-            _statement: str, values: tuple[str, str, str]
-        ) -> None:
+        async def execute_sql(
+            statement: str,
+            values: tuple[str, str, str] | tuple[str, str, int, int],
+        ) -> MagicMock | None:
+            assert held, "SQL escaped the host-retained effect boundary"
+            if len(values) == 4:
+                assert "INSERT INTO identity_links" in statement
+                identity_links.append(values)
+                return identity_cursor
+
+            assert "INSERT INTO authz_outbox" in statement
             writes.append(values)
+            return None
 
-        execute = AsyncMock(side_effect=write_outbox)
+        execute = AsyncMock(side_effect=execute_sql)
         conn = MagicMock(
             execute=execute, transaction=MagicMock(return_value=nullcontext())
         )
@@ -601,7 +651,6 @@ class TestTasksDatabasePipelines:
             embedding_batches.append(batch)
 
         create_edge = AsyncMock()
-        upsert_identity = AsyncMock()
         graph_store = MagicMock(
             spec=GraphStore,
             insert_event_on_connection=insert_event,
@@ -668,8 +717,8 @@ class TestTasksDatabasePipelines:
 
         with (
             patch(
-                "galadril_vision.compute.tasks._upsert_identity_link",
-                new=upsert_identity,
+                "galadril_ontology.active_gol_source_object_id",
+                return_value="raw:acme/source/object",
             ),
             patch(
                 "galadril_ontology.protected_gol_effects", side_effect=protected
@@ -714,13 +763,25 @@ class TestTasksDatabasePipelines:
                 spatials=[{"latitude": 51.0, "longitude": 2.0}],
             )
 
-            if not accepted:
+            if outcome == "rejected":
                 with pytest.raises(TenantIsolationError):
                     await write
                 guard.assert_not_called()
                 assert events == []
                 execute.assert_not_awaited()
-                upsert_identity.assert_not_awaited()
+                fetch_identity.assert_not_awaited()
+                return
+
+            if outcome == "conflict":
+                with pytest.raises(
+                    RuntimeError, match="different LI-ESKG identity"
+                ):
+                    await write
+                assert identity_links == [("acme", "ent_1", 41, 2)]
+                fetch_identity.assert_awaited_once()
+                create_edge.assert_not_awaited()
+                assert embedding_batches == []
+                assert not held
                 return
 
             assert await write == [True]
@@ -739,13 +800,8 @@ class TestTasksDatabasePipelines:
             assert event.properties["gol_receipt"] == "receipt-event"
             assert event.properties["h3_cell"] == 17
             assert event.location_coords == [51.0, 2.0]
-            upsert_identity.assert_awaited_once_with(
-                conn,
-                tenant_id="acme",
-                entity_id="ent_1",
-                licorne_identity_id=41,
-                licorne_version=2,
-            )
+            assert identity_links == [("acme", "ent_1", 41, 2)]
+            fetch_identity.assert_awaited_once()
             assert admitted_effects[0].instance_id == "scoped-event"
             assert admitted_effects[1].instance_id == "ent_1"
             assert tuple(effect.target for effect in admitted_effects) == (
@@ -758,7 +814,6 @@ class TestTasksDatabasePipelines:
             assert guard.call_count == 1
             assert not held
             create_edge.assert_awaited_once()
-            execute.assert_awaited_once()
             expected = [
                 (resource, relation, subject),
                 ("event:acme/scoped-event", "parent", "tenant:acme"),
@@ -792,24 +847,22 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+_UNBOUND_BATCH_CASES: list[tuple[list[str], list[dict[str, object]] | None]] = [
+    ([], None),
+    ([""], None),
+    (["tenant:"], None),
+    (["acme"], []),
+    (["acme"], [{}, {}]),
+]
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("tenant_ids", "records"),
-    [
-        ([], None),
-        ([""], None),
-        (["tenant:"], None),
-        (["acme"], []),
-        (["acme"], [{}, {}]),
-    ],
-)
+@pytest.mark.parametrize(("tenant_ids", "records"), _UNBOUND_BATCH_CASES)
 async def test_resolution_rejects_unbound_batch_rows_before_storage(
     tenant_ids: list[str],
     records: list[dict[str, object]] | None,
 ) -> None:
-    vector_store = AsyncMock(spec_set=VectorStore)
-    vector_store.find_resolution_candidates.return_value = []
-    storage = AsyncMock(return_value=(None, vector_store, None))
+    storage = AsyncMock()
 
     with (
         patch("galadril_vision.compute.tasks.get_pg_stores", new=storage),
@@ -855,7 +908,7 @@ async def test_failed_identity_batch_drains_sibling_candidate_searches() -> (
         return ()
 
     vector_store = AsyncMock(spec_set=VectorStore)
-    vector_store.find_resolution_candidates.side_effect = search
+    vector_store.find_resolution_candidates = AsyncMock(side_effect=search)
 
     try:
         with (
@@ -977,15 +1030,21 @@ async def test_resolution_rejects_invalid_candidate_limits(
 async def test_resolution_preserves_empty_results_without_opening_postgres() -> (
     None
 ):
+    """Borrows aligned read-only rows and opens storage only for embeddings."""
     storage = AsyncMock()
+    empty_record: Mapping[str, object] = MappingProxyType({})
     with patch("galadril_vision.compute.tasks.get_pg_stores", new=storage):
         result = await resolve_entities_batch(
             state=PostgresRuntimeState(),
             postgres_config=_postgres_config(),
-            inference_results=[{}, {"prediction": {"text": "No embedding"}}],
-            tenant_ids=["acme", "acme"],
+            inference_results=(
+                empty_record,
+                MappingProxyType({"prediction": {"text": "No embedding"}}),
+            ),
+            tenant_ids=("acme", "acme"),
             modality="text",
             threshold=0.5,
+            records=(empty_record, empty_record),
         )
 
     assert result == [[], []]
@@ -1002,6 +1061,54 @@ async def test_resolution_preserves_empty_results_without_opening_postgres() -> 
         ({"embedding": [0.1]}, "domain::Edge", GolDenied, "embedding GOL"),
         (
             {"licorne_identity_id": 41, "licorne_version": {"bad": "value"}},
+            "domain::Edge",
+            ValueError,
+            "identity version",
+        ),
+        (
+            {"licorne_identity_id": 41, "licorne_version": 2.5},
+            "domain::Edge",
+            ValueError,
+            "identity version",
+        ),
+        (
+            {"licorne_identity_id": 41, "licorne_version": True},
+            "domain::Edge",
+            ValueError,
+            "identity version",
+        ),
+        (
+            {"licorne_identity_id": True, "licorne_version": 2},
+            "domain::Edge",
+            ValueError,
+            "identity identifier",
+        ),
+        (
+            {"licorne_identity_id": -1, "licorne_version": 2},
+            "domain::Edge",
+            ValueError,
+            "identity identifier",
+        ),
+        (
+            {"licorne_identity_id": 1 << 63, "licorne_version": 2},
+            "domain::Edge",
+            ValueError,
+            "identity identifier",
+        ),
+        (
+            {"licorne_identity_id": 41, "licorne_version": "-1"},
+            "domain::Edge",
+            ValueError,
+            "identity version",
+        ),
+        (
+            {"licorne_identity_id": 41, "licorne_version": "draft"},
+            "domain::Edge",
+            ValueError,
+            "identity version",
+        ),
+        (
+            {"licorne_identity_id": 41, "licorne_version": 1 << 63},
             "domain::Edge",
             ValueError,
             "identity version",
@@ -1060,40 +1167,51 @@ async def test_sink_rejects_incomplete_entity_effects_before_write_admission(
     storage.assert_not_awaited()
 
 
+_INVALID_SINK_BATCHES: list[
+    tuple[
+        list[str],
+        str | None,
+        list[dict[str, JsonValue]] | None,
+        type[GolDenied] | type[TenantIsolationError],
+        str,
+    ]
+] = [
+    (
+        ["acme", "other"],
+        "domain::Observation",
+        [{}, {}],
+        TenantIsolationError,
+        "cross-tenant",
+    ),
+    (["acme"], None, [{}], GolDenied, "explicit entity and event"),
+    (
+        ["acme"],
+        "domain::Observation",
+        None,
+        GolDenied,
+        "aligned GOL event proposals",
+    ),
+    (
+        ["acme"],
+        "domain::Observation",
+        [],
+        GolDenied,
+        "aligned GOL event proposals",
+    ),
+    (
+        ["acme"],
+        "domain::Observation",
+        [cast("dict[str, JsonValue]", {"invalid": object()})],
+        GolDenied,
+        "event proposal unavailable",
+    ),
+]
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("tenant_ids", "event_target", "event_values", "error", "message"),
-    [
-        (
-            ["acme", "other"],
-            "domain::Observation",
-            [{}, {}],
-            TenantIsolationError,
-            "cross-tenant",
-        ),
-        (["acme"], None, [{}], GolDenied, "explicit entity and event"),
-        (
-            ["acme"],
-            "domain::Observation",
-            None,
-            GolDenied,
-            "aligned GOL event proposals",
-        ),
-        (
-            ["acme"],
-            "domain::Observation",
-            [],
-            GolDenied,
-            "aligned GOL event proposals",
-        ),
-        (
-            ["acme"],
-            "domain::Observation",
-            [cast("dict[str, JsonValue]", {"invalid": object()})],
-            GolDenied,
-            "event proposal unavailable",
-        ),
-    ],
+    _INVALID_SINK_BATCHES,
 )
 async def test_sink_rejects_invalid_batches_before_opening_postgres(
     tenant_ids: list[str],
@@ -1168,7 +1286,7 @@ async def test_empty_sink_does_not_open_a_transaction(
 ) -> None:
     count = len(tenant_ids)
     storage = AsyncMock()
-    lease = MagicMock(return_value=object())
+    lease = MagicMock(return_value=MagicMock(spec=GolLease, tenant_id="acme"))
     with (
         patch("galadril_ontology.active_gol_lease", new=lease),
         patch("galadril_vision.compute.tasks.get_pg_stores", new=storage),
@@ -1243,6 +1361,300 @@ async def test_sink_missing_receipt_cannot_create_database_effects(
                 event_values=[{"source_id": "record"}],
             )
         storage.assert_not_awaited()
+
+
+_COMPUTE_REQUEST = GolRequest(
+    tenantId="acme",
+    pipelineId="vision",
+    pipelineRevisionId="revision",
+    blockId="sink",
+    sourceObjectId="raw:acme/source/object",
+)
+
+
+class _ComputeGateway:
+    """Connects the real task-local admission scope to a recorded write permit."""
+
+    def __init__(self) -> None:
+        self.batches: list[tuple[GolEffect, ...]] = []
+        self.revoked = False
+
+    async def open(self, request: GolRequest, admission: str) -> GolLease:
+        assert admission == "fixture-admission"
+        return GolLease.model_validate(
+            {
+                "tenantId": request.tenant_id,
+                "ontologyId": "domain",
+                "ontologyVersion": "1.0.0",
+                "sourceRevision": "revision",
+                "generationId": "generation",
+                "contextId": "opaque-context",
+                "symbols": [
+                    {
+                        "key": "domain::Entity",
+                        "name": "Entity",
+                        "kind": "entity",
+                        "version": "1.0.0",
+                    },
+                    {
+                        "key": "domain::Observation",
+                        "name": "Observation",
+                        "kind": "entity",
+                        "version": "1.0.0",
+                    },
+                ],
+            }
+        )
+
+    @asynccontextmanager
+    async def protected(
+        self,
+        request: GolRequest,
+        selected: GolLease,
+        admission: str,
+        *,
+        effects: Sequence[GolEffect],
+    ) -> AsyncGenerator[tuple[str, ...]]:
+        assert request == _COMPUTE_REQUEST
+        assert selected.tenant_id == request.tenant_id
+        assert admission == "fixture-admission"
+        if self.revoked:
+            raise GolDenied("GOL fixture admission expired")
+        self.batches.append(tuple(effects))
+        yield tuple("fixture-receipt" for _ in effects)
+
+    async def resume(self, *_args: object, **_kwargs: object) -> Never:
+        raise AssertionError("Unexpected replay admission")
+
+    def authorized_reads(self, *_args: object, **_kwargs: object) -> Never:
+        raise AssertionError("Unexpected signed read")
+
+
+def _intake_payload(source: str) -> dict[str, object]:
+    return {
+        "authz": {
+            "requested_resource": source,
+            "tuples": [
+                {
+                    "resource": source,
+                    "relation": "reader",
+                    "subject": "user:reader",
+                }
+            ],
+        }
+    }
+
+
+async def _sink_record(
+    *,
+    items: list[dict[str, object]],
+    tenant_id: str = "acme",
+    raw_payload: dict[str, object] | None = None,
+) -> list[bool]:
+    return await sink_to_db_batch(
+        state=PostgresRuntimeState(),
+        postgres_config=_postgres_config(),
+        resolved_items=[items],
+        record_ids=["observation"],
+        sources=["source"],
+        tenant_ids=[tenant_id],
+        event_types=["Observation"],
+        raw_payloads=[raw_payload],
+        entity_type="Entity",
+        modality="text",
+        edge_type="APPEARS_IN",
+        state_type="observation",
+        gol_symbol_key="domain::Entity",
+        gol_event_symbol_key="domain::Observation",
+        gol_edge_symbol_key="domain::Edge",
+        gol_entity_state_symbol_key="domain::State",
+        event_values=[{"source_id": "observation"}],
+    )
+
+
+@pytest.mark.anyio
+async def test_admitted_source_disappears_from_an_inherited_context() -> None:
+    gateway = _ComputeGateway()
+    runtime = GolRuntimeManager(gateway)
+    inherited_scope = asyncio.Event()
+    release = asyncio.Event()
+
+    async def read_after_scope_exit() -> str | None:
+        assert (
+            active_gol_source_object_id() == _COMPUTE_REQUEST.source_object_id
+        )
+        inherited_scope.set()
+        await release.wait()
+        return active_gol_source_object_id()
+
+    assert active_gol_source_object_id() is None
+    async with asyncio.TaskGroup() as group:
+        async with runtime.bind(
+            _COMPUTE_REQUEST, GolBlockContract(), admission="fixture-admission"
+        ):
+            child = group.create_task(read_after_scope_exit())
+            await inherited_scope.wait()
+        release.set()
+
+    assert child.result() is None
+    assert active_gol_source_object_id() is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("admitted", [False, True])
+async def test_sink_without_a_live_permit_cannot_open_storage(
+    admitted: bool,
+) -> None:
+    gateway = _ComputeGateway()
+    gateway.revoked = True
+    runtime = GolRuntimeManager(gateway)
+    storage = AsyncMock(side_effect=RuntimeError("unexpected storage access"))
+    scope = (
+        runtime.bind(
+            _COMPUTE_REQUEST, GolBlockContract(), admission="fixture-admission"
+        )
+        if admitted
+        else nullcontext()
+    )
+    with patch("galadril_vision.compute.tasks.get_pg_stores", new=storage):
+        async with scope:
+            with pytest.raises(
+                GolDenied,
+                match="admission expired"
+                if admitted
+                else "requires GOL admission",
+            ):
+                await _sink_record(
+                    items=[{}],
+                    raw_payload=_intake_payload(
+                        _COMPUTE_REQUEST.source_object_id
+                    ),
+                )
+
+    storage.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_sink_requires_the_admitted_source_for_intake_relationships() -> (
+    None
+):
+    gateway = _ComputeGateway()
+    runtime = GolRuntimeManager(gateway)
+    storage = AsyncMock(side_effect=RuntimeError("unexpected storage access"))
+    with patch("galadril_vision.compute.tasks.get_pg_stores", new=storage):
+        async with runtime.bind(
+            _COMPUTE_REQUEST, GolBlockContract(), admission="fixture-admission"
+        ):
+            with pytest.raises(TenantIsolationError, match="GOL admission"):
+                await _sink_record(
+                    items=[{}],
+                    raw_payload=_intake_payload("raw:acme/source/other"),
+                )
+
+    storage.assert_not_awaited()
+    assert not gateway.batches
+
+
+@pytest.mark.anyio
+async def test_sink_requires_admission_for_nonempty_foreign_noop() -> None:
+    gateway = _ComputeGateway()
+    runtime = GolRuntimeManager(gateway)
+    storage = AsyncMock()
+    with patch("galadril_vision.compute.tasks.get_pg_stores", new=storage):
+        async with runtime.bind(
+            _COMPUTE_REQUEST, GolBlockContract(), admission="fixture-admission"
+        ):
+            with pytest.raises(GolDenied, match="GOL admission"):
+                await _sink_record(items=[], tenant_id="other")
+
+    storage.assert_not_awaited()
+    assert not gateway.batches
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tenant", ["other", "", 4, None])
+async def test_resolution_rejects_invalid_record_tenant_before_opening_pool(
+    tenant: object,
+) -> None:
+    storage = AsyncMock(side_effect=RuntimeError("unexpected storage access"))
+    with (
+        patch("galadril_vision.compute.tasks.get_pg_stores", new=storage),
+        pytest.raises(TenantIsolationError, match="record tenant"),
+    ):
+        await resolve_entities_batch(
+            state=PostgresRuntimeState(),
+            postgres_config=_postgres_config(),
+            inference_results=[{"prediction": {"embedding": [0.1]}}],
+            tenant_ids=["acme"],
+            modality="text",
+            threshold=0.5,
+            records=[{"tenant_id": tenant, "record_id": "observation"}],
+        )
+
+    storage.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("entities", "embedding", "expected_effects"),
+    [(21, False, 64), (21, True, None), (22, False, None)],
+)
+async def test_sink_preserves_the_atomic_permit_budget(
+    entities: int, embedding: bool, expected_effects: int | None
+) -> None:
+    storage = AsyncMock(
+        return_value=PostgresStores(
+            MagicMock(
+                spec=PostgresClient,
+                tenant_connection=MagicMock(
+                    return_value=nullcontext(
+                        MagicMock(
+                            transaction=MagicMock(return_value=nullcontext())
+                        )
+                    )
+                ),
+            ),
+            MagicMock(spec=VectorStore),
+            MagicMock(spec=GraphStore),
+        )
+    )
+    admitted: list[int] = []
+
+    @asynccontextmanager
+    async def protect(
+        effects: Sequence[GolEffect], *, tenant_id: str
+    ) -> AsyncGenerator[tuple[str, ...]]:
+        assert tenant_id == "acme"
+        admitted.append(len(effects))
+        yield ("receipt",) * len(effects)
+
+    with (
+        patch("galadril_vision.compute.tasks.get_pg_stores", new=storage),
+        patch("galadril_ontology.protected_gol_effects", new=protect),
+        patch("galadril_ontology.scoped_instance_id", return_value="event"),
+        patch(
+            "galadril_vision.common.eskg.scoped_instance_id", side_effect=str
+        ),
+        patch(
+            "galadril_vision.compute.tasks.resolve_gol_reference",
+            return_value=None,
+        ),
+    ):
+        items: list[dict[str, object]] = [
+            {"resolved_entity_id": f"entity-{i}", "gol_value": {}}
+            for i in range(entities)
+        ]
+        if embedding:
+            items[-1]["embedding"] = [0.1]
+        if expected_effects is not None:
+            assert await _sink_record(items=items) == [True]
+            assert admitted == [expected_effects]
+            storage.assert_awaited_once()
+        else:
+            with pytest.raises(GolDenied, match="effect budget"):
+                await _sink_record(items=items)
+            assert admitted == []
+            storage.assert_not_awaited()
 
 
 if __name__ == "__main__":

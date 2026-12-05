@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import grpc
-import orjson
 import pytest
-from galadril_registry_api import PipelineArtifact
+from faststream.confluent import KafkaBroker, TestKafkaBroker
+from galadril_registry_api import (
+    PipelineArtifact,
+    RegistryClient,
+    TenantValidation,
+)
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.common.pipelines import (
     PipelinePending,
@@ -19,7 +23,8 @@ from galadril_vision.common.pipelines import (
     wait_for_published_pipeline,
 )
 from galadril_vision.common.schemas import CanonicalRecord
-from galadril_vision.streaming.app import _MultiPipelineIngress
+from galadril_vision.streaming.app import ServiceRole, build_stream_app
+from galadril_vision.streaming.codec import AvroMessageDecoder
 from galadril_vision.streaming.handlers import AvroEnvelope, IngressHandler
 from galadril_vision.streaming.topics import TopicLayout
 
@@ -57,17 +62,19 @@ def bootstrap() -> VisionConfig:
 def test_published_loader_scopes_transaction_and_pins_runtime_identity() -> (
     None
 ):
-    client = MagicMock()
-    client.get_runtime_pipeline = AsyncMock(
+    client = MagicMock(spec=RegistryClient)
+    get_pipeline = AsyncMock(
         return_value=PipelineArtifact(
             pipeline_id="daily",
             revision_id="a" * 32,
             definition_json=b'{"name":"daily","sources":[],"pipeline":[]}',
         )
     )
-    client.close = AsyncMock()
+    client.get_runtime_pipeline = get_pipeline
+    close = AsyncMock()
+    client.close = close
     client.validate_tenants = AsyncMock(
-        return_value=(MagicMock(tenant_id="tenant_a", exists=True),)
+        return_value=(TenantValidation("tenant_a", exists=True),)
     )
     with patch(
         "galadril_vision.common.pipelines.RegistryClient", return_value=client
@@ -78,10 +85,8 @@ def test_published_loader_scopes_transaction_and_pins_runtime_identity() -> (
     assert config.runtime_tenant_id == "tenant_a"
     assert config.name == f"tenant_a/daily/{'a' * 32}"
     assert config.ontology_pipeline_id == "daily"
-    client.get_runtime_pipeline.assert_awaited_once_with(
-        "tenant_a", "daily", "a" * 32
-    )
-    client.close.assert_awaited_once()
+    get_pipeline.assert_awaited_once_with("tenant_a", "daily", "a" * 32)
+    close.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -91,17 +96,19 @@ def test_published_loader_scopes_transaction_and_pins_runtime_identity() -> (
 def test_pinned_loader_rejects_mismatched_response(
     pipeline_id: str, revision_id: str
 ) -> None:
-    client = MagicMock()
-    client.get_runtime_pipeline = AsyncMock(
+    client = MagicMock(spec=RegistryClient)
+    get_pipeline = AsyncMock(
         return_value=PipelineArtifact(
             pipeline_id=pipeline_id,
             revision_id=revision_id,
             definition_json=b'{"name":"daily","sources":[],"pipeline":[]}',
         )
     )
-    client.close = AsyncMock()
+    client.get_runtime_pipeline = get_pipeline
+    close = AsyncMock()
+    client.close = close
     client.validate_tenants = AsyncMock(
-        return_value=(MagicMock(tenant_id="tenant_a", exists=True),)
+        return_value=(TenantValidation("tenant_a", exists=True),)
     )
     with patch(
         "galadril_vision.common.pipelines.RegistryClient", return_value=client
@@ -112,7 +119,7 @@ def test_pinned_loader_rejects_mismatched_response(
                     bootstrap(), "tenant_a", "daily", "a" * 32
                 )
             )
-    client.close.assert_awaited_once()
+    close.assert_awaited_once()
 
 
 @pytest.mark.parametrize("data", [b"{", b"[]"])
@@ -124,11 +131,12 @@ def test_registry_artifact_requires_a_json_object(data: bytes) -> None:
 
 
 def test_missing_publication_fails_closed() -> None:
-    client = MagicMock()
+    client = MagicMock(spec=RegistryClient)
     client.list_published_pipelines = AsyncMock(return_value=())
-    client.close = AsyncMock()
+    close = AsyncMock()
+    client.close = close
     client.validate_tenants = AsyncMock(
-        return_value=(MagicMock(tenant_id="tenant_b", exists=True),)
+        return_value=(TenantValidation("tenant_b", exists=True),)
     )
     with patch(
         "galadril_vision.common.pipelines.RegistryClient", return_value=client
@@ -140,10 +148,13 @@ def test_missing_publication_fails_closed() -> None:
 
 
 def test_missing_tenant_waits_without_loading_a_pipeline() -> None:
-    client = MagicMock()
-    client.close = AsyncMock()
+    client = MagicMock(spec=RegistryClient)
+    list_pipelines = AsyncMock()
+    client.list_published_pipelines = list_pipelines
+    close = AsyncMock()
+    client.close = close
     client.validate_tenants = AsyncMock(
-        return_value=(MagicMock(tenant_id="tenant_a", exists=False),)
+        return_value=(TenantValidation("tenant_a", exists=False),)
     )
     with patch(
         "galadril_vision.common.pipelines.RegistryClient", return_value=client
@@ -152,17 +163,17 @@ def test_missing_tenant_waits_without_loading_a_pipeline() -> None:
             asyncio.run(
                 load_published_pipeline(bootstrap(), "tenant_a", "daily")
             )
-    client.list_published_pipelines.assert_not_called()
-    client.close.assert_awaited_once()
+    list_pipelines.assert_not_awaited()
+    close.assert_awaited_once()
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_registry_close_failure_preserves_pending_or_cancelled_lookup(
     cancelled: bool,
 ) -> None:
-    client = MagicMock()
+    client = MagicMock(spec=RegistryClient)
     client.validate_tenants = AsyncMock(
-        return_value=(MagicMock(tenant_id="tenant_a", exists=True),)
+        return_value=(TenantValidation("tenant_a", exists=True),)
     )
     client.list_published_pipelines = (
         AsyncMock(side_effect=asyncio.CancelledError)
@@ -186,7 +197,7 @@ def test_registry_close_failure_preserves_pending_or_cancelled_lookup(
 
 def test_unexpected_registry_failure_preserves_cause() -> None:
     failure = OSError("connection interrupted")
-    client = MagicMock()
+    client = MagicMock(spec=RegistryClient)
     client.validate_tenants = AsyncMock(side_effect=failure)
     close = AsyncMock()
     client.close = close
@@ -216,8 +227,9 @@ class _RegistryError(grpc.RpcError):
 def test_registry_retries_only_transient_or_missing_resources(
     status: grpc.StatusCode,
 ) -> None:
-    client = MagicMock()
-    client.close = AsyncMock()
+    client = MagicMock(spec=RegistryClient)
+    close = AsyncMock()
+    client.close = close
     client.validate_tenants = AsyncMock(side_effect=_RegistryError(status))
     pending = status in (
         grpc.StatusCode.UNAVAILABLE,
@@ -232,18 +244,21 @@ def test_registry_retries_only_transient_or_missing_resources(
                 load_published_pipeline(bootstrap(), "tenant_a", "daily")
             )
     assert isinstance(failure.value, PipelinePending) is pending
-    client.close.assert_awaited_once()
+    close.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
     "validation",
-    [(), (MagicMock(tenant_id="another_tenant", exists=True),)],
+    [(), (TenantValidation("another_tenant", exists=True),)],
 )
 def test_invalid_tenant_validation_is_fatal(
-    validation: tuple[object, ...],
+    validation: tuple[TenantValidation, ...],
 ) -> None:
-    client = MagicMock()
-    client.close = AsyncMock()
+    client = MagicMock(spec=RegistryClient)
+    list_pipelines = AsyncMock()
+    client.list_published_pipelines = list_pipelines
+    close = AsyncMock()
+    client.close = close
     client.validate_tenants = AsyncMock(return_value=validation)
     with patch(
         "galadril_vision.common.pipelines.RegistryClient", return_value=client
@@ -253,8 +268,8 @@ def test_invalid_tenant_validation_is_fatal(
                 load_published_pipeline(bootstrap(), "tenant_a", "daily")
             )
     assert not isinstance(failure.value, PipelinePending)
-    client.list_published_pipelines.assert_not_called()
-    client.close.assert_awaited_once()
+    list_pipelines.assert_not_awaited()
+    close.assert_awaited_once()
 
 
 def test_startup_wait_preserves_scope_and_caps_backoff() -> None:
@@ -375,27 +390,29 @@ def test_runtime_registry_routes_each_tenant_without_cross_tenant_fallback() -> 
         registry.for_command("tenant_b", first.name)
 
 
-def test_shared_ingress_dispatches_only_matching_tenant_handlers() -> None:
+@pytest.mark.parametrize(
+    ("revision", "deployed"), [("a" * 32, True), ("b" * 32, False)]
+)
+def test_shared_ingress_dispatches_only_the_deployed_revision(
+    revision: str, deployed: bool
+) -> None:
     first = _published_config("tenant_a", "daily", "a" * 32, "camera")
     companion = _published_config("tenant_a", "archive", "c" * 32, "camera")
     second = _published_config("tenant_b", "daily", "b" * 32, "camera")
-    first_handler = MagicMock()
-    first_handler.handle_record = AsyncMock(return_value=())
-    first_handler.reject = AsyncMock(return_value=())
-    second_handler = MagicMock()
-    second_handler.handle_record = AsyncMock(return_value=())
-    second_handler.reject = AsyncMock(return_value=())
-    companion_handler = MagicMock()
-    companion_handler.handle_record = AsyncMock(return_value=())
-    companion_handler.reject = AsyncMock(return_value=())
-    ingress = _MultiPipelineIngress(
-        PipelineRuntimeRegistry((first, companion, second)),
-        {
-            first.name: first_handler,
-            companion.name: companion_handler,
-            second.name: second_handler,
-        },
-    )
+    handle_records = {
+        pipeline.name: AsyncMock(return_value=())
+        for pipeline in (first, companion, second)
+    }
+
+    reject = AsyncMock(return_value=())
+
+    def handler_for(*, pipeline: str, **_settings: object) -> MagicMock:
+        return MagicMock(
+            spec=IngressHandler,
+            handle_record=handle_records[pipeline],
+            reject=reject,
+        )
+
     record = CanonicalRecord(
         record_id="record",
         tenant_id="tenant_a",
@@ -407,22 +424,49 @@ def test_shared_ingress_dispatches_only_matching_tenant_handlers() -> None:
         topic="raw",
         tenant_id="tenant_a",
         pipeline_id="daily",
-        revision_id="a" * 32,
+        revision_id=revision,
         payload={},
     )
 
-    with patch(
-        "galadril_vision.streaming.app.EventNormalizer.normalize",
-        return_value=record.model_dump(mode="json"),
-    ):
-        asyncio.run(ingress.handle(envelope))
+    async def publish_to_ingress() -> None:
+        decode = AsyncMock(
+            spec=AvroMessageDecoder,
+            return_value=envelope.model_dump(mode="json"),
+        )
+        with (
+            patch("galadril_vision.streaming.app.IngressHandler", handler_for),
+            patch(
+                "galadril_vision.streaming.app.AvroMessageDecoder",
+                return_value=decode,
+            ),
+            patch(
+                "galadril_vision.streaming.app.EventNormalizer.normalize",
+                return_value=record.model_dump(mode="json"),
+            ),
+        ):
+            app = build_stream_app(
+                first,
+                role=ServiceRole.INGRESS,
+                pipelines=(first, companion, second),
+            )
+            broker = app.broker
+            assert isinstance(broker, KafkaBroker)
+            async with TestKafkaBroker(broker) as kafka:
+                await kafka.publish(b"test Avro frame", "raw")
+        decode.assert_awaited_once()
 
-    first_handler.handle_record.assert_awaited_once()
-    assert (
-        first_handler.handle_record.await_args.kwargs["source_id"] == "camera"
-    )
-    second_handler.handle_record.assert_not_awaited()
-    companion_handler.handle_record.assert_not_awaited()
+    asyncio.run(publish_to_ingress())
+
+    if deployed:
+        handle_records[first.name].assert_awaited_once_with(
+            envelope, record, started_at=ANY, source_id="camera"
+        )
+        reject.assert_not_awaited()
+    else:
+        handle_records[first.name].assert_not_awaited()
+        reject.assert_awaited_once_with(envelope, ANY, started_at=ANY)
+    handle_records[companion.name].assert_not_awaited()
+    handle_records[second.name].assert_not_awaited()
 
 
 def _definition(source_id: str) -> dict[str, object]:
@@ -438,11 +482,6 @@ def _definition(source_id: str) -> dict[str, object]:
         ],
         "pipeline": [],
     }
-
-
-def _json_definition(source_id: str) -> bytes:
-    """Serializes a Registry artifact using the production JSON codec."""
-    return orjson.dumps(_definition(source_id))
 
 
 def _published_config(
@@ -474,8 +513,8 @@ def test_local_pipeline_keeps_its_stable_ontology_binding_id() -> None:
 
 
 def test_ingress_never_routes_another_tenants_record() -> None:
-    publisher = MagicMock()
-    publisher.publish = AsyncMock()
+    publish = AsyncMock()
+    publisher = MagicMock(publish=publish)
     record = CanonicalRecord(
         record_id="record",
         tenant_id="tenant_b",
@@ -507,7 +546,7 @@ def test_ingress_never_routes_another_tenants_record() -> None:
             )
         )
     assert commands == ()
-    publisher.publish.assert_not_awaited()
+    publish.assert_not_awaited()
 
 
 if __name__ == "__main__":

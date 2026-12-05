@@ -30,7 +30,7 @@ use uuid::Uuid;
 use super::admission::{Actor, Admission, VerifiedInput};
 use super::effect_scope::Permits;
 use super::receipts::{
-    Dependency, LineageOrigin, MAX_DEPENDENCIES, ReceiptScope,
+    Dependency, LineageOrigin, MAX_DEPENDENCIES, ReceiptScope, ReceiptSigner,
 };
 use super::runtime::{
     BeginEffects, EffectRequest, EffectResponse, EffectSubject,
@@ -66,6 +66,11 @@ struct EffectBatch<'a> {
     current: RemoteArchive,
     archives: BTreeMap<String, RemoteArchive>,
     rechecked: BTreeSet<Dependency>,
+}
+
+enum CheckedArchive {
+    Pinned,
+    Active,
 }
 
 struct Worker {
@@ -169,6 +174,27 @@ impl Workers {
             permits: Permits::new(1024, Duration::from_secs(30))?,
         })
     }
+}
+
+/// Commits a compatible generation set together, keeping old pins on denial.
+fn record_generation_pins(
+    pins: &mut BTreeMap<String, String>,
+    incoming: impl IntoIterator<Item = (String, String)>,
+) -> Result<()> {
+    let mut pending = BTreeMap::new();
+    for (name, generation) in incoming {
+        ensure!(
+            pending
+                .get(&name)
+                .or_else(|| pins.get(&name))
+                .is_none_or(|existing| existing == &generation),
+            "GOL computation mixes generations"
+        );
+        pending.insert(name, generation);
+    }
+
+    pins.append(&mut pending);
+    Ok(())
 }
 
 impl GolService {
@@ -488,28 +514,35 @@ impl GolService {
                 provenance.source_revision.as_ref() == binding.source_revision,
                 "GOL source binding changed"
             );
-            {
-                let mut pins = worker
-                    .pins
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-                for (name, generation) in std::iter::once((
+            let targets = binding.symbols.into_iter().collect::<BTreeSet<_>>();
+            ensure!(
+                !targets.is_empty() && targets.len() <= 1024,
+                "GOL binding selection unavailable"
+            );
+
+            let id = Uuid::new_v4().simple().to_string();
+            let mut leases = worker
+                .leases
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
+            ensure!(leases.len() < 256, "GOL runtime capacity reached");
+            ensure!(!leases.contains_key(&id), "GOL runtime unavailable");
+            let mut pins = worker
+                .pins
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
+            record_generation_pins(
+                &mut pins,
+                std::iter::once((
                     binding.ontology_id.clone(),
-                    binding.generation.clone(),
+                    binding.generation,
                 ))
                 .chain(provenance.dependencies.iter().map(
                     |(name, generation)| {
                         (name.to_string(), generation.to_string())
                     },
-                )) {
-                    ensure!(
-                        pins.get(&name)
-                            .is_none_or(|existing| existing == &generation),
-                        "GOL computation mixes generations"
-                    );
-                    pins.insert(name, generation);
-                }
-            }
+                )),
+            )?;
             let lease = Arc::new(Lease {
                 pipeline: request.pipeline_id,
                 revision: request.pipeline_revision_id,
@@ -517,19 +550,9 @@ impl GolService {
                 binding_pipeline: binding.pipeline_id,
                 ontology: binding.ontology_id,
                 source_revision: binding.source_revision,
-                targets: binding.symbols.into_iter().collect(),
+                targets,
                 archive,
             });
-            ensure!(
-                !lease.targets.is_empty() && lease.targets.len() <= 1024,
-                "GOL binding selection unavailable"
-            );
-            let id = Uuid::new_v4().simple().to_string();
-            let mut leases = worker
-                .leases
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-            ensure!(leases.len() < 256, "GOL runtime capacity reached");
             leases.insert(id.clone(), Arc::clone(&lease));
             (id, lease)
         };
@@ -1921,38 +1944,16 @@ impl GolService {
         *phase = "outcome_flow";
         worker.admission.context.include_input(&outcome)?;
         for access in &checked {
-            *phase = "pinned_snapshot";
-            let prepared = snapshot::Snapshot::prepare_data(
-                snapshot::SnapshotRequest {
-                    archive: pinned,
-                    access,
-                    actor,
-                    state: Arc::clone(&worker.admission.context),
-                    facts: &worker.facts,
-                    authority: &backend.authority,
-                    context_flow: &backend.profile.context_floor,
-                },
-                snapshot::DataSnapshotEvidence::new(
-                    &worker.admission.input.revision,
-                    None,
-                )?,
+            Self::check_effect_policy(
+                batch,
+                backend,
+                pinned,
+                access,
+                CheckedArchive::Pinned,
+                relationships,
+                phase,
             )
             .await?;
-            let prepared = prepared.at_consistency(&relationships.consistency);
-            *phase = "pinned_policy";
-            if let Decision::Deny(reason) = pinned
-                .authorize_checked(access, &prepared, relationships)
-                .await?
-            {
-                tracing::warn!(
-                    event.name = "gol.worker.policy.denied",
-                    archive = "pinned",
-                    reader_live = pinned.is_live(),
-                    operation = ?access.route.operation,
-                    reason = ?reason,
-                );
-                return Err(policy_failure(reason).into());
-            }
             if same_generation {
                 continue;
             }
@@ -1972,42 +1973,16 @@ impl GolService {
                 destination: access.destination.clone(),
                 purpose: access.purpose.clone(),
             };
-            let current_snapshot = snapshot::Snapshot::prepare_data(
-                snapshot::SnapshotRequest {
-                    archive: current,
-                    access: &current_access,
-                    actor,
-                    state: Arc::clone(&worker.admission.context),
-                    facts: &worker.facts,
-                    authority: &backend.authority,
-                    context_flow: &backend.profile.context_floor,
-                },
-                snapshot::DataSnapshotEvidence::new(
-                    &worker.admission.input.revision,
-                    None,
-                )?,
+            Self::check_effect_policy(
+                batch,
+                backend,
+                current,
+                &current_access,
+                CheckedArchive::Active,
+                relationships,
+                phase,
             )
             .await?;
-            let current_snapshot =
-                current_snapshot.at_consistency(&relationships.consistency);
-            *phase = "active_policy";
-            if let Decision::Deny(reason) = current
-                .authorize_checked(
-                    &current_access,
-                    &current_snapshot,
-                    relationships,
-                )
-                .await?
-            {
-                tracing::warn!(
-                    event.name = "gol.worker.policy.denied",
-                    archive = "active",
-                    reader_live = current.is_live(),
-                    operation = ?access.route.operation,
-                    reason = ?reason,
-                );
-                return Err(policy_failure(reason).into());
-            }
         }
         *phase = "read_provenance";
         let flow = worker.admission.context.current_label()?;
@@ -2034,27 +2009,30 @@ impl GolService {
                 }
             }
         }
-        let mut dependencies = worker
-            .dependencies
-            .lock()
-            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-        dependencies.extend(observed);
-        *phase = "provenance_budget";
-        if dependencies.len() > MAX_DEPENDENCIES {
-            tracing::warn!(
-                event.name = "gol.worker.provenance.capacity",
-                count = dependencies.len(),
-                limit = MAX_DEPENDENCIES,
-            );
-            anyhow::bail!("GOL provenance budget exceeded");
-        }
-        *phase = "sign_receipts";
-        if !effects.iter().any(|effect| {
-            Operation::from(effect.operation) == Operation::Write ||
-                effect.handoff.is_some()
-        }) {
-            return Ok(vec![None; effects.len()]);
-        }
+        let dependencies = {
+            let mut retained = worker
+                .dependencies
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
+            retained.extend(observed);
+            *phase = "provenance_budget";
+            if retained.len() > MAX_DEPENDENCIES {
+                tracing::warn!(
+                    event.name = "gol.worker.provenance.capacity",
+                    count = retained.len(),
+                    limit = MAX_DEPENDENCIES,
+                );
+                anyhow::bail!("GOL provenance budget exceeded");
+            }
+            *phase = "sign_receipts";
+            if !effects.iter().any(|effect| {
+                Operation::from(effect.operation) == Operation::Write ||
+                    effect.handoff.is_some()
+            }) {
+                return Ok(vec![None; effects.len()]);
+            }
+            retained.clone()
+        };
         let lineage = LineageOrigin {
             issuer: actor.issuer.to_string(),
             subject_id: actor.subject_id.to_string(),
@@ -2075,49 +2053,75 @@ impl GolService {
             handoff: None,
         };
         let generation = pinned.generation().to_string();
-        effects
-            .iter()
-            .zip(root_indices)
-            .map(|(effect, root_index)| {
-                let access = checked
-                    .get(root_index)
-                    .context("GOL checked root unavailable")?;
-                let mut handoff_lineage;
-                let (value, lineage) = if let Some(handoff) = &effect.handoff {
-                    handoff_lineage = lineage.clone();
-                    handoff_lineage.handoff = Some(handoff.clone());
-                    (&serde_json::Value::Null, Some(&handoff_lineage))
-                } else if access.route.operation == Operation::Write {
-                    (
-                        effect
-                            .proposal
-                            .as_ref()
-                            .context("GOL proposal required")?,
-                        Some(&lineage),
-                    )
-                } else {
-                    return Ok(None);
-                };
-                backend
-                    .signer
-                    .as_ref()
-                    .context("GOL signing unavailable")?
-                    .issue(
-                        &ReceiptScope {
-                            tenant: &actor.tenant,
-                            target: &access.route.target,
-                            instance_id: &access.instance.id,
-                            generation: &generation,
-                            source_revision: &lease.source_revision,
-                            dependencies: &dependencies,
-                            lineage,
-                        },
-                        &flow,
-                        value,
-                    )
-                    .map(Some)
-            })
-            .collect()
+        issue_effect_receipts(
+            backend.signer.as_ref(),
+            effects,
+            &checked,
+            root_indices,
+            EffectAttestation {
+                tenant: &actor.tenant,
+                generation: &generation,
+                source_revision: &lease.source_revision,
+                flow: &flow,
+                dependencies: &dependencies,
+                lineage: &lineage,
+            },
+        )
+    }
+
+    /// Checks one admitted concrete route against one verified policy archive.
+    async fn check_effect_policy(
+        batch: &EffectBatch<'_>,
+        backend: &super::Backend,
+        archive: &RemoteArchive,
+        access: &Access,
+        view: CheckedArchive,
+        relationships: &DecisionProvider<'_>,
+        phase: &mut &'static str,
+    ) -> Result<()> {
+        let (snapshot_phase, decision_phase, archive_name) = match view {
+            CheckedArchive::Pinned => {
+                ("pinned_snapshot", "pinned_policy", "pinned")
+            },
+            CheckedArchive::Active => {
+                ("active_snapshot", "active_policy", "active")
+            },
+        };
+        *phase = snapshot_phase;
+        let worker = batch.worker;
+        let prepared = snapshot::Snapshot::prepare_data(
+            snapshot::SnapshotRequest {
+                archive,
+                access,
+                actor: batch.actor,
+                state: Arc::clone(&worker.admission.context),
+                facts: &worker.facts,
+                authority: &backend.authority,
+                context_flow: &backend.profile.context_floor,
+            },
+            snapshot::DataSnapshotEvidence::new(
+                &worker.admission.input.revision,
+                None,
+            )?,
+        )
+        .await?
+        .at_consistency(&relationships.consistency);
+
+        *phase = decision_phase;
+        if let Decision::Deny(reason) = archive
+            .authorize_checked(access, &prepared, relationships)
+            .await?
+        {
+            tracing::warn!(
+                event.name = "gol.worker.policy.denied",
+                archive = archive_name,
+                reader_live = archive.is_live(),
+                operation = ?access.route.operation,
+                reason = ?reason,
+            );
+            return Err(policy_failure(reason).into());
+        }
+        Ok(())
     }
 
     async fn worker_boundary(
@@ -2138,6 +2142,68 @@ impl GolService {
             },
         }
     }
+}
+
+/// Provenance from the completed authorization pass and its retained inputs.
+struct EffectAttestation<'a> {
+    tenant: &'a str,
+    generation: &'a str,
+    source_revision: &'a str,
+    flow: &'a Flow,
+    dependencies: &'a BTreeSet<Dependency>,
+    lineage: &'a LineageOrigin,
+}
+
+/// Issues receipts for approved write and handoff roots in request order.
+fn issue_effect_receipts(
+    signer: Option<&ReceiptSigner>,
+    effects: &[RequestedEffect],
+    checked: &[Access],
+    root_indices: Vec<usize>,
+    attestation: EffectAttestation<'_>,
+) -> Result<Vec<Option<String>>> {
+    effects
+        .iter()
+        .zip(root_indices)
+        .map(|(effect, root_index)| {
+            let access = checked
+                .get(root_index)
+                .context("GOL checked root unavailable")?;
+            let mut handoff_lineage;
+            let (value, lineage) = if let Some(handoff) = &effect.handoff {
+                handoff_lineage = attestation.lineage.clone();
+                handoff_lineage.handoff = Some(handoff.clone());
+                (&serde_json::Value::Null, &handoff_lineage)
+            } else if access.route.operation == Operation::Write {
+                (
+                    effect
+                        .proposal
+                        .as_ref()
+                        .context("GOL proposal required")?,
+                    attestation.lineage,
+                )
+            } else {
+                return Ok(None);
+            };
+
+            signer
+                .context("GOL signing unavailable")?
+                .issue(
+                    &ReceiptScope {
+                        tenant: attestation.tenant,
+                        target: &access.route.target,
+                        instance_id: &access.instance.id,
+                        generation: attestation.generation,
+                        source_revision: attestation.source_revision,
+                        dependencies: attestation.dependencies,
+                        lineage: Some(lineage),
+                    },
+                    attestation.flow,
+                    value,
+                )
+                .map(Some)
+        })
+        .collect()
 }
 
 fn access_on_route(access: &Access, route: Route) -> Access {
@@ -2178,10 +2244,364 @@ fn parse_worker_key(encoded: &str) -> Option<[u8; 32]> {
 }
 
 #[cfg(test)]
+mod live_effect_tests;
+
+#[cfg(test)]
 mod tests {
+    use std::task::Poll;
+
     use galadril_ontology::Classification;
+    use galadril_ontology::authorization::Clearance;
 
     use super::*;
+    use crate::application::ports::user_directory::{
+        UserDirectory, UserStatus,
+    };
+    use crate::application::test_support::{
+        AuthorizationDecision, TestAuthorization,
+    };
+    use crate::application::usecases::iam_admin::tests::MemoryIamStore;
+    use crate::application::usecases::identity::IdentityService;
+
+    const TENANT: &str = "tenant_a";
+    const SOURCE: &str = "raw:tenant_a/input";
+    const PIPELINE: &str = "test_pipeline";
+    const REVISION: &str = "test_revision";
+    const BLOCK: &str = "test_block";
+
+    #[derive(Default)]
+    struct IdentityProbe {
+        calls: std::sync::atomic::AtomicUsize,
+        suspended: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl UserDirectory for IdentityProbe {
+        async fn get_user_status(
+            &self,
+            tenant: &str,
+            user: &str,
+        ) -> Result<UserStatus> {
+            assert_eq!(tenant, TENANT);
+            assert_eq!(user, "reader");
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if self.suspended.load(Ordering::Relaxed) {
+                std::future::pending().await
+            } else {
+                Ok(UserStatus::Disabled)
+            }
+        }
+    }
+
+    fn runtime_fixture(
+        directory: Arc<IdentityProbe>,
+    ) -> Result<(GolService, String, Arc<Worker>)> {
+        let service = GolService {
+            registry: galadril_registry::grpc::registry_client(
+                "http://127.0.0.1:9",
+            )?,
+            identity: Arc::new(IdentityService::new(directory)),
+            iam: Arc::new(MemoryIamStore::default()),
+            auth: TestAuthorization::new(AuthorizationDecision::Deny),
+            backend: None,
+            admissions: super::super::admission::AdmissionRegistry::new(
+                8,
+                Duration::from_secs(30),
+            )?,
+            workers: Workers::new()?,
+        };
+        let now = Instant::now();
+        let token = service.admissions.admit(
+            Actor {
+                issuer: "fixture_issuer".into(),
+                tenant: TENANT.into(),
+                subject_type: "user".into(),
+                subject_id: "reader".into(),
+                cedar: "IAM::User::\"reader\"".parse()?,
+                clearance: Clearance::new(Classification::Restricted),
+            },
+            VerifiedInput {
+                source_object_id: SOURCE.into(),
+                revision: "fixture_etag".into(),
+                flow: Flow::new(Classification::Public),
+            },
+            now,
+        )?;
+        let worker = Arc::new(Worker {
+            admission: service
+                .admissions
+                .resolve(&token, TENANT, SOURCE, now)?
+                .context("Fixture admission missing")?,
+            gate: Arc::new(AsyncMutex::new(())),
+            invalid: Arc::new(AtomicBool::new(false)),
+            facts: QueryContext::default(),
+            leases: Mutex::new(BTreeMap::new()),
+            dependencies: Mutex::new(BTreeSet::new()),
+            pins: Mutex::new(BTreeMap::new()),
+            source_marker: [0; 32],
+            resume: Some(ResumedScope {
+                key: [0; 32],
+                pipeline: PIPELINE.into(),
+                revision: REVISION.into(),
+                block: BLOCK.into(),
+            }),
+            expires: now
+                .checked_add(Duration::from_secs(30))
+                .context("Fixture clock overflow")?,
+        });
+        service
+            .workers
+            .entries
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Fixture worker registry poisoned"))?
+            .insert(token.clone(), Arc::clone(&worker));
+        Ok((service, token, worker))
+    }
+
+    fn runtime_request(token: &str) -> RuntimeRequest {
+        RuntimeRequest {
+            tenant_id: TENANT.into(),
+            pipeline_id: PIPELINE.into(),
+            pipeline_revision_id: REVISION.into(),
+            block_id: BLOCK.into(),
+            source_object_id: SOURCE.into(),
+            admission: token.into(),
+            metadata_target: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_open_rejects_foreign_or_rescoped_admissions_before_identity_checks()
+    -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, token, _) = runtime_fixture(Arc::clone(&directory))?;
+
+        let foreign = RuntimeRequest {
+            tenant_id: "tenant_b".into(),
+            source_object_id: "raw:tenant_b/input".into(),
+            ..runtime_request(&token)
+        };
+        let wrong_source = RuntimeRequest {
+            source_object_id: "raw:tenant_a/other".into(),
+            ..runtime_request(&token)
+        };
+        let wrong_block = RuntimeRequest {
+            block_id: "another_block".into(),
+            ..runtime_request(&token)
+        };
+        for request in [foreign, wrong_source, wrong_block] {
+            assert!(matches!(
+                service.runtime_open(request).await,
+                Err(RuntimeError::Denied)
+            ));
+        }
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
+
+        assert!(matches!(
+            service.runtime_open(runtime_request(&token)).await,
+            Err(RuntimeError::Denied)
+        ));
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_open_before_authority_completes_releases_the_boundary()
+    -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        directory.suspended.store(true, Ordering::Relaxed);
+        let (service, token, worker) =
+            runtime_fixture(Arc::clone(&directory))?;
+
+        let mut opening =
+            Box::pin(service.runtime_open(runtime_request(&token)));
+        assert!(matches!(futures::poll!(opening.as_mut()), Poll::Pending));
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 1);
+        assert!(worker.gate.try_lock().is_err());
+
+        drop(opening);
+
+        assert!(worker.gate.try_lock().is_ok());
+        assert!(!worker.invalid.load(Ordering::Acquire));
+        assert!(
+            worker
+                .leases
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Fixture leases poisoned"))?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runtime_effect_replay_stays_closed_after_calculation_invalidation()
+    -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, token, worker) =
+            runtime_fixture(Arc::clone(&directory))?;
+        worker.invalid.store(true, Ordering::Release);
+        for _ in 0..2 {
+            let request = serde_json::from_value(serde_json::json!({
+                "tenantId": TENANT,
+                "pipelineId": PIPELINE,
+                "pipelineRevisionId": REVISION,
+                "blockId": BLOCK,
+                "sourceObjectId": SOURCE,
+                "admission": token,
+                "contextId": "fixture_context",
+                "generationId": "fixture_generation",
+                "effects": [{
+                    "operation": "transfer",
+                    "target": "fixture::Source",
+                    "destination": "fixture_destination",
+                    "purpose": "fixture_purpose"
+                }]
+            }))?;
+
+            assert!(matches!(
+                service.runtime_effect(request).await,
+                Err(RuntimeError::Denied)
+            ));
+        }
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
+        assert!(worker.gate.try_lock().is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn approved_roots_issue_verifiable_value_and_handoff_attestations()
+    -> Result<()> {
+        use galadril_ontology::{ModuleVersion, Version};
+        use serde_json::json;
+
+        let signer = ReceiptSigner::new(&[17; 32])?;
+        let target: Reference = ModuleVersion::new(
+            "fixture.lineage".parse()?,
+            Version::new(1, 0, 0),
+        )
+        .reference("Record".parse()?)
+        .into();
+        let checked_root = |id: &str, operation| -> Result<Access> {
+            Ok(Access {
+                route: Route::new(target.clone(), operation),
+                instance: Instance {
+                    tenant: TENANT.into(),
+                    owner: owner(&target)?.clone(),
+                    id: id.into(),
+                },
+                destination: "kafka".parse()?,
+                purpose: "pipeline_dispatch".parse()?,
+            })
+        };
+        let checked = [
+            checked_root("source", Operation::Read)?,
+            checked_root("write_observation", Operation::Read)?,
+            checked_root("stored", Operation::Write)?,
+            checked_root("handoff", Operation::Transfer)?,
+        ];
+        let proposal = json!({"value": "accepted"});
+        let command = Uuid::from_u128(42);
+        let effects: Vec<RequestedEffect> = serde_json::from_value(json!([{
+            "operation": "read", "target": "fixture.lineage::Record",
+            "destination": "kafka", "purpose": "pipeline_dispatch",
+            "instanceId": "source",
+        }, {
+            "operation": "write", "target": "fixture.lineage::Record",
+            "destination": "kafka", "purpose": "pipeline_dispatch",
+            "instanceId": "stored", "proposal": proposal,
+        }, {
+            "operation": "transfer", "target": "fixture.lineage::Record",
+            "destination": "kafka", "purpose": "pipeline_dispatch",
+            "handoff": { "blockId": BLOCK, "commandId": command },
+        }]))?;
+        let origin = LineageOrigin {
+            issuer: "fixture_issuer".into(),
+            subject_id: "reader".into(),
+            source_object_id: SOURCE.into(),
+            source_revision: "fixture_etag".into(),
+            source_marker: [53; 32],
+            pipeline_id: PIPELINE.into(),
+            pipeline_revision_id: REVISION.into(),
+            pins: BTreeMap::new(),
+            handoff: None,
+        };
+        let retained = BTreeSet::from([Dependency {
+            ontology: "fixture.lineage".into(),
+            target: reference_key(&target),
+            instance_id: "source".into(),
+            revision: "fixture_etag".into(),
+            operation: Operation::Read,
+        }]);
+        let flow = Flow::new(Classification::Restricted);
+
+        let receipts = issue_effect_receipts(
+            Some(&signer),
+            &effects,
+            &checked,
+            vec![0, 2, 3],
+            EffectAttestation {
+                tenant: TENANT,
+                generation: "abcdef0123456789abcdef0123456789",
+                source_revision: "0123456789abcdef0123456789abcdef",
+                flow: &flow,
+                dependencies: &retained,
+                lineage: &origin,
+            },
+        )?;
+
+        let [None, Some(write), Some(handoff)] = receipts.as_slice() else {
+            anyhow::bail!("Expected ordered write and handoff receipts");
+        };
+        let value = signer.verify(write, TENANT, "stored", &proposal)?;
+        assert!(value.dependencies == retained);
+        assert!(value.flow == flow);
+        let command_receipt = signer
+            .verify_lineage(handoff, TENANT, SOURCE, PIPELINE, REVISION)?;
+        command_receipt.verify_command(BLOCK, command)?;
+        assert!(command_receipt.dependencies == retained);
+        Ok(())
+    }
+
+    #[test]
+    fn generation_conflict_keeps_previous_pin_set_intact() {
+        let initial =
+            BTreeMap::from([("retained".into(), "generation-a".into())]);
+        let compatible = ("new".into(), "generation-b".into());
+        let conflicting = ("retained".into(), "generation-c".into());
+
+        for incoming in [
+            [compatible.clone(), conflicting.clone()],
+            [conflicting.clone(), compatible.clone()],
+        ] {
+            let mut pins = initial.clone();
+            assert!(record_generation_pins(&mut pins, incoming).is_err());
+            assert_eq!(pins, initial);
+        }
+
+        let mut pins = initial.clone();
+        let other_generation = ("new".into(), "generation-c".into());
+        assert!(
+            record_generation_pins(&mut pins, [compatible, other_generation])
+                .is_err()
+        );
+        assert_eq!(pins, initial);
+    }
+
+    #[test]
+    fn compatible_generation_pins_are_idempotent() -> Result<()> {
+        let retained = ("retained".into(), "generation-a".into());
+        let added = ("new".into(), "generation-b".into());
+        let mut pins = BTreeMap::from([retained.clone()]);
+
+        record_generation_pins(
+            &mut pins,
+            [retained.clone(), added.clone(), added.clone()],
+        )?;
+        record_generation_pins(&mut pins, [retained.clone(), added.clone()])?;
+
+        assert_eq!(pins, BTreeMap::from([retained, added]));
+        Ok(())
+    }
 
     #[test]
     fn worker_key_decoder_requires_exact_hexadecimal_width() {

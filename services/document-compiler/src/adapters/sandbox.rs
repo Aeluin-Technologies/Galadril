@@ -13,8 +13,12 @@ pub struct ProcessSandbox {
 }
 
 impl ProcessSandbox {
-    /// Unsupported platforms fail before serving requests; no fallback engine
-    /// exists.
+    /// Prepares the isolated worker before the API can serve requests.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the Linux supervisor feature is unavailable or the worker
+    /// runtime cannot pass the supervisor's startup checks.
     pub async fn new(
         runtime: impl AsRef<Path>,
         state: impl AsRef<Path>,
@@ -39,9 +43,10 @@ impl Sandbox for ProcessSandbox {
     async fn compile(&self, project: Rendered) -> Result<Vec<u8>> {
         #[cfg(all(target_os = "linux", feature = "supervisor"))]
         {
-            self.supervisor
-                .compile(&serde_json::to_vec(&project)?)
-                .await
+            let frame = serde_json::to_vec(&project)?;
+            // Only the encoded frame stays alive during worker I/O.
+            drop(project);
+            self.supervisor.compile(&frame).await
         }
         #[cfg(not(all(target_os = "linux", feature = "supervisor")))]
         {

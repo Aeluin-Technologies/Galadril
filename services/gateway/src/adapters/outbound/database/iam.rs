@@ -4,7 +4,7 @@
 //! `tenant_id = $1` constraints.
 
 use anyhow::{Context, Result, bail};
-use sqlx::{Connection as _, Row};
+use sqlx::Row;
 
 use crate::adapters::outbound::database::connection::Database;
 use crate::application::ports::access_store::{AccessStore, AccessTuple};
@@ -173,12 +173,15 @@ impl PgIamStore {
         enabled: bool,
         access: Option<&dyn AccessStore>,
     ) -> Result<()> {
-        let mut connection = self.database.tenant_lifecycle(tenant).await?;
-        let mut tx = connection.begin().await?;
-        sqlx::query("SELECT set_config('app.tenant_id',$1,true)")
-            .bind(tenant)
-            .execute(&mut *tx)
-            .await?;
+        let mut lifecycle = if access.is_some() {
+            Some(self.database.tenant_lifecycle(tenant).await?)
+        } else {
+            None
+        };
+        let mut tx = match &mut lifecycle {
+            Some(lifecycle) => lifecycle.transaction().await?,
+            None => self.database.tenant_lifecycle_transaction(tenant).await?,
+        };
         if enabled {
             let result = sqlx::query("INSERT INTO iam_user_roles(tenant_id,user_id,role_name,manual) SELECT $1,$2,$3,true WHERE EXISTS(SELECT FROM iam_users WHERE tenant_id=$1 AND user_id=$2 AND is_active AND deleted_at IS NULL) AND EXISTS(SELECT FROM iam_roles WHERE tenant_id=$1 AND role_name=$3 AND deleted_at IS NULL) ON CONFLICT(tenant_id,user_id,role_name) DO UPDATE SET manual=true")
                 .bind(tenant).bind(user).bind(role).execute(&mut *tx).await?;
@@ -196,28 +199,31 @@ impl PgIamStore {
             sqlx::query("DELETE FROM iam_user_roles WHERE tenant_id=$1 AND user_id=$2 AND role_name=$3")
                 .bind(tenant).bind(user).bind(role).execute(&mut *tx).await?;
         }
-        let tuple = AccessTuple {
-            resource_type: "role".into(),
-            resource_id: role.into(),
-            relation: "member".into(),
-            subject_type: "user".into(),
-            subject_id: user.into(),
-            subject_relation: String::new(),
-        };
-        if enabled {
-            // Approved membership must survive a crash before native grant;
-            // repeating the idempotent assignment safely completes projection.
-            tx.commit().await?;
-            if let Some(access) = access {
-                access.set(tenant, &tuple, true).await?;
-            }
-        } else {
-            if let Some(access) = access {
-                access.set(tenant, &tuple, false).await?;
-            }
-            tx.commit().await?;
+        let projection = access.map(|access| {
+            (
+                access,
+                AccessTuple {
+                    resource_type: "role".into(),
+                    resource_id: role.into(),
+                    relation: "member".into(),
+                    subject_type: "user".into(),
+                    subject_id: user.into(),
+                    subject_relation: String::new(),
+                },
+            )
+        });
+        if !enabled && let Some((access, tuple)) = &projection {
+            access.set(tenant, tuple, false).await?;
         }
-        connection.release_now().await?;
+        tx.commit().await?;
+        if enabled && let Some((access, tuple)) = projection {
+            // Repeating the durable assignment safely completes a failed
+            // grant.
+            access.set(tenant, &tuple, true).await?;
+        }
+        if let Some(lifecycle) = lifecycle {
+            lifecycle.release_now().await?;
+        }
         Ok(())
     }
 
@@ -235,12 +241,19 @@ impl PgIamStore {
             role_name != parent_role_name,
             "A role cannot inherit itself"
         );
-        let mut connection = self.database.tenant_lifecycle(tenant_id).await?;
-        let mut tx = connection.begin().await?;
-        sqlx::query("SELECT set_config('app.tenant_id',$1,true)")
-            .bind(tenant_id)
-            .execute(&mut *tx)
-            .await?;
+        let mut lifecycle = if access.is_some() {
+            Some(self.database.tenant_lifecycle(tenant_id).await?)
+        } else {
+            None
+        };
+        let mut tx = match &mut lifecycle {
+            Some(lifecycle) => lifecycle.transaction().await?,
+            None => {
+                self.database
+                    .tenant_lifecycle_transaction(tenant_id)
+                    .await?
+            },
+        };
         if enabled {
             let valid:bool=sqlx::query_scalar("SELECT COUNT(*) = 2 FROM iam_roles WHERE tenant_id=$1 AND role_name IN ($2,$3) AND deleted_at IS NULL")
                 .bind(tenant_id).bind(role_name).bind(parent_role_name).fetch_one(&mut *tx).await?;
@@ -279,28 +292,30 @@ impl PgIamStore {
             sqlx::query("DELETE FROM iam_role_parents WHERE tenant_id=$1 AND role_name=$2 AND parent_role_name=$3")
                 .bind(tenant_id).bind(role_name).bind(parent_role_name).execute(&mut *tx).await?;
         }
-        let tuple = crate::application::ports::access_store::AccessTuple {
-            resource_type: "role".into(),
-            resource_id: role_name.into(),
-            relation: "member".into(),
-            subject_type: "role".into(),
-            subject_id: parent_role_name.into(),
-            subject_relation: "member".into(),
-        };
-        if enabled {
-            // Authorization may grant only durable, approved inheritance. The
-            // session lock still excludes removals after this commit.
-            tx.commit().await?;
-            if let Some(access) = access {
-                access.set(tenant_id, &tuple, true).await?;
-            }
-        } else {
-            if let Some(access) = access {
-                access.set(tenant_id, &tuple, false).await?;
-            }
-            tx.commit().await?;
+        let projection = access.map(|access| {
+            (
+                access,
+                AccessTuple {
+                    resource_type: "role".into(),
+                    resource_id: role_name.into(),
+                    relation: "member".into(),
+                    subject_type: "role".into(),
+                    subject_id: parent_role_name.into(),
+                    subject_relation: "member".into(),
+                },
+            )
+        });
+        if !enabled && let Some((access, tuple)) = &projection {
+            access.set(tenant_id, tuple, false).await?;
         }
-        connection.release_now().await?;
+        tx.commit().await?;
+        if enabled && let Some((access, tuple)) = projection {
+            // The session lock excludes removals after the durable commit.
+            access.set(tenant_id, &tuple, true).await?;
+        }
+        if let Some(lifecycle) = lifecycle {
+            lifecycle.release_now().await?;
+        }
         Ok(())
     }
 }
@@ -1121,6 +1136,93 @@ mod administration_tests {
             self.changes.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn cancelled_role_projection_clears_the_tenant_session() -> Result<()>
+    {
+        use std::time::Duration;
+
+        use tokio::sync::Notify;
+
+        #[derive(Default)]
+        struct PausedProjection {
+            entered: Notify,
+        }
+
+        #[async_trait::async_trait]
+        impl AccessStore for PausedProjection {
+            async fn tuples(
+                &self,
+                _: &str,
+                _: usize,
+            ) -> Result<Vec<AccessTuple>> {
+                Ok(Vec::new())
+            }
+
+            async fn set(
+                &self,
+                _: &str,
+                _: &AccessTuple,
+                _: bool,
+            ) -> Result<()> {
+                self.entered.notify_one();
+                std::future::pending().await
+            }
+        }
+
+        let container = Postgres::default().with_init_sql(b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;".to_vec()).with_tag("18.6-alpine").start().await?;
+        let database = Database::connect_with_limit(
+            &format!(
+                "postgres://galadril_app:galadril_app@{}:{}/postgres",
+                container.get_host().await?,
+                container.get_host_port_ipv4(5432).await?,
+            ),
+            1,
+        )
+        .await?;
+        database.verify_security().await?;
+        let store = PgIamStore::new(database.clone());
+        store.create_user("tenant_a", "alice", true).await?;
+        store.create_role("tenant_a", "reader").await?;
+
+        for enabled in [true, false] {
+            let projection = PausedProjection::default();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::select! {
+                    _ = projection.entered.notified() => Ok(()),
+                    result = store.set_role_membership_with_access(
+                        "tenant_a", "alice", "reader", enabled, &projection,
+                    ) => bail!("Role mutation completed without its paused projection: {result:?}"),
+                }
+            })
+            .await
+            .context("Role mutation did not reach its external projection")??;
+
+            let (tenant, locks, visible): (Option<String>, i64, i64) =
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    sqlx::query_as(
+                        "SELECT NULLIF(current_setting('app.tenant_id',true), ''), +                         (SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid()), +                         (SELECT count(*) FROM iam_user_roles)",
+                    )
+                    .fetch_one(database.system())
+                    .await
+                })
+                .await
+                .context("Cancelled role mutation did not return its connection")??;
+            assert_eq!((tenant, locks, visible), (None, 0, 0));
+            assert_eq!(
+                store.role_names_for_user("tenant_a", "alice").await?,
+                ["reader"],
+                "Grant commits before projection; cancelled revocation rolls back"
+            );
+            assert!(
+                store
+                    .role_names_for_user("tenant_b", "alice")
+                    .await?
+                    .is_empty()
+            );
+        }
+        Ok(())
     }
 
     #[tokio::test]

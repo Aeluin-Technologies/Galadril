@@ -1,5 +1,6 @@
 """Unit tests for idempotent pipeline execution claims."""
 
+from contextlib import AbstractAsyncContextManager, nullcontext
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -22,6 +23,7 @@ def _command() -> PipelineCommand:
     """Builds a stable command fixture used across duplicate claims."""
     return PipelineCommand(
         correlation_id=uuid4(),
+        tenant_id="tenant-alpha",
         pipeline="vision",
         step="infer",
         step_type=StepType.INFERENCE,
@@ -44,15 +46,21 @@ def _result(command: PipelineCommand) -> StepResult:
     )
 
 
-def _postgres_mocks() -> tuple[MagicMock, MagicMock]:
-    """Creates a client/connection pair with psycopg-shaped async methods."""
-    client = MagicMock()
-    client.tenant_connection = MagicMock()
-    connection = MagicMock()
-    connection.execute = AsyncMock()
-    connection.transaction = MagicMock()
-    client.tenant_connection.return_value.__aenter__.return_value = connection
-    return client, connection
+def _postgres_mocks() -> tuple[MagicMock, AsyncMock]:
+    """Creates a client and exposes the tenant connection's observable SQL calls."""
+    execute = AsyncMock()
+    connection = MagicMock(
+        execute=execute, transaction=MagicMock(side_effect=nullcontext)
+    )
+
+    def connection_for(
+        tenant_id: str,
+    ) -> AbstractAsyncContextManager[MagicMock]:
+        assert tenant_id == "tenant-alpha"
+        return nullcontext(connection)
+
+    client = MagicMock(tenant_connection=connection_for)
+    return client, execute
 
 
 @pytest.mark.anyio
@@ -84,21 +92,21 @@ async def test_live_duplicate_is_not_acquired() -> None:
 @pytest.mark.anyio
 async def test_postgres_claim_acquires_new_command_atomically() -> None:
     """Ensures an inserted idempotency row grants the execution lease."""
-    client, connection = _postgres_mocks()
+    client, execute = _postgres_mocks()
     inserted = MagicMock()
     inserted.fetchone = AsyncMock(return_value=("key",))
-    connection.execute.return_value = inserted
+    execute.return_value = inserted
 
     claim = await PostgresExecutionLedger(client).claim(_command())
 
     assert claim.state is ClaimState.ACQUIRED
-    assert connection.execute.await_count == 1
+    assert execute.await_count == 1
 
 
 @pytest.mark.anyio
 async def test_postgres_claim_replays_completed_result() -> None:
     """Ensures duplicate delivery reads the durable result without actor work."""
-    client, connection = _postgres_mocks()
+    client, execute = _postgres_mocks()
     command = _command()
     expected = _result(command)
     inserted = MagicMock()
@@ -109,7 +117,7 @@ async def test_postgres_claim_replays_completed_result() -> None:
     existing.fetchone = AsyncMock(
         return_value=("completed", expected.model_dump(mode="json"))
     )
-    connection.execute.side_effect = (inserted, acquired, existing)
+    execute.side_effect = (inserted, acquired, existing)
 
     claim = await PostgresExecutionLedger(client).claim(command)
 
@@ -122,31 +130,33 @@ async def test_postgres_defers_before_dispatch_without_recording_failure() -> (
     None
 ):
     """Releases the lease while retaining the last safe publication diagnostic."""
-    client, connection = _postgres_mocks()
+    client, execute = _postgres_mocks()
     command = _command()
+
+    def record(sql: str, parameters: tuple[object, ...]) -> None:
+        assert "SET error = %s, lease_expires_at = NOW()" in sql
+        assert "status = 'running' AND attempt = %s" in sql
+        assert parameters == (
+            "Pipeline execution unavailable (running_lineage)",
+            command.idempotency_key,
+            command.attempt,
+        )
+
+    execute.side_effect = record
     await PostgresExecutionLedger(client).defer(
         command,
         RuntimeError("Pipeline execution unavailable (running_lineage)"),
     )
-    args = connection.execute.await_args
-    assert args is not None
-    sql, parameters = args.args
-    assert "SET error = %s, lease_expires_at = NOW()" in sql
-    assert "status = 'running' AND attempt = %s" in sql
-    assert parameters == (
-        "Pipeline execution unavailable (running_lineage)",
-        command.idempotency_key,
-        command.attempt,
-    )
+    execute.assert_awaited_once()
 
 
 @pytest.mark.anyio
 async def test_postgres_complete_detects_lost_lease() -> None:
     """Prevents a stale worker from overwriting a lease owned elsewhere."""
-    client, connection = _postgres_mocks()
+    client, execute = _postgres_mocks()
     command = _command()
     updated = MagicMock(rowcount=0)
-    connection.execute.return_value = updated
+    execute.return_value = updated
 
     with pytest.raises(RuntimeError, match="Execution lease was lost"):
         await PostgresExecutionLedger(client).complete(

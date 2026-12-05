@@ -9,6 +9,9 @@ import {
   XMarkIcon,
 } from "@heroicons/vue/24/outline";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
+import { useEventListener } from "@vueuse/core";
+import type { Ref } from "vue";
+import type { AccountSession } from "~/composables/useAccount";
 import {
   pengoloMutation,
   pengoloOperation,
@@ -25,7 +28,7 @@ import {
   parseSigningVault,
   unlockSigningKey,
 } from "~/utils/signing-vault";
-import type { SigningVault } from "~/utils/signing-vault";
+import type { SigningScope, SigningVault } from "~/utils/signing-vault";
 import {
   enrollSigningPasskey,
   unlockSigningPasskey,
@@ -41,13 +44,17 @@ const emit = defineEmits<{ close: [] }>();
 const { t, locale } = useI18n();
 const { session } = useAccount();
 const tracer = trace.getTracer("galadril.dashboard");
+const preview = useSigningPreview(props, session, () => {
+  password.value = "";
+  confirmation.value = "";
+  emit("close");
+});
+const { original, signedUrl } = preview;
 const vault = shallowRef<SigningVault | null>();
-const original = shallowRef<Uint8Array<ArrayBuffer>>();
 const fields = shallowRef<Awaited<ReturnType<typeof inspectSigningLayout>>>([]);
 const placement = ref<SigningPlacement>();
 const step = ref(1);
 const signingForm = useId();
-const signedUrl = ref("");
 const passkeyUnavailable = ref(false);
 const checkingPasskey = ref(false);
 const marks = shallowRef<
@@ -88,22 +95,99 @@ const canUsePassword = computed(
       ([...password.value].length >= 15 &&
         password.value === confirmation.value)),
 );
-const controller = new AbortController();
-const { signal } = controller;
+
+/** Bound the source bytes and generated download to one document and actor. */
+function useSigningPreview(
+  input: { source: Blob; fileId: string; temporarySession?: string },
+  actor: Readonly<Ref<AccountSession | null>>,
+  onRetire: () => void,
+) {
+  const { source, fileId, temporarySession } = input;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const original = shallowRef<Uint8Array<ArrayBuffer>>();
+  const signedUrl = ref("");
+
+  const dispose = () => {
+    controller.abort();
+    if (signedUrl.value) URL.revokeObjectURL(signedUrl.value);
+    signedUrl.value = "";
+    original.value = undefined;
+  };
+  const retire = () => {
+    if (signal.aborted) return;
+    dispose();
+    onRetire();
+  };
+
+  watch(
+    [
+      () => input.source,
+      () => input.fileId,
+      () => input.temporarySession,
+      () => actor.value?.tenant,
+      () => actor.value?.subject,
+    ],
+    retire,
+    { flush: "sync" },
+  );
+  useEventListener("pengolo-access-invalidated", retire);
+  onBeforeUnmount(dispose);
+
+  const lease = (scope: SigningScope) => {
+    const isCurrent = () =>
+      !signal.aborted &&
+      actor.value?.tenant === scope.tenant &&
+      actor.value?.subject === scope.subject;
+    const ensureCurrent = () => {
+      if (!isCurrent())
+        throw new DOMException("Signing preview retired", "AbortError");
+    };
+    return {
+      isCurrent,
+      ensureCurrent,
+      publish: (signed: Uint8Array) => {
+        ensureCurrent();
+        signedUrl.value = URL.createObjectURL(
+          new Blob([new Uint8Array(signed)], { type: "application/pdf" }),
+        );
+      },
+    };
+  };
+
+  return {
+    original,
+    signedUrl,
+    signal,
+    lease,
+    async read() {
+      return new Uint8Array(await source.arrayBuffer());
+    },
+    checkAccess: () =>
+      pengoloMutation(
+        "pengoloDownload",
+        { id: fileId, temporarySession },
+        signal,
+      ),
+  };
+}
+const { signal } = preview;
+type SigningLease = ReturnType<typeof preview.lease>;
 
 onMounted(async () => {
   busy.value = true;
   try {
-    const [buffer, stored] = await Promise.all([
-      props.source.arrayBuffer(),
+    const [bytes, stored] = await Promise.all([
+      preview.read(),
       pengoloRequest<string | null>(
         pengoloOperation("PengoloSigningVault"),
         {},
         signal,
       ),
     ]);
-    const bytes = new Uint8Array(buffer);
+    if (signal.aborted) return;
     const available = await inspectSigningLayout(bytes);
+    if (signal.aborted) return;
     const savedMarks = await pengoloRequest<
       { id: string; label: string; includeCaption: boolean }[]
     >(pengoloOperation("PengoloHandwrittenSignatures"), {}, signal);
@@ -122,9 +206,6 @@ onMounted(async () => {
   }
 });
 onBeforeUnmount(() => {
-  controller.abort();
-  if (signedUrl.value) URL.revokeObjectURL(signedUrl.value);
-  original.value = undefined;
   password.value = "";
   confirmation.value = "";
 });
@@ -150,26 +231,137 @@ async function authenticate() {
   }
 }
 
-async function confirmSigning() {
+/** Provision one account vault and wipe the enrollment factor before persisting it. */
+const provisionVault = async (
+  scope: SigningScope,
+  secret: string,
+  enroll: boolean,
+  lease: SigningLease,
+): Promise<SigningVault> => {
+  const enrollment = enroll ? await enrollSigningPasskey() : undefined;
+  let created: SigningVault;
+  try {
+    lease.ensureCurrent();
+    created = await createSigningVault(scope, secret, enrollment);
+  } finally {
+    enrollment?.prf.fill(0);
+  }
+  lease.ensureCurrent();
+
+  const saved = await pengoloRequest<boolean>(
+    pengoloOperation("CreatePengoloSigningVault"),
+    { envelope: JSON.stringify(created) },
+    signal,
+  );
+  lease.ensureCurrent();
+  if (!saved) {
+    const existing = await pengoloRequest<string | null>(
+      pengoloOperation("PengoloSigningVault"),
+      {},
+      signal,
+    );
+    lease.ensureCurrent();
+    if (existing) vault.value = parseSigningVault(existing);
+    throw new Error("Signing vault already exists");
+  }
+  vault.value = created;
+  return created;
+};
+
+interface SigningAppearance {
+  field: string;
+  mark: string;
+  position?: SigningPlacement;
+  includeCaption?: boolean;
+}
+
+/** Resolve the selected ink and caption using the captured consent. */
+const loadAppearance = async (
+  selection: SigningAppearance | undefined,
+  actor: AccountSession,
+  lease: SigningLease,
+): Promise<{ visual: Parameters<typeof signPdf>[3]; time: Date }> => {
+  if (!selection) return { visual: null, time: new Date() };
+  const { field, mark, position, includeCaption } = selection;
+  const drawing = await pengoloRequest<string | null>(
+    pengoloOperation("PengoloHandwrittenSignatureTrace"),
+    { id: mark },
+    signal,
+  );
+  if (!drawing) throw new Error("Signature drawing unavailable");
+  lease.ensureCurrent();
+
+  const profile = includeCaption
+    ? await pengoloRequest<{
+        firstName: string;
+        lastName: string;
+        email: string;
+      }>(pengoloOperation("PengoloDocumentProfile"), {}, signal)
+    : undefined;
+  lease.ensureCurrent();
+  const signerName = profile
+    ? [profile.firstName, profile.lastName]
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .join(" ") ||
+      profile.email.trim() ||
+      (actor.displayName?.includes("@") ? actor.displayName.trim() : "")
+    : "";
+  const time = new Date();
+  const caption = signerName
+    ? [
+        t("documentSigning.signedBy", { name: signerName }),
+        t("documentSigning.signedOn", {
+          date: new Intl.DateTimeFormat(locale.value, {
+            dateStyle: "short",
+            timeStyle: "short",
+          }).format(time),
+        }),
+      ]
+    : undefined;
+  return {
+    visual: {
+      field,
+      placement: position,
+      ...parseSignatureInk(drawing),
+      caption,
+    },
+    time,
+  };
+};
+
+/** Apply one consent to the displayed bytes and chosen appearance. */
+const confirmSigning = async () => {
   const passkey = usePasskey.value;
   const bytes = original.value;
   const actor = session.value;
+  let enrolled = vault.value;
   if (
+    signal.aborted ||
     busy.value ||
     checkingPasskey.value ||
     signedUrl.value ||
     !actor ||
     !bytes ||
     !canSign.value ||
-    vault.value === undefined ||
-    (passkey ? !vault.value?.passkey : !canUsePassword.value)
+    enrolled === undefined ||
+    (passkey ? !enrolled?.passkey : !canUsePassword.value)
   )
     return;
   const scope = { tenant: actor.tenant, subject: actor.subject };
-  const current = () =>
-    !signal.aborted &&
-    session.value?.tenant === scope.tenant &&
-    session.value?.subject === scope.subject;
+  const lease = preview.lease(scope);
+  const enroll = enrollPasskey.value;
+  const mark = selectedMark.value;
+  const position = placement.value;
+  const selection: SigningAppearance | undefined = hasVisual.value
+    ? {
+        field: selectedField.value,
+        mark,
+        position: position && { page: position.page, rect: [...position.rect] },
+        includeCaption: marks.value.find((item) => item.id === mark)
+          ?.includeCaption,
+      }
+    : undefined;
   let secret = password.value;
   let prf: Uint8Array<ArrayBuffer> | undefined;
   password.value = "";
@@ -179,37 +371,19 @@ async function confirmSigning() {
   let errorKey = "documentSigning.failed";
   const span = tracer.startSpan("document.sign");
   try {
-    if (!vault.value) {
+    if (!enrolled) {
+      // The first setup would persist account state before the final access check.
+      await preview.checkAccess();
+      lease.ensureCurrent();
       errorKey = "documentSigning.setupFailed";
-      const enrollment = enrollPasskey.value
-        ? await enrollSigningPasskey()
-        : undefined;
-      prf = enrollment?.prf;
-      const created = await createSigningVault(scope, secret, enrollment);
-      prf?.fill(0);
-      prf = undefined;
-      if (!current()) return;
-      const saved = await pengoloRequest<boolean>(
-        pengoloOperation("CreatePengoloSigningVault"),
-        { envelope: JSON.stringify(created) },
-        signal,
-      );
-      if (!current()) return;
-      if (!saved) {
-        const existing = await pengoloRequest<string | null>(
-          pengoloOperation("PengoloSigningVault"),
-          {},
-          signal,
-        );
-        if (current() && existing) vault.value = parseSigningVault(existing);
-        throw new Error("Signing vault already exists");
-      }
-      vault.value = created;
+      enrolled = await provisionVault(scope, secret, enroll, lease);
+      lease.ensureCurrent();
     }
-    const enrolled = vault.value;
     errorKey = "documentSigning.unlockFailed";
-    if (passkey && enrolled.passkey)
+    if (passkey && enrolled.passkey) {
       prf = await unlockSigningPasskey(enrolled.passkey);
+      lease.ensureCurrent();
+    }
     const key = await unlockSigningKey(
       scope,
       enrolled,
@@ -217,79 +391,21 @@ async function confirmSigning() {
     );
     secret = "";
     prf?.fill(0);
-    if (!current()) return;
+    prf = undefined;
+    lease.ensureCurrent();
     errorKey = "documentSigning.failed";
-    // Recheck access while signing the frozen bytes already shown in the preview.
-    await pengoloMutation(
-      "pengoloDownload",
-      { id: props.fileId, temporarySession: props.temporarySession },
-      signal,
-    );
-    const field = selectedField.value;
-    const mark = selectedMark.value;
-    const drawing = hasVisual.value
-      ? await pengoloRequest<string | null>(
-          pengoloOperation("PengoloHandwrittenSignatureTrace"),
-          { id: mark },
-          signal,
-        )
-      : null;
-    if (hasVisual.value && !drawing)
-      throw new Error("Signature drawing unavailable");
-    if (!current()) return;
-    const includeCaption =
-      drawing && marks.value.find((item) => item.id === mark)?.includeCaption;
-    const profile = includeCaption
-      ? await pengoloRequest<{
-          firstName: string;
-          lastName: string;
-          email: string;
-        }>(pengoloOperation("PengoloDocumentProfile"), {}, signal)
-      : undefined;
-    if (!current()) return;
-    const signerName = profile
-      ? [profile.firstName, profile.lastName]
-          .map((part) => part.trim())
-          .filter(Boolean)
-          .join(" ") ||
-        profile.email.trim() ||
-        (actor.displayName?.includes("@") ? actor.displayName.trim() : "")
-      : "";
-    const time = new Date();
-    const lines = signerName
-      ? [
-          t("documentSigning.signedBy", { name: signerName }),
-          t("documentSigning.signedOn", {
-            date: new Intl.DateTimeFormat(locale.value, {
-              dateStyle: "short",
-              timeStyle: "short",
-            }).format(time),
-          }),
-        ]
-      : undefined;
-    const signed = await signPdf(
-      bytes,
-      enrolled,
-      key,
-      drawing
-        ? {
-            field,
-            placement: placement.value,
-            ...parseSignatureInk(drawing),
-            caption: lines,
-          }
-        : null,
-      time,
-    );
-    if (!current()) return;
-    signedUrl.value = URL.createObjectURL(
-      new Blob([new Uint8Array(signed)], { type: "application/pdf" }),
-    );
+    // Access can change while the authenticator or key setup is running.
+    await preview.checkAccess();
+    lease.ensureCurrent();
+    const { visual, time } = await loadAppearance(selection, actor, lease);
+    lease.ensureCurrent();
+    const signed = await signPdf(bytes, enrolled, key, visual, time);
+    lease.publish(signed);
     step.value = 3;
     span.setStatus({ code: SpanStatusCode.OK });
   } catch (failure) {
     if (
-      current() &&
+      lease.isCurrent() &&
       passkey &&
       errorKey === "documentSigning.unlockFailed" &&
       failure instanceof DOMException &&
@@ -298,14 +414,14 @@ async function confirmSigning() {
       passkeyUnavailable.value = true;
     }
     span.setStatus({ code: SpanStatusCode.ERROR });
-    if (current()) error.value = t(errorKey);
+    if (lease.isCurrent()) error.value = t(errorKey);
   } finally {
     secret = "";
     prf?.fill(0);
     busy.value = false;
     span.end();
   }
-}
+};
 
 function back() {
   step.value = 1;

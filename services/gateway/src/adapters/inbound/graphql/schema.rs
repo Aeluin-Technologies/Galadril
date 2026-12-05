@@ -2538,6 +2538,7 @@ impl Query {
         #[graphql(context)] ctx: &AppContext,
         limit: Option<i32>,
     ) -> FieldResult<Vec<GqlConversation>> {
+        ctx.verify_authentication()?;
         let conversations = ctx
             .conversations
             .conversations(
@@ -2550,13 +2551,14 @@ impl Query {
         Ok(conversations.into_iter().map(GqlConversation).collect())
     }
 
-    /// Loads one authorized conversation and its current message projection.
+    /// Replays one bounded page of an authorized generation.
     async fn generation_events(
         #[graphql(context)] ctx: &AppContext,
         conversation_id: String,
         generation_id: String,
         after: i32,
     ) -> FieldResult<Vec<GqlGenerationEvent>> {
+        ctx.verify_authentication()?;
         Ok(ctx
             .conversations
             .generation_events(
@@ -2583,6 +2585,7 @@ impl Query {
         conversation_id: String,
         include_deleted_messages: Option<bool>,
     ) -> FieldResult<Option<GqlConversation>> {
+        ctx.verify_authentication()?;
         Ok(ctx
             .conversations
             .conversation(
@@ -2749,12 +2752,23 @@ fn message_attachments(
                     juniper::Value::Null,
                 ));
             }
+            let size_bytes = input
+                .size_bytes
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|_| {
+                    FieldError::new(
+                        "Attachment size must be non-negative",
+                        juniper::Value::Null,
+                    )
+                })?
+                .map(i64::from);
             Ok(MessageAttachment {
                 object_key,
                 kind: input.kind.into(),
                 file_name: input.file_name,
                 content_type: input.content_type,
-                size_bytes: input.size_bytes.map(i64::from),
+                size_bytes,
             })
         })
         .collect()
@@ -3931,6 +3945,7 @@ impl Mutation {
         #[graphql(context)] ctx: &AppContext,
         title: String,
     ) -> FieldResult<GqlConversation> {
+        ctx.verify_authentication()?;
         Ok(GqlConversation(
             ctx.conversations
                 .create_conversation(
@@ -3950,6 +3965,7 @@ impl Mutation {
         expected_revision: String,
         title: String,
     ) -> FieldResult<GqlConversation> {
+        ctx.verify_authentication()?;
         Ok(GqlConversation(
             ctx.conversations
                 .update_conversation(
@@ -3970,6 +3986,7 @@ impl Mutation {
         conversation_id: String,
         expected_revision: String,
     ) -> FieldResult<bool> {
+        ctx.verify_authentication()?;
         ctx.conversations
             .delete_conversation(
                 &ctx.tenant_id,
@@ -3989,6 +4006,7 @@ impl Mutation {
         content: String,
         attachments: Option<Vec<GqlMessageAttachmentInput>>,
     ) -> FieldResult<GqlConversationMessage> {
+        ctx.verify_authentication()?;
         let attachments = message_attachments(attachments)?;
         Ok(GqlConversationMessage(
             ctx.conversations
@@ -4013,6 +4031,7 @@ impl Mutation {
         content: String,
         attachments: Option<Vec<GqlMessageAttachmentInput>>,
     ) -> FieldResult<GqlConversationMessage> {
+        ctx.verify_authentication()?;
         let attachments = message_attachments(attachments)?;
         Ok(GqlConversationMessage(
             ctx.conversations
@@ -4037,6 +4056,7 @@ impl Mutation {
         message_id: String,
         expected_revision: String,
     ) -> FieldResult<bool> {
+        ctx.verify_authentication()?;
         ctx.conversations
             .delete_message(
                 &ctx.tenant_id,
@@ -4420,6 +4440,62 @@ pub fn create_schema() -> AppSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct MessageAttachmentContract;
+
+    #[graphql_object]
+    impl MessageAttachmentContract {
+        fn attachment_size(
+            attachment: GqlMessageAttachmentInput,
+        ) -> FieldResult<Option<i32>> {
+            let attachments = message_attachments(Some(vec![attachment]))?;
+            Ok(attachments
+                .first()
+                .and_then(|attachment| attachment.size_bytes)
+                .map(i32::try_from)
+                .transpose()?)
+        }
+    }
+
+    #[test]
+    fn message_attachment_sizes_reject_negative_wire_values()
+    -> anyhow::Result<()> {
+        let schema = RootNode::new(
+            MessageAttachmentContract,
+            juniper::EmptyMutation::<()>::new(),
+            juniper::EmptySubscription::<()>::new(),
+        );
+        for size in [0, 42, i32::MAX, -1, i32::MIN] {
+            let query = format!(
+                "{{ attachmentSize(attachment: {{ objectKey: \"tenant-a/raw/default/file.pdf\", kind: DOCUMENT, sizeBytes: {size} }}) }}"
+            );
+            let (result, errors) = juniper::execute_sync(
+                &query,
+                None,
+                &schema,
+                &juniper::Variables::new(),
+                &(),
+            )?;
+            if size < 0 {
+                assert_eq!(
+                    serde_json::to_value(errors)?
+                        .pointer("/0/message")
+                        .and_then(Value::as_str),
+                    Some("Attachment size must be non-negative")
+                );
+            } else {
+                anyhow::ensure!(
+                    errors.is_empty(),
+                    "Size unexpectedly rejected: {size}"
+                );
+                assert_eq!(
+                    serde_json::to_value(result)?,
+                    serde_json::json!({"attachmentSize": size})
+                );
+            }
+        }
+        Ok(())
+    }
 
     struct PipelineErrorContract;
 
