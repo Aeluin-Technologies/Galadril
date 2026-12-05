@@ -1,0 +1,27 @@
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "orchestration",
+    srcs = glob(["src/*.rs"], exclude = ["src/*_tests.rs"]),
+    aliases = aliases(),
+    crate_name = "vision_orchestration",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    visibility = ["//platform/vision:__subpackages__"],
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "wire_test",
+    srcs = ["tests/wire.rs"],
+    deps = [":orchestration"],
+)
+
+rust_test(
+    name = "worker_lifecycle_test",
+    srcs = ["tests/worker_lifecycle.rs"],
+    deps = [":orchestration"],
+)
+
+engineering_rust_docs(["orchestration"])

@@ -4,6 +4,7 @@ members = [
     "platform/telemetry",
     "platform/ontology/rust",
     "platform/registry",
+    "platform/vision/orchestration",
     "platform/document-compiler",
     "services/intake",
     "services/gateway",
