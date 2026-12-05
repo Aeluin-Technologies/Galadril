@@ -5,6 +5,7 @@ members = [
     "platform/ontology/rust",
     "platform/registry",
     "platform/vision/orchestration",
+    "platform/vision/rust",
     "platform/document-compiler",
     "services/intake",
     "services/gateway",

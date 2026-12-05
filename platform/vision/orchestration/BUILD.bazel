@@ -24,4 +24,11 @@ rust_test(
     deps = [":orchestration"],
 )
 
+rust_test(
+    name = "process_test",
+    srcs = ["src/pool_tests.rs", "src/process_tests.rs"],
+    crate = ":orchestration",
+    deps = all_crate_deps(normal_dev = True),
+)
+
 engineering_rust_docs(["orchestration"])

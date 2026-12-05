@@ -197,6 +197,8 @@ extraPaths = [
     "platform/ontology/src",
     "platform/pipeline/src",
     "platform/registry/python",
+    "platform/vision/execution_adapter",
+    "platform/vision/scientific_worker",
     "platform/vision/src",
     "plugins/src",
     "services/mcp/src",
