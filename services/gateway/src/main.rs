@@ -8,6 +8,9 @@ mod authentication;
 mod config;
 mod domain;
 
+#[cfg(test)]
+mod chat_tools_test_fixture;
+
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

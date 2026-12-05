@@ -1348,11 +1348,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use anyhow::{Result, ensure};
-    use testcontainers_modules::postgres::Postgres;
-    use testcontainers_modules::testcontainers::ContainerAsync;
 
     use super::*;
-    use crate::adapters::outbound::database::conversations::PgConversationStore;
     use crate::application::ports::audit_store::AuditOutcome;
     use crate::application::ports::conversation_store::{
         MessageRole, MessageStatus, NewConversation, NewConversationMessage,
@@ -1367,96 +1364,7 @@ mod tests {
         AuthorizationDecision, TestAuditStore, TestAuthorization, audit,
         identity,
     };
-
-    struct ToolFixture {
-        tools: ChatTools,
-        authorization: Arc<TestAuthorization>,
-        audit: Arc<TestAuditStore>,
-        conversations: Arc<PgConversationStore>,
-        _database: ContainerAsync<Postgres>,
-    }
-
-    async fn tool_fixture(
-        relations: Option<Arc<dyn RelationsStore>>,
-    ) -> Result<ToolFixture> {
-        use galadril_registry::grpc::registry_client;
-        use testcontainers_modules::testcontainers::ImageExt as _;
-        use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
-
-        use crate::adapters::outbound::database::causal::PgCausalStore;
-        use crate::adapters::outbound::database::connection::Database;
-        use crate::adapters::outbound::database::entity_states::PgEntityStateStore;
-        use crate::adapters::outbound::database::iam::PgIamStore;
-        use crate::adapters::outbound::database::relations_age::PgAgeRelationsStore;
-        use crate::adapters::outbound::database::search::PgSearchStore;
-        use crate::adapters::outbound::embedding::text::FakeEmbeddingGenerator;
-        use crate::application::usecases::gol::GolService;
-
-        let role = "CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;";
-        let container = Postgres::default()
-            .with_init_sql(role.as_bytes().to_vec())
-            .with_tag("18.6-alpine")
-            .start()
-            .await?;
-        let database = Database::connect(&format!(
-            "postgres://galadril_app:galadril_app@{}:{}/postgres",
-            container.get_host().await?,
-            container.get_host_port_ipv4(5432).await?,
-        ))
-        .await?;
-        let (audit, recorded) = audit();
-        let identity = identity(true);
-        let authorization =
-            TestAuthorization::new(AuthorizationDecision::Allow);
-        let states = Arc::new(PgEntityStateStore::new(database.clone()));
-        let gol = Arc::new(
-            GolService::from_environment(
-                registry_client("http://127.0.0.1:1")?,
-                Arc::clone(&identity),
-                Arc::new(PgIamStore::new(database.clone())),
-                authorization.clone(),
-                None,
-                "http://127.0.0.1:1",
-                "unused",
-            )
-            .await?,
-        );
-        let relations = relations.unwrap_or_else(|| {
-            Arc::new(PgAgeRelationsStore::new(database.clone()))
-        });
-        let conversations =
-            Arc::new(PgConversationStore::new(database.clone()));
-        let tools = ChatTools::new(
-            identity,
-            authorization.clone(),
-            audit,
-            Arc::new(SearchService::new(
-                states.clone(),
-                Arc::new(PgSearchStore::new(database.clone())),
-                Arc::new(FakeEmbeddingGenerator::new()),
-                authorization.clone(),
-            )),
-            Arc::new(ExploreService::new(
-                states,
-                relations,
-                authorization.clone(),
-                "graph",
-            )),
-            Arc::new(CausalService::new(
-                Arc::new(PgCausalStore::new(database.clone())),
-                authorization.clone(),
-                gol,
-            )),
-            conversations.clone(),
-        );
-        Ok(ToolFixture {
-            tools,
-            authorization,
-            audit: recorded,
-            conversations,
-            _database: container,
-        })
-    }
+    use crate::chat_tools_test_fixture::tool_fixture;
 
     struct MixedGraph(GraphSubgraph);
 
@@ -1869,13 +1777,10 @@ mod tests {
     -> Result<()> {
         use crate::domain::mcp_workspace::{CAPABILITY, resource};
 
-        let ToolFixture {
-            tools,
-            authorization,
-            audit: recorded,
-            conversations: _,
-            _database,
-        } = tool_fixture(None).await?;
+        let fixture = tool_fixture(None).await?;
+        let tools = &fixture.tools;
+        let authorization = &fixture.authorization;
+        let recorded = &fixture.audit;
         let lease = tools.capabilities.issue(scope())?;
         let delegate = || ToolRequest::McpDelegate {
             capability_id: CAPABILITY.into(),
