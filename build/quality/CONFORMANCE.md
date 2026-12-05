@@ -139,6 +139,18 @@ gate passes on the combined candidate.
 [Permission fix](https://app.buildbuddy.io/invocation/a8c08196-429b-4ef2-9511-c0d6588d7516) ·
 [Architecture](https://app.buildbuddy.io/invocation/acb07d51-ca41-45ac-a268-ae3baf5c8ffb).
 
+The canonical post-fix collection completed with coverage exit 0 and CRAP
+exit 1. It reports 308 blocking scores, 1,152 review warnings and 268
+unmeasured functions. The two new missing measurements are the Chromium
+helpers `openPalette` and `startDashboard`. In the comparable workspace
+collection, `useCommandBarLogic` moved from 2,793.93 to 1,103.45 and
+`usePermissions` from 3,703.81 to 3,338.58. Both remain blocking. The strict
+Python report still contains 175 diagnostics. The published GitHub engineering
+checks and image validation pass.
+[Canonical coverage](https://app.buildbuddy.io/invocation/1c386905-7d8e-4fca-bba8-e254a23f072c) ·
+[Python report](https://app.buildbuddy.io/invocation/d32642c7-b64d-4e0b-af8f-76490aee5d15) ·
+[GitHub CI](https://github.com/Aeluin-Technologies/Galadril/actions/runs/47540986467).
+
 ### Documentation gates and scope
 
 The workspace Rust engineering configuration denies `missing_errors_doc`,
