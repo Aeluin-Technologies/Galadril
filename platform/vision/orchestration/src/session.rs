@@ -11,7 +11,7 @@ use thiserror::Error;
 use tokio::process::Command;
 use tokio::time::Instant;
 
-use crate::process::{Process, ProcessError};
+use crate::process::{Process, ProcessError, ProcessExit};
 use crate::wire::{
     AdapterError, Operation, Outcome, Request, Requirements, Response,
     RuntimeName, WireError, WorkerId,
@@ -103,6 +103,12 @@ pub enum SessionError {
     /// The operation deadline cannot be represented.
     #[error("worker operation deadline is out of range")]
     DeadlineOverflow,
+    /// The process required forced termination after graceful shutdown.
+    #[error("worker required forced shutdown")]
+    ForcedShutdown,
+    /// The process exited unsuccessfully after graceful shutdown.
+    #[error("worker returned an unsuccessful exit status")]
+    UncleanShutdown,
 }
 
 impl SessionError {
@@ -138,6 +144,16 @@ impl ProcessLink {
         self.process.shutdown().await?;
 
         Ok(())
+    }
+
+    pub(crate) async fn stop_gracefully(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<ProcessExit, SessionError> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(SessionError::DeadlineOverflow)?;
+        Ok(self.process.shutdown_gracefully(deadline).await?)
     }
 
     pub(crate) async fn call(
@@ -246,6 +262,13 @@ impl ProcessSession {
 
     pub(crate) async fn stop(&mut self) -> Result<(), SessionError> {
         self.link.stop().await
+    }
+
+    pub(crate) async fn stop_gracefully(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<ProcessExit, SessionError> {
+        self.link.stop_gracefully(timeout).await
     }
 
     async fn ack(

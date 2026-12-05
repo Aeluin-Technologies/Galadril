@@ -331,8 +331,18 @@ impl Owner {
         let timeout = self.policy.lifecycle_timeout;
         let task = self.tasks.spawn(async move {
             let request = session.destroy(timeout).await;
-            let result = match session.stop().await {
-                Ok(()) => request.map_err(ExecutionError::Worker),
+            let result = match session.stop_gracefully(timeout).await {
+                Ok(exit) => request
+                    .and_then(|()| {
+                        if exit.forced {
+                            Err(SessionError::ForcedShutdown)
+                        } else if exit.status.success() {
+                            Ok(())
+                        } else {
+                            Err(SessionError::UncleanShutdown)
+                        }
+                    })
+                    .map_err(ExecutionError::Worker),
                 Err(error) => Err(ExecutionError::UnconfirmedStop(error)),
             };
             Completion::Retired(result)

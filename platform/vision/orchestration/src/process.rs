@@ -13,7 +13,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::runtime::{Handle, TryCurrentError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinError, JoinHandle};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 /// Failures at the direct child and byte framing boundary.
 ///
@@ -65,6 +65,17 @@ struct Pending {
     reply: oneshot::Sender<Result<Vec<u8>, ProcessError>>,
 }
 
+enum Control {
+    Exchange(Pending),
+    CloseInput(Instant),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ProcessExit {
+    pub(crate) status: ExitStatus,
+    pub(crate) forced: bool,
+}
+
 /// Exclusive handle to one trusted worker running over its standard streams.
 ///
 /// The process consumes one UTF-8 frame per request and writes one reply.
@@ -78,9 +89,9 @@ struct Pending {
 /// resources. The status only covers the direct child. Any resources in
 /// descendant processes or in remote executors need their own lifetime proof.
 pub struct Process {
-    requests: Option<mpsc::Sender<Pending>>,
-    owner: Option<JoinHandle<io::Result<ExitStatus>>>,
-    exit: Option<ExitStatus>,
+    requests: Option<mpsc::Sender<Control>>,
+    owner: Option<JoinHandle<io::Result<ProcessExit>>>,
+    exit: Option<ProcessExit>,
     max_frame_bytes: NonZeroUsize,
 }
 
@@ -160,11 +171,11 @@ impl Process {
         frame.push(b'\n');
         let (reply, response) = oneshot::channel();
         if requests
-            .try_send(Pending {
+            .try_send(Control::Exchange(Pending {
                 frame,
                 deadline,
                 reply,
-            })
+            }))
             .is_err()
         {
             self.shutdown().await?;
@@ -191,6 +202,23 @@ impl Process {
     /// A supervisor or operating system error leaves exit unconfirmed.
     pub async fn shutdown(&mut self) -> Result<ExitStatus, ProcessError> {
         self.requests = None;
+        Ok(self.join().await?.status)
+    }
+
+    pub(crate) async fn shutdown_gracefully(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<ProcessExit, ProcessError> {
+        if let Some(requests) = self.requests.take() {
+            // A full queue belongs to an abandoned exchange, which already
+            // causes forced retirement. Both paths still join below.
+            drop(requests.try_send(Control::CloseInput(deadline)));
+        }
+
+        self.join().await
+    }
+
+    async fn join(&mut self) -> Result<ProcessExit, ProcessError> {
         if let Some(exit) = self.exit {
             return Ok(exit);
         }
@@ -213,21 +241,31 @@ async fn supervise(
     mut child: Child,
     mut stdin: ChildStdin,
     mut stdout: impl AsyncBufRead + Unpin,
-    mut requests: mpsc::Receiver<Pending>,
+    mut requests: mpsc::Receiver<Control>,
     max_frame_bytes: NonZeroUsize,
-) -> io::Result<ExitStatus> {
+) -> io::Result<ProcessExit> {
     loop {
         let pending = tokio::select! {
             pending = requests.recv() => pending,
-            exit = child.wait() => return exit,
+            exit = child.wait() => return exit.map(|status| ProcessExit { status, forced: false }),
         };
-        let Some(Pending {
+        let Pending {
             frame,
             deadline,
             mut reply,
-        }) = pending
-        else {
-            break;
+        } = match pending {
+            Some(Control::Exchange(exchange)) => exchange,
+            Some(Control::CloseInput(deadline)) => {
+                drop(stdin);
+                return match timeout_at(deadline, child.wait()).await {
+                    Ok(exit) => exit.map(|status| ProcessExit {
+                        status,
+                        forced: false,
+                    }),
+                    Err(_) => force_exit(child).await,
+                };
+            },
+            None => break,
         };
 
         let result = tokio::select! {
@@ -242,8 +280,17 @@ async fn supervise(
         }
     }
 
+    force_exit(child).await
+}
+
+async fn force_exit(mut child: Child) -> io::Result<ProcessExit> {
     child.start_kill()?;
-    child.wait().await
+    let status = child.wait().await?;
+
+    Ok(ProcessExit {
+        status,
+        forced: true,
+    })
 }
 
 async fn exchange_frame(

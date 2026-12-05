@@ -194,3 +194,33 @@ async fn malformed_worker_reply_terminates_session_and_requires_replacement()
 
     Ok(())
 }
+
+#[tokio::test]
+async fn graceful_shutdown_closes_stdin_before_reaping()
+-> Result<(), Box<dyn Error>> {
+    let mut process = Process::spawn(Command::new("cat"), limit())?;
+
+    let exit = process.shutdown_gracefully(deadline()).await?;
+    assert!(!exit.forced);
+    assert!(exit.status.success());
+    assert_eq!(process.shutdown().await?, exit.status);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn graceful_shutdown_forces_and_reaps_after_deadline()
+-> Result<(), Box<dyn Error>> {
+    let mut command = Command::new("sleep");
+    command.arg("30");
+    let mut process = Process::spawn(command, limit())?;
+
+    let exit = process
+        .shutdown_gracefully(Instant::now() + Duration::from_millis(100))
+        .await?;
+    assert!(exit.forced);
+    assert!(!exit.status.success());
+    assert_eq!(process.shutdown().await?, exit.status);
+
+    Ok(())
+}

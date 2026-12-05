@@ -10,6 +10,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+use crate::process::ProcessError;
 use crate::supervisor::{Affinity, LifecycleError, Supervisor};
 use crate::wire::{Requirements, RuntimeName};
 
@@ -185,6 +186,15 @@ pub enum ExecutionError {
 }
 
 impl ExecutionError {
+    /// Returns whether an admitted exchange hit its deadline and was reaped.
+    #[must_use]
+    pub const fn deadline_exceeded(&self) -> bool {
+        matches!(
+            self,
+            Self::Worker(SessionError::Process(ProcessError::Deadline))
+        )
+    }
+
     /// Returns whether admission was refused or the direct process is known stopped.
     ///
     /// This evidence covers a direct process with the [`LocalProfile`] contract.
