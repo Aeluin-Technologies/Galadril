@@ -1,5 +1,6 @@
 """Prove the quality gate rejects violations and accepts valid controls."""
 
+import json
 import os
 import subprocess
 import sys
@@ -9,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from check import Finding, architecture_violations
-from main import basedpyright_command, main, print_findings
+from main import basedpyright_command, check_python_ci, main, print_findings
 from metrics import crap_violations
 from tools import tool_command
 
@@ -23,7 +24,7 @@ class EngineeringGateTest(unittest.TestCase):
         def unexpected_source_discovery(_root: Path) -> list[str]:
             self.fail("An unsupported mode reached source discovery")
 
-        for command in ("python-ci", "crap-ci"):
+        for command in ("crap-ci",):
             with (
                 self.subTest(command=command),
                 patch.object(sys, "argv", ["check", command]),
@@ -33,6 +34,67 @@ class EngineeringGateTest(unittest.TestCase):
             ):
                 main()
             self.assertEqual(failure.exception.code, 2)
+
+    def test_ci_python_reports_diagnostics_without_accepting_tool_failures(
+        self,
+    ) -> None:
+        report = json.dumps(
+            {
+                "summary": {
+                    "filesAnalyzed": 1,
+                    "errorCount": 1,
+                    "warningCount": 0,
+                    "informationCount": 0,
+                },
+                "generalDiagnostics": [
+                    {
+                        "severity": "error",
+                        "message": "Type mismatch",
+                        "file": "a.py",
+                    }
+                ],
+            }
+        ).encode()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "report.json"
+            cases = (
+                (1, report, b"", False, False),
+                (1, report, b"", True, True),
+                (2, report, b"", False, True),
+                (1, report, b"Invalid configuration", False, True),
+                (1, b"", b"", False, True),
+                (
+                    1,
+                    report.replace(
+                        b'"filesAnalyzed": 1', b'"filesAnalyzed": 0'
+                    ),
+                    b"",
+                    False,
+                    True,
+                ),
+                (0, report, b"", False, True),
+            )
+            for status, data, stderr, ruff_failed, blocked in cases:
+                with (
+                    self.subTest(
+                        status=status,
+                        data=data,
+                        stderr=stderr,
+                        ruff_failed=ruff_failed,
+                    ),
+                    patch("main._check_ruff", return_value=ruff_failed),
+                    patch(
+                        "main.subprocess.run",
+                        return_value=subprocess.CompletedProcess(
+                            ["basedpyright"], status, data, stderr
+                        ),
+                    ),
+                ):
+                    self.assertEqual(
+                        check_python_ci(root, ["a.py"], output), blocked
+                    )
+                    self.assertEqual(output.read_bytes(), data)
 
     def test_basedpyright_passes_option_like_names_as_source_paths(
         self,

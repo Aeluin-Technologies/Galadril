@@ -5,12 +5,15 @@ import json
 import os
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
+from typing import Literal
 
 from check import LANGUAGES, Finding, architecture_violations
 from evidence import capture, open_evidence, source_fingerprint
 from metrics import findings_for, measure, summarize
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from tools import tool_command
 
 # These sources are generated or vendored. Keep their producers and contract tests
@@ -112,11 +115,8 @@ def basedpyright_command(root: Path, paths: list[str]) -> list[str]:
     ]
 
 
-def check_python(root: Path, paths: list[str]) -> bool:
-    """Run all Python analyzers with locked tools and retain every diagnostic."""
-
+def _check_ruff(root: Path, paths: list[str]) -> bool:
     python_paths = python_sources(paths)
-    typing_command = basedpyright_command(root, paths)
     statuses = [
         _python_command(
             root,
@@ -126,9 +126,105 @@ def check_python(root: Path, paths: list[str]) -> bool:
         _python_command(
             root, "ruff", ["check", "--no-cache", "--", *python_paths]
         ),
-        subprocess.run(typing_command, cwd=root, check=False).returncode,
     ]
     return any(status != 0 for status in statuses)
+
+
+def check_python(root: Path, paths: list[str]) -> bool:
+    """Run Ruff and strict BasedPyright as blocking checks."""
+
+    ruff_failed = _check_ruff(root, paths)
+    typing_result = subprocess.run(
+        basedpyright_command(root, paths), cwd=root, check=False
+    )
+    return ruff_failed or typing_result.returncode != 0
+
+
+class _Diagnostic(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    severity: Literal["error", "warning", "information"]
+    message: str
+    file: str | None = None
+    rule: str | None = None
+
+
+class _TypingSummary(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    filesAnalyzed: int = Field(gt=0)
+    errorCount: int = Field(ge=0)
+    warningCount: int = Field(ge=0)
+    informationCount: int = Field(ge=0)
+
+
+class _TypingReport(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    summary: _TypingSummary
+    generalDiagnostics: list[_Diagnostic]
+
+
+def check_python_ci(root: Path, paths: list[str], output: Path) -> bool:
+    """Warn on source diagnostics only, retaining the original strict JSON report."""
+
+    ruff_failed = _check_ruff(root, paths)
+    result = subprocess.run(
+        [*basedpyright_command(root, paths), "--outputjson"],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    output.write_bytes(result.stdout)
+    if result.stderr:
+        sys.stderr.buffer.write(result.stderr)
+    if result.returncode not in (0, 1) or result.stderr.strip():
+        print(
+            f"BasedPyright execution failed (exit {result.returncode})",
+            file=sys.stderr,
+        )
+        return True
+
+    try:
+        report = _TypingReport.model_validate_json(result.stdout)
+    except ValidationError as error:
+        print(
+            f"Invalid BasedPyright report: {error.error_count()} validation errors",
+            file=sys.stderr,
+        )
+        return True
+
+    counts = Counter(
+        diagnostic.severity for diagnostic in report.generalDiagnostics
+    )
+    summary = report.summary
+    if (
+        counts["error"] != summary.errorCount
+        or counts["warning"] != summary.warningCount
+        or counts["information"] != summary.informationCount
+        or result.returncode != int(summary.errorCount > 0)
+    ):
+        print(
+            "BasedPyright report does not match the execution verdict",
+            file=sys.stderr,
+        )
+        return True
+
+    for diagnostic in report.generalDiagnostics:
+        location = f"{diagnostic.file}: " if diagnostic.file else ""
+        rule = f" ({diagnostic.rule})" if diagnostic.rule else ""
+        warning = f"{location}BasedPyright{rule}: {diagnostic.message}"
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            escaped = (
+                warning.replace("%", "%25")
+                .replace("\r", "%0D")
+                .replace("\n", "%0A")
+            )
+            print(f"::warning::{escaped}")
+        else:
+            print(f"warning: {warning}")
+
+    return ruff_failed
 
 
 class Arguments(argparse.Namespace):
@@ -152,6 +248,7 @@ def main() -> int:
         choices=[
             "architecture",
             "python",
+            "python-ci",
             "python-diagnostics",
             "python-sources",
             "fingerprint",
@@ -174,6 +271,12 @@ def main() -> int:
 
     if args.check == "python":
         return int(check_python(root, paths))
+    if args.check == "python-ci":
+        if args.output is None:
+            parser.error(
+                "python-ci requires --output for the full strict BasedPyright report"
+            )
+        return int(check_python_ci(root, paths, root / args.output))
     if args.check == "python-sources":
         manifest = "\n".join(python_sources(paths)) + "\n"
         if args.output is None:
