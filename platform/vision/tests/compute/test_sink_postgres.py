@@ -99,6 +99,9 @@ async def _prepare_schema(dsn: str, *, fenced: bool) -> None:
                 "USING (tenant_id = current_setting('app.tenant_id', true))"
             )
             if fenced:
+                await conn.exec_driver_sql(
+                    "ALTER ROLE sink_worker SET lock_timeout = '5s'"
+                )
                 await conn.exec_driver_sql("CREATE ROLE galadril_app NOLOGIN")
                 await conn.exec_driver_sql("GRANT galadril_app TO sink_worker")
                 migration = (
@@ -164,11 +167,29 @@ async def test_sink_cancellation_rolls_back_outbox_and_replay_is_idempotent(
         finally:
             permit_held = False
 
+    @asynccontextmanager
+    async def stall_protection(
+        _effects: Sequence[GolEffect], *, tenant_id: str
+    ) -> AsyncGenerator[tuple[str, ...]]:
+        assert tenant_id == _TENANT
+        await asyncio.Event().wait()
+        yield ("fixture-receipt",)
+
     async def write_event(
         conn: AsyncConnection[TupleRow], event: EventRecord
     ) -> None:
         assert permit_held
         assert event.properties["gol_receipt"] == "fixture-receipt"
+        if fenced:
+            limits = await conn.execute(
+                "SELECT setting::integer FROM pg_catalog.pg_settings "
+                "WHERE name IN ('lock_timeout', 'transaction_timeout') ORDER BY name"
+            )
+            settings: list[tuple[object, ...]] = await limits.fetchall()
+            (lock,), (transaction,) = settings
+            assert isinstance(lock, int) and isinstance(transaction, int)
+            assert 0 < lock <= 5_000
+            assert 0 < transaction <= 20_000
         await conn.execute(
             "INSERT INTO sink_event (id, tenant) VALUES (%s, %s) "
             "ON CONFLICT DO NOTHING",
@@ -298,6 +319,39 @@ async def test_sink_cancellation_rolls_back_outbox_and_replay_is_idempotent(
                     assert await _read_committed_rows(observer) == ([], [])
                     assert not event_ids
                     assert not permit_held
+
+                    async with asyncio.timeout(3.0):
+                        with (
+                            patch(
+                                "galadril_ontology.protected_gol_effects",
+                                new=stall_protection,
+                            ),
+                            patch(
+                                "galadril_vision.compute.tasks._FENCED_SINK_EFFECT_SECONDS",
+                                new=0.25,
+                            ),
+                            pytest.raises(TimeoutError),
+                        ):
+                            await deliver(current_fence)
+                    assert not await effect_committed(observer)
+                    assert await _read_committed_rows(observer) == ([], [])
+
+                    async with observer.transaction():
+                        await observer.execute(
+                            "LOCK TABLE sink_event IN ACCESS EXCLUSIVE MODE"
+                        )
+                        async with asyncio.timeout(3.0):
+                            with (
+                                patch(
+                                    "galadril_vision.compute.tasks._FENCED_SINK_EFFECT_SECONDS",
+                                    new=0.25,
+                                ),
+                                pytest.raises(TimeoutError),
+                            ):
+                                await deliver(current_fence)
+                        assert not await effect_committed(observer)
+                        assert await _read_committed_rows(observer) == ([], [])
+                        assert not permit_held
 
                 async with asyncio.TaskGroup() as group:
                     delivery = group.create_task(deliver(current_fence))

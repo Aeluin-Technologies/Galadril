@@ -78,6 +78,8 @@ logger = get_logger(__name__)
 _GOL_VALUE = TypeAdapter(dict[str, JsonValue])
 # The Gateway issues at most 64 effects per retained transaction permit.
 _MAX_SINK_EFFECTS = 64
+# Gateway expires effect permits after 30 seconds. Leave time to finish.
+_FENCED_SINK_EFFECT_SECONDS = 20.0
 
 
 class PostgresStores(NamedTuple):
@@ -1150,6 +1152,7 @@ async def _write_authorized_observations(
     state_target: str | None,
     embedding_target: str | None,
     execution_fence: ExecutionFence | None,
+    effect_deadline: float | None,
 ) -> None:
     """Persist the authorized write plan in one tenant transaction.
 
@@ -1167,7 +1170,9 @@ async def _write_authorized_observations(
         pg_client.tenant_connection(tenant_id)
         if execution_fence is None
         else pg_client.tenant_connection(
-            tenant_id, execution_fence=execution_fence
+            tenant_id,
+            execution_fence=execution_fence,
+            effect_deadline=effect_deadline,
         )
     )
     async with connection as conn, conn.transaction():
@@ -1275,6 +1280,7 @@ async def sink_to_db_batch(
             or carry an Intake relationship for another source.
         GolDenied: An admission, selector, proposal, or write receipt is missing.
         ValueError: An observation carries an invalid LI-ESKG identity link.
+        TimeoutError: The native sink exceeded its protected effect budget.
     """
     aligned_lengths = {
         len(resolved_items),
@@ -1370,9 +1376,15 @@ async def sink_to_db_batch(
         if lease is None or lease.tenant_id != batch_tenant_id:
             raise GolDenied("ESKG processing requires GOL admission")
         return [True] * len(resolved_items)
-    async with protected_gol_effects(
-        effects, tenant_id=batch_tenant_id
-    ) as issued:
+    effect_deadline = (
+        asyncio.get_running_loop().time() + _FENCED_SINK_EFFECT_SECONDS
+        if execution_fence is not None
+        else None
+    )
+    async with (
+        asyncio.timeout_at(effect_deadline),
+        protected_gol_effects(effects, tenant_id=batch_tenant_id) as issued,
+    ):
         if len(issued) != len(effects) or any(
             not receipt for receipt in issued
         ):
@@ -1387,5 +1399,6 @@ async def sink_to_db_batch(
             state_target=gol_entity_state_symbol_key,
             embedding_target=gol_embedding_symbol_key,
             execution_fence=execution_fence,
+            effect_deadline=effect_deadline,
         )
     return [True] * len(resolved_items)

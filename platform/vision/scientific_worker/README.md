@@ -53,8 +53,18 @@ publication. The sink locks the active execution row inside the same tenant
 transaction as the graph, vector and authorization outbox writes. It binds
 the claim to the exact Gateway admission and commits an effect marker with
 those writes. It retains the existing GOL write permits through commit.
-A stale or mismatched claim fails before writing. A committed marker prevents
-replaying the graph and outbox writes if the controller loses the response.
+A stale or mismatched claim fails before writing. The native sink starts
+a 20-second budget before requesting the Gateway effect permit. PostgreSQL
+17 and 18 use the remaining time to cap the transaction and lock wait while
+retaining any stricter database limits. The budget leaves time for Gateway
+to finish its 30-second permit.
+
+The committed marker records the database result. The synthetic lost-response
+test assumes Gateway still authorizes release and verifies replay without a
+second write. A process crash between database commit and permit finish can
+leave a marker while Gateway expires the unfinished calculation.
+Gateway must authorize release again before Vision can publish that result.
+An expired or unavailable calculation leaves release closed.
 
 The worker returns one of these objects in the transport result.
 
