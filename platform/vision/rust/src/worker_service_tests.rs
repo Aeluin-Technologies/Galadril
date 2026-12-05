@@ -1,0 +1,178 @@
+use std::error::Error;
+
+use serde_json::json;
+
+use super::*;
+
+#[test]
+fn retry_preserves_the_published_budget_and_failure_policy() {
+    assert_eq!(
+        disposition(ErrorCode::Unavailable, 0, 1),
+        FailureDisposition::Retry,
+    );
+    assert_eq!(
+        disposition(ErrorCode::DeadlineExceeded, 1, 1),
+        FailureDisposition::Terminal,
+    );
+    assert_eq!(
+        disposition(ErrorCode::AccessDenied, 0, 1),
+        FailureDisposition::Terminal,
+    );
+}
+
+#[test]
+fn scientific_outcomes_accept_only_the_closed_contract()
+-> Result<(), Box<dyn Error>> {
+    let output = json!({"type": "failed", "failure": {
+        "code": "unavailable", "phase": "handler",
+        "occurrence_id": "8016fc83-1889-4576-a439-f372f2198503",
+    }});
+    let outcome: ScientificOutcome = serde_json::from_value(output)?;
+    let ScientificOutcome::Failed { failure } = outcome else {
+        return Err("expected a typed worker failure".into());
+    };
+
+    let diagnostic = failure.diagnostic();
+    assert_eq!(
+        diagnostic.wire_value(),
+        json!({"code": "unavailable", "phase": "handler",
+               "occurrence_id": "8016fc83-1889-4576-a439-f372f2198503"}),
+    );
+
+    assert!(
+        serde_json::from_value::<ScientificOutcome>(json!({
+            "type": "completed", "output": {}, "admission": "unexpected"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<ScientificOutcome>(json!({
+            "type": "failed", "failure": {
+                "code": "opaque_provider_failure", "phase": "handler",
+                "occurrence_id": "8016fc83-1889-4576-a439-f372f2198503"
+            }
+        }))
+        .is_err()
+    );
+    Ok(())
+}
+
+const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn published_catalogue() -> Result<PublicationCatalog, Box<dyn Error>> {
+    let identity = PublicationId::new("tenant", "mail", REVISION)?;
+    let definition = json!({
+        "sources": [{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+        "pipeline": [
+            {
+                "step":"embed","type":"inference","input_from":["mail"],
+                "model":"encoder", "params":{"gol_transfer_symbol_key":"mail::Document"}
+            },
+            {
+                "step":"sink","type":"sink","input_from":["embed"],
+                "params":{"gol_transfer_symbol_key":"mail::Document"}
+            }
+        ]
+    });
+    let runtime = Publication::from_runtime_definition(
+        identity,
+        definition.to_string().as_bytes(),
+    )?;
+    Ok(PublicationCatalog::new([runtime])?)
+}
+
+fn command() -> Result<PipelineCommand, Box<dyn Error>> {
+    let wire = json!({
+        "schema_version": 1,
+        "event_id": "51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
+        "correlation_id": "7ff83e87-5017-40f3-b3d7-048ad68c89cd",
+        "occurred_at": "2026-12-05T10:00:00Z",
+        "tenant_id": "tenant",
+        "pipeline": format!("tenant/mail/{REVISION}"),
+        "step": "embed",
+        "step_type": "inference",
+        "resource_class": "gpu",
+        "lineage": "server-proof",
+        "payload": {"record": {"storage_path": "s3://lake/tenant/raw/file", "tenant_id":"tenant"}}
+    });
+    Ok(PipelineCommand::decode(&serde_json::to_vec(&wire)?)?)
+}
+
+fn observation(storage_path: &str, tenant: &str) -> Map<String, Value> {
+    Map::from_iter([
+        (
+            "record".to_owned(),
+            json!({"storage_path":storage_path,"tenant_id":tenant}),
+        ),
+        ("data".to_owned(), json!({"embedding":[0.0,1.0]})),
+    ])
+}
+
+#[test]
+fn replay_retains_calculation_binding_and_projects_only_public_result()
+-> Result<(), Box<dyn Error>> {
+    let catalogue = published_catalogue()?;
+    let command = command()?;
+    let admitted = admit_command(&catalogue, &command, ResourceClass::Gpu)?;
+    let result = ResultEvent::completed(
+        &command,
+        "original-admission",
+        Duration::ZERO,
+        observation("s3://lake/tenant/raw/file", "tenant"),
+    )?;
+    assert_eq!(
+        result.body().get("admission"),
+        Some(&json!("original-admission"))
+    );
+    assert!(matches!(
+        ResultEvent::replay(
+            &admitted,
+            "other-admission",
+            result.body().clone()
+        ),
+        Err(WorkerServiceError::InvalidResult)
+    ));
+
+    let replayed = ResultEvent::replay(
+        &admitted,
+        "original-admission",
+        result.body().clone(),
+    )?;
+    assert_eq!(replayed.event_id(), result.event_id());
+    let successors = replayed.successors(&admitted)?;
+    let [successor] = successors.as_slice() else {
+        return Err("result must create one authorized successor".into());
+    };
+    assert_eq!(successor.step_id(), "sink");
+    assert_eq!(successor.causation_id(), Some(replayed.event_id()));
+    assert_eq!(successor.lineage(), None);
+    assert!(matches!(
+        wire::command_publication(successor),
+        Err(WorkerServiceError::InvalidResult)
+    ));
+
+    let broker =
+        replayed.into_publication(&command, WorkerDestination::Results);
+    assert_eq!(broker.key, result.event_id());
+    assert_eq!(broker.payload.get("admission"), None);
+    Ok(())
+}
+
+#[test]
+fn output_cannot_change_the_gateway_bound_source() -> Result<(), Box<dyn Error>>
+{
+    let command = command()?;
+    for (source, tenant) in [
+        ("s3://lake/tenant/raw/other", "tenant"),
+        ("s3://lake/tenant/raw/file", "foreign"),
+    ] {
+        let outcome = ResultEvent::completed(
+            &command,
+            "original-admission",
+            Duration::ZERO,
+            observation(source, tenant),
+        );
+        assert!(matches!(outcome, Err(WorkerServiceError::InvalidResult)));
+    }
+    Ok(())
+}
