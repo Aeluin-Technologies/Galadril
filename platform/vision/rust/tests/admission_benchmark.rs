@@ -53,8 +53,8 @@ fn measure<T, E: Error + 'static>(
     samples.sort_unstable();
     Ok(Timing {
         samples: samples.len(),
-        operations_per_second: f64::from(u32::try_from(samples.len())?)
-            / wall_time.as_secs_f64(),
+        operations_per_second: f64::from(u32::try_from(samples.len())?) /
+            wall_time.as_secs_f64(),
         p50_ns: percentile(&samples, 50)?,
         p95_ns: percentile(&samples, 95)?,
         p99_ns: percentile(&samples, 99)?,

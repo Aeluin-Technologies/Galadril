@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read;
 use std::num::{NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize};
@@ -25,7 +24,7 @@ pub(crate) struct WorkerConfig {
     pub(crate) brokers: String,
     pub(crate) consumer_group: String,
     pub(crate) publication: PublicationConfig,
-    pub(crate) runtime: RuntimeConfig,
+    pub(crate) runtime: Option<RuntimeConfig>,
     pub(crate) database_connections: NonZeroU32,
     pub(crate) lease_seconds: NonZeroU64,
     pub(crate) renew_seconds: NonZeroU64,
@@ -76,8 +75,8 @@ pub(crate) struct PublicationConfig {
     pipeline: String,
     revision: String,
     pub(crate) step: RuntimeName,
-    pub(crate) profile: RuntimeName,
-    pub(crate) resources: Requirements,
+    pub(crate) profile: Option<RuntimeName>,
+    pub(crate) resources: Option<Requirements>,
 }
 
 impl PublicationConfig {
@@ -91,8 +90,8 @@ impl PublicationConfig {
 pub(crate) struct RuntimeConfig {
     pub(crate) mode: RuntimeMode,
     program: PathBuf,
-    args: Vec<OsString>,
-    environment: BTreeMap<OsString, OsString>,
+    args: Vec<String>,
+    environment: BTreeMap<String, String>,
     capacity: ResourceVector,
     tenant_capacity: ResourceVector,
     worker_limit: NonZeroUsize,
@@ -130,8 +129,13 @@ impl RuntimeConfig {
                 .execution_timeout
                 .max(policy.lifecycle_timeout),
         };
-        let profile =
-            LocalProfile::new(self.program, self.args, self.environment)?;
+        let args = self.args.into_iter().map(Into::into).collect();
+        let environment = self
+            .environment
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect();
+        let profile = LocalProfile::new(self.program, args, environment)?;
         Ok((profile, policy, limits))
     }
 }
@@ -155,11 +159,19 @@ pub(crate) enum ConfigurationError {
     #[error("VISION_DATABASE_URL is missing or not UTF-8")]
     DatabaseCredential,
     #[error(
-        "the configured Registry revision or inference step is not published"
+        "the configured Registry revision or supported step is not published"
     )]
     Publication,
+    #[error(
+        "the scientific route requires a runtime, profile and resource reservation"
+    )]
+    Runtime,
     #[error("Ray driver or actor cessation is unconfirmed")]
     UnconfirmedShutdown,
     #[error(transparent)]
     Profile(#[from] ProfileError),
 }
+
+#[cfg(test)]
+#[path = "worker_config_tests.rs"]
+mod tests;

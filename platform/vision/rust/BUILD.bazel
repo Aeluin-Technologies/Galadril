@@ -19,7 +19,7 @@ rust_library(
 
 rust_test(
     name = "vision_test",
-    srcs = glob(["src/*_tests.rs"]),
+    srcs = glob(["src/*_tests.rs"], exclude = ["src/worker_config_tests.rs"]),
     crate = ":vision",
     deps = all_crate_deps(normal_dev = True),
 )
@@ -36,6 +36,13 @@ rust_binary(
         "//platform/telemetry",
         "//platform/vision/orchestration",
     ] + all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "worker_config_test",
+    srcs = ["src/worker_config_tests.rs"],
+    crate = ":worker",
+    deps = all_crate_deps(normal_dev = True),
 )
 
 engineering_rust_docs(["vision", "worker"])
