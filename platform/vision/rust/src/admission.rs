@@ -237,6 +237,11 @@ impl PipelineCommand {
         &self.identity
     }
 
+    /// Returns the canonical publication identity carried in the wire command.
+    pub fn execution_identity(&self) -> &str {
+        &self.wire.pipeline
+    }
+
     /// Returns the durable command ID used for replay and idempotency.
     pub fn event_id(&self) -> Uuid {
         self.wire.event_id
