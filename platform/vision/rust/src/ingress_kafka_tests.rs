@@ -124,3 +124,23 @@ fn accepted_lineage_matches_existing_durable_id_and_causing_command()
     assert!(json.get("admission").is_none());
     Ok(())
 }
+
+#[test]
+fn unchanged_topics_do_not_require_a_new_subscription() {
+    let desired = BTreeSet::from(["raw", "raw.archive"]);
+    let mut subscribed = TopicPartitionList::new();
+
+    assert!(!subscription_matches(&subscribed, &desired));
+    subscribed.add_topic_unassigned("raw.archive");
+    subscribed.add_topic_unassigned("raw");
+    assert!(subscription_matches(&subscribed, &desired));
+    assert!(!subscription_matches(&subscribed, &BTreeSet::from(["raw"])));
+    assert!(!subscription_matches(
+        &subscribed,
+        &BTreeSet::from(["raw", "raw.new"])
+    ));
+    assert!(subscription_matches(
+        &TopicPartitionList::new(),
+        &BTreeSet::new()
+    ));
+}

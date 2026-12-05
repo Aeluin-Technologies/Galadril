@@ -12,9 +12,9 @@ use apache_avro::{Schema, from_avro_datum};
 use chrono::{DateTime, SecondsFormat, Utc};
 use moka::future::Cache;
 use opentelemetry::trace::TraceContextExt;
-use rdkafka::ClientConfig;
 use rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
 use rdkafka::message::{BorrowedMessage, Headers, Message};
+use rdkafka::{ClientConfig, TopicPartitionList};
 use schema_registry_converter::async_impl::avro::AvroDecoder;
 use schema_registry_converter::async_impl::schema_registry::SrSettings;
 use schema_registry_converter::avro_common::AvroSchema;
@@ -336,6 +336,7 @@ impl IngressKafka {
     }
 
     /// Applies source topics from a freshly validated publication snapshot.
+    /// An unchanged topic set leaves the current consumer assignment intact.
     ///
     /// Returns whether any topics are subscribed. Compose with a paused receive
     /// loop when an empty publication snapshot has no source topics.
@@ -360,6 +361,13 @@ impl IngressKafka {
                 }
                 topics.insert(source.topic());
             }
+        }
+        let current = self
+            .consumer
+            .subscription()
+            .map_err(|_| IngressError::Configuration)?;
+        if subscription_matches(&current, &topics) {
+            return Ok(!topics.is_empty());
         }
         if topics.is_empty() {
             self.consumer.unsubscribe();
@@ -454,6 +462,17 @@ impl IngressKafka {
             .map_err(|_| IngressError::Commit)?;
         Ok(outcome)
     }
+}
+
+fn subscription_matches(
+    current: &TopicPartitionList,
+    topics: &BTreeSet<&str>,
+) -> bool {
+    current.count() == topics.len()
+        && current
+            .elements()
+            .iter()
+            .all(|partition| topics.contains(partition.topic()))
 }
 
 async fn publish_entry(
