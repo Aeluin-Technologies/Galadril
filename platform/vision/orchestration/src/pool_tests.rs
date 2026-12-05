@@ -16,7 +16,8 @@ use super::{ExecutionError, LocalOrchestrator, LocalPolicy, LocalProfile};
 use crate::supervisor::{Affinity, LifecycleError, Supervisor};
 use crate::wire::{Requirements, ResourceVector, RuntimeName};
 
-// Reply to each line before the controller sends the next request or closes stdin.
+// Reply to each line before the controller sends the next request or closes
+// stdin.
 const FIXTURE: &str = r#"
     case "$(export -p)" in
         *' PATH='*) ambient_path=inherited ;;

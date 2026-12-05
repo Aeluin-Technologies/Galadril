@@ -1,3 +1,4 @@
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
@@ -42,6 +43,26 @@ rust_test(
     name = "worker_config_test",
     crate = ":worker",
     deps = all_crate_deps(normal_dev = True),
+)
+
+rust_test(
+    name = "ledger_postgres_test",
+    size = "large",
+    srcs = ["tests/ledger_postgres.rs"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    tags = [
+        "integration",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        ":vision",
+        "//platform/telemetry",
+    ] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
 )
 
 engineering_rust_docs(["vision", "worker"])

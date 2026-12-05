@@ -4,19 +4,20 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use galadril_telemetry::contract::{ErrorCode, VisionPhase};
+use galadril_vision::ledger::{
+    Claim, ExecutionCommand, ExecutionDiagnostic, ExecutionLease,
+    ExecutionLedger, FailureDisposition, LeaseDuration, LedgerError,
+};
+use galadril_vision::ledger_postgres::{
+    EXECUTION_SCHEMA_SQL, PostgresExecutionLedger,
+};
+use galadril_vision::publication::PublicationId;
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres as Database, Transaction};
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::ImageExt as _;
 use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
 use uuid::Uuid;
-
-use crate::ledger::{
-    Claim, ExecutionCommand, ExecutionDiagnostic, ExecutionLease,
-    ExecutionLedger, FailureDisposition, LeaseDuration, LedgerError,
-};
-use crate::ledger_postgres::{EXECUTION_SCHEMA_SQL, PostgresExecutionLedger};
-use crate::publication::PublicationId;
 
 #[tokio::test]
 async fn expired_owner_cannot_write_after_same_attempt_reclaim()
@@ -63,8 +64,8 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
     let (left, right) =
         tokio::join!(ledger.claim(&command), ledger.claim(&command));
     let retired = match (left?, right?) {
-        (Claim::Acquired(lease), Claim::InProgress)
-        | (Claim::InProgress, Claim::Acquired(lease)) => lease,
+        (Claim::Acquired(lease), Claim::InProgress) |
+        (Claim::InProgress, Claim::Acquired(lease)) => lease,
         _ => {
             return Err(
                 "expected one live owner across concurrent claims".into()
@@ -158,7 +159,7 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
          ) VALUES ($1, $2, $3, 'legacy', $4, 'infer', 'running', 0,
                    pg_catalog.clock_timestamp() - INTERVAL '1 second')",
     )
-    .bind(legacy.legacy_key())
+    .bind(format!("{}:{}:{}", legacy.command_id(), legacy.execution_identity(), legacy.step()))
     .bind(legacy.command_id().to_string())
     .bind(legacy.correlation_id().to_string())
     .bind(legacy.publication().execution_identity())
@@ -322,14 +323,15 @@ async fn begin_sink_effect(
 ) -> Result<bool, sqlx::Error> {
     let command = lease.command();
     sqlx::query_scalar(
-        "SELECT public.vision_begin_sink_effect($1, $2, $3, $4, $5, $6)",
+        "SELECT public.vision_begin_sink_effect(
+             idempotency_key, lease_token, tenant_id, publication_revision,
+             attempt, sink_admission_sha256
+         )
+         FROM public.pipeline_executions
+         WHERE idempotency_key = $1 AND tenant_id = $2",
     )
     .bind(command.idempotency_key())
-    .bind(lease.dispatch_token())
     .bind(command.publication().tenant_id())
-    .bind(command.publication().revision_id())
-    .bind(command.attempt())
-    .bind(command.sink_admission_fingerprint())
     .fetch_one(&mut **transaction)
     .await
 }

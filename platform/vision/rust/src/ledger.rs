@@ -441,3 +441,7 @@ pub trait ExecutionLedger: Send + Sync {
         diagnostic: ExecutionDiagnostic,
     ) -> impl Future<Output = Result<(), LedgerError>> + Send;
 }
+
+#[cfg(test)]
+#[path = "ledger_tests.rs"]
+mod tests;
