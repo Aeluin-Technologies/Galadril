@@ -40,16 +40,23 @@ pub use native::NativeBinding;
 mod wire;
 use wire::{ResultEvent, ScientificOutcome, command_payload, lineage_event};
 
-/// A worker profile pinned by the operator to one published inference step.
+/// A worker profile pinned by the operator to one scientific step.
 pub struct ScientificBinding {
     publication: PublicationId,
     step: RuntimeName,
     profile: RuntimeName,
     requirements: Requirements,
+    kind: ScientificStep,
+}
+
+enum ScientificStep {
+    Inference,
+    ReadOnlyResolution,
 }
 
 impl ScientificBinding {
-    /// Associates an approved profile with one immutable route and allocation.
+    /// Associates an inference profile with one immutable route and
+    /// allocation.
     #[must_use]
     pub const fn new(
         publication: PublicationId,
@@ -62,6 +69,27 @@ impl ScientificBinding {
             step,
             profile,
             requirements,
+            kind: ScientificStep::Inference,
+        }
+    }
+
+    /// Associates a profile with built-in vector resolution.
+    ///
+    /// The scientific worker independently verifies that the pinned
+    /// configuration disables LI-ESKG before preparing the profile.
+    #[must_use]
+    pub const fn read_only_resolution(
+        publication: PublicationId,
+        step: RuntimeName,
+        profile: RuntimeName,
+        requirements: Requirements,
+    ) -> Self {
+        Self {
+            publication,
+            step,
+            profile,
+            requirements,
+            kind: ScientificStep::ReadOnlyResolution,
         }
     }
 
@@ -71,14 +99,22 @@ impl ScientificBinding {
     ) -> Result<Affinity, WorkerServiceError> {
         let publication = admitted.publication().identity();
         let step = admitted.step();
-        if publication != &self.publication ||
-            step.id() != self.step.as_str() ||
-            step.kind() != StepKind::Inference
+        if publication != &self.publication || step.id() != self.step.as_str()
         {
             return Err(WorkerServiceError::UnsupportedStep);
         }
 
-        let model = step.model().ok_or(WorkerServiceError::UnsupportedStep)?;
+        let model = match (&self.kind, step.kind()) {
+            (ScientificStep::Inference, StepKind::Inference) => {
+                step.model().ok_or(WorkerServiceError::UnsupportedStep)?
+            },
+            (ScientificStep::ReadOnlyResolution, StepKind::Resolve)
+                if step.capability_id().is_none() =>
+            {
+                "no-model"
+            },
+            _ => return Err(WorkerServiceError::UnsupportedStep),
+        };
         let route =
             format!("{}/{}", publication.execution_identity(), step.id());
         let binding = Uuid::new_v5(&Uuid::NAMESPACE_OID, route.as_bytes());

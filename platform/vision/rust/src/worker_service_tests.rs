@@ -252,3 +252,64 @@ async fn native_steps_preserve_payload_and_persist_the_filter_decision_for_routi
     assert!(replayed.successors(&admitted)?.is_empty());
     Ok(())
 }
+
+#[test]
+fn read_only_resolution_uses_model_free_worker_and_requires_builtin_step()
+-> Result<(), Box<dyn Error>> {
+    let identity = PublicationId::new("tenant", "mail", REVISION)?;
+    let publication = Publication::from_runtime_definition(
+        identity.clone(),
+        serde_json::to_string(&json!({
+            "sources":[{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+            "pipeline":[
+                {"step":"resolve","type":"resolve","input_from":["mail"]},
+                {"step":"plugin","type":"resolve","input_from":["resolve"],
+                 "capability_id":"application.resolve"}
+            ],
+        }))?
+        .as_bytes(),
+    )?;
+    let catalogue = PublicationCatalog::new([publication])?;
+    let mut wire = serde_json::to_value(command()?)?;
+    let envelope = wire
+        .as_object_mut()
+        .ok_or("command envelope must be a JSON object")?;
+    envelope.insert("step".to_owned(), json!("resolve"));
+    envelope.insert("step_type".to_owned(), json!("resolve"));
+    envelope.insert("resource_class".to_owned(), json!("cpu"));
+    let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+    let admitted = admit_command(&catalogue, &command, ResourceClass::Cpu)?;
+    let requirements = Requirements::try_from(
+        vision_orchestration::wire::ResourceVector::new(1_000, 1_024, 0, 0),
+    )?;
+    let profile = RuntimeName::try_from("resolve-profile")?;
+    let binding = ScientificBinding::read_only_resolution(
+        identity.clone(),
+        RuntimeName::try_from("resolve")?,
+        profile.clone(),
+        requirements,
+    );
+    let affinity = binding.affinity(&admitted)?;
+    assert_eq!(affinity.model().as_str(), "no-model");
+    assert_eq!(affinity.profile(), &profile);
+
+    let wire = serde_json::to_value(command)?;
+    let mut envelope = wire
+        .as_object()
+        .ok_or("command envelope must be a JSON object")?
+        .clone();
+    envelope.insert("step".to_owned(), json!("plugin"));
+    let plugin = PipelineCommand::decode(&serde_json::to_vec(&envelope)?)?;
+    let plugin = admit_command(&catalogue, &plugin, ResourceClass::Cpu)?;
+    let plugin_binding = ScientificBinding::read_only_resolution(
+        identity,
+        RuntimeName::try_from("plugin")?,
+        profile,
+        requirements,
+    );
+    assert!(matches!(
+        plugin_binding.affinity(&plugin),
+        Err(WorkerServiceError::UnsupportedStep)
+    ));
+    Ok(())
+}
