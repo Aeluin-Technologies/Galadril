@@ -180,3 +180,75 @@ fn output_cannot_change_the_gateway_bound_source() -> Result<(), Box<dyn Error>>
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn native_steps_preserve_payload_and_persist_the_filter_decision_for_routing()
+-> Result<(), Box<dyn Error>> {
+    let identity = PublicationId::new("tenant", "mail", REVISION)?;
+    let publication = Publication::from_runtime_definition(
+        identity.clone(),
+        serde_json::to_string(&json!({
+            "sources":[{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+            "pipeline":[
+                {"step":"forward","type":"forward","input_from":["mail"]},
+                {"step":"filter","type":"filter","input_from":["forward"],
+                 "params":{"conditions":[{"field":"subject","operator":"equals","value":"Facture"}]}},
+                {"step":"sink","type":"sink","input_from":["filter"]}
+            ],
+        }))?.as_bytes(),
+    )?;
+    let forward = NativeBinding::compile(&publication, "forward")?;
+    let filter = NativeBinding::compile(&publication, "filter")?;
+    assert!(matches!(
+        NativeBinding::compile(&publication, "sink"),
+        Err(WorkerServiceError::UnsupportedStep)
+    ));
+    let catalogue = PublicationCatalog::new([publication])?;
+    let wire = json!({
+        "schema_version":1,
+        "event_id":"51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
+        "correlation_id":"7ff83e87-5017-40f3-b3d7-048ad68c89cd",
+        "occurred_at":"2026-12-05T10:00:00Z",
+        "tenant_id":"tenant",
+        "pipeline": identity.execution_identity(),
+        "step":"filter",
+        "step_type":"filter",
+        "resource_class":"cpu",
+        "lineage":"server-proof",
+        "payload":{
+            "record":{
+                "storage_path":"s3://lake/tenant/raw/file",
+                "raw_payload":{"metadata":{"subject":"Other"}}
+            },
+            "filter_accepted":true
+        },
+    });
+    let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+    let admitted = admit_command(&catalogue, &command, ResourceClass::Cpu)?;
+    assert!(matches!(
+        WorkerBinding::from(&forward).select(&admitted),
+        Err(WorkerServiceError::UnsupportedStep)
+    ));
+    assert!(matches!(
+        WorkerBinding::from(&filter).select(&admitted)?,
+        Work::Native(_)
+    ));
+    assert_eq!(
+        forward.execute(command.payload()).await?,
+        *command.payload()
+    );
+
+    let output = filter.execute(command.payload()).await?;
+    assert_eq!(output.get("filter_accepted"), Some(&json!(false)));
+    assert_eq!(output.get("record"), command.payload().get("record"));
+    let result = ResultEvent::completed(
+        &command,
+        "calculation",
+        Duration::ZERO,
+        output,
+    )?;
+    let replayed =
+        ResultEvent::replay(&admitted, "calculation", result.body().clone())?;
+    assert!(replayed.successors(&admitted)?.is_empty());
+    Ok(())
+}

@@ -32,6 +32,10 @@ use crate::publication::{
     StepRoute,
 };
 
+#[path = "worker_service_native.rs"]
+mod native;
+pub use native::NativeBinding;
+
 #[path = "worker_service_wire.rs"]
 mod wire;
 use wire::{ResultEvent, ScientificOutcome, command_payload, lineage_event};
@@ -85,6 +89,53 @@ impl ScientificBinding {
             RuntimeName::try_from(model)?,
         ))
     }
+}
+
+/// Operator-selected execution limited to an exact published step.
+#[derive(Clone, Copy)]
+pub enum WorkerBinding<'a> {
+    /// An admitted runtime and allocation for a scientific step.
+    Scientific(&'a ScientificBinding),
+    /// A compiled native step requiring no scientific runtime.
+    Native(&'a NativeBinding),
+}
+
+impl<'a> From<&'a ScientificBinding> for WorkerBinding<'a> {
+    fn from(binding: &'a ScientificBinding) -> Self {
+        Self::Scientific(binding)
+    }
+}
+
+impl<'a> From<&'a NativeBinding> for WorkerBinding<'a> {
+    fn from(binding: &'a NativeBinding) -> Self {
+        Self::Native(binding)
+    }
+}
+
+impl<'a> WorkerBinding<'a> {
+    fn select(
+        self,
+        admitted: &AdmittedCommand<'_>,
+    ) -> Result<Work<'a>, WorkerServiceError> {
+        match self {
+            Self::Scientific(binding) => Ok(Work::Scientific {
+                affinity: binding.affinity(admitted)?,
+                binding,
+            }),
+            Self::Native(binding) => {
+                binding.check(admitted)?;
+                Ok(Work::Native(binding))
+            },
+        }
+    }
+}
+
+enum Work<'a> {
+    Scientific {
+        binding: &'a ScientificBinding,
+        affinity: Affinity,
+    },
+    Native(&'a NativeBinding),
 }
 
 /// Evidence about a failed runtime dispatch.
@@ -224,9 +275,15 @@ pub enum WorkerServiceError {
     /// The lease renewal interval must be smaller than the lease duration.
     #[error("invalid worker service renewal interval")]
     InvalidRenewal,
-    /// No approved read-only runtime binding matches this step.
+    /// No approved native or scientific binding matches this step.
     #[error("worker service does not support this step")]
     UnsupportedStep,
+    /// The published filter does not satisfy the native predicate schema.
+    #[error("invalid published native filter")]
+    InvalidNativeFilter,
+    /// The native filter task did not return a result.
+    #[error("native filter task failed")]
+    NativeTask,
     /// The command conflicts with the trusted broker coordinates or snapshot.
     #[error(transparent)]
     Admission(#[from] AdmissionError),
@@ -262,7 +319,7 @@ pub enum WorkerServiceError {
     Publish(#[from] GolPublishError<BrokerFailure>),
 }
 
-/// Coordinates the production ports for the read-only inference slice.
+/// Coordinates native steps and admitted read-only scientific execution.
 ///
 /// The caller owns command acknowledgement. Partial publication can be
 /// replayed from the ledger with stable event IDs and fresh GOL permits.
@@ -325,15 +382,15 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
     /// Live admission, ownership, result validation, or release can fail.
     /// In these cases the caller retains delivery for recovery.
     #[tracing::instrument(name = "vision.command.handle", skip_all, fields(resource_class = ?lane))]
-    pub async fn handle(
+    pub async fn handle<'binding>(
         &self,
         catalogue: &PublicationCatalog,
         lane: ResourceClass,
         command: PipelineCommand,
-        binding: &ScientificBinding,
+        binding: impl Into<WorkerBinding<'binding>> + Send,
     ) -> Result<DeliveryOutcome, WorkerServiceError> {
         let admitted = admit_command(catalogue, &command, lane)?;
-        let affinity = binding.affinity(&admitted)?;
+        let work = binding.into().select(&admitted)?;
         let scope =
             transfer_scope(admitted.publication(), admitted.step(), &command)?;
         let admission = match (command.lineage(), command.admission()) {
@@ -373,8 +430,7 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
                 Ok(DeliveryOutcome::FailurePublished)
             },
             Claim::Acquired(lease) => {
-                self.execute_claim(&delivery, lease, binding, affinity)
-                    .await
+                self.execute_claim(&delivery, lease, work).await
             },
         }
     }
@@ -383,8 +439,7 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         &self,
         delivery: &Delivery<'_>,
         lease: ExecutionLease,
-        binding: &ScientificBinding,
-        affinity: Affinity,
+        work: Work<'_>,
     ) -> Result<DeliveryOutcome, WorkerServiceError> {
         if let Err(error) = self.start_execution(delivery).await {
             let code = if matches!(
@@ -403,9 +458,16 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
 
         self.ledger.renew(&lease).await?;
         let started = Instant::now();
-        let outcome = self
-            .run_scientific(delivery, binding, affinity, &lease)
-            .await;
+        let outcome = match work {
+            Work::Scientific { binding, affinity } => {
+                self.run_scientific(delivery, binding, affinity, &lease)
+                    .await
+            },
+            Work::Native(binding) => binding
+                .execute(delivery.command().payload())
+                .await
+                .map(|output| ScientificOutcome::Completed { output }),
+        };
         let result = match outcome {
             Err(WorkerServiceError::Backpressure) => {
                 let diagnostic = ExecutionDiagnostic::new(
