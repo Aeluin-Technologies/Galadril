@@ -1,5 +1,10 @@
 load("@rules_python//python:defs.bzl", "py_library")
 
+exports_files(
+    ["sql/005_execution_lease_fence.sql"],
+    visibility = ["//platform/vision/rust:__pkg__"],
+)
+
 py_library(
     name = "postgres",
     srcs = [

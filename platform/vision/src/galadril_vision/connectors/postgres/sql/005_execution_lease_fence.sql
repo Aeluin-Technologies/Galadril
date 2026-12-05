@@ -1,0 +1,39 @@
+-- Shares the existing Gateway audit schema with Vision's fenced claims.
+
+CREATE TABLE IF NOT EXISTS public.pipeline_executions (
+    idempotency_key VARCHAR PRIMARY KEY,
+    command_id VARCHAR NOT NULL,
+    correlation_id VARCHAR NOT NULL,
+    tenant_id VARCHAR NOT NULL,
+    pipeline VARCHAR NOT NULL,
+    step VARCHAR NOT NULL,
+    status VARCHAR NOT NULL,
+    attempt INTEGER NOT NULL,
+    lease_expires_at TIMESTAMPTZ NOT NULL,
+    result JSONB,
+    error VARCHAR(4096),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ck_pipeline_executions_status
+        CHECK (status IN ('running', 'completed', 'failed'))
+);
+
+ALTER TABLE public.pipeline_executions
+    ADD COLUMN IF NOT EXISTS publication_revision TEXT,
+    ADD COLUMN IF NOT EXISTS lease_token UUID,
+    ADD COLUMN IF NOT EXISTS retry_pending BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE INDEX IF NOT EXISTS idx_pipeline_executions_correlation
+    ON public.pipeline_executions (tenant_id, correlation_id);
+CREATE INDEX IF NOT EXISTS idx_pipeline_executions_lease
+    ON public.pipeline_executions (status, lease_expires_at);
+
+ALTER TABLE public.pipeline_executions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pipeline_executions FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON public.pipeline_executions;
+CREATE POLICY tenant_isolation ON public.pipeline_executions FOR ALL
+    USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''))
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''));
+REVOKE ALL ON public.pipeline_executions FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.pipeline_executions
+    TO galadril_app;
