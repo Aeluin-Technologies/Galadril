@@ -118,6 +118,27 @@ compilation, Ruff, Rustfmt, Clippy, Rustdoc and negative Rust controls pass.
 [GitHub CI](https://github.com/Aeluin-Technologies/Galadril/actions/runs/47539122520) ·
 [GitHub coverage artifact](https://github.com/Aeluin-Technologies/Galadril/actions/runs/47539122520/artifacts/15941276037).
 
+#### Targeted follow-up on high-CRAP paths
+
+The command palette obtains upload tickets through the Dashboard's same-origin
+GraphQL route. The initiating view owns the request and aborts it on dismissal
+or access invalidation. The published baseline timed out without a staging
+response. Five instrumented Chromium scenarios now pass. In that scoped
+collection the upload ticket parser scores 8.51, the upload controller 15.69,
+and the palette orchestrator 1,065.28. The latter remains above 30.
+[Baseline](https://app.buildbuddy.io/invocation/b00d7d59-b362-42a9-bfee-95fa49b8b0d4) ·
+[Chromium coverage](https://app.buildbuddy.io/invocation/769ec16b-afd5-430d-a947-66a90f8dc8b6).
+
+The access map clears the previous resource and permission when selecting a new
+subject. Keyboard navigation through the role and membership edges previously
+left the role's document selected in the next person's form. The regression
+and the existing keyboard flow now pass. ChatTools constructs its real
+PostgreSQL test adapters at the Gateway composition boundary. The architecture
+gate passes on the combined candidate.
+[Permission regression](https://app.buildbuddy.io/invocation/cd3caf7c-43f6-490a-9592-c2491f379b76) ·
+[Permission fix](https://app.buildbuddy.io/invocation/a8c08196-429b-4ef2-9511-c0d6588d7516) ·
+[Architecture](https://app.buildbuddy.io/invocation/acb07d51-ca41-45ac-a268-ae3baf5c8ffb).
+
 ### Documentation gates and scope
 
 The workspace Rust engineering configuration denies `missing_errors_doc`,
