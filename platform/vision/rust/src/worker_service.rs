@@ -52,6 +52,7 @@ pub struct ScientificBinding {
 enum ScientificStep {
     Inference,
     ReadOnlyResolution,
+    TransactionalSink,
 }
 
 impl ScientificBinding {
@@ -93,6 +94,30 @@ impl ScientificBinding {
         }
     }
 
+    /// Associates a profile with built-in, transaction-fenced persistence.
+    ///
+    /// The runtime must use the active Rust lease capability in the same
+    /// transaction as the graph, vector, and outbox writes.
+    #[must_use]
+    pub const fn transactional_sink(
+        publication: PublicationId,
+        step: RuntimeName,
+        profile: RuntimeName,
+        requirements: Requirements,
+    ) -> Self {
+        Self {
+            publication,
+            step,
+            profile,
+            requirements,
+            kind: ScientificStep::TransactionalSink,
+        }
+    }
+
+    fn is_sink(&self) -> bool {
+        matches!(self.kind, ScientificStep::TransactionalSink)
+    }
+
     fn affinity(
         &self,
         admitted: &AdmittedCommand<'_>,
@@ -108,7 +133,8 @@ impl ScientificBinding {
             (ScientificStep::Inference, StepKind::Inference) => {
                 step.model().ok_or(WorkerServiceError::UnsupportedStep)?
             },
-            (ScientificStep::ReadOnlyResolution, StepKind::Resolve)
+            (ScientificStep::ReadOnlyResolution, StepKind::Resolve) |
+            (ScientificStep::TransactionalSink, StepKind::Sink)
                 if step.capability_id().is_none() =>
             {
                 "no-model"
@@ -174,6 +200,12 @@ enum Work<'a> {
     Native(&'a NativeBinding),
 }
 
+impl Work<'_> {
+    fn is_sink(&self) -> bool {
+        matches!(self, Self::Scientific { binding, .. } if binding.is_sink())
+    }
+}
+
 /// Evidence about a failed runtime dispatch.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum RuntimeDispatchError {
@@ -191,7 +223,7 @@ pub enum RuntimeDispatchError {
     CessationUnconfirmed,
 }
 
-/// Host-owned port for executing a read-only scientific invocation.
+/// Host-owned port for executing an admitted scientific invocation.
 ///
 /// Cancelling the caller must retain the runtime's reservation until native
 /// work settles or the runtime obtains generation-specific cessation evidence.
@@ -350,12 +382,16 @@ pub enum WorkerServiceError {
     /// Runtime work may still be active and cannot be retried immediately.
     #[error("scientific execution cessation is unconfirmed")]
     CessationUnconfirmed,
+    /// The sink returned without a confirmed disposition of its database
+    /// writes.
+    #[error("sink effect commit is unconfirmed")]
+    SinkCommitUnconfirmed,
     /// A fresh Gateway permit or confirmed broker publication was unavailable.
     #[error(transparent)]
     Publish(#[from] GolPublishError<BrokerFailure>),
 }
 
-/// Coordinates native steps and admitted read-only scientific execution.
+/// Coordinates native steps, scientific execution and fenced persistence.
 ///
 /// The caller owns command acknowledgement. Partial publication can be
 /// replayed from the ledger with stable event IDs and fresh GOL permits.
@@ -446,6 +482,11 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             command.step_id(),
             command.attempt(),
         )?;
+        let execution = if work.is_sink() {
+            execution.with_sink_scope(gol.admission(), command.payload())?
+        } else {
+            execution
+        };
         let delivery = Delivery { admitted, gol };
         match self.ledger.claim(&execution).await? {
             Claim::InProgress => Err(WorkerServiceError::InProgress),
@@ -488,13 +529,18 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             };
             let diagnostic =
                 ExecutionDiagnostic::new(code, VisionPhase::RunningLineage);
-            self.ledger.defer(lease, diagnostic).await?;
+            if !lease.sink_effect_was_committed() {
+                self.ledger.defer(lease, diagnostic).await?;
+            }
             return Err(error);
         }
 
         self.ledger.renew(&lease).await?;
         let started = Instant::now();
         let outcome = match work {
+            Work::Scientific { binding, affinity } if binding.is_sink() => {
+                self.run_sink(delivery, binding, affinity, &lease).await
+            },
             Work::Scientific { binding, affinity } => {
                 self.run_scientific(delivery, binding, affinity, &lease)
                     .await
@@ -580,6 +626,32 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         .await
     }
 
+    async fn run_sink(
+        &self,
+        delivery: &Delivery<'_>,
+        binding: &ScientificBinding,
+        affinity: Affinity,
+        lease: &ExecutionLease,
+    ) -> Result<ScientificOutcome, WorkerServiceError> {
+        if lease.sink_effect_was_committed() {
+            return wire::committed_sink_outcome(delivery.command());
+        }
+
+        let outcome = self
+            .run_scientific(delivery, binding, affinity, lease)
+            .await;
+        if matches!(
+            outcome,
+            Err(WorkerServiceError::Ledger(_) |
+                WorkerServiceError::Backpressure)
+        ) {
+            return outcome;
+        }
+
+        let committed = self.ledger.sink_effect_committed(lease).await?;
+        wire::sink_outcome(delivery.command(), outcome, committed)
+    }
+
     async fn run_scientific(
         &self,
         delivery: &Delivery<'_>,
@@ -587,7 +659,11 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         affinity: Affinity,
         lease: &ExecutionLease,
     ) -> Result<ScientificOutcome, WorkerServiceError> {
-        let input = command_payload(delivery)?;
+        let input = if binding.is_sink() {
+            wire::fenced_command_payload(delivery, lease)?
+        } else {
+            command_payload(delivery)?
+        };
         let execution = self.runtime.execute(
             affinity,
             binding.requirements,

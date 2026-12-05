@@ -14,7 +14,7 @@ use super::{
 };
 use crate::admission::{AdmittedCommand, PipelineCommand};
 use crate::ingress::successor_commands;
-use crate::ledger::ExecutionDiagnostic;
+use crate::ledger::{ExecutionDiagnostic, ExecutionLease};
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -126,6 +126,91 @@ pub(super) fn command_payload(
     );
     object.remove("lineage");
     Ok(object)
+}
+
+pub(super) fn fenced_command_payload(
+    delivery: &Delivery<'_>,
+    lease: &ExecutionLease,
+) -> Result<Map<String, Value>, WorkerServiceError> {
+    Ok(Map::from_iter([
+        (
+            "command".to_owned(),
+            Value::Object(command_payload(delivery)?),
+        ),
+        (
+            "execution_fence".to_owned(),
+            json!({"lease_token": lease.dispatch_token()}),
+        ),
+    ]))
+}
+
+pub(super) fn committed_sink_outcome(
+    command: &PipelineCommand,
+) -> Result<ScientificOutcome, WorkerServiceError> {
+    let record = command
+        .payload()
+        .get("record")
+        .filter(|value| value.is_object())
+        .ok_or(WorkerServiceError::InvalidResult)?;
+    let output = Map::from_iter([
+        ("record".to_owned(), record.clone()),
+        ("data".to_owned(), json!({"persisted": true})),
+    ]);
+    Ok(ScientificOutcome::Completed { output })
+}
+
+pub(super) fn sink_outcome(
+    command: &PipelineCommand,
+    outcome: Result<ScientificOutcome, WorkerServiceError>,
+    committed: bool,
+) -> Result<ScientificOutcome, WorkerServiceError> {
+    if committed {
+        return match outcome {
+            Ok(ScientificOutcome::Completed { ref output })
+                if valid_sink_result(command, output) =>
+            {
+                outcome
+            },
+            _ => committed_sink_outcome(command),
+        };
+    }
+
+    let output = match outcome? {
+        ScientificOutcome::Completed { output } => output,
+        failure @ ScientificOutcome::Failed { .. } => return Ok(failure),
+    };
+    let no_effect = command
+        .payload()
+        .get("data")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    if !no_effect {
+        return Err(WorkerServiceError::SinkCommitUnconfirmed);
+    }
+    if !valid_sink_result(command, &output) {
+        return Err(WorkerServiceError::InvalidResult);
+    }
+
+    Ok(ScientificOutcome::Completed { output })
+}
+
+fn valid_sink_result(
+    command: &PipelineCommand,
+    output: &Map<String, Value>,
+) -> bool {
+    output.len() == 2 &&
+        output.get("record").is_some_and(|record| {
+            record.is_object() &&
+                Some(record) == command.payload().get("record")
+        }) &&
+        output
+            .get("data")
+            .and_then(Value::as_object)
+            .is_some_and(|data| {
+                data.len() == 1 &&
+                    data.get("persisted").and_then(Value::as_bool) ==
+                        Some(true)
+            })
 }
 
 pub(super) fn command_publication(

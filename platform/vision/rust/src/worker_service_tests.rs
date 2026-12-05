@@ -313,3 +313,65 @@ fn read_only_resolution_uses_model_free_worker_and_requires_builtin_step()
     ));
     Ok(())
 }
+
+#[test]
+fn sink_requires_commit_evidence_and_recovers_the_original_record()
+-> Result<(), Box<dyn Error>> {
+    let mut envelope = serde_json::to_value(command()?)?;
+    let payload = envelope
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .ok_or("command payload is missing")?;
+    payload.insert("data".to_owned(), json!([{"entity_id":"one"}]));
+    let command = PipelineCommand::decode(&serde_json::to_vec(&envelope)?)?;
+    let claimed = Map::from_iter([
+        (
+            "record".to_owned(),
+            command
+                .payload()
+                .get("record")
+                .ok_or("record required")?
+                .clone(),
+        ),
+        ("data".to_owned(), json!({"persisted": true})),
+    ]);
+
+    let unconfirmed = wire::sink_outcome(
+        &command,
+        Ok(ScientificOutcome::Completed {
+            output: claimed.clone(),
+        }),
+        false,
+    );
+    assert!(matches!(
+        unconfirmed,
+        Err(WorkerServiceError::SinkCommitUnconfirmed)
+    ));
+
+    let recovered = wire::sink_outcome(
+        &command,
+        Err(WorkerServiceError::CessationUnconfirmed),
+        true,
+    )?;
+    assert!(
+        matches!(recovered, ScientificOutcome::Completed { output } if output == claimed)
+    );
+
+    let payload = envelope
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .ok_or("command payload is missing")?;
+    payload.insert("data".to_owned(), json!([]));
+    let empty = PipelineCommand::decode(&serde_json::to_vec(&envelope)?)?;
+    let no_effect = wire::sink_outcome(
+        &empty,
+        Ok(ScientificOutcome::Completed {
+            output: claimed.clone(),
+        }),
+        false,
+    )?;
+    assert!(
+        matches!(no_effect, ScientificOutcome::Completed { output } if output == claimed)
+    );
+    Ok(())
+}
