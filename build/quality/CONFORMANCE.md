@@ -51,6 +51,36 @@ exit 0 on the CRAP execution.
 - [Blocking BasedPyright command](https://app.buildbuddy.io/invocation/0d17414d-cb0c-4877-89a8-fa077a6a5c6f)
 - [Blocking CRAP command after CI restoration](https://app.buildbuddy.io/invocation/d096d6f7-4e1f-46b7-8432-6754b2cfafb6)
 
+### Consolidation and CI policy
+
+The final integration stops new Python typing remediation. GitHub CI reports
+strict BasedPyright source diagnostics as warnings and uploads the complete
+JSON report. Ruff and analyzer execution, configuration and report failures
+still block CI. All existing thresholds and checks for CRAP, missing coverage
+evidence, architecture, Rust, frontend and tests remain blocking.
+
+The last complete single-run Linux presubmit before consolidation passed
+340/340 tests. Coverage of the later `9981091af` checkpoint returned 328 passes
+out of 329 targets, with the E2E support target failing. Its partial report
+contains 330 blocking CRAP scores, 1,132 review warnings and 430 unmeasured
+functions. The last comparable typing report on that checkpoint contains 371
+diagnostics from 577 files. The published branch requires its own CI verdict.
+[Presubmit](https://app.buildbuddy.io/invocation/66000fff-4764-4851-919a-3d5236cdc3ca) ·
+[Partial coverage](https://app.buildbuddy.io/invocation/8eff10fe-ea49-4a5b-81a7-8c16ecd25c83) ·
+[Typing](https://app.buildbuddy.io/invocation/b5d3d82c-320c-4f79-9079-364c15381247).
+
+Additional integrated work covers Gateway GraphQL tenant isolation and startup
+diagnostics, Scribe cancellation and OCR result validation, retry of incomplete
+document extraction, and Dashboard recovery after permission import failure.
+Both AWS lockfiles were regenerated on Linux. Compiler, Registry and Intake
+transport tests and the Rust engineering checks pass on the dependency lot.
+[Dependency qualification](https://app.buildbuddy.io/invocation/aff59901-4e63-4858-84f2-8b469737c952).
+
+The individual comparisons elsewhere in this file retain their stated source
+identities. Work interrupted by the agent quota before completion remains in
+its original local worktree. The older findings for Tectonic's ZIP branch
+and libSQL's rustls-webpki branch remain open.
+
 ### Documentation gates and scope
 
 The workspace Rust engineering configuration denies `missing_errors_doc`,

@@ -34,6 +34,11 @@ and Python and Vue type-suppression directives. Domain modeling, vertical separa
 lifetime design and design-level coupling still require code review.
 
 Ruff and BasedPyright consume the existing uv lock and Bazel Python environment.
+GitHub CI runs `python-ci --output <path>`. Ruff remains blocking. BasedPyright
+uses the strict project configuration and emits annotations for its source
+diagnostics. CI uploads the analyzer's complete JSON. Analyzer execution or
+configuration failures and invalid or missing reports fail the check. The
+local `python` and `python-diagnostics` commands retain strict exit statuses.
 The frontend uses the existing pnpm lock and Bazel Node toolchain. Nuxt-generated
 typing runs in isolated temporary directories. The UI, dashboard and
 infrastructure tools check first-party TypeScript and Vue through typed ESLint,
