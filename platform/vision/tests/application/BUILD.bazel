@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 package(default_visibility = ["//platform/vision/tests:__pkg__"])
 
@@ -14,4 +14,31 @@ py_test(
         "@pip//pydantic",
         "@pip//pytest",
     ],
+)
+
+py_library(
+    name = "admission_benchmark_lib",
+    testonly = True,
+    srcs = ["admission_benchmark.py"],
+    imports = ["."],
+    deps = [
+        "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "//platform/vision/src/galadril_vision/application",
+        "@pip//pydantic",
+    ],
+)
+
+py_binary(
+    name = "admission_benchmark",
+    testonly = True,
+    srcs = ["admission_benchmark.py"],
+    deps = [":admission_benchmark_lib"],
+)
+
+py_test(
+    name = "test_admission_benchmark",
+    srcs = ["test_admission_benchmark.py"],
+    deps = [":admission_benchmark_lib", "@pip//pytest"],
 )
