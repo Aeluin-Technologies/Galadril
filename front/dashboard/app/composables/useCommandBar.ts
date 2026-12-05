@@ -1,9 +1,10 @@
+import { useEventListener } from "@vueuse/core";
 import { useCommandPaletteHistory } from "~/composables/useCommandPaletteHistory";
 import {
   useCommandPaletteSearch,
   type SearchHit,
 } from "~/composables/useCommandPaletteSearch";
-import { useS3Upload } from "~/composables/useS3Upload";
+import { record, records } from "../../shared/records.ts";
 import { useOnboardingStore } from "~/stores/useOnboarding";
 import { usePengoloSearch } from "~/stores/usePengoloSearch";
 import { usePengoloUi } from "~/stores/usePengoloUi";
@@ -28,8 +29,8 @@ export const useCommandBarLogic = (
   const { t, locale } = useI18n();
 
   const isCommandOpen = useState<boolean>("global-command-bar", () => false);
-  const onboarding = useOnboardingStore();
-  const { administrator } = useAccount();
+  const { administrator, session } = useAccount();
+  const route = useRoute();
   const conversations = usePengoloSearch();
   const pengoloUi = usePengoloUi();
 
@@ -47,17 +48,8 @@ export const useCommandBarLogic = (
     loadMore,
     searchFailed,
   } = useCommandPaletteSearch();
-  const { requestStagingUpload, error: stagingError } = useS3Upload();
-
-  const isStagingModalOpen = ref(false);
-  const isSuccessModalOpen = ref(false);
-  const finalUploadedKey = ref("");
-  const activeStagingData = ref<{
-    uploadUrl: string;
-    stagingKey: string;
-    originalName: string;
-  } | null>(null);
-  const localAlertMessage = ref<string | null>(null);
+  const { beginUpload, invalidateRequest, ...upload } = useCommandBarUpload();
+  let viewVersion = 0;
 
   const navigationContext = computed(() => ({
     administrator: administrator.value,
@@ -90,43 +82,26 @@ export const useCommandBarLogic = (
     uploadAction.value,
   ]);
 
-  const matchedQuickActions = computed(() => {
-    const query = searchQuery.value.trim().toLowerCase();
-    if (!query) return [];
-    const matches = searchNavigation(query, navigationContext.value).map(
-      command,
-    );
-    const upload = uploadAction.value;
-    if (
-      upload.label.toLowerCase().includes(query) ||
-      ["upload", "importer", "téléverser"].includes(query)
-    )
-      return [...matches, upload];
-    return matches;
-  });
-
   const visibleItems = computed(() => {
     const query = searchQuery.value.trim();
     if (!query) {
       return [...commandHistory.value, ...defaultQuickActions.value];
     }
 
-    const staticMatches = mergeNavigation(
-      matchedQuickActions.value.filter((entry) => "id" in entry),
+    const shortcuts = mergeNavigation(
+      searchNavigation(query, navigationContext.value),
       remoteNavigation.value,
     ).map(command);
-    const searchResults = [...rawSearchResults.value];
-
-    const upload = matchedQuickActions.value.some(
-      (entry) => entry.isUploadAction,
-    )
-      ? [uploadAction.value]
-      : [];
+    const upload = uploadAction.value;
+    const normalized = query.toLowerCase();
+    const showUpload =
+      upload.label.toLowerCase().includes(normalized) ||
+      ["upload", "importer", "téléverser"].includes(normalized);
     return [
-      ...staticMatches,
-      ...upload,
+      ...shortcuts,
+      ...(showUpload ? [upload] : []),
       ...conversations.search(query),
-      ...searchResults,
+      ...rawSearchResults.value,
     ];
   });
 
@@ -204,8 +179,13 @@ export const useCommandBarLogic = (
   };
 
   const closeCommand = () => {
-    localAlertMessage.value = null;
     isCommandOpen.value = false;
+  };
+
+  const retireView = () => {
+    viewVersion++;
+    searchQuery.value = "";
+    invalidateRequest();
   };
 
   const handleRemoveHistory = (index: number, event: Event) => {
@@ -217,49 +197,32 @@ export const useCommandBarLogic = (
   };
 
   const selectItem = async (item: CommandItem | undefined) => {
-    if (!item) return;
-
     if (
-      typeof item === "object" &&
-      "isHistoryItem" in item &&
-      item.isHistoryItem
-    ) {
+      !isCommandOpen.value ||
+      !item ||
+      !visibleItems.value.some((entry) => entry === item)
+    )
+      return;
+
+    if ("isHistoryItem" in item && item.isHistoryItem) {
       searchQuery.value = item.label;
       return;
     }
-
-    if (
-      typeof item === "object" &&
-      "isUploadAction" in item &&
-      item.isUploadAction
-    ) {
-      localAlertMessage.value = null;
-      const placeholderName = `upload_${Date.now()}.png`;
-      const stagingTicket = await requestStagingUpload();
-
-      if (!stagingTicket) {
-        localAlertMessage.value =
-          stagingError.value ||
-          t("command_palette.errors.insufficient_privileges");
-        return;
-      }
-
-      activeStagingData.value = {
-        ...stagingTicket,
-        originalName: placeholderName,
-      };
-      isStagingModalOpen.value = true;
-      closeCommand();
+    if ("isUploadAction" in item && item.isUploadAction) {
+      await beginUpload(closeCommand);
       return;
     }
 
+    const selectionView = viewVersion;
     if (searchQuery.value.trim()) {
       pushQueryToHistory(searchQuery.value);
     }
 
     if ("href" in item && item.href) {
-      if (item.kind === "chat" || item.kind === "message")
+      if (item.kind === "chat" || item.kind === "message") {
         await pengoloUi.prepareStoredChat();
+        if (selectionView !== viewVersion) return;
+      }
       await navigateTo(item.href);
       if (
         item.kind === "message" &&
@@ -276,15 +239,7 @@ export const useCommandBarLogic = (
     } else if (!("label" in item)) {
       emit("select", item);
     }
-    closeCommand();
-  };
-
-  const onUploadSuccess = (destKey: string) => {
-    finalUploadedKey.value = destKey;
-    isSuccessModalOpen.value = true;
-    if (!onboarding.hasIngestedData) {
-      onboarding.setStepCompleted("ingest");
-    }
+    if (selectionView === viewVersion) closeCommand();
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
@@ -308,30 +263,39 @@ export const useCommandBarLogic = (
     }
   };
 
-  onMounted(() => {
-    window.addEventListener("keydown", handleKeyDown);
-  });
-  onUnmounted(() => {
-    window.removeEventListener("keydown", handleKeyDown);
-  });
+  useEventListener("keydown", handleKeyDown);
+  useEventListener("pengolo-access-invalidated", closeCommand);
+  onBeforeUnmount(retireView);
 
   watch(searchQuery, () => {
     activeIndex.value = 0;
   });
-  watch(administrator, () => {
-    searchQuery.value = "";
-  });
-
-  watch(isCommandOpen, async (newVal) => {
-    if (newVal) {
+  watch(administrator, retireView, { flush: "sync" });
+  watch(
+    [
+      () => session.value?.tenant,
+      () => session.value?.subject,
+      () => route.fullPath,
+      locale,
+    ],
+    closeCommand,
+    { flush: "sync" },
+  );
+  watch(
+    isCommandOpen,
+    async (open) => {
+      if (!open) {
+        retireView();
+        return;
+      }
       activeIndex.value = 0;
-      localAlertMessage.value = null;
+      const opening = viewVersion;
       await nextTick();
-      setTimeout(() => inputRef.value?.focus(), 50);
-    } else {
-      searchQuery.value = "";
-    }
-  });
+      if (opening === viewVersion && isCommandOpen.value)
+        inputRef.value?.focus();
+    },
+    { flush: "sync" },
+  );
 
   return {
     isCommandOpen,
@@ -344,16 +308,111 @@ export const useCommandBarLogic = (
     searchFailed,
     visibleItems,
     commandHistory,
-    localAlertMessage,
-    isStagingModalOpen,
-    isSuccessModalOpen,
-    activeStagingData,
-    finalUploadedKey,
+    ...upload,
     closeCommand,
     selectItem,
     handleRemoveHistory,
-    onUploadSuccess,
     getHitIcon,
     formatHitPayload,
   };
 };
+
+const requestUploadTicket = async (signal: AbortSignal) => {
+  const payload = record(
+    await $fetch<unknown>("/graphql", {
+      method: "POST",
+      credentials: "same-origin",
+      signal,
+      body: {
+        query:
+          "mutation RequestStaging { requestStagingUpload { uploadUrl stagingKey } }",
+      },
+    }),
+  );
+  const errors = records(payload.errors);
+  if (errors.length) {
+    const message = errors[0]?.message;
+    throw new Error(typeof message === "string" ? message : "");
+  }
+
+  const { uploadUrl, stagingKey } = record(
+    record(payload.data).requestStagingUpload,
+  );
+  if (
+    typeof uploadUrl !== "string" ||
+    !uploadUrl ||
+    typeof stagingKey !== "string" ||
+    !stagingKey
+  ) {
+    throw new Error();
+  }
+  return { uploadUrl, stagingKey };
+};
+
+/** Publish an upload ticket only while its requesting command view is active. */
+function useCommandBarUpload() {
+  const { t } = useI18n();
+  const onboarding = useOnboardingStore();
+  const isStagingModalOpen = ref(false);
+  const isSuccessModalOpen = ref(false);
+  const finalUploadedKey = ref("");
+  const activeStagingData = shallowRef<{
+    uploadUrl: string;
+    stagingKey: string;
+    originalName: string;
+  } | null>(null);
+  const localAlertMessage = ref<string | null>(null);
+  let pending: AbortController | undefined;
+
+  const invalidateRequest = () => {
+    pending?.abort();
+    pending = undefined;
+    localAlertMessage.value = null;
+  };
+
+  const beginUpload = async (onReady: () => void) => {
+    if (pending) return;
+    const request = new AbortController();
+    pending = request;
+    localAlertMessage.value = null;
+
+    try {
+      const ticket = await requestUploadTicket(request.signal);
+      if (pending !== request) return;
+
+      activeStagingData.value = {
+        ...ticket,
+        originalName: `upload_${Date.now()}.png`,
+      };
+      isStagingModalOpen.value = true;
+      onReady();
+    } catch (error: unknown) {
+      if (pending === request) {
+        localAlertMessage.value =
+          (error instanceof Error && error.message) ||
+          t("command_palette.errors.insufficient_privileges");
+      }
+    } finally {
+      if (pending === request) pending = undefined;
+    }
+  };
+
+  const onUploadSuccess = (destKey: string) => {
+    finalUploadedKey.value = destKey;
+    isSuccessModalOpen.value = true;
+    if (!onboarding.hasIngestedData) {
+      onboarding.setStepCompleted("ingest");
+    }
+  };
+
+  return {
+    activeStagingData,
+    isStagingModalOpen,
+    isSuccessModalOpen,
+    finalUploadedKey,
+    localAlertMessage,
+    beginUpload,
+    invalidateRequest,
+    onUploadSuccess,
+  };
+}
