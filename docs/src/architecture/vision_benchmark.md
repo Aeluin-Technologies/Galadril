@@ -86,6 +86,43 @@ context and a mock sink invocation. Those two phases have different work
 and do not support a direct speedup ratio. The codec comparison covers only
 one payload shape and does not establish pipeline throughput.
 
+## Rust Local and Ray Managed round trip
+
+Both Rust orchestrators drove the same Python fixture through their production
+bridges. The fixture reserves one CPU worker, loads one model identity and
+returns a small receipt for `{"batch":1}`. The test verifies every reply and
+requires confirmed worker shutdown. A managed run uses the installed Ray
+2.59.0 runtime on the same host and requires local sockets.
+
+```sh
+export VISION_BENCHMARK_ROOT="$PWD"
+export VISION_BENCHMARK_PYTHON="$PWD/.venv/bin/python"
+for vision_transport in local ray; do
+  VISION_BENCHMARK_TRANSPORT="$vision_transport" \
+    cargo test --locked --release -p galadril-vision --test transport_benchmark -- \
+      --ignored --nocapture
+done
+```
+
+Each fresh controller runs 50 warmup calls and 1,000 sequential samples.
+The table gives medians across three alternating Local and Ray Managed
+runs on the arm64 baseline machine. The local executable used the production
+`vision-orchestration` crate and locked dependencies in a small standalone
+Cargo package.
+
+| Transport | p50 (µs) | p95 (µs) | p99 (µs) | Calls/s | First call (s) | Confirmed shutdown (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Local process | 41.13 | 46.33 | 61.75 | 23,801 | 0.095 | 0.010 |
+| Ray Managed | 283.50 | 340.17 | 382.29 | 3,486 | 2.767 | 1.514 |
+
+The first call includes backend startup, worker creation and model setup.
+The warm samples include dispatch, framing, worker execution and response
+correlation. Local p50 ranged from 39.88 to 85.38 µs and the slowest Local
+p99 reached 831.83 µs. Ray Managed p50 ranged from 252.54 to 285.13 µs. The
+runs include host scheduling noise. This experiment measures the control
+path for small CPU receipts. It supplies no measurements for distributed
+Ray, large tensors, multi-tenant load or scientific kernels.
+
 ## Service lifecycle baseline
 
 Use the existing unmodified pipeline assertions for every deployment mode.
