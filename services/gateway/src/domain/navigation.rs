@@ -83,6 +83,11 @@ fn words(value: &str) -> Vec<String> {
 
 impl NavigationCatalog {
     /// Shares one immutable catalog rather than allocating a copy per tenant.
+    ///
+    /// # Errors
+    ///
+    /// Returns the cached validation failure if the embedded catalog is
+    /// invalid.
     pub fn builtin() -> Result<&'static Self> {
         static CATALOG: LazyLock<Result<NavigationCatalog>> = LazyLock::new(
             || {
@@ -98,6 +103,11 @@ impl NavigationCatalog {
 
     /// Rejects redirects and ambiguous descriptors before exposing
     /// destinations.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for malformed JSON, exceeded limits, invalid or
+    /// duplicate identifiers, unsafe destinations, or incomplete translations.
     pub fn from_json(source: &str) -> Result<Self> {
         ensure!(
             source.len() <= 128 * 1024,

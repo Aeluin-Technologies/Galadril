@@ -174,6 +174,14 @@ impl RemoteStore {
 
     /// Uploads and verifies the archive after reserving its generation.
     /// Activation checks the expected generation again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the active generation differs from `expected`,
+    /// the reservation cannot be committed, publication capacity is exhausted,
+    /// the publication window elapses, or storage rejects or fails to verify
+    /// the upload. A failed stage can leave a reservation for deferred
+    /// cleanup.
     #[cfg(feature = "parser")]
     pub async fn stage(
         &self,
@@ -188,6 +196,13 @@ impl RemoteStore {
     ///
     /// Registry rechecks source existence after staging and before activation
     /// so a concurrent source deletion cannot revive a removed ontology.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteError::Configuration`] if the provenance is invalid
+    /// or its module versions differ from those in the compiled archive.
+    /// The reservation, upload, and lifetime errors of [`Self::stage`] also
+    /// apply.
     #[cfg(feature = "parser")]
     pub async fn stage_with_provenance(
         &self,
@@ -244,6 +259,12 @@ impl RemoteStore {
     }
 
     /// Publishes a checked artifact through the staged protocol.
+    ///
+    /// # Errors
+    ///
+    /// Propagates staging and activation failures, including a changed active
+    /// generation, a fenced reservation, a full manifest, an expired window,
+    /// or a storage or integrity failure.
     #[cfg(feature = "parser")]
     pub async fn publish(
         &self,
@@ -254,6 +275,12 @@ impl RemoteStore {
     }
 
     /// Activates provenance and bytes through the same manifest CAS.
+    ///
+    /// # Errors
+    ///
+    /// Propagates invalid provenance and staging errors from
+    /// [`Self::stage_with_provenance`] and activation errors from
+    /// [`Staged::activate`].
     #[cfg(feature = "parser")]
     pub async fn publish_with_provenance(
         &self,
@@ -271,6 +298,13 @@ impl RemoteStore {
     ///
     /// Fencing an empty manifest is intentional: a pending initial publisher
     /// must not resurrect a source removed before its first activation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteError::Conflict`] if `expected` no longer matches or
+    /// the manifest cannot be updated after bounded retries. Returns an
+    /// error if there is no capacity to retain the active artifact as retired
+    /// or the manifest cannot be read, validated, or written.
     pub async fn deactivate(
         &self,
         expected: Option<Generation>,
@@ -305,6 +339,12 @@ impl RemoteStore {
     }
 
     /// Retires an exact active generation while preserving existing leases.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteError::Conflict`] if `expected` is no longer active.
+    /// The capacity, manifest, and storage errors of [`Self::deactivate`]
+    /// also apply.
     pub async fn retire(
         &self,
         expected: Generation,
@@ -313,6 +353,11 @@ impl RemoteStore {
     }
 
     /// Starts observing candidates for deferred cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the current manifest cannot be read or verified
+    /// against this store's timing profile and integrity constraints.
     pub async fn observe_cleanup(&self) -> Result<Cleanup, RemoteError> {
         let current = self.load().await?;
         Ok(Cleanup {
@@ -369,6 +414,15 @@ impl Staged {
     }
 
     /// Switches the operational manifest by compare-and-swap.
+    /// An existing active generation becomes retired and stays available
+    /// to readers holding its original lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteError::Conflict`] if the expected active generation,
+    /// fence, or staging reservation has changed, or retries are exhausted.
+    /// The original publication window bounds activation. Expiry, storage
+    /// errors, or an invalid manifest can also prevent the switch.
     pub async fn activate(self) -> Result<Generation, RemoteError> {
         let id = self.artifact.id;
         within(self.lifetime, async {
@@ -406,8 +460,28 @@ impl Staged {
 impl Cleanup {
     /// Reclaims candidates whose observation covers their complete use
     /// window, including generations fenced by an interrupted sweep.
+    /// Earlier deletions remain committed if a later cleanup step fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteError::Retained`] if candidates still need to age and
+    /// nothing was removed. Returns an error if manifest fencing, storage
+    /// deletion, or verification of orphan candidates fails.
     pub async fn sweep(&self) -> Result<usize, RemoteError> {
         self.store.storage.ensure_unversioned().await?;
+        let (observed_removals, retained) =
+            self.reap_observed_generations().await?;
+        let removed = observed_removals + self.reap_orphaned_uploads().await?;
+        tracing::debug!(event.name = "gol.remote.cleanup", removed, retained);
+        if removed == 0 && retained {
+            return Err(RemoteError::Retained);
+        }
+        Ok(removed)
+    }
+
+    async fn reap_observed_generations(
+        &self,
+    ) -> Result<(usize, bool), RemoteError> {
         let mut removed = 0;
         let mut retained = false;
         for (id, status) in &self.candidates {
@@ -426,26 +500,31 @@ impl Cleanup {
                 removed += 1;
             }
         }
-        // A timed-out PUT may arrive after deletion of its fenced key. Read
-        // the manifest after listing so a new object cannot race its staging
-        // registration.
-        for (key, id) in self.store.storage.list_artifacts().await? {
-            let current = self.store.load().await?;
-            if current.etag.is_some() &&
-                current
-                    .state
-                    .active
-                    .as_ref()
-                    .is_none_or(|active| active.id != id) &&
-                !current.state.pending.contains_key(&id)
-            {
+        Ok((removed, retained))
+    }
+
+    async fn reap_orphaned_uploads(&self) -> Result<usize, RemoteError> {
+        let artifacts = self.store.storage.list_artifacts().await?;
+        if artifacts.is_empty() {
+            return Ok(0);
+        }
+
+        // A timed-out PUT can arrive after cleanup forgets its reservation.
+        // Every upload follows reservation, and generation keys are never
+        // reused. One manifest read after the complete listing therefore
+        // protects each artifact that can still be active or staged.
+        let current = self.store.load().await?;
+        if current.etag.is_none() {
+            return Ok(0);
+        }
+        let active = current.state.active.as_ref().map(|artifact| artifact.id);
+
+        let mut removed = 0;
+        for (key, id) in artifacts {
+            if active != Some(id) && !current.state.pending.contains_key(&id) {
                 self.store.storage.delete(&key).await?;
                 removed += 1;
             }
-        }
-        tracing::debug!(event.name = "gol.remote.cleanup", removed, retained);
-        if removed == 0 && retained {
-            return Err(RemoteError::Retained);
         }
         Ok(removed)
     }

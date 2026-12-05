@@ -32,7 +32,14 @@ def _normalize(value: str) -> str:
 
 
 def _decision_date(value: JsonValue) -> date | None:
-    """Read provider dates without guessing a date from an invalid timestamp."""
+    """Read an ISO date or millisecond timestamp from an official record.
+
+    A Boolean carries no date, even though Python's int type accepts it.
+    """
+
+    if isinstance(value, bool):
+        return None
+
     try:
         if isinstance(value, (float, int)):
             return datetime.fromtimestamp(value / 1000, UTC).date()

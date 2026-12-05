@@ -14,6 +14,11 @@ pub const HEADER_PIPELINE_ID: &str = "galadril-pipeline-id";
 pub const HEADER_PIPELINE_REVISION: &str = "galadril-pipeline-revision";
 
 /// Rejects ambiguous tenant identifiers before touching a shared connection.
+///
+/// # Errors
+///
+/// Returns an error if the identifier is empty, exceeds 64 bytes, or contains
+/// characters other than ASCII letters, digits, underscores, and hyphens.
 pub fn validate_pipeline_tenant(tenant: &str) -> Result<()> {
     ensure!(
         !tenant.is_empty() &&
@@ -51,6 +56,11 @@ pub struct PipelineIdentity {
 
 impl PipelineIdentity {
     /// Validates all identity components before they cross a service boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tenant, pipeline ID, or revision does not fit
+    /// its namespace syntax and length limits.
     pub fn new(
         tenant_id: &str,
         pipeline_id: &str,
@@ -112,6 +122,11 @@ pub struct PublishedPipeline {
 #[async_trait]
 pub trait PipelineCatalog: Send + Sync {
     /// Rejects malformed tenant identities before remote validation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the tenant identifier violates catalog admission
+    /// requirements.
     fn authorize_tenant(&self, tenant_id: &str) -> Result<()>;
 
     /// Returns immutable published JSON definitions, excluding deleted drafts.
@@ -180,6 +195,11 @@ impl std::fmt::Debug for AuthzHints {
 
 impl AuthzHints {
     /// Validates the infrastructure-authenticated Gateway delegation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if delegation or admission metadata is missing,
+    /// malformed, or incompatible with the raw object and its tenant.
     pub fn require_trusted_ingestion(&self, object_key: &str) -> Result<&str> {
         let tenant = self
             .tenant

@@ -38,9 +38,18 @@ pub struct RangeRequest {
 /// Implementations return an error when any requested byte is unavailable.
 pub trait RangeReader {
     /// Returns the length of the snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the source cannot report its length.
     fn length(&self) -> io::Result<u64>;
 
     /// Fills exactly the requested range without changing reader position.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the range extends beyond the snapshot or any requested byte
+    /// cannot be read.
     fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
 
     /// Reads asynchronously when the backing store performs network I/O.
@@ -104,6 +113,10 @@ pub struct LocalFile(Mutex<File>);
 
 impl LocalFile {
     /// Opens a local artifact path supplied by the trusted host.
+    ///
+    /// # Errors
+    ///
+    /// Propagates an I/O error if the local path cannot be opened for reading.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         File::open(path).map(|file| Self(Mutex::new(file)))
     }
@@ -164,6 +177,12 @@ impl<R: RangeReader> ArchiveReader<R> {
     }
 
     /// Preserves the decision and storage error for trusted host diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Rejects requests without read or write authority. Reports missing,
+    /// corrupt, oversized or inaccessible records and owner mismatches as
+    /// archive failures.
     pub async fn invariant_contract_checked(
         &self,
         access: &Access,
@@ -239,6 +258,11 @@ impl<R: RangeReader> ArchiveReader<R> {
     /// This integration API contains private metadata. It must never be
     /// returned to an untrusted client; use authorized `describe`, `read`, or
     /// `export_schema` for disclosure. No permission decision is cached here.
+    ///
+    /// # Errors
+    ///
+    /// Reports unreadable or missing route metadata and dependencies, invalid
+    /// records, or excessive expansion of a description route.
     pub async fn requirements(
         &self,
         route: &crate::authorization::Route,
@@ -309,6 +333,11 @@ impl<R: RangeReader> ArchiveReader<R> {
     }
 
     /// Verifies the manifest and reads the shared authority block.
+    ///
+    /// # Errors
+    ///
+    /// Fails on source I/O errors, an invalid archive or a mismatch with the
+    /// supplied pin. A source must support synchronous positional reads.
     pub fn open(source: R, pin: ArchivePin) -> Result<Self, ArchiveError> {
         let mut opening = std::pin::pin!(Self::open_mode(source, pin, true));
         // The synchronous mode uses only ready local reads, even when a
@@ -323,6 +352,11 @@ impl<R: RangeReader> ArchiveReader<R> {
     }
 
     /// Opens a snapshot without blocking on network reads.
+    ///
+    /// # Errors
+    ///
+    /// Fails on range I/O errors, malformed manifest or authority records,
+    /// or when their integrity checks disagree with the supplied pin.
     pub async fn open_async(
         source: R,
         pin: ArchivePin,
@@ -388,6 +422,12 @@ impl<R: RangeReader> ArchiveReader<R> {
     /// Holds the same IFC gate through an actual host effect, using only the
     /// archived security routes. The host binds the callback to this resource
     /// and supplies complete input provenance; this does not sandbox code.
+    ///
+    /// # Errors
+    ///
+    /// Denies the effect if the archived route cannot be loaded or required
+    /// authorization and flow checks fail. Backend effect failures are
+    /// retained in the protected receipt for a separately authorized read.
     pub async fn perform<T, E, F: Future<Output = Result<T, E>>>(
         &self,
         access: &Access,
@@ -402,6 +442,12 @@ impl<R: RangeReader> ArchiveReader<R> {
     }
 
     /// Observes a protected effect receipt after fresh archived read checks.
+    ///
+    /// # Errors
+    ///
+    /// Denies disclosure if the observation route cannot be loaded,
+    /// authorization fails, or the originating computation cannot observe
+    /// the protected result. The inner result carries the effect's status.
     pub async fn inspect<'a, T>(
         &self,
         receipt: &'a EffectReceipt<T>,

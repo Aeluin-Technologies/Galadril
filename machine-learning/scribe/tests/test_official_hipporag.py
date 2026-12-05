@@ -1,9 +1,10 @@
 """Exercise the complete upstream index and retriever with local inference adapters."""
 
 import hashlib
-import json
 import logging
+from importlib import import_module
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 import pytest
 from galadril_scribe.official_hipporag import (
@@ -12,6 +13,31 @@ from galadril_scribe.official_hipporag import (
     OfficialViewCache,
 )
 from galadril_scribe.retrieval import Fact, Passage
+from hipporag import HippoRAG
+from hipporag.utils.config_utils import BaseConfig
+from hipporag.utils.misc_utils import QuerySolution, extract_entity_nodes
+from pydantic import BaseModel
+
+
+@runtime_checkable
+class _TokenFieldResolver(Protocol):
+    def __call__(self, config: BaseConfig, base_url: str, /) -> object: ...
+
+
+class _PinnedSources(BaseModel):
+    commit: str
+    files: dict[str, str]
+    patched_files: dict[str, str]
+
+
+def _output_token_field(config: BaseConfig, base_url: str) -> str:
+    resolve: object = getattr(
+        import_module("hipporag.llm.gateways"), "chat_max_tokens_key", None
+    )
+    assert isinstance(resolve, _TokenFieldResolver)
+    field = resolve(config, base_url)
+    assert isinstance(field, str)
+    return field
 
 
 @pytest.mark.parametrize(
@@ -28,45 +54,43 @@ from galadril_scribe.retrieval import Fact, Passage
 def test_output_token_parameter_uses_the_endpoint_hostname(
     base_url: str, expected: str
 ) -> None:
-    from hipporag.llm.gateways import chat_max_tokens_key
-    from hipporag.utils.config_utils import BaseConfig
-
-    assert chat_max_tokens_key(BaseConfig(), base_url) == expected
+    assert _output_token_field(BaseConfig(), base_url) == expected
 
 
 def test_malformed_triples_keep_private_content_out_of_logs(
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from hipporag.utils.misc_utils import extract_entity_nodes
-
     logger = logging.getLogger("hipporag.utils.misc_utils")
     monkeypatch.setattr(logger, "handlers", [caplog.handler])
     monkeypatch.setattr(logger, "propagate", False)
-    extract_entity_nodes([[("private\r\nFORGED RECORD",)]])
+    entities, per_chunk = extract_entity_nodes(
+        [[("private\r\nFORGED RECORD",)]]
+    )
+    assert entities == []
+    assert per_chunk == [[]]
     assert len(caplog.records) == 1
     assert "private" not in caplog.text
     assert "FORGED RECORD" not in caplog.text
 
 
 def test_output_token_parameter_preserves_explicit_override() -> None:
-    from hipporag.llm.gateways import chat_max_tokens_key
-    from hipporag.utils.config_utils import BaseConfig
-
     config = BaseConfig(llm_supports_max_completion_tokens=True)
     assert (
-        chat_max_tokens_key(config, "https://gateway.example/v1")
+        _output_token_field(config, "https://gateway.example/v1")
         == "max_completion_tokens"
     )
 
 
 def test_official_sources_match_pinned_checksums() -> None:
     root = Path(__file__).parents[3] / "third_party" / "hipporag" / "upstream"
-    provenance = json.loads((root / "PROVENANCE.json").read_bytes())
-    assert provenance["commit"] == "d5c8329422e0a0b834a15874545cb6a74b4f9b26"
-    assert len(provenance["files"]) >= 60
-    for name, digest in provenance["files"].items():
-        expected = provenance["patched_files"].get(name, digest)
+    provenance = _PinnedSources.model_validate_json(
+        (root / "PROVENANCE.json").read_bytes()
+    )
+    assert provenance.commit == "d5c8329422e0a0b834a15874545cb6a74b4f9b26"
+    assert len(provenance.files) >= 60
+    for name, digest in provenance.files.items():
+        expected = provenance.patched_files.get(name, digest)
         assert (
             hashlib.sha256((root / name).read_bytes()).hexdigest() == expected
         )
@@ -265,6 +289,26 @@ def test_missing_or_incompatible_embeddings_fail_before_upstream_index(
 ) -> None:
     with pytest.raises(ValueError, match="embedding"):
         OfficialHippoRAG(tmp_path, corpus(), {}, profile="a" * 64)
+
+
+def test_upstream_ranking_without_scores_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reject an incomplete ranking without publishing a scored passage."""
+    passages = corpus()[:1]
+
+    def no_scores(*_args: object, **_kwargs: object) -> list[QuerySolution]:
+        return [QuerySolution(question="Alice", docs=[passages[0].text])]
+
+    with OfficialHippoRAG(
+        tmp_path,
+        passages,
+        vectors(OfficialHippoRAG.embedding_texts(passages)),
+        profile="a" * 64,
+    ) as engine:
+        monkeypatch.setattr(HippoRAG, "retrieve", no_scores)
+        with pytest.raises(ValueError, match="without scores"):
+            engine.retrieve("Alice", (1.0, 0.0, 0.0, 0.0), recognized=())
 
 
 if __name__ == "__main__":

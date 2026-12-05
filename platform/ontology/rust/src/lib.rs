@@ -38,18 +38,24 @@
 //! ```
 
 #![forbid(unsafe_code)]
+#![forbid(clippy::missing_errors_doc, clippy::missing_panics_doc)]
+#![cfg_attr(not(feature = "parser"), forbid(clippy::missing_safety_doc))]
 #![deny(missing_docs)]
 
 #[cfg(feature = "archive")]
+#[forbid(clippy::missing_safety_doc)]
 pub mod archive;
 
 #[cfg(feature = "authorization")]
+#[forbid(clippy::missing_safety_doc)]
 pub mod authorization;
 
 #[cfg(feature = "export")]
+#[forbid(clippy::missing_safety_doc)]
 pub mod export;
 
 pub mod checked;
+#[forbid(clippy::missing_safety_doc)]
 pub mod validation;
 
 mod declaration;
@@ -63,8 +69,10 @@ mod security;
 mod value_type;
 
 #[cfg(feature = "parser")]
+#[forbid(clippy::missing_safety_doc)]
 pub mod semantic;
 
+// Pest's expansion allows a lint group that includes missing_safety_doc.
 #[cfg(feature = "parser")]
 pub mod syntax;
 

@@ -30,6 +30,7 @@ py_test(
     srcs = ["test_client.py"],
     legacy_create_init = False,
     deps = [
+        "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/connectors/postgres",
         "@pip//anyio",  # keep: pytest plugin loaded at runtime
         "@pip//pytest",
@@ -62,7 +63,6 @@ py_test(
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/connectors/postgres",
         "@pip//anyio",  # keep: pytest plugin loaded at runtime
-        "@pip//orjson",
         "@pip//psycopg",
         "@pip//pydantic",
         "@pip//pytest",

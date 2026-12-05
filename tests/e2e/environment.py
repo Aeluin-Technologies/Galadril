@@ -11,15 +11,21 @@ import secrets
 import signal
 import tarfile
 from collections import deque
-from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
-from typing import NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 from uuid import UUID, uuid4
 
-from assertions import require_mapping
+from assertions import is_json_object, iter_json_objects, require_mapping
 from galadril_pipeline.telemetry_contract import (
     ATTR_ERROR_CODE,
     ATTR_ERROR_OCCURRENCE_ID,
@@ -31,8 +37,11 @@ from galadril_pipeline.telemetry_contract import (
     ErrorCode,
     VisionPhase,
 )
+from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 
 from infrastructure.envoy.testing import identity_files
+
+_JSON = TypeAdapter(JsonValue, config=ConfigDict(hide_input_in_errors=True))
 
 _AVRO_SCHEMA_NAMES = (
     "audio.avsc",
@@ -68,6 +77,34 @@ CONFIGURATION_IMAGE = (
 )
 
 
+type _ProxyOperation = Literal["up", "port", "logs"]
+
+_PROXY_COMPOSE_COMMANDS: Mapping[_ProxyOperation, tuple[str, ...]] = {
+    "up": ("up", "--detach", "--wait", "--no-deps", "api-proxy"),
+    "port": ("port", "api-proxy", "8080"),
+    "logs": ("logs", "--tail", "80", "api-proxy"),
+}
+_PROXY_PORT_OVERRIDE = (
+    b"services:\n  api-proxy:\n    ports: !override\n      - 127.0.0.1::8080\n"
+)
+_PROXY_CONFIGURATION_MOUNTS = (
+    "application",
+    "observability",
+    "database",
+    "proxy",
+)
+_PROXY_CONFIGURATION_PROBE = (
+    "test -s /config/application/connectors.yaml; "
+    "test -s /config/observability/otel-collector.yaml; "
+    "test -x /config/database/003-install-extensions.sh; "
+    "test -s /config/proxy/envoy.yaml; "
+    "test -s /config/proxy/identity/key.pem; "
+    "test -s /config/proxy/public/key.pem; "
+    'test -z "$(find /config/application /config/observability '
+    '/config/database -name key.pem)"'
+)
+
+
 class CommandFailure(RuntimeError):
     """Reports a failed environment command with its bounded output."""
 
@@ -99,61 +136,86 @@ class PipelineFailureEvent(TypedDict):
     retry_scheduled: NotRequired[bool]
 
 
+def _collector_log_records(line: str) -> Iterator[dict[str, object]]:
+    """Read log records while skipping malformed JSON and mixed-value batches."""
+    try:
+        envelope = _JSON.validate_json(line)
+    except ValidationError:
+        return
+    if not is_json_object(envelope):
+        return
+    for resource in iter_json_objects(envelope.get("resourceLogs")):
+        for scope in iter_json_objects(resource.get("scopeLogs")):
+            yield from iter_json_objects(scope.get("logRecords"))
+
+
+def _otlp_string(value: Mapping[str, object]) -> str:
+    raw = value.get("stringValue")
+    if not isinstance(raw, str):
+        raise ValueError("Expected an OTLP string value")
+    return raw
+
+
+def _otlp_int(value: Mapping[str, object]) -> int:
+    raw = value.get("intValue")
+    if isinstance(raw, str):
+        return int(raw)
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    raise ValueError("Expected an OTLP integer value")
+
+
+def _failure_event(record: Mapping[str, object]) -> PipelineFailureEvent | None:
+    event = record.get("eventName")
+    if not isinstance(event, str) or event not in (
+        EVENT_GOL_WORKER_FAILED,
+        EVENT_VISION_STEP_FAILED,
+    ):
+        return None
+
+    attributes = {
+        key: value
+        for attribute in iter_json_objects(record.get("attributes"))
+        if isinstance(key := attribute.get("key"), str)
+        and is_json_object(value := attribute.get("value"))
+    }
+    try:
+        details = PipelineFailureEvent(
+            event=event,
+            code=ErrorCode(_otlp_string(attributes.get(ATTR_ERROR_CODE, {}))),
+            occurrence_id=str(
+                UUID(_otlp_string(attributes.get(ATTR_ERROR_OCCURRENCE_ID, {})))
+            ),
+        )
+        trace_id = _trace_id(record.get("traceId"))
+        if trace_id is not None:
+            details["trace_id"] = trace_id
+        if event == EVENT_VISION_STEP_FAILED:
+            details["phase"] = VisionPhase(
+                _otlp_string(attributes.get(ATTR_VISION_PHASE, {}))
+            )
+            details["attempt"] = _otlp_int(
+                attributes.get(ATTR_PIPELINE_ATTEMPT, {})
+            )
+            retry = attributes.get(ATTR_VISION_RETRY_SCHEDULED, {}).get(
+                "boolValue"
+            )
+            if isinstance(retry, bool):
+                details["retry_scheduled"] = retry
+    except ValueError:
+        return None
+    return details
+
+
 def _pipeline_failure_events(
     lines: Iterable[str],
 ) -> list[PipelineFailureEvent]:
-    """Extracts only catalog values from Collector OTLP JSON log batches."""
+    """Retain the latest catalog events without their bodies or arbitrary attributes."""
     recent: deque[PipelineFailureEvent] = deque(maxlen=24)
     for line in lines:
-        try:
-            envelope = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        for resource in envelope.get("resourceLogs", []):
-            for scope in resource.get("scopeLogs", []):
-                for record in scope.get("logRecords", []):
-                    event = record.get("eventName")
-                    if event not in (
-                        EVENT_GOL_WORKER_FAILED,
-                        EVENT_VISION_STEP_FAILED,
-                    ):
-                        continue
-                    attributes = {
-                        attr["key"]: attr["value"]
-                        for attr in record.get("attributes", [])
-                    }
-                    try:
-                        details = PipelineFailureEvent(
-                            event=event,
-                            code=ErrorCode(
-                                attributes[ATTR_ERROR_CODE]["stringValue"]
-                            ),
-                            occurrence_id=str(
-                                UUID(
-                                    attributes[ATTR_ERROR_OCCURRENCE_ID][
-                                        "stringValue"
-                                    ]
-                                )
-                            ),
-                        )
-                        trace_id = _trace_id(record.get("traceId"))
-                        if trace_id is not None:
-                            details["trace_id"] = trace_id
-                        if event == EVENT_VISION_STEP_FAILED:
-                            details["phase"] = VisionPhase(
-                                attributes[ATTR_VISION_PHASE]["stringValue"]
-                            )
-                            details["attempt"] = int(
-                                attributes[ATTR_PIPELINE_ATTEMPT]["intValue"]
-                            )
-                            retry = attributes.get(
-                                ATTR_VISION_RETRY_SCHEDULED, {}
-                            ).get("boolValue")
-                            if isinstance(retry, bool):
-                                details["retry_scheduled"] = retry
-                    except (KeyError, TypeError, ValueError):
-                        continue
-                    recent.append(details)
+        for record in _collector_log_records(line):
+            if (event := _failure_event(record)) is not None:
+                recent.append(event)
     return list(recent)
 
 
@@ -496,6 +558,68 @@ class ComposeEnvironment:
             ),
         )
 
+    async def run_compose(
+        self, operation: _ProxyOperation, *, override: Path | None = None
+    ) -> str:
+        """Run the isolated proxy startup fixture's fixed Compose operations.
+
+        Startup and port discovery require the fixture's loopback-only file.
+        Logs always use the project's base configuration and tolerate failure.
+
+        Raises:
+            ValueError: The operation or override violates the fixture contract.
+            OSError: The fixture override could not be opened.
+            CommandFailure: Startup or port discovery failed.
+        """
+        try:
+            arguments = _PROXY_COMPOSE_COMMANDS[operation]
+        except KeyError:
+            raise ValueError("Unsupported proxy Compose operation") from None
+
+        options: tuple[str, ...] = ()
+        if operation == "logs":
+            if override is not None:
+                raise ValueError(
+                    "Proxy diagnostics use only the base configuration"
+                )
+        else:
+            if override is None or not override.is_file():
+                raise ValueError("A local loopback port override is required")
+            with override.open("rb") as source:
+                candidate = source.read(len(_PROXY_PORT_OVERRIDE) + 1)
+            if candidate != _PROXY_PORT_OVERRIDE:
+                raise ValueError("Unexpected proxy port override")
+            options = ("--file", str(override))
+
+        return await _run(
+            (*self._command, *options, *arguments),
+            environment=self._environment,
+            check=operation != "logs",
+        )
+
+    async def assert_proxy_configuration(self) -> None:
+        """Verify the prepared proxy volumes are readable with read-only mounts."""
+        mounts = tuple(
+            argument
+            for category in _PROXY_CONFIGURATION_MOUNTS
+            for argument in (
+                "--volume",
+                f"{self._config_volume}-{category}:/config/{category}:ro",
+            )
+        )
+        await _run(
+            (
+                "docker",
+                "run",
+                "--rm",
+                *mounts,
+                CONFIGURATION_IMAGE,
+                "sh",
+                "-ec",
+                _PROXY_CONFIGURATION_PROBE,
+            )
+        )
+
     async def start_core(self) -> None:
         """Starts the control plane and the selected scenario entry points."""
         print("E2E stage: starting Registry and SpiceDB", flush=True)
@@ -549,7 +673,7 @@ class ComposeEnvironment:
                 {"url": url, "body": body, "method": method}
             ).encode(),
         )
-        return require_mapping(json.loads(output), "identity response")
+        return require_mapping(_JSON.validate_json(output), "identity response")
 
     async def authentication_ready(self) -> bool | None:
         """Wait for the public sign-in path as well as private identity services."""
@@ -851,7 +975,7 @@ class ComposeEnvironment:
             environment=self._environment,
             timeout_seconds=10.0,
         )
-        return json.loads(output)
+        return _JSON.validate_json(output)
 
     async def failure_artifact(self) -> dict[str, object]:
         """Collects operational failure identifiers and bounded SQL data before teardown."""

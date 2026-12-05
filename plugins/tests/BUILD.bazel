@@ -15,7 +15,7 @@ py_test(
     main = "test_mcp_deployment.py",
     legacy_create_init = False,
     data = ["//infrastructure/docker:compose_configuration", "//infrastructure/envoy:configuration"],
-    deps = ["@pip//pyyaml"],
+    deps = ["@pip//pydantic", "@pip//pyyaml"],
 )
 
 py_test(
@@ -31,7 +31,7 @@ py_test(
     srcs = ["test_law_mcp.py"],
     main = "test_law_mcp.py",
     legacy_create_init = False,
-    deps = ["//services/mcp:lib", "@pip//httpx", "@pip//httpx2", "@pip//mcp", "@pip//cryptography"],
+    deps = [":json_assertions", "//services/mcp:lib", "@pip//httpx", "@pip//httpx2", "@pip//mcp", "@pip//cryptography", "@pip//pydantic"],
 )
 
 py_test(
@@ -68,7 +68,7 @@ py_test(
     srcs = ["test_utils_history.py"],
     main = "test_utils_history.py",
     legacy_create_init = False,
-    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
+    deps = [":json_assertions", "//platform/pipeline/src/galadril_pipeline", "//platform/pipeline/src/galadril_pipeline/config", "//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
 )
 
 py_test(
@@ -76,7 +76,7 @@ py_test(
     srcs = ["test_utils_pipeline.py"],
     main = "test_utils_pipeline.py",
     legacy_create_init = False,
-    deps = [":json_assertions", "//plugins:galadril_plugins", "//platform/pipeline/src/galadril_pipeline/config", "//platform/pipeline/src/galadril_pipeline", "@pip//pydantic"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "//platform/pipeline/src/galadril_pipeline/config", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//pydantic"],
 )
 
 py_test(
@@ -95,6 +95,7 @@ py_test(
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
         "//plugins:galadril_plugins",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )
@@ -104,6 +105,20 @@ py_test(
     srcs = ["test_binding_contracts.py"],
     legacy_create_init = False,
     main = "test_binding_contracts.py",
+    deps = [
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "//plugins:galadril_plugins",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "plugin_registry_test",
+    srcs = ["test_plugin_registry.py"],
+    main = "test_plugin_registry.py",
+    legacy_create_init = False,
     deps = [
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
@@ -132,6 +147,18 @@ py_test(
     main = "test_deployment.py",
     deps = [
         ":json_assertions",
+        "//plugins:galadril_plugins",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "service_worker_test",
+    srcs = ["test_service_worker.py"],
+    main = "test_service_worker.py",
+    legacy_create_init = False,
+    deps = [
         "//plugins:galadril_plugins",
         "@pip//pytest",
     ],
@@ -180,7 +207,7 @@ py_test(
     srcs = ["test_utils_oauth.py"],
     main = "test_utils_oauth.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins"],
+    deps = ["//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
 )
 
 py_test(
@@ -204,7 +231,23 @@ py_test(
     srcs = ["test_utils_lifecycle.py"],
     main = "test_utils_lifecycle.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins"],
+    deps = ["//plugins:galadril_plugins", "@pip//httpx"],
+)
+
+py_test(
+    name = "utils_operation_contract_test",
+    srcs = ["test_utils_operation_contract.py"],
+    main = "test_utils_operation_contract.py",
+    legacy_create_init = False,
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
+)
+
+py_test(
+    name = "utils_reply_contract_test",
+    srcs = ["test_utils_reply_contract.py"],
+    main = "test_utils_reply_contract.py",
+    legacy_create_init = False,
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
 )
 
 py_test(
@@ -213,7 +256,7 @@ py_test(
     srcs = ["test_utils_packaging.py"],
     main = "test_utils_packaging.py",
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic"],
 )
 
 py_test(
@@ -222,7 +265,7 @@ py_test(
     main = "test_utils_deployment.py",
     data = ["//infrastructure/docker:compose_configuration", "//infrastructure/kubernetes:configuration", "//infrastructure/kubernetes-overlays:configuration"],
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins", "@pip//pyyaml"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic", "@pip//pyyaml"],
 )
 
 py_test(
@@ -239,7 +282,7 @@ py_test(
     main = "test_document_templates.py",
     data = [":fixture_bundle", "//plugins:law_latex_sources"],
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic"],
 )
 
 py_test(

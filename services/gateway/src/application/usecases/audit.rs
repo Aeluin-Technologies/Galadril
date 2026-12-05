@@ -169,7 +169,8 @@ impl AuditTarget {
         self
     }
 
-    /// Adds bounded, non-sensitive operation metadata to the audit event.
+    /// Attaches operation metadata. The caller supplies a bounded JSON object
+    /// containing no sensitive values.
     pub fn with_details(mut self, details: Value) -> Self {
         self.details = details;
         self
@@ -187,7 +188,13 @@ impl AuditService {
         Self { store }
     }
 
-    /// Persists the attempted outcome before returning an operation guard.
+    /// Persists the attempted outcome before returning an audit operation.
+    /// The caller consumes the operation to persist its terminal outcome.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the details are not a JSON object or the audit
+    /// store cannot append the attempt in this tenant's scope.
     pub async fn begin(
         &self,
         tenant_id: &str,
@@ -222,7 +229,13 @@ impl AuditService {
         Ok(operation)
     }
 
-    /// Lists bounded tenant audit history through PostgreSQL RLS.
+    /// Lists audit history within the store's tenant scope. The requested
+    /// limit is clamped to `1..=100`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the store cannot query or decode the tenant's
+    /// audit history.
     pub async fn list(
         &self,
         tenant_id: &str,
@@ -235,7 +248,8 @@ impl AuditService {
     }
 }
 
-/// Owns immutable identity shared by one attempt and terminal outcome.
+/// Owns the correlation identity shared by one attempt and terminal outcome.
+/// Terminal failures and denials take stable reason codes without caller data.
 pub struct AuditOperation {
     store: Arc<dyn AuditStore>,
     event: NewAuditEvent,
@@ -280,16 +294,29 @@ impl AuditOperation {
     }
 
     /// Persists successful completion of the operation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the audit store cannot append the terminal event.
+    /// The domain operation may already have committed when this fails.
     pub async fn succeeded(mut self) -> Result<()> {
         self.record(AuditOutcome::Succeeded, None).await
     }
 
     /// Persists a dependency or domain failure without sensitive payloads.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the audit store cannot append the failure event.
     pub async fn failed(mut self, failure_kind: &str) -> Result<()> {
         self.record(AuditOutcome::Failed, Some(failure_kind)).await
     }
 
     /// Persists a fail-closed identity or authorization denial.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the audit store cannot append the denial event.
     pub async fn denied(mut self, failure_kind: &str) -> Result<()> {
         self.record(AuditOutcome::Denied, Some(failure_kind)).await
     }

@@ -22,7 +22,11 @@ from clients import (
     RegistryFixtures,
     vision_runtime_ready,
 )
-from gateway_scenario import GatewayScenario, _field, _string
+from gateway_scenario import (
+    GatewayScenario,
+    require_graphql_object_field,
+    require_nonempty_string_field,
+)
 from gol_authoring import gol_access, publish_gol_source
 from pipeline_definition import pipeline_fixture
 
@@ -215,8 +219,12 @@ async def provision_pipeline(
             "message": "Create deterministic E2E pipeline",
         },
     )
-    created_pipeline = _field(pipeline_data, "createPipeline")
-    head_revision = _string(created_pipeline, "headRevisionId")
+    created_pipeline = require_graphql_object_field(
+        pipeline_data, "createPipeline"
+    )
+    head_revision = require_nonempty_string_field(
+        created_pipeline, "headRevisionId"
+    )
     assert created_pipeline.get("ownerId") == UPLOADER_ID
 
     if review is not None:
@@ -267,8 +275,9 @@ async def provision_pipeline(
                 ),
             },
         )
-        head_revision = _string(
-            _field(revised_data, "updatePipeline"), "headRevisionId"
+        head_revision = require_nonempty_string_field(
+            require_graphql_object_field(revised_data, "updatePipeline"),
+            "headRevisionId",
         )
         with pytest.raises(AssertionError, match="GraphQL operation failed"):
             await gateway.execute(
@@ -307,7 +316,7 @@ async def provision_pipeline(
                 "head": head_revision,
             },
         )
-        head_revision = _string(bound, "bindGolOntology")
+        head_revision = require_nonempty_string_field(bound, "bindGolOntology")
 
     # Binding GOL puts the pipeline under Registry's authoring workflow.
     for operation in ("approve", "publish", "deploy"):
@@ -329,10 +338,16 @@ async def provision_pipeline(
                 "head": head_revision,
             },
         )
-        published_pipeline = _field(published_data, "authorPipeline")
-        head_revision = _string(published_pipeline, "headRevisionId")
+        published_pipeline = require_graphql_object_field(
+            published_data, "authorPipeline"
+        )
+        head_revision = require_nonempty_string_field(
+            published_pipeline, "headRevisionId"
+        )
     assert published_pipeline.get("lifecycle") == "deployed"
-    published_revision = _string(published_pipeline, "publishedRevisionId")
+    published_revision = require_nonempty_string_field(
+        published_pipeline, "publishedRevisionId"
+    )
     assert head_revision != published_revision
     registry = RegistryFixtures()
     try:
@@ -400,8 +415,11 @@ async def retire_pipeline(
         "query($id:String!){golOntologyWorkspace(ontologyId:$id){summary{sourceRevision}}}",
         {"id": ONTOLOGY_ID},
     )
-    expected = _string(
-        _field(_field(workspace, "golOntologyWorkspace"), "summary"),
+    expected = require_nonempty_string_field(
+        require_graphql_object_field(
+            require_graphql_object_field(workspace, "golOntologyWorkspace"),
+            "summary",
+        ),
         "sourceRevision",
     )
     retired_ontology = await gateway.execute(
@@ -409,4 +427,7 @@ async def retire_pipeline(
         "mutation($id:String!,$expected:String!){deleteGolOntology(ontologyId:$id,expectedRevision:$expected){revision}}",
         {"id": ONTOLOGY_ID, "expected": expected},
     )
-    assert _string(_field(retired_ontology, "deleteGolOntology"), "revision")
+    assert require_nonempty_string_field(
+        require_graphql_object_field(retired_ontology, "deleteGolOntology"),
+        "revision",
+    )

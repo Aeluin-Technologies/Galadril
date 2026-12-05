@@ -25,11 +25,15 @@ class Context:
         self.fail_close = False
         self.close_calls = 0
         self.token_count = 4
+        self.decode_prefix: Callable[[list[int]], bytes] = bytes
 
     def tokenize(
         self, text: bytes, *, add_bos: bool = True, special: bool = False
     ) -> list[int]:
         return list(range(self.token_count))
+
+    def detokenize(self, tokens: list[int]) -> bytes:
+        return self.decode_prefix(tokens)
 
     def embed(
         self, text: str, *, normalize: bool = False, truncate: bool = True
@@ -314,6 +318,94 @@ def test_context_and_token_output_budgets_precede_native_inference(
             )
         )
     assert context.inputs == []
+
+
+def test_contextual_offsets_keep_bos_and_split_utf8_code_points(
+    model: LoadModel,
+) -> None:
+    instance, context = model([], "tokens")
+
+    def decode_prefix(tokens: list[int]) -> bytes:
+        return "éa".encode()[: len(tokens) - 1]
+
+    context.decode_prefix = decode_prefix
+
+    assert instance.token_byte_offsets("éa") == (0, 0, 1, 2, 3)
+    assert context.inputs == []
+
+
+@pytest.mark.parametrize(
+    ("text", "mode", "token_count", "message"),
+    [
+        ("é" * 65537, "tokens", 4, "Invalid text"),
+        ("appeal", "pooled", 4, "contextual-token"),
+        ("appeal", "tokens", 2049, "memory budget"),
+    ],
+    ids=("byte-budget", "pooled-profile", "token-budget"),
+)
+def test_contextual_offsets_enforce_profile_and_budgets(
+    model: LoadModel,
+    text: str,
+    mode: str,
+    token_count: int,
+    message: str,
+) -> None:
+    instance, context = model([], mode)
+    context.token_count = token_count
+
+    with pytest.raises(SchemaValidationError, match=message):
+        instance.token_byte_offsets(text)
+    assert context.inputs == []
+
+
+def test_contextual_offsets_hold_native_access_until_decoding_finishes(
+    model: LoadModel,
+) -> None:
+    instance, context = model([], "tokens")
+    decoding = Event()
+    resume = Event()
+    retiring = Event()
+
+    def decode_prefix(tokens: list[int]) -> bytes:
+        decoding.set()
+        assert resume.wait(timeout=10), "token decoding did not resume"
+        assert context.close_calls == 0
+        return b"law"[: len(tokens) - 1]
+
+    def cleanup() -> None:
+        retiring.set()
+        instance.cleanup()
+
+    context.decode_prefix = decode_prefix
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        offsets = executor.submit(instance.token_byte_offsets, "law")
+        try:
+            assert decoding.wait(timeout=5), "token decoding did not start"
+            retired = executor.submit(cleanup)
+            assert retiring.wait(timeout=5), "cleanup did not start"
+        finally:
+            resume.set()
+
+        assert offsets.result(timeout=5) == (0, 0, 1, 2, 3)
+        retired.result(timeout=5)
+        assert context.close_calls == 1
+
+    with pytest.raises(ModelLoadError, match="uninitialized"):
+        instance.token_byte_offsets("law")
+
+
+def test_contextual_offsets_require_the_full_source_bytes(
+    model: LoadModel,
+) -> None:
+    instance, context = model([], "tokens")
+
+    def truncated_prefix(tokens: list[int]) -> bytes:
+        return b"la"[: len(tokens) - 1]
+
+    context.decode_prefix = truncated_prefix
+
+    with pytest.raises(SchemaValidationError, match="source bytes"):
+        instance.token_byte_offsets("law")
 
 
 def test_late_chunking_rejects_missing_tokens_and_invalid_spans(

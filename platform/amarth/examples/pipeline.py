@@ -123,7 +123,7 @@ def run_pipeline() -> None:
             "embedding": frame["embedding"].iloc[:-lag].to_list(),
         }
     )
-    effect_dag: nx.DiGraph[str] = nx.DiGraph()
+    effect_dag: nx.DiGraph[Hashable] = nx.DiGraph()
     effect_dag.add_edge("feature_X", "outcome_Y", **direct_edge)
 
     classic = DowhyEstimator(strict_dag=True).estimate_effect(

@@ -3,11 +3,14 @@ use galadril_document_compiler::delegation::{
     Action, AuthorizationRequest, Grant, TemplatePolicy,
 };
 use galadril_document_compiler::domain::{MAX_PDF_BYTES, Scope, validate_id};
-use galadril_document_compiler::tools::plugin_template_id;
+use galadril_document_compiler::tools::{
+    PluginTemplate, TemplateOperation, plugin_template_id,
+};
 use sha2::Digest as _;
 
 use super::*;
 use crate::application::ports::access_store::AccessTuple;
+use crate::application::ports::document_compiler::DocumentCompiler;
 
 pub struct CompiledArtifact<'a> {
     pub id: &'a str,
@@ -19,11 +22,11 @@ pub struct CompiledArtifact<'a> {
 /// Compiler authority is shared by chat generations and authenticated MCP
 /// sessions.
 pub struct CompilerExecution {
-    pub grant: Grant,
+    grant: Grant,
     context: QueryContext,
     project_id: Option<String>,
     execution_context: Option<String>,
-    generation: Option<Record>,
+    is_chat_generation: bool,
     temporary: bool,
 }
 
@@ -37,6 +40,29 @@ impl CompilerExecution {
     }
 }
 
+/// Validate request shape before joining the bounded archive queue.
+async fn admit_archive_jobs<'a>(
+    limit: &'a tokio::sync::Semaphore,
+    jobs: &[String],
+) -> Result<tokio::sync::SemaphorePermit<'a>> {
+    ensure!(
+        (2..=8).contains(&jobs.len()),
+        "Batch archives require two to eight documents"
+    );
+    let unique: std::collections::BTreeSet<&str> =
+        jobs.iter().map(String::as_str).collect();
+    ensure!(unique.len() == jobs.len(), "Duplicate compilation job");
+    for job in jobs {
+        validate_id(job, 64)?;
+    }
+    Ok(limit.acquire().await?)
+}
+
+fn compiled_artifact_response(file: Record, session: Option<&str>) -> Value {
+    let download = download_projection(&file, session);
+    json!({"file":file_projection(file),"download":download})
+}
+
 impl PengoloService {
     /// Resolves the persisted delegation before accepting any compiler claims.
     pub async fn authorize_compiler(
@@ -44,14 +70,23 @@ impl PengoloService {
         capability: &str,
         request: &AuthorizationRequest,
     ) -> Result<Grant> {
+        let scope = self.compiler_context(capability).await?;
+        self.authorize_compiler_execution(&scope, request).await
+    }
+
+    /// Keep identity, current request facts and generation from the same
+    /// authoritative delegation read.
+    async fn compiler_context(
+        &self,
+        capability: &str,
+    ) -> Result<CompilerExecution> {
         ensure!(capability.len() == 64, "Invalid compiler delegation");
         let (tenant, generation, temporary) =
             self.store.resolve_capability(capability).await?;
-        let mut context: QueryContext = serde_json::from_value(
+        let mut context = QueryContext::deserialize(
             generation
                 .data
                 .get("authorization")
-                .cloned()
                 .context("Missing authorization context")?,
         )?;
         context.hour_utc = chrono::Timelike::hour(&chrono::Utc::now()).into();
@@ -80,25 +115,21 @@ impl PengoloService {
             })
             .map(|project| project.id);
         let grant = Grant {
-            tenant: tenant.clone(),
+            tenant,
             actor: generation.owner_id.clone(),
             generation: generation.id.clone(),
             project,
-            temporary_session: temporary.then(|| chat.id.clone()),
+            temporary_session: temporary.then_some(chat.id),
             bindings: Default::default(),
         };
-        self.authorize_compiler_execution(
-            &CompilerExecution {
-                grant,
-                context,
-                project_id: generation.project_id.clone(),
-                execution_context: execution,
-                generation: Some(generation),
-                temporary,
-            },
-            request,
-        )
-        .await
+        Ok(CompilerExecution {
+            grant,
+            context,
+            project_id: generation.project_id.clone(),
+            execution_context: execution,
+            is_chat_generation: true,
+            temporary,
+        })
     }
 
     /// External clients reuse project IAM and vault binding without
@@ -137,7 +168,7 @@ impl PengoloService {
             context: actor.context.clone(),
             project_id: project_id.map(str::to_owned),
             execution_context: execution,
-            generation: None,
+            is_chat_generation: false,
             temporary: false,
         })
     }
@@ -149,14 +180,13 @@ impl PengoloService {
         request: &AuthorizationRequest,
     ) -> Result<Grant> {
         let actor = scope.actor();
-        self.verify(&actor).await?;
-        let tenant = actor.tenant;
-        let execution = &scope.execution_context;
-        let temporary = scope.temporary;
-        let mut grant = scope.grant.clone();
-        if let Some(project) = grant.project.as_deref() {
+        if let Some(project) = scope.project_id.as_deref() {
             self.project(&actor, project).await?;
+        } else {
+            self.verify(&actor).await?;
         }
+
+        let mut grant = scope.grant.clone();
         let Some(policy) = &request.template else {
             ensure!(
                 matches!(request.action, Action::Resolve | Action::PublishPdf),
@@ -166,166 +196,30 @@ impl PengoloService {
         };
         validate_id(&policy.id, 32)?;
         if request.action == Action::Create {
-            ensure!(
-                !temporary &&
-                    (policy.owner == actor.user ||
-                        policy.scope == Scope::Plugin),
-                "Template creation unavailable"
-            );
-            match policy.scope {
-                Scope::Personal => ensure!(
-                    policy.project.is_none() && policy.plugin.is_none(),
-                    "Invalid personal template"
-                ),
-                Scope::Project => {
-                    let project = self
-                        .project(
-                            &actor,
-                            policy
-                                .project
-                                .as_deref()
-                                .context("Project required")?,
-                        )
-                        .await?;
-                    ensure!(
-                        project.owner_id == actor.user,
-                        "Project template editing requires ownership"
-                    );
-                },
-                Scope::Tenant => {
-                    ensure!(
-                        self.auth
-                            .is_authorized(
-                                actor.user,
-                                actor.tenant,
-                                Permission::Manage,
-                                "tenant",
-                                actor.tenant,
-                                Some(actor.context)
-                            )
-                            .await?,
-                        "Tenant template administration denied"
-                    );
-                },
-                Scope::Plugin => {
-                    let plugin =
-                        policy.plugin.as_deref().context("Plugin required")?;
-                    ensure!(
-                        self.auth
-                            .is_authorized(
-                                actor.user,
-                                actor.tenant,
-                                Permission::Use,
-                                "document_plugin",
-                                plugin,
-                                Some(actor.context)
-                            )
-                            .await?,
-                        "Plugin is not enabled for this tenant"
-                    );
-                    let catalog = self.agent.document_templates().await?;
-                    ensure!(catalog.iter().any(|entry| entry.plugin_id == plugin && galadril_document_compiler::tools::plugin_template_id(actor.tenant, plugin, &entry.key) == policy.id), "Plugin template is not installed");
-                },
-            }
-            let tuple =
-                |relation: &str, subject_type: &str, subject_id: &str| {
-                    AccessTuple {
-                        resource_type: "document_template".into(),
-                        resource_id: policy.id.clone(),
-                        relation: relation.into(),
-                        subject_type: subject_type.into(),
-                        subject_id: subject_id.into(),
-                        subject_relation: String::new(),
-                    }
-                };
-            let mut tuples = vec![tuple("parent", "tenant", tenant)];
-            if policy.scope != Scope::Plugin {
-                tuples.push(tuple("owner", "user", &grant.actor));
-            }
-            if let Some(project) = &policy.project {
-                tuples.push(tuple("library", "project", project));
-            }
-            if policy.scope == Scope::Tenant {
-                tuples.push(tuple("tenant_access", "tenant", tenant));
-            }
-            if let Some(plugin) = &policy.plugin {
-                tuples.push(tuple("plugin_source", "document_plugin", plugin));
-            }
-            self.access.set_many(tenant, &tuples, true).await?;
+            self.authorize_template_creation(&actor, scope.temporary, policy)
+                .await?;
+            self.access
+                .set_many(
+                    actor.tenant,
+                    &template_relationships(&actor, policy),
+                    true,
+                )
+                .await?;
         } else {
-            let permission = match request.action {
-                Action::View => Permission::View,
-                Action::Use | Action::Bind => Permission::Use,
-                Action::Edit => Permission::Edit,
-                Action::Publish => Permission::Publish,
-                Action::Delete => Permission::Delete,
-                _ => anyhow::bail!("Unsupported template action"),
-            };
-            ensure!(
-                self.auth
-                    .is_authorized(
-                        actor.user,
-                        actor.tenant,
-                        permission,
-                        "document_template",
-                        &policy.id,
-                        Some(actor.context)
-                    )
-                    .await?,
-                "Template permission denied"
-            );
-            if !policy.owner.is_empty() {
-                validate_scope(&grant, policy)?;
-                if let Some(project) = &policy.project {
-                    self.project(&actor, project).await?;
-                }
-                if let Some(plugin) = &policy.plugin {
-                    ensure!(
-                        self.auth
-                            .is_authorized(
-                                actor.user,
-                                actor.tenant,
-                                Permission::Use,
-                                "document_plugin",
-                                plugin,
-                                Some(actor.context)
-                            )
-                            .await?,
-                        "Plugin no longer enabled"
-                    );
-                    let catalog = self.agent.document_templates().await?;
-                    let published = catalog
-                        .iter()
-                        .find(|entry| {
-                            entry.plugin_id == *plugin &&
-                                plugin_template_id(
-                                    actor.tenant,
-                                    plugin,
-                                    &entry.key,
-                                ) == policy.id
-                        })
-                        .context("Plugin template no longer installed")?;
-                    if let Some(expected) = &published.execution_context {
-                        let actual = execution
-                            .as_deref()
-                            .context("Template requires a project context")?;
-                        if actual != expected {
-                            let catalog = self.agent.capabilities().await?;
-                            ensure!(
-                                &catalog.resolve_execution_context(actual)?.id ==
-                                    expected,
-                                "Template is unavailable in this execution context"
-                            );
-                        }
-                    }
-                }
-            }
+            self.authorize_existing_template(
+                &actor,
+                scope,
+                request.action,
+                policy,
+            )
+            .await?;
         }
+
         if request.action == Action::Bind {
             ensure!(
                 !policy.owner.is_empty() &&
                     policy.scope == Scope::Plugin &&
-                    !temporary,
+                    !scope.temporary,
                 "Bindings require a published plugin template"
             );
             let project_id = grant
@@ -339,8 +233,180 @@ impl PengoloService {
         Ok(grant)
     }
 
-    /// Publication uses the same reservations, checksums, retention, and
-    /// promotion.
+    /// Checks who can create each template scope before writing its
+    /// relationships.
+    async fn authorize_template_creation(
+        &self,
+        actor: &Principal<'_>,
+        temporary_session: bool,
+        policy: &TemplatePolicy,
+    ) -> Result<()> {
+        ensure!(
+            !temporary_session &&
+                (policy.owner == actor.user ||
+                    policy.scope == Scope::Plugin),
+            "Template creation unavailable"
+        );
+        match policy.scope {
+            Scope::Personal => ensure!(
+                policy.project.is_none() && policy.plugin.is_none(),
+                "Invalid personal template"
+            ),
+            Scope::Project => {
+                let project = self
+                    .project(
+                        actor,
+                        policy
+                            .project
+                            .as_deref()
+                            .context("Project required")?,
+                    )
+                    .await?;
+                ensure!(
+                    project.owner_id == actor.user,
+                    "Project template editing requires ownership"
+                );
+            },
+            Scope::Tenant => {
+                ensure!(
+                    self.auth
+                        .is_authorized(
+                            actor.user,
+                            actor.tenant,
+                            Permission::Manage,
+                            "tenant",
+                            actor.tenant,
+                            Some(actor.context)
+                        )
+                        .await?,
+                    "Tenant template administration denied"
+                );
+            },
+            Scope::Plugin => {
+                let plugin =
+                    policy.plugin.as_deref().context("Plugin required")?;
+                ensure!(
+                    self.auth
+                        .is_authorized(
+                            actor.user,
+                            actor.tenant,
+                            Permission::Use,
+                            "document_plugin",
+                            plugin,
+                            Some(actor.context)
+                        )
+                        .await?,
+                    "Plugin is not enabled for this tenant"
+                );
+                let catalog = self.agent.document_templates().await?;
+                ensure!(
+                    catalog.iter().any(|entry| entry.plugin_id == plugin &&
+                        plugin_template_id(
+                            actor.tenant,
+                            plugin,
+                            &entry.key
+                        ) == policy.id),
+                    "Plugin template is not installed"
+                );
+            },
+        }
+        Ok(())
+    }
+
+    /// Checks both the template relationship and its current source scope.
+    async fn authorize_existing_template(
+        &self,
+        actor: &Principal<'_>,
+        scope: &CompilerExecution,
+        action: Action,
+        policy: &TemplatePolicy,
+    ) -> Result<()> {
+        let permission = match action {
+            Action::View => Permission::View,
+            Action::Use | Action::Bind => Permission::Use,
+            Action::Edit => Permission::Edit,
+            Action::Publish => Permission::Publish,
+            Action::Delete => Permission::Delete,
+            _ => anyhow::bail!("Unsupported template action"),
+        };
+        ensure!(
+            self.auth
+                .is_authorized(
+                    actor.user,
+                    actor.tenant,
+                    permission,
+                    "document_template",
+                    &policy.id,
+                    Some(actor.context)
+                )
+                .await?,
+            "Template permission denied"
+        );
+        if !policy.owner.is_empty() {
+            validate_scope(&scope.grant, policy)?;
+            if let Some(project) = &policy.project {
+                self.project(actor, project).await?;
+            }
+            if let Some(plugin) = policy.plugin.as_deref() {
+                self.authorize_published_template(
+                    actor,
+                    plugin,
+                    &policy.id,
+                    scope.execution_context.as_deref(),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolves plugin identity in the installed catalog and checks the
+    /// execution context declared by that catalog.
+    async fn authorize_published_template(
+        &self,
+        actor: &Principal<'_>,
+        plugin: &str,
+        template_id: &str,
+        execution: Option<&str>,
+    ) -> Result<()> {
+        ensure!(
+            self.auth
+                .is_authorized(
+                    actor.user,
+                    actor.tenant,
+                    Permission::Use,
+                    "document_plugin",
+                    plugin,
+                    Some(actor.context)
+                )
+                .await?,
+            "Plugin no longer enabled"
+        );
+        let catalog = self.agent.document_templates().await?;
+        let published = catalog
+            .iter()
+            .find(|entry| {
+                entry.plugin_id == plugin &&
+                    plugin_template_id(actor.tenant, plugin, &entry.key) ==
+                        template_id
+            })
+            .context("Plugin template no longer installed")?;
+        if let Some(expected) = &published.execution_context {
+            let actual =
+                execution.context("Template requires a project context")?;
+            if actual != expected {
+                let catalog = self.agent.capabilities().await?;
+                ensure!(
+                    &catalog.resolve_execution_context(actual)?.id == expected,
+                    "Template is unavailable in this execution context"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Publishes a compiler result for the chat generation named by the
+    /// verified delegation.
     pub async fn save_compiled_artifact(
         &self,
         actor: &Principal<'_>,
@@ -348,14 +414,21 @@ impl PengoloService {
         capability: &str,
         artifact: CompiledArtifact<'_>,
     ) -> Result<Value> {
-        self.authorize_compiler(
-            capability,
-            &AuthorizationRequest {
-                action: Action::PublishPdf,
-                template: None,
-            },
-        )
-        .await?;
+        let grant = self
+            .authorize_compiler(
+                capability,
+                &AuthorizationRequest {
+                    action: Action::PublishPdf,
+                    template: None,
+                },
+            )
+            .await?;
+        ensure!(
+            grant.tenant == actor.tenant &&
+                grant.actor == actor.user &&
+                grant.generation == generation.id,
+            "Compiler delegation scope changed"
+        );
         self.save_generated_artifact(actor, generation, artifact)
             .await
     }
@@ -411,7 +484,7 @@ impl PengoloService {
             context: actor.context.clone(),
             project_id: generation.project_id.clone(),
             execution_context: execution,
-            generation: Some(generation.clone()),
+            is_chat_generation: true,
             temporary,
         };
         self.publish_compiler_artifact(
@@ -426,17 +499,55 @@ impl PengoloService {
         .await
     }
 
+    /// Checks current project and generation authority independently of the
+    /// output library. A private project's output may live in the owner's
+    /// personal library.
+    async fn authorize_compiler_origin(
+        &self,
+        actor: &Principal<'_>,
+        scope: &CompilerExecution,
+    ) -> Result<()> {
+        if scope.is_chat_generation {
+            let generation = self
+                .store
+                .get(
+                    actor.tenant,
+                    Collection::Generation,
+                    &scope.grant.generation,
+                    scope.temporary,
+                )
+                .await?
+                .context("Generation unavailable")?;
+            ensure!(
+                generation.owner_id == actor.user &&
+                    generation.project_id == scope.project_id &&
+                    matches!(
+                        generation.data.get("status").and_then(Value::as_str),
+                        Some("pending" | "running")
+                    ),
+                "Compiler generation is no longer active in this scope"
+            );
+            self.authorize_generation(actor, &generation, scope.temporary)
+                .await?;
+        } else if let Some(project) = scope.project_id.as_deref() {
+            self.project(actor, project).await?;
+        } else {
+            self.verify(actor).await?;
+        }
+        Ok(())
+    }
+
     /// Publication shares checksums, retention and live IAM across MCP and
-    /// chat callers.
+    /// chat callers. Origin authority is required for ready-file replay and
+    /// rechecked after staging, before promotion.
     pub async fn publish_compiler_artifact(
         &self,
         scope: &CompilerExecution,
         artifact: CompiledArtifact<'_>,
     ) -> Result<Value> {
         use sha2::{Digest, Sha256};
-        let actor = scope.actor();
-        self.verify(&actor).await?;
-        let actor = &actor;
+        let actor = &scope.actor();
+        self.authorize_compiler_origin(actor, scope).await?;
         let CompiledArtifact {
             id: job,
             name,
@@ -449,7 +560,7 @@ impl PengoloService {
         let extension =
             validate_upload(name, mime, i64::try_from(pdf.len())?)?;
         let temporary = scope.temporary;
-        let session = scope.grant.temporary_session.clone();
+        let session = scope.grant.temporary_session.as_deref();
         let private = scope.execution_context.is_some();
         let project_id = if private {
             None
@@ -472,7 +583,7 @@ impl PengoloService {
             .to_owned();
         let checksum = base64::engine::general_purpose::STANDARD
             .encode(Sha256::digest(&pdf));
-        let key = if let Some(session) = &session {
+        let key = if let Some(session) = session {
             format!(
                 "{}/temporary/{}/{session}/{id}.{extension}",
                 actor.tenant,
@@ -510,48 +621,28 @@ impl PengoloService {
                     record.data.get("originalName"),
             "Compilation publication conflict"
         );
-        if file.data.get("status").and_then(Value::as_str) == Some("ready") {
-            self.authorize_record(actor, &file).await?;
-            if scope.generation.is_some() {
-                self.store
-                    .record_generated_file(
-                        actor.tenant,
-                        &scope.grant.generation,
-                        temporary,
-                        &file.id,
-                    )
-                    .await?;
-            }
-            return Ok(
-                json!({"file":file_projection(file.clone()),"download":download_projection(&file,session.as_deref())}),
-            );
-        }
-        self.objects
-            .write_staging(
-                &staged_file(actor.tenant, &file)?,
-                axum::body::Bytes::from(pdf),
-            )
-            .await?;
-        self.verify(actor).await?;
-        if let Some(generation) = &scope.generation {
-            self.authorize_generation(actor, generation, temporary)
+        let ready =
+            file.data.get("status").and_then(Value::as_str) == Some("ready");
+        let file = if ready {
+            file
+        } else {
+            let staged = staged_file(actor.tenant, &file)?;
+            self.objects
+                .write_staging(&staged, axum::body::Bytes::from(pdf))
                 .await?;
-        }
-        if let Some(project) = &scope.grant.project {
-            self.project(actor, project).await?;
-        }
-        let file = self
-            .store
-            .promote_file(
-                actor.tenant,
-                &file,
-                temporary,
-                &staged_file(actor.tenant, &file)?,
-                self.objects.as_ref(),
-            )
-            .await?;
+            self.authorize_compiler_origin(actor, scope).await?;
+            self.store
+                .promote_file(
+                    actor.tenant,
+                    &file,
+                    temporary,
+                    &staged,
+                    self.objects.as_ref(),
+                )
+                .await?
+        };
         self.authorize_record(actor, &file).await?;
-        if scope.generation.is_some() {
+        if scope.is_chat_generation {
             self.store
                 .record_generated_file(
                     actor.tenant,
@@ -561,11 +652,42 @@ impl PengoloService {
                 )
                 .await?;
         }
-        tracing::info!(event.name = "document_compiler.pdf.published");
-        Ok(
-            json!({"file":file_projection(file.clone()),"download":download_projection(&file,session.as_deref())}),
-        )
+        if !ready {
+            tracing::info!(event.name = "document_compiler.pdf.published");
+        }
+        Ok(compiled_artifact_response(file, session))
     }
+}
+
+/// Builds the access relationships of an authorized template creation.
+fn template_relationships(
+    actor: &Principal<'_>,
+    policy: &TemplatePolicy,
+) -> Vec<AccessTuple> {
+    let tenant = actor.tenant;
+    let tuple =
+        |relation: &str, subject_type: &str, subject_id: &str| AccessTuple {
+            resource_type: "document_template".into(),
+            resource_id: policy.id.clone(),
+            relation: relation.into(),
+            subject_type: subject_type.into(),
+            subject_id: subject_id.into(),
+            subject_relation: String::new(),
+        };
+    let mut tuples = vec![tuple("parent", "tenant", tenant)];
+    if policy.scope != Scope::Plugin {
+        tuples.push(tuple("owner", "user", actor.user));
+    }
+    if let Some(project) = &policy.project {
+        tuples.push(tuple("library", "project", project));
+    }
+    if policy.scope == Scope::Tenant {
+        tuples.push(tuple("tenant_access", "tenant", tenant));
+    }
+    if let Some(plugin) = &policy.plugin {
+        tuples.push(tuple("plugin_source", "document_plugin", plugin));
+    }
+    tuples
 }
 
 /// Personal and project content cannot be widened through a shared generation.
@@ -584,90 +706,43 @@ fn validate_scope(grant: &Grant, policy: &TemplatePolicy) -> Result<()> {
     Ok(())
 }
 
+struct TemplateExport {
+    template_id: String,
+    version: String,
+    paths: Vec<String>,
+    name: String,
+}
+
 static ARCHIVE_LIMIT: std::sync::OnceLock<tokio::sync::Semaphore> =
     std::sync::OnceLock::new();
 
 impl PengoloService {
-    async fn compiler_actor(
-        &self,
-        token: &str,
-    ) -> Result<(String, Record, bool, QueryContext)> {
-        let (tenant, generation, temporary) =
-            self.store.resolve_capability(token).await?;
-        let context = serde_json::from_value(
-            generation
-                .data
-                .get("authorization")
-                .cloned()
-                .context("Missing authorization context")?,
-        )?;
-        Ok((tenant, generation, temporary, context))
-    }
-
     pub async fn compiler_templates(
         &self,
         token: &str,
-        compiler: &dyn crate::application::ports::document_compiler::DocumentCompiler,
-        operation: galadril_document_compiler::tools::TemplateOperation,
+        compiler: &dyn DocumentCompiler,
+        operation: TemplateOperation,
     ) -> Result<Value> {
         let scope = self.compiler_context(token).await?;
         self.compiler_templates_execution(&scope, token, compiler, operation)
             .await
     }
 
-    async fn compiler_context(
-        &self,
-        token: &str,
-    ) -> Result<CompilerExecution> {
-        let (tenant, generation, temporary, context) =
-            self.compiler_actor(token).await?;
-        let actor = Principal {
-            tenant: &tenant,
-            user: &generation.owner_id,
-            context: &context,
-        };
-        self.authorize_generation(&actor, &generation, temporary)
-            .await?;
-        let execution = match &generation.project_id {
-            Some(id) => execution_context(&self.project(&actor, id).await?)?,
-            None => None,
-        };
-        let grant = self
-            .authorize_compiler(
-                token,
-                &AuthorizationRequest {
-                    action: Action::Resolve,
-                    template: None,
-                },
-            )
-            .await?;
-        Ok(CompilerExecution {
-            grant,
-            context,
-            project_id: generation.project_id.clone(),
-            execution_context: execution,
-            generation: Some(generation),
-            temporary,
-        })
-    }
-
+    /// Routes a scoped compiler operation after live authorization of its
+    /// workspace or chat origin.
     pub async fn compiler_templates_execution(
         &self,
         scope: &CompilerExecution,
         token: &str,
-        compiler: &dyn crate::application::ports::document_compiler::DocumentCompiler,
-        operation: galadril_document_compiler::tools::TemplateOperation,
+        compiler: &dyn DocumentCompiler,
+        operation: TemplateOperation,
     ) -> Result<Value> {
-        use galadril_document_compiler::tools::TemplateOperation;
         let actor = scope.actor();
-        self.verify(&actor).await?;
-        let tenant = actor.tenant.to_owned();
-        let context = actor.context;
-        let execution = scope.execution_context.clone();
-        let execution = match execution {
+        self.authorize_compiler_origin(&actor, scope).await?;
+        let execution = match scope.execution_context.as_deref() {
             Some(execution) => registered_context(
                 &self.agent.capabilities().await?,
-                Some(&execution),
+                Some(execution),
             )?,
             None => None,
         };
@@ -702,11 +777,11 @@ impl PengoloService {
                         .auth
                         .is_authorized(
                             actor.user,
-                            &tenant,
+                            actor.tenant,
                             Permission::Use,
                             "document_plugin",
                             &item.plugin_id,
-                            Some(context),
+                            Some(actor.context),
                         )
                         .await?;
                     items.push(json!({"plugin_id":item.plugin_id,"plugin_version":item.plugin_version,"key":item.key,"name":item.template.name,"enabled":enabled}));
@@ -718,11 +793,11 @@ impl PengoloService {
                     self.auth
                         .is_authorized(
                             actor.user,
-                            &tenant,
+                            actor.tenant,
                             Permission::Manage,
                             "tenant",
-                            &tenant,
-                            Some(context)
+                            actor.tenant,
+                            Some(actor.context)
                         )
                         .await?,
                     "Plugin administration denied"
@@ -740,75 +815,26 @@ impl PengoloService {
                     resource_id: plugin_id.clone(),
                     relation: relation.into(),
                     subject_type: "tenant".into(),
-                    subject_id: tenant.clone(),
+                    subject_id: actor.tenant.into(),
                     subject_relation: String::new(),
                 };
-                self.access.set(&tenant, &tuple("parent"), true).await?;
-                self.access.set(&tenant, &tuple("enabled"), enabled).await?;
+                self.access
+                    .set(actor.tenant, &tuple("parent"), true)
+                    .await?;
+                self.access
+                    .set(actor.tenant, &tuple("enabled"), enabled)
+                    .await?;
                 Ok(json!({"enabled":enabled}))
             },
             TemplateOperation::List { after } => {
-                for item in self.agent.document_templates().await? {
-                    if item.execution_context.is_some() &&
-                        item.execution_context != execution
-                    {
-                        continue;
-                    }
-
-                    if !self
-                        .auth
-                        .is_authorized(
-                            actor.user,
-                            &tenant,
-                            Permission::Use,
-                            "document_plugin",
-                            &item.plugin_id,
-                            Some(context),
-                        )
-                        .await?
-                    {
-                        continue;
-                    }
-                    let mut template = item.template;
-                    template.id = Some(plugin_template_id(
-                        &tenant,
-                        &item.plugin_id,
-                        &item.key,
-                    ));
-                    template.scope = Scope::Plugin;
-                    template.plugin = Some(item.plugin_id);
-                    template.project = None;
-                    match compiler
-                        .templates(token, TemplateOperation::Put { template })
-                        .await
-                    {
-                        Ok(reference) => {
-                            let id = reference
-                                .get("template_id")
-                                .and_then(Value::as_str)
-                                .context("Invalid plugin template")?;
-                            let version = reference
-                                .get("version")
-                                .and_then(Value::as_str)
-                                .context("Invalid plugin revision")?;
-                            compiler
-                                .templates(
-                                    token,
-                                    TemplateOperation::Publish {
-                                        template_id: id.into(),
-                                        version: version.into(),
-                                    },
-                                )
-                                .await?;
-                        },
-                        Err(_) => tracing::warn!(
-                            event.name = "document_compiler.plugin.template_unavailable"
-                        ),
-                    }
-                }
-                compiler
-                    .templates(token, TemplateOperation::List { after })
-                    .await
+                self.list_compiler_templates(
+                    &actor,
+                    execution.as_deref(),
+                    token,
+                    compiler,
+                    after,
+                )
+                .await
             },
             TemplateOperation::Put { template } => {
                 ensure!(
@@ -826,41 +852,15 @@ impl PengoloService {
                 paths,
                 name,
             } => {
-                let _permit = ARCHIVE_LIMIT
-                    .get_or_init(|| tokio::sync::Semaphore::new(2))
-                    .acquire()
-                    .await?;
-                ensure!(
-                    !paths.is_empty() && paths.len() <= 64,
-                    "Invalid export selection"
-                );
-                let template =
-                    compiler.template(token, &template_id, &version).await?;
-                let mut archive =
-                    galadril_document_compiler::archive::Archive::new();
-                for path in &paths {
-                    let asset = template
-                        .assets
-                        .iter()
-                        .find(|asset| asset.path == *path)
-                        .context("Export file unavailable")?;
-                    archive.add(path, &asset.data)?;
-                }
-                let identity = format!(
-                    "{:x}",
-                    sha2::Sha256::digest(serde_json::to_vec(&(
+                self.export_compiler_template(
+                    scope,
+                    token,
+                    compiler,
+                    TemplateExport {
                         template_id,
                         version,
-                        paths
-                    ))?)
-                );
-                self.publish_compiler_artifact(
-                    scope,
-                    CompiledArtifact {
-                        id: &identity,
-                        name: &name,
-                        mime: "application/zip",
-                        bytes: archive.finish()?,
+                        paths,
+                        name,
                     },
                 )
                 .await
@@ -869,10 +869,152 @@ impl PengoloService {
         }
     }
 
+    /// Reconciles only installed templates visible to the current scope.
+    async fn list_compiler_templates(
+        &self,
+        actor: &Principal<'_>,
+        execution: Option<&str>,
+        token: &str,
+        compiler: &dyn DocumentCompiler,
+        after: String,
+    ) -> Result<Value> {
+        for item in self.agent.document_templates().await? {
+            if item.execution_context.is_some() &&
+                item.execution_context.as_deref() != execution
+            {
+                continue;
+            }
+
+            if !self
+                .auth
+                .is_authorized(
+                    actor.user,
+                    actor.tenant,
+                    Permission::Use,
+                    "document_plugin",
+                    &item.plugin_id,
+                    Some(actor.context),
+                )
+                .await?
+            {
+                continue;
+            }
+            self.sync_installed_compiler_template(
+                actor, item, token, compiler,
+            )
+            .await?;
+        }
+        compiler
+            .templates(token, TemplateOperation::List { after })
+            .await
+    }
+
+    /// Publishes the exact installed template revision returned by the
+    /// compiler. A failed upsert does not hide the rest of the catalog.
+    async fn sync_installed_compiler_template(
+        &self,
+        actor: &Principal<'_>,
+        item: PluginTemplate,
+        token: &str,
+        compiler: &dyn DocumentCompiler,
+    ) -> Result<()> {
+        let mut template = item.template;
+        let id = plugin_template_id(actor.tenant, &item.plugin_id, &item.key);
+        template.id = Some(id.clone());
+        template.scope = Scope::Plugin;
+        template.plugin = Some(item.plugin_id);
+        template.project = None;
+        match compiler
+            .templates(token, TemplateOperation::Put { template })
+            .await
+        {
+            Ok(reference) => {
+                ensure!(
+                    reference.get("template_id").and_then(Value::as_str) ==
+                        Some(id.as_str()),
+                    "Compiler returned a different plugin template"
+                );
+                let version = reference
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .context("Invalid plugin revision")?;
+                compiler
+                    .templates(
+                        token,
+                        TemplateOperation::Publish {
+                            template_id: id,
+                            version: version.into(),
+                        },
+                    )
+                    .await?;
+            },
+            Err(_) => tracing::warn!(
+                event.name = "document_compiler.plugin.template_unavailable"
+            ),
+        }
+        Ok(())
+    }
+
+    /// Resolves an authorized compiler revision and copies the selected
+    /// assets into a bounded archive.
+    async fn export_compiler_template(
+        &self,
+        scope: &CompilerExecution,
+        token: &str,
+        compiler: &dyn DocumentCompiler,
+        export: TemplateExport,
+    ) -> Result<Value> {
+        let TemplateExport {
+            template_id,
+            version,
+            paths,
+            name,
+        } = export;
+        ensure!(
+            !paths.is_empty() && paths.len() <= 64,
+            "Invalid export selection"
+        );
+        let _permit = ARCHIVE_LIMIT
+            .get_or_init(|| tokio::sync::Semaphore::new(2))
+            .acquire()
+            .await?;
+        self.authorize_compiler_origin(&scope.actor(), scope)
+            .await?;
+        let template =
+            compiler.template(token, &template_id, &version).await?;
+        let mut archive = galadril_document_compiler::archive::Archive::new();
+        for path in &paths {
+            let asset = template
+                .assets
+                .iter()
+                .find(|asset| asset.path == *path)
+                .context("Export file unavailable")?;
+            archive.add(path, &asset.data)?;
+        }
+        let identity = format!(
+            "{:x}",
+            sha2::Sha256::digest(serde_json::to_vec(&(
+                template_id,
+                version,
+                paths
+            ))?)
+        );
+        self.publish_compiler_artifact(
+            scope,
+            CompiledArtifact {
+                id: &identity,
+                name: &name,
+                mime: "application/zip",
+                bytes: archive.finish()?,
+            },
+        )
+        .await
+    }
+
     pub async fn save_compiled_batch(
         &self,
         token: &str,
-        compiler: &dyn crate::application::ports::document_compiler::DocumentCompiler,
+        compiler: &dyn DocumentCompiler,
         jobs: &[String],
         name: &str,
     ) -> Result<Value> {
@@ -885,22 +1027,18 @@ impl PengoloService {
         &self,
         scope: &CompilerExecution,
         token: &str,
-        compiler: &dyn crate::application::ports::document_compiler::DocumentCompiler,
+        compiler: &dyn DocumentCompiler,
         jobs: &[String],
         name: &str,
     ) -> Result<Value> {
         use sha2::Digest;
-        let _permit = ARCHIVE_LIMIT
-            .get_or_init(|| tokio::sync::Semaphore::new(2))
-            .acquire()
+        let _permit = admit_archive_jobs(
+            ARCHIVE_LIMIT.get_or_init(|| tokio::sync::Semaphore::new(2)),
+            jobs,
+        )
+        .await?;
+        self.authorize_compiler_origin(&scope.actor(), scope)
             .await?;
-        ensure!(
-            (2..=8).contains(&jobs.len()),
-            "Batch archives require two to eight documents"
-        );
-        let unique: std::collections::BTreeSet<&str> =
-            jobs.iter().map(String::as_str).collect();
-        ensure!(unique.len() == jobs.len(), "Duplicate compilation job");
         let mut archive = galadril_document_compiler::archive::Archive::new();
         for (index, job) in jobs.iter().enumerate() {
             let pdf = compiler.pdf(token, job).await?;
@@ -924,6 +1062,64 @@ impl PengoloService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiler_response_keeps_download_scope_and_omits_storage_keys() {
+        let file = Record {
+            id: "artifact".into(),
+            owner_id: "reader".into(),
+            project_id: None,
+            expires_at: Some(1),
+            revision: 1,
+            updated_at: 0,
+            data: json!({"name":"document.pdf","mime":"application/pdf","size":512,"key":"private-storage","stagingKey":"private-staging"}),
+        };
+        let response = compiled_artifact_response(file, Some("session"));
+        assert_eq!(
+            response.pointer("/download/url").and_then(Value::as_str),
+            Some("/pengolo/files/artifact?session=session")
+        );
+        assert_eq!(
+            response.pointer("/file/data/name").and_then(Value::as_str),
+            Some("document.pdf")
+        );
+        assert!(response.pointer("/file/data/key").is_none());
+        assert!(response.pointer("/file/data/stagingKey").is_none());
+    }
+
+    #[tokio::test]
+    async fn malformed_archive_jobs_do_not_wait_for_a_slot() {
+        let limit = tokio::sync::Semaphore::new(0);
+        for jobs in [
+            vec!["single".into()],
+            vec!["duplicate".into(), "duplicate".into()],
+        ] {
+            let mut request = Box::pin(admit_archive_jobs(&limit, &jobs));
+            let mut context =
+                std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(matches!(
+                request.as_mut().poll(&mut context),
+                std::task::Poll::Ready(Err(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_admitted_archive_releases_its_slot() {
+        let limit = tokio::sync::Semaphore::new(1);
+        let jobs = ["1".repeat(64), "2".repeat(64)];
+        let mut assembly = Box::pin(async {
+            let _permit = admit_archive_jobs(&limit, &jobs).await?;
+            std::future::pending::<Result<()>>().await
+        });
+        let mut context =
+            std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(assembly.as_mut().poll(&mut context).is_pending());
+        assert_eq!(limit.available_permits(), 0);
+        drop(assembly);
+        assert_eq!(limit.available_permits(), 1);
+    }
+
     #[test]
     fn templates_cannot_widen_personal_or_project_content() {
         let mut grant = Grant {
@@ -954,3 +1150,7 @@ mod tests {
         assert!(validate_scope(&grant, &policy).is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "../../../adapters/outbound/database/pengolo_compiler_tests.rs"]
+mod workflow_tests;

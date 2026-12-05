@@ -11,6 +11,7 @@ py_library(
         "//platform/ontology/src/galadril_ontology",
         "//machine-learning/eru/src/eru/common",
         "//machine-learning/eru/src/eru/extractor:structured",
+        "//machine-learning/eru/src/eru/llm",
         "//machine-learning/eru/src/eru/reasoner",
         "@pip//pydantic",
         "@pip//structlog",

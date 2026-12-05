@@ -4,7 +4,7 @@ import hashlib
 import os
 import tempfile
 import unittest
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -15,7 +15,7 @@ from galadril_mcp_core.auth import MCPAuth
 from galadril_mcp_core.client import delegated_call
 from galadril_mcp_service.server import create_server
 from mcp.server.auth.provider import AccessToken
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue, TypeAdapter, ValidationError
 from starlette.requests import HTTPConnection
 from starlette.types import Receive, Scope, Send
 
@@ -81,6 +81,84 @@ class Verifier:
 
 
 class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
+    def test_namespace_rejects_modules_without_a_provider_contract(
+        self,
+    ) -> None:
+        from galadril_mcp_service.server import Namespace
+
+        with self.assertRaisesRegex(ValidationError, "provider"):
+            Namespace.model_validate(
+                {
+                    "provider": "workspace_contracts",
+                    "capability_id": "fixture.workspace",
+                    "path": "/workspace/mcp",
+                    "scopes": ["workspace:use"],
+                }
+            )
+
+    async def test_public_origin_cannot_change_the_routed_namespace_path(
+        self,
+    ) -> None:
+        from galadril_mcp_service.server import serve
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "MCP_PUBLIC_ORIGIN": "https://mcp.example:8443/",
+                    "MCP_NAMESPACES": (
+                        '[{"provider":"unified","path":"/",'
+                        '"capability_id":"fixture.workspace","scopes":["workspace:use"]},'
+                        '{"provider":"workspace","path":"/workspace/mcp",'
+                        '"capability_id":"fixture.workspace","scopes":["workspace:use"]}]'
+                    ),
+                    "MCP_OAUTH_ISSUER": "https://issuer.example/",
+                    "MCP_JWKS_URL": "https://issuer.example/jwks",
+                    "MCP_GATEWAY_TOOLS_URL": "http://gateway/internal/chat/tools",
+                    "MCP_TLS_CA_FILE": "",
+                },
+            ),
+            patch(
+                "galadril_mcp_service.server.uvicorn.Server", autospec=True
+            ) as server,
+        ):
+            with (
+                patch.dict(
+                    os.environ,
+                    {"MCP_PUBLIC_ORIGIN": "https://mcp.example:8443/prefix/"},
+                ),
+                self.assertRaisesRegex(ValueError, "MCP public origin"),
+            ):
+                await serve()
+
+            server.assert_not_called()
+            await serve()
+            server.assert_called_once()
+
+    def test_invalid_hosted_metadata_keeps_the_existing_archive(self) -> None:
+        from galadril_mcp_service.package_plugin import package_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "galadril.zip"
+            archive.write_bytes(b"existing package")
+            (root / "plugin.json").write_text(
+                '{"name":"galadril","version":"1","description":"Fixture",'
+                '"author":{},"extensions":{"com.openai":{"interface":[]}}}',
+                encoding="utf-8",
+            )
+            (root / "mcp.json").write_text(
+                '{"mcpServers":{}}', encoding="utf-8"
+            )
+
+            with (
+                patch("galadril_mcp_service.package_plugin.CLIENT_ROOT", root),
+                self.assertRaisesRegex(ValueError, "interface.*object"),
+            ):
+                package_plugin(archive)
+
+            self.assertEqual(archive.read_bytes(), b"existing package")
+
     def test_default_plugin_uses_galadril_app_and_english_label(self) -> None:
         from galadril_mcp_service.package_plugin import package_plugin
 
@@ -401,6 +479,35 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.calls, [])
 
+    async def test_oversized_gateway_reply_stops_consuming_the_stream(
+        self,
+    ) -> None:
+        chunks_read: list[int] = []
+        closes: list[None] = []
+
+        class OversizedReply(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                chunks_read.append(1)
+                yield b"x" * (262144 + 1)
+                chunks_read.append(2)
+                yield b"unread"
+
+            async def aclose(self) -> None:
+                closes.append(None)
+
+        result = await self.request(
+            "tools/call",
+            {
+                "name": "read_email",
+                "arguments": {"request": {"operation": "accounts"}},
+            },
+            gateway_stream=OversizedReply(),
+        )
+
+        self.assertTrue(_json_at(result, "result", "isError"))
+        self.assertEqual(chunks_read, [1])
+        self.assertEqual(len(closes), 1)
+
     async def test_workspace_propagates_trace_context_without_baggage(
         self,
     ) -> None:
@@ -686,6 +793,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         *,
         verifier: Verifier | None = None,
         modern: bool = False,
+        gateway_stream: httpx.AsyncByteStream | None = None,
     ) -> dict[str, JsonValue]:
         verifier = verifier or Verifier()
         root = verifier.resource.endswith("/")
@@ -700,6 +808,8 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             self.calls.append(payload)
             self.assertNotIn("user", payload)
             self.assertNotIn("tenant", payload)
+            if gateway_stream is not None:
+                return httpx.Response(200, stream=gateway_stream)
             return httpx.Response(200, json=self.response)
 
         async with httpx.AsyncClient(
@@ -933,21 +1043,26 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 "mime": "application/pdf",
             }
         }
-        result = await self.request(
-            "tools/call",
-            {
-                "name": "document_job",
-                "arguments": {
-                    "request": {
-                        "action": "save",
-                        "job_id": "b" * 64,
-                        "name": "letter.pdf",
-                    }
+        with patch.dict(
+            os.environ,
+            {"MCP_DOWNLOAD_ORIGIN": "https://galadril.example:8080/"},
+        ):
+            result = await self.request(
+                "tools/call",
+                {
+                    "name": "document_job",
+                    "arguments": {
+                        "request": {
+                            "action": "save",
+                            "job_id": "b" * 64,
+                            "name": "letter.pdf",
+                        }
+                    },
                 },
-            },
-        )
+            )
+
         content = _json_array_at(result, "result", "content")
-        url = "https://galadril.example/pengolo/files/" + "a" * 32
+        url = "https://galadril.example:8080/pengolo/files/" + "a" * 32
         self.assertTrue(
             any(
                 _json_at(item, "type") == "resource_link"
@@ -962,6 +1077,51 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 for item in content
             )
         )
+
+    async def test_published_pdf_result_survives_unavailable_download_link(
+        self,
+    ) -> None:
+        self.response = {"file": {"id": "a" * 32, "name": "letter.pdf"}}
+        origins = (
+            None,
+            "https://[",
+            "http://galadril.example",
+            "https://galadril.example:invalid",
+            "https://galadril.example/portal",
+            "https://galadril.example?preview",
+            "https://galadril.example#preview",
+        )
+        for origin in origins:
+            with self.subTest(origin=origin), patch.dict(os.environ):
+                if origin is None:
+                    del os.environ["MCP_DOWNLOAD_ORIGIN"]
+                else:
+                    os.environ["MCP_DOWNLOAD_ORIGIN"] = origin
+                result = await self.request(
+                    "tools/call",
+                    {
+                        "name": "document_job",
+                        "arguments": {
+                            "request": {"action": "save", "job_id": "b" * 64}
+                        },
+                    },
+                )
+                tool_result = _json_object_at(result, "result")
+                self.assertFalse(tool_result.get("isError", False))
+                self.assertEqual(
+                    tool_result["structuredContent"], self.response
+                )
+                content = _json_array_at(tool_result, "content")
+                self.assertEqual(
+                    [_json_at(item, "type") for item in content],
+                    ["text", "text"],
+                )
+                self.assertEqual(
+                    _json_at(content, 1, "text"),
+                    "Document download link unavailable.",
+                )
+
+        self.assertEqual(len(self.calls), len(origins))
 
 
 if __name__ == "__main__":

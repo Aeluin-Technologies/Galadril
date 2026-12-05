@@ -14,6 +14,7 @@ py_library(
         "//machine-learning/eru/src/eru/common",
         "//machine-learning/eru/src/eru/llm",
         "@pip//pydantic",
+        "@pip//pydantic_core",
         "@pip//structlog",
     ],
 )

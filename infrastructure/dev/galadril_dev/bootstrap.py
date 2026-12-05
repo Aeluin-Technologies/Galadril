@@ -12,7 +12,7 @@ import re
 import secrets
 from io import StringIO
 from pathlib import Path
-from typing import cast
+from typing import TypeGuard, cast
 from urllib.parse import urlsplit
 
 import yaml
@@ -23,6 +23,8 @@ from .files import BootstrapError, locked, private_directory, read, write
 from .identity import WORKLOADS, certificates
 from .jwt import initialize, issue_token
 from .mcp_credentials import CREDENTIALS, private_file
+
+_STATE_LOCK_FILENAME = ".initialize.lock"
 
 SECRET_NAMES = (
     "MINIO_ROOT_PASSWORD",
@@ -62,14 +64,36 @@ class State(BaseModel):
     openai_configured: bool
 
 
+def _is_dictionary(value: object) -> TypeGuard[dict[object, object]]:
+    return isinstance(value, dict)
+
+
+def _has_string_keys(value: object) -> TypeGuard[dict[str, object]]:
+    return _is_dictionary(value) and all(isinstance(key, str) for key in value)
+
+
 def mapping(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise BootstrapError("Expected a configuration mapping")
-    return cast(dict[str, object], value)
+    """Borrow a configuration mapping so callers can update the parsed tree.
+
+    Raises:
+        BootstrapError: The value is not a dictionary with string keys.
+    """
+    if not _has_string_keys(value):
+        raise BootstrapError("Expected a string-keyed configuration mapping")
+    return value
+
+
+def _is_list(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
 
 
 def records(value: object) -> list[dict[str, object]]:
-    if not isinstance(value, list):
+    """Read a list of configuration mappings, borrowing the original records.
+
+    Raises:
+        BootstrapError: The value is not a list of string-keyed dictionaries.
+    """
+    if not _is_list(value):
         raise BootstrapError("Expected configuration records")
     return [mapping(item) for item in value]
 
@@ -132,7 +156,7 @@ def tunnel_listener(resources: dict[str, object], origin: str) -> None:
             for host in records(route["virtual_hosts"]):
                 host["domains"] = [urlsplit(origin).netloc]
     records_list = resources["listeners"]
-    if not isinstance(records_list, list):
+    if not _is_list(records_list):
         raise BootstrapError("Invalid listeners")
     records_list.append(listener)
 
@@ -166,7 +190,7 @@ class Bootstrap:
     ) -> State:
         private_directory(self.root / ".local")
         private_directory(self.state)
-        with locked(self.state / ".initialize.lock"):
+        with locked(self.state / _STATE_LOCK_FILENAME):
             return self._prepare(imported, openai_key)
 
     def _prepare(
@@ -313,9 +337,27 @@ class Bootstrap:
         return parse_environment(self.state / "compose.env")
 
     def update_environment(self, values: dict[str, str]) -> None:
-        env = self.environment()
-        env.update(values)
-        write(self.state / "compose.env", environment_text(env))
+        """Publish settings while serializing against initialization and other writers.
+
+        Args:
+            values: Settings to merge into the existing generated environment.
+
+        Raises:
+            BootstrapError: The generated environment is missing or redirected.
+        """
+        if (
+            self.state.parent.is_symlink()
+            or self.state.is_symlink()
+            or not self.state.is_dir()
+        ):
+            raise BootstrapError(
+                "Development environment is missing or symlinked"
+            )
+
+        with locked(self.state / _STATE_LOCK_FILENAME):
+            env = self.environment()
+            env.update(values)
+            write(self.state / "compose.env", environment_text(env))
 
     def token(self, subject: str, tenant: str) -> Path:
         if not subject or not tenant or max(len(subject), len(tenant)) > 128:
@@ -421,7 +463,7 @@ class Bootstrap:
         if uid == 0:
             uid = gid = 1000
             for target in (root, *root.rglob("*")):
-                os.chown(target, uid, gid)
+                os.chown(target, uid, gid, follow_symlinks=False)
         for key, value in {
             "GALADRIL_UTILS_PRIVATE_DIR": str(root / "private"),
             "GALADRIL_UTILS_DATA_DIR": str(root / "data"),
@@ -432,22 +474,24 @@ class Bootstrap:
 
     def _models(self, env: dict[str, str]) -> None:
         """Select managed defaults without relying on an included project's legacy dotenv."""
-        catalogs = mapping(
+        raw_catalogs = cast(
+            object,
             json.loads(
                 read(
                     Path(__file__).resolve().parent.parent
                     / "model-catalogs.json"
                 )
-            )
+            ),
         )
+        catalogs = mapping(raw_catalogs)
         previous = catalogs.get(env.get("GALADRIL_DEV_MODEL_CATALOG", ""))
         configured = env.get("SCRIBE_MODELS")
-        owned = (
-            isinstance(previous, dict)
-            and configured is not None
-            and json.loads(configured) == previous.get("models")
-            and env.get("SCRIBE_DEFAULT_MODEL") == previous.get("default_model")
-        )
+        owned = False
+        if _has_string_keys(previous) and configured is not None:
+            current_models = cast(object, json.loads(configured))
+            owned = current_models == previous.get("models") and env.get(
+                "SCRIBE_DEFAULT_MODEL"
+            ) == previous.get("default_model")
         if configured and not owned:
             return
         selected = "openai" if env["SCRIBE_OPENAI_API_KEY"] else "unconfigured"
@@ -461,11 +505,13 @@ class Bootstrap:
         env["GALADRIL_DEV_MODEL_CATALOG"] = selected
 
     def _connectors(self, env: dict[str, str]) -> None:
-        config = mapping(
+        raw_config = cast(
+            object,
             yaml.safe_load(
                 read(self.root / "infrastructure/docker/connectors.yaml")
-            )
+            ),
         )
+        config = mapping(raw_config)
         connectors = mapping(config["connectors"])
         mapping(connectors["s3"]).update(
             access_key=env["MINIO_ROOT_USER"],
@@ -485,9 +531,11 @@ class Bootstrap:
         )
 
     def _envoy(self, env: dict[str, str]) -> None:
-        config = mapping(
-            yaml.safe_load(read(self.root / "infrastructure/envoy/local.yaml"))
+        raw_config = cast(
+            object,
+            yaml.safe_load(read(self.root / "infrastructure/envoy/local.yaml")),
         )
+        config = mapping(raw_config)
         resources = mapping(config["static_resources"])
         jwks = read(self.state / "jwt/jwks.json").decode()
         for listener in records(resources["listeners"]):

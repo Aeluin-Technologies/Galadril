@@ -28,6 +28,10 @@ pub enum GraphNodeKind {
 
 impl GraphNodeKind {
     /// Rejects business classifications at the instance-graph boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsupported structural label.
     pub fn from_label(label: &str) -> Result<Self> {
         match label {
             "Entity" => Ok(Self::Entity),
@@ -90,6 +94,11 @@ impl GolReference {
     /// Generic error text prevents malformed private provenance from becoming
     /// an error-message disclosure before the runtime applies metadata
     /// authorization.
+    ///
+    /// # Errors
+    ///
+    /// Returns a generic error for inconsistent tenant or node kinds, invalid
+    /// publication coordinates, or a malformed qualified symbol.
     pub fn validate(
         &self,
         tenant_id: &str,
@@ -172,6 +181,11 @@ pub const RELATION_ENDPOINTS: &[(&str, GraphNodeKind, GraphNodeKind)] = &[
 ];
 
 /// Checks an ordered relation signature without allocating.
+///
+/// # Errors
+///
+/// Returns an error when the graph contract disallows the label for the
+/// ordered endpoint kinds.
 pub fn validate_relation(
     label: &str,
     source: GraphNodeKind,

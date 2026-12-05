@@ -28,13 +28,16 @@ use crate::gol::{
 use crate::state::{GolBindingRecord, GolSourceRecord, TenantState};
 use crate::storage::{RevisionStore, valid_revision};
 
+const MAX_GOL_DEPENDENCIES: usize = 31;
+
 /// Trusted artifact dependencies, separate from authored source payloads.
+/// Cloning copies the deployment approvals and external type descriptors.
 #[derive(Clone)]
 pub struct GolPublicationConfig {
     client: aws_sdk_s3::Client,
     bucket: Arc<str>,
-    authority: Arc<GolAuthorityConfig>,
-    external_types: Arc<ExternalTypeRegistry>,
+    authority: GolAuthorityConfig,
+    external_types: ExternalTypeRegistry,
     stores: Cache<(String, String), RemoteStore>,
     metadata: Arc<dyn MetadataProvisioner>,
 }
@@ -54,6 +57,10 @@ pub trait MetadataProvisioner: Send + Sync {
 
 impl GolPublicationConfig {
     /// Installs explicit deployment approvals without granting runtime access.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the artifact bucket name is empty.
     pub fn new(
         client: aws_sdk_s3::Client,
         bucket: impl Into<Arc<str>>,
@@ -66,8 +73,8 @@ impl GolPublicationConfig {
         Ok(Self {
             client,
             bucket,
-            authority: Arc::new(authority),
-            external_types: Arc::new(external_types),
+            authority,
+            external_types,
             stores: Cache::builder().max_capacity(1024).build(),
             metadata,
         })
@@ -84,17 +91,20 @@ impl GolPublicationConfig {
         }
         let namespace: Name =
             format!("t_{:x}", Sha256::digest(tenant.as_bytes())).parse()?;
-        let store = RemoteStore::connect_namespace(
-            self.client.clone(),
-            &self.bucket,
-            tenant,
-            namespace,
-            ontology.parse()?,
-            RemoteOptions::default(),
-        )
-        .await?;
-        self.stores.insert(key, store.clone()).await;
-        Ok(store)
+        self.stores
+            .try_get_with(
+                key,
+                RemoteStore::connect_namespace(
+                    self.client.clone(),
+                    &self.bucket,
+                    tenant,
+                    namespace,
+                    ontology.parse()?,
+                    RemoteOptions::default(),
+                ),
+            )
+            .await
+            .map_err(|error| anyhow::Error::new(*error))
     }
 }
 
@@ -151,6 +161,11 @@ pub struct GolPackageOrigin {
 
 impl GolPackageOrigin {
     /// Bounds metadata before persisting it in tenant-controlled state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the plugin identity or either version is empty,
+    /// exceeds its length bound, or contains characters outside its format.
     pub fn validate(&self) -> Result<()> {
         let id = self.plugin_id.as_bytes();
         ensure!(
@@ -272,6 +287,13 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Commits raw source files, retaining invalid drafts for correction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities, author, display name, source
+    /// package, or plugin provenance. The save also fails on a missing or
+    /// stale required revision, pending deletion, an incompatible plugin
+    /// replacement, or a source storage or publication-manifest failure.
     #[tracing::instrument(skip_all, fields(operation = "gol.save"))]
     pub async fn save_gol_ontology(
         &self,
@@ -429,6 +451,12 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Reads sources at one immutable tenant revision without compilation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities, an absent or deleting
+    /// ontology, or failure to load its revision, source files, or active
+    /// publication metadata and provenance.
     pub async fn gol_workspace(
         &self,
         tenant: &str,
@@ -458,6 +486,12 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Lists catalog records; no source, property, or symbol names are sent.
+    /// An uninitialized tenant has an empty catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid tenant ID or failure to read its
+    /// tenant marker, source catalog, or active publication metadata.
     pub async fn list_gol_ontologies(
         &self,
         tenant: &str,
@@ -541,7 +575,16 @@ impl<S: RevisionStore> Registry<S> {
         Ok(record)
     }
 
-    /// Discovers only imports of source packages already admitted by Gateway.
+    /// Discovers imports from source packages already admitted by Gateway.
+    /// Each newly approved package is opened at the source revision of its
+    /// active archive in the selected tenant. Source and dependency
+    /// diagnostics are deferred to validation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities, revision, or approved-owner
+    /// input, an unavailable source record, or failure to encode the
+    /// immutable dependency plan.
     pub async fn preview_gol_dependencies(
         &self,
         tenant: &str,
@@ -593,7 +636,7 @@ impl<S: RevisionStore> Registry<S> {
         revision: &str,
         dependencies: &[GolDependency],
     ) -> Result<String> {
-        let host = self.gol.as_ref().map(|config| config.authority.as_ref());
+        let host = self.gol.as_ref().map(|config| &config.authority);
         let bytes = serde_json::to_vec(&(
             tenant,
             ontology,
@@ -612,7 +655,6 @@ impl<S: RevisionStore> Registry<S> {
         dependencies: &[GolDependency],
         approval: &GolCompileApproval,
     ) -> Result<()> {
-        validate_approved_owners(&approval.approved_owners)?;
         ensure!(
             approval.plan_pin.len() == 64 &&
                 approval.plan_pin ==
@@ -628,6 +670,12 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Validates source, imports, and security without activating artifacts.
+    /// Compilation and approval failures appear as validation diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities or source revision, or if
+    /// the pinned source record or its files cannot be loaded.
     pub async fn validate_gol_ontology(
         &self,
         tenant: &str,
@@ -669,6 +717,16 @@ impl<S: RevisionStore> Registry<S> {
 
     /// Compiles the pinned revision and atomically activates its whole
     /// archive.
+    ///
+    /// Dependency generations are rechecked before staging and recorded in
+    /// provenance. The compare-and-swap applies to this package's manifest.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid input, unavailable or invalid source,
+    /// missing deployment approval, a stale dependency plan or generation,
+    /// or a publication cycle. Source rechecks, storage operations,
+    /// metadata provisioning, and conditional activation can also fail.
     #[tracing::instrument(skip_all, fields(operation = "gol.publish"))]
     pub async fn publish_gol_ontology(
         &self,
@@ -763,6 +821,14 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Fences source edits, retires the artifact, then finalizes removal.
+    /// A retry uses the original expected revision to resume fenced deletion.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities or a missing author, an
+    /// absent ontology, a stale revision or deletion fence, unresolved or
+    /// remaining source or pipeline dependencies, or storage or manifest
+    /// failures. A failure after fencing can leave deletion pending.
     pub async fn delete_gol_ontology(
         &self,
         tenant: &str,
@@ -948,6 +1014,12 @@ impl<S: RevisionStore> Registry<S> {
                 "Source package must declare its primary ontology identity",
             )]);
         }
+        let package = ontology.parse::<OntologyId>().map_err(|_| {
+            vec![diagnostic(
+                "gol::module_identity",
+                "Invalid module identity",
+            )]
+        })?;
         if let Some(config) = &self.gol {
             for module in &modules {
                 let id = module.parse::<OntologyId>().map_err(|_| {
@@ -956,12 +1028,9 @@ impl<S: RevisionStore> Registry<S> {
                         "Invalid module identity",
                     )]
                 })?;
-                let owner = config
-                    .authority
-                    .module_owners
-                    .get(&id)
-                    .map(ToString::to_string);
-                if owner.as_deref().unwrap_or(module.as_str()) != ontology {
+                let owner =
+                    config.authority.module_owners.get(&id).unwrap_or(&id);
+                if owner != &package {
                     return Err(vec![diagnostic(
                         "gol::module_ownership",
                         "Source package does not own this companion module",
@@ -974,12 +1043,8 @@ impl<S: RevisionStore> Registry<S> {
         let mut files = record.files.clone();
         let mut dependencies = BTreeMap::<String, GolDependency>::new();
         let mut required_owners = BTreeSet::new();
-        let mut expected_pins = BTreeMap::<String, Generation>::new();
-        let mut cyclic_publication = false;
+        let mut generations = BTreeMap::new();
         while let Some(import) = pending.pop_first() {
-            if loaded.contains(&import) {
-                continue;
-            }
             let id = import.parse::<OntologyId>().map_err(|_| {
                 vec![diagnostic(
                     "gol::module_identity",
@@ -990,22 +1055,34 @@ impl<S: RevisionStore> Registry<S> {
                 .gol
                 .as_ref()
                 .and_then(|config| config.authority.module_owners.get(&id))
-                .map_or_else(|| import.clone(), ToString::to_string);
-            if !approved_owners.contains(&owner) {
-                required_owners.insert(owner);
+                .unwrap_or(&id);
+            if owner == &package {
+                return Err(vec![diagnostic(
+                    "gol::dependency_identity",
+                    "Source package does not declare its imported companion module",
+                )]);
+            }
+            let owner_name = owner.to_string();
+            if required_owners.contains(&owner_name) {
                 continue;
             }
-            if dependencies.contains_key(&owner) {
+            if dependencies.contains_key(&owner_name) {
                 return Err(vec![diagnostic(
                     "gol::dependency_identity",
                     "Published dependency does not declare the imported module",
                 )]);
             }
-            if dependencies.len() + required_owners.len() >= 31 {
+            if dependencies.len() + required_owners.len() >=
+                MAX_GOL_DEPENDENCIES
+            {
                 return Err(vec![diagnostic(
                     "gol::dependency_limit",
                     "GOL dependency package budget exceeded",
                 )]);
+            }
+            if !approved_owners.contains(&owner_name) {
+                required_owners.insert(owner_name);
+                continue;
             }
             let config = self.gol.as_ref().ok_or_else(|| {
                 vec![diagnostic(
@@ -1013,65 +1090,21 @@ impl<S: RevisionStore> Registry<S> {
                     "Approved GOL authority configuration is unavailable",
                 )]
             })?;
-            let dependency = async {
-                let store = config.store(tenant, &owner).await?;
-                let archive = store.open().await?;
-                ensure!(
-                    expected_pins.get(&owner).is_none_or(
-                        |expected| *expected == archive.generation()
-                    ),
-                    "transitive GOL dependency generation changed"
-                );
-                let provenance = archive
-                    .provenance()
-                    .context("published GOL provenance unavailable")?;
-                for (package, generation) in &provenance.dependencies {
-                    let package = package.to_string();
-                    cyclic_publication |= package == ontology;
-                    if let Some(existing) =
-                        expected_pins.insert(package.clone(), *generation)
-                    {
-                        ensure!(
-                            existing == *generation,
-                            "conflicting transitive GOL dependency pins"
-                        );
-                    }
-                    if let Some(existing) = dependencies.get(&package) {
-                        ensure!(
-                            existing.generation == generation.to_string(),
-                            "conflicting transitive GOL dependency pins"
-                        );
-                    }
-                }
-                let revision = provenance.source_revision.to_string();
-                let mut snapshot =
-                    self.store.load(tenant, Some(&revision)).await?;
-                let mut source = snapshot
-                    .state
-                    .ontologies
-                    .remove(&owner)
-                    .context("published dependency source unavailable")?;
-                source.files = self
-                    .store
-                    .load_gol_sources(tenant, &revision, &owner)
-                    .await?;
-                Ok::<_, anyhow::Error>((
-                    source,
-                    GolDependency {
-                        ontology_id: owner.clone(),
-                        generation: archive.generation().to_string(),
-                        source_revision: revision,
-                    },
-                ))
-            }
-            .await
-            .map_err(|_| {
-                vec![diagnostic(
-                    "gol::dependency_unavailable",
-                    "An imported published module is unavailable",
-                )]
-            })?;
-            let (local, imports) = source_imports(&dependency.0.files)?;
+            let (dependency, dependency_files) = self
+                .load_published_dependency(
+                    config,
+                    tenant,
+                    owner,
+                    &mut generations,
+                )
+                .await
+                .map_err(|_| {
+                    vec![diagnostic(
+                        "gol::dependency_unavailable",
+                        "An imported published module is unavailable",
+                    )]
+                })?;
+            let (local, imports) = source_imports(&dependency_files)?;
             if !local.contains(&import) {
                 return Err(vec![diagnostic(
                     "gol::dependency_identity",
@@ -1085,13 +1118,7 @@ impl<S: RevisionStore> Registry<S> {
                         "Invalid imported module identity",
                     )]
                 })?;
-                if config
-                    .authority
-                    .module_owners
-                    .get(&id)
-                    .map(ToString::to_string)
-                    .as_deref()
-                    .unwrap_or(module.as_str()) !=
+                if config.authority.module_owners.get(&id).unwrap_or(&id) !=
                     owner
                 {
                     return Err(vec![diagnostic(
@@ -1099,13 +1126,15 @@ impl<S: RevisionStore> Registry<S> {
                         "Published package does not own its declared modules",
                     )]);
                 }
+                pending.remove(module);
             }
             loaded.extend(local);
             pending.extend(
                 imports.into_iter().filter(|name| !loaded.contains(name)),
             );
-            let prefix = format!("dep_{:x}", Sha256::digest(owner.as_bytes()));
-            files.extend(dependency.0.files.into_iter().map(|mut file| {
+            let prefix =
+                format!("dep_{:x}", Sha256::digest(owner_name.as_bytes()));
+            files.extend(dependency_files.into_iter().map(|mut file| {
                 file.path = format!("{prefix}/{}", file.path);
                 file
             }));
@@ -1115,15 +1144,54 @@ impl<S: RevisionStore> Registry<S> {
                     "Assembled GOL sources exceed the compilation budget",
                 )]
             })?;
-            dependencies.insert(owner, dependency.1);
+            dependencies.insert(owner_name, dependency);
         }
         Ok(CompilationSources {
             files,
             modules,
             dependencies: dependencies.into_values().collect(),
             required_owners,
-            cyclic_publication,
+            cyclic_publication: generations.contains_key(&package),
         })
+    }
+
+    /// Reads an admitted package's pinned source only after its archive and
+    /// all transitive generation claims agree with the compilation plan.
+    async fn load_published_dependency(
+        &self,
+        config: &GolPublicationConfig,
+        tenant: &str,
+        owner: &OntologyId,
+        generations: &mut BTreeMap<OntologyId, Generation>,
+    ) -> Result<(GolDependency, Vec<GolFile>)> {
+        let owner_name = owner.to_string();
+        let store = config.store(tenant, &owner_name).await?;
+        let archive = store.open().await?;
+        let generation = archive.generation();
+        let provenance = archive
+            .provenance()
+            .context("published GOL provenance unavailable")?;
+        let claims = std::iter::once((owner, &generation))
+            .chain(&provenance.dependencies);
+        for (package, claimed) in claims {
+            ensure!(
+                generations.entry(package.clone()).or_insert(*claimed) ==
+                    claimed,
+                "conflicting transitive GOL dependency pins"
+            );
+        }
+
+        let revision = provenance.source_revision.as_ref();
+        let files = self
+            .store
+            .load_gol_sources(tenant, revision, &owner_name)
+            .await?;
+        let dependency = GolDependency {
+            ontology_id: owner_name,
+            generation: generation.to_string(),
+            source_revision: revision.to_owned(),
+        };
+        Ok((dependency, files))
     }
 
     async fn prepare(
@@ -1140,44 +1208,33 @@ impl<S: RevisionStore> Registry<S> {
                 "Invalid dependency approval",
             )]
         })?;
-        let sources = match self
+        let sources = self
             .compilation_sources(
                 tenant,
                 ontology,
                 record,
                 &approval.approved_owners,
             )
-            .await
+            .await;
+        if sources
+            .as_ref()
+            .is_ok_and(|sources| !sources.required_owners.is_empty())
         {
-            Ok(sources) => sources,
-            Err(diagnostics) => {
-                self.require_compilation_plan(
-                    tenant,
-                    ontology,
-                    revision,
-                    &[],
-                    approval,
-                )
-                .map_err(|_| {
-                    vec![diagnostic(
-                        "gol::dependency_plan",
-                        "GOL dependency plan changed; authorize a new preview",
-                    )]
-                })?;
-                return Err(diagnostics);
-            },
-        };
-        if !sources.required_owners.is_empty() {
             return Err(vec![diagnostic(
                 "gol::dependency_plan",
                 "Imported source packages have not been admitted",
             )]);
         }
+
+        // A failed resolution has the empty plan pinned by dependency preview.
+        let dependencies: &[GolDependency] = sources
+            .as_ref()
+            .map_or(&[], |sources| sources.dependencies.as_slice());
         self.require_compilation_plan(
             tenant,
             ontology,
             revision,
-            &sources.dependencies,
+            dependencies,
             approval,
         )
         .map_err(|_| {
@@ -1192,12 +1249,12 @@ impl<S: RevisionStore> Registry<S> {
             dependencies,
             required_owners: _,
             cyclic_publication,
-        } = sources;
+        } = sources?;
         let empty = ExternalTypeRegistry::default();
         let external = self
             .gol
             .as_ref()
-            .map_or(&empty, |config| config.external_types.as_ref());
+            .map_or(&empty, |config| &config.external_types);
         let mut semantic = Environment::new(external);
         if let Some(config) = &self.gol {
             for (name, value) in &config.authority.cedar_context {
@@ -1408,6 +1465,12 @@ impl<S: RevisionStore> Registry<S> {
 
     /// Atomically stores the selected immutable generation with pipeline
     /// state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identities, a stale tenant head, a
+    /// missing pipeline or block, unavailable publication or provenance, an
+    /// invalid symbol selection, or a storage read or commit failure.
     pub async fn put_binding(
         &self,
         tenant: &str,
@@ -1457,6 +1520,12 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Lists immutable generation selections without disclosing ontology IR.
+    /// The result count is capped at 100.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid tenant ID or failure to load the
+    /// requested tenant revision or current head.
     pub async fn list_bindings(
         &self,
         tenant: &str,
@@ -1478,6 +1547,12 @@ impl<S: RevisionStore> Registry<S> {
     }
 
     /// Resolves a deployed root's compiled block to its owning revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the root revision cannot be admitted or compiled,
+    /// the block is absent, a linked block's compiler-provided origin is
+    /// incomplete, or the owning revision or its binding cannot be loaded.
     pub async fn gol_binding(
         &self,
         tenant: &str,
@@ -1611,7 +1686,7 @@ fn source_imports(
 
 fn validate_approved_owners(owners: &[String]) -> Result<()> {
     ensure!(
-        owners.len() <= 31,
+        owners.len() <= MAX_GOL_DEPENDENCIES,
         "GOL dependency approval budget exceeded"
     );
     let mut unique = BTreeSet::new();

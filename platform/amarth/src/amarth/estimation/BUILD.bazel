@@ -10,6 +10,7 @@ py_library(
     visibility = ["//platform/amarth/src:__subpackages__"],
     deps = [
         "@pip//dowhy",
+        "@pip//econml",  # keep: loaded by DoWhy from the estimator method name
         "@pip//lightgbm",
         "@pip//networkx",
         "@pip//numpy",

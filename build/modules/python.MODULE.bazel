@@ -2,6 +2,12 @@
 # Patch those boundaries and supply Bazel's Rust toolchain to the wheel action.
 # Pin Cargo to the executor's GCC because Bazel omits Rust's linker helpers.
 bazel_dep(name = "rules_python", version = "2.0.2")
+# Use the same LCOV branch identities for the toolchain and uv test dependencies.
+single_version_override(
+    module_name = "rules_python",
+    patches = ["//build/patches:rules_python_coverage_identity.patch"],
+    patch_strip = 1,
+)
 bazel_dep(name = "rules_python_gazelle_plugin", version = "2.0.2")
 bazel_dep(name = "aspect_rules_py", version = "2.0.0-alpha.6")
 single_version_override(

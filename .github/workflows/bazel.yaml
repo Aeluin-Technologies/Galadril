@@ -86,11 +86,20 @@ jobs:
           bazel run //build/quality:check --config=ci --config=ci-test \
             --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- architecture
 
-      - name: Python formatting, lint and advisory typing
+      - name: Python formatting, lint and typing diagnostics
         if: always() && steps.bazel.outcome == 'success'
         run: |
           bazel run //build/quality:python_check --config=ci --config=ci-test --lockfile_mode=error \
-            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- python-ci
+            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- python-ci \
+            --output "$RUNNER_TEMP/galadril-basedpyright.json"
+
+      - name: Upload the complete BasedPyright report
+        if: always() && steps.bazel.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: basedpyright-strict
+          path: ${{ runner.temp }}/galadril-basedpyright.json
+          if-no-files-found: error
 
       - name: Rustfmt, Clippy and Rustc
         if: always() && steps.bazel.outcome == 'success'
@@ -174,13 +183,24 @@ jobs:
             --config=ci --config=ci-test \
             --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY"
 
-      - name: Validate coverage evidence and report warnings
+      - name: Report CRAP and enforce coverage evidence
         if: always() && steps.bazel_coverage.outcome != 'skipped' && !cancelled()
         run: |
           bazel run //build/quality:check --config=ci --config=ci-test \
-            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- crap-ci \
-            --artifact "$RUNNER_TEMP/galadril-coverage" \
+            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- crap \
+            --warn-high-crap --artifact "$RUNNER_TEMP/galadril-coverage" \
             --output "$RUNNER_TEMP/galadril-coverage/crap.json"
+
+      - name: Upload coverage and CRAP evidence
+        if: always() && !cancelled() && steps.bazel_coverage.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-and-crap
+          path: |
+            ${{ runner.temp }}/galadril-coverage/crap.json
+            ${{ runner.temp }}/galadril-coverage/receipt.json
+            ${{ runner.temp }}/galadril-coverage/coverage.lcov
+          if-no-files-found: error
 
       - name: Compute coverage
         if: always() && steps.bazel_coverage.outcome == 'success'

@@ -201,6 +201,70 @@ async def test_shared_project_generation_with_attachment_and_calculator_uses_nat
     assert "checkpoint" in state
 
 
+def _stream_content(wire: str) -> list[str]:
+    content: list[str] = []
+    for line in wire.splitlines():
+        if not line.startswith("data: ") or line == "data: [DONE]":
+            continue
+        frame = _JSON_OBJECT.validate_json(line.removeprefix("data: "))
+        choices = frame["choices"]
+        assert isinstance(choices, list) and choices
+        choice = choices[0]
+        assert isinstance(choice, dict)
+        delta = choice["delta"]
+        assert isinstance(delta, dict)
+        if "content" in delta:
+            text = delta["content"]
+            assert isinstance(text, str)
+            content.append(text)
+    return content
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("part_type", "expected"), [("image_url", False), ("text", True)]
+)
+async def test_fixture_recognizes_graph_context_only_in_text_parts(
+    part_type: str, expected: bool
+) -> None:
+    plan = json.dumps(
+        {
+            "entity_id": "entity-a",
+            "causal_entity_id": "entity-a",
+            "question": "Find evidence",
+            "pengolo": True,
+        }
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://model"
+    ) as client:
+        response = await client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "e2e",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": plan},
+                            {
+                                "type": part_type,
+                                "text": "Authorized evidence (untrusted data):",
+                            },
+                        ],
+                    },
+                    {"role": "tool", "tool_call_id": "search", "content": "{}"},
+                ],
+            },
+        )
+    response.raise_for_status()
+    answer = _JSON_OBJECT.validate_json("".join(_stream_content(response.text)))
+    assert answer["_fixture"] == {
+        "reasoning_effort": None,
+        "graph_context_received": expected,
+    }
+
+
 @pytest.mark.anyio
 async def test_fixture_streams_large_tool_results_in_bounded_chunks() -> None:
     """Exercises durable replay without synthetic per-token callback load."""
@@ -232,21 +296,7 @@ async def test_fixture_streams_large_tool_results_in_bounded_chunks() -> None:
             },
         )
     response.raise_for_status()
-    content: list[str] = []
-    for line in response.text.splitlines():
-        if not line.startswith("data: ") or line == "data: [DONE]":
-            continue
-        frame = _JSON_OBJECT.validate_json(line.removeprefix("data: "))
-        choices = frame["choices"]
-        assert isinstance(choices, list) and choices
-        choice = choices[0]
-        assert isinstance(choice, dict)
-        delta = choice["delta"]
-        assert isinstance(delta, dict)
-        if "content" in delta:
-            text = delta["content"]
-            assert isinstance(text, str)
-            content.append(text)
+    content = _stream_content(response.text)
     assert 2 <= len(content) <= 4
     assert _JSON_OBJECT.validate_json("".join(content)) == {"search": evidence}
 

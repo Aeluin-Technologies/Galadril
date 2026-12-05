@@ -7,12 +7,14 @@ mod s3;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use std::{fmt, io};
 
 use aws_sdk_s3::Client;
-use cache::{Cache, Counters};
+use cache::{Cache, Counters, Key};
+use futures::FutureExt;
+use futures::future::{BoxFuture, Shared, WeakShared};
 pub use publication::Cleanup;
 #[cfg(feature = "parser")]
 pub use publication::Staged;
@@ -59,6 +61,12 @@ impl Default for RemoteOptions {
 
 impl RemoteOptions {
     /// Validates the timing, space, and concurrency limits before connecting.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteError::Configuration`] if a duration is outside one
+    /// millisecond to one hour or has sub-millisecond precision, parallelism
+    /// is outside `1..=8`, or an enabled disk cache has no capacity.
     pub fn validate(&self) -> Result<(), RemoteError> {
         let valid_window = |window: Duration| {
             (Duration::from_millis(1)..=Duration::from_secs(3_600))
@@ -271,11 +279,17 @@ pub struct RemoteStore {
     options: RemoteOptions,
     cache: Arc<Cache>,
     counters: Arc<Counters>,
+    range_flights: Arc<RangeFlights>,
 }
 
 impl RemoteStore {
     /// Validates an unversioned bucket and probes conditional writes using
     /// isolated temporary keys before enabling publication or cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid configuration, unsupported versioning
+    /// or conditional writes, or a failed or timed-out storage probe.
     pub async fn connect(
         client: Client,
         bucket: &str,
@@ -298,6 +312,12 @@ impl RemoteStore {
     ///
     /// The host owns namespace selection. Hashing an IAM tenant must never
     /// rewrite the identity checked by the archive's authorization boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteError::Configuration`] for an empty bucket, invalid
+    /// logical tenant identity, or invalid limits. Bucket validation and
+    /// the conditional-write probe can return storage or integrity errors.
     pub async fn connect_namespace(
         client: Client,
         bucket: &str,
@@ -328,15 +348,28 @@ impl RemoteStore {
             options,
             cache,
             counters: Arc::default(),
+            range_flights: Arc::default(),
         })
     }
 
     /// Reads the current generation for use as an expected publication value.
+    /// An absent or deactivated manifest yields `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage cannot read the manifest, its timing
+    /// profile differs from this store's, or its contents are invalid.
     pub async fn active(&self) -> Result<Option<Generation>, RemoteError> {
         Ok(self.load().await?.state.active.map(|artifact| artifact.id))
     }
 
     /// Opens the current archive under a single bounded generation snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there is no active generation, the manifest or
+    /// pinned artifact cannot be read or verified, or the reader window
+    /// elapses during opening.
     pub async fn open(&self) -> Result<RemoteArchive, RemoteError> {
         self.open_selected(None).await
     }
@@ -345,6 +378,12 @@ impl RemoteStore {
     ///
     /// Existing handles retain their original bounded lease across activation.
     /// A new request cannot prolong a retired generation's cleanup deadline.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteError::Conflict`] if another generation is active or
+    /// [`RemoteError::Missing`] if none is active. The storage, integrity,
+    /// and lifetime errors of [`Self::open`] also apply.
     pub async fn open_generation(
         &self,
         generation: Generation,
@@ -394,6 +433,50 @@ impl RemoteStore {
     }
 }
 
+type RangeRead = BoxFuture<'static, Result<Arc<[u8]>, RemoteError>>;
+type RangeDownload = Shared<RangeRead>;
+type RangeIdentity = (Key, u64, Box<str>);
+
+const MAX_TRACKED_RANGE_DOWNLOADS: usize = 64;
+
+#[derive(Default)]
+struct RangeFlights(Mutex<BTreeMap<RangeIdentity, WeakShared<RangeRead>>>);
+
+impl RangeFlights {
+    fn join(
+        &self,
+        key: Key,
+        artifact: &Artifact,
+        read: impl FnOnce() -> RangeRead,
+    ) -> RangeDownload {
+        let Ok(mut downloads) = self.0.lock() else {
+            tracing::debug!(event.name = "gol.remote.range_join_unavailable");
+            return read().shared();
+        };
+        let id = (key, artifact.bytes, artifact.etag.clone());
+        if let Some(download) =
+            downloads.get(&id).and_then(WeakShared::upgrade) &&
+            !download.peek().is_some_and(Result::is_err)
+        {
+            return download;
+        }
+
+        if downloads.len() == MAX_TRACKED_RANGE_DOWNLOADS {
+            downloads.retain(|_, download| download.upgrade().is_some());
+        }
+        let download = read().shared();
+        // Only readers own the polling future. Dropping the last reader
+        // cancels the GET, including when its snapshot window expires.
+        if (downloads.len() < MAX_TRACKED_RANGE_DOWNLOADS ||
+            downloads.contains_key(&id)) &&
+            let Some(weak) = download.downgrade()
+        {
+            downloads.insert(id, weak);
+        }
+        download
+    }
+}
+
 fn map_archive(error: super::ArchiveError) -> RemoteError {
     if let super::ArchiveError::Io(error) = error {
         return match error.kind() {
@@ -432,6 +515,11 @@ impl RemoteArchive {
     }
 
     /// Loads private verified requirements for a trusted runtime resolver.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the reader window expires or archive storage
+    /// cannot supply verified route metadata for the resolver.
     pub async fn requirements(
         &self,
         route: &crate::authorization::Route,
@@ -468,6 +556,12 @@ impl RemoteArchive {
     ///
     /// Do not disclose denial categories or storage errors to callers that
     /// lack access to the underlying artifact.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the reader window expires or policy records
+    /// cannot be read or verified. Tenant and policy denials are decisions
+    /// in a successful result.
     pub async fn authorize_checked(
         &self,
         access: &Access,
@@ -501,6 +595,12 @@ impl RemoteArchive {
     }
 
     /// Separates an expired reader from a denied or unavailable projection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RemoteDescriptionError::Archive`] if the reader window
+    /// expires, or [`RemoteDescriptionError::Projection`] if any selection
+    /// has another tenant or its metadata cannot be authorized or projected.
     #[cfg(feature = "export")]
     pub async fn describe_checked(
         &self,
@@ -532,6 +632,16 @@ impl RemoteArchive {
     /// Admits an effect while this snapshot is live. Once admitted, storage
     /// work is not cancelled at expiry: its outcome must retain its label
     /// even when the backend has already committed a mutation.
+    ///
+    /// The host binds the callback to the authorized resource and destination
+    /// and supplies the trusted input provenance.
+    ///
+    /// # Errors
+    ///
+    /// Returns a denial if the tenant or reader fails admission, the archived
+    /// route cannot be resolved, or an authority or flow obligation fails.
+    /// A callback failure is kept in the receipt for separately authorized
+    /// observation.
     pub async fn perform<T, E, F: Future<Output = Result<T, E>>>(
         &self,
         access: &Access,
@@ -557,6 +667,13 @@ impl RemoteArchive {
     }
 
     /// Rechecks the receipt's tenant and live read policies before disclosure.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this reader cannot authorize observation of the
+    /// receipt, including a tenant mismatch, unavailable observation route,
+    /// failed policy check, or expired reader window. The inner result is
+    /// the protected outcome of the effect.
     pub async fn inspect<'a, T>(
         &self,
         receipt: &'a crate::authorization::EffectReceipt<T>,
@@ -578,6 +695,12 @@ impl RemoteArchive {
     }
 
     /// Projects an authorized schema within this generation's use window.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::export::ExportError::Unavailable`] if the root tenant
+    /// differs or the reader window expires. The projection can also fail
+    /// authorization, archive reads, or schema representation checks.
     #[cfg(feature = "export")]
     pub async fn export_schema(
         &self,
@@ -597,6 +720,12 @@ impl RemoteArchive {
     }
 
     /// Validates a candidate against fresh permissions and GOL obligations.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tenant, reader window, or permissions prevent
+    /// validation, if the schema cannot be projected, or if the candidate
+    /// violates the structural or host business contract.
     #[cfg(feature = "export")]
     pub async fn validate_proposal(
         &self,
@@ -623,6 +752,12 @@ impl RemoteArchive {
 
     /// Keeps schema metadata and a concrete write instance independently
     /// gated.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either access belongs to another tenant, the
+    /// reader expires, projection or concrete write authorization fails, or
+    /// the candidate violates the schema or host business constraints.
     #[cfg(feature = "export")]
     pub async fn validate_proposal_for(
         &self,
@@ -680,6 +815,12 @@ impl RemoteArchive {
     /// failure.
     ///
     /// Denial and archive categories are private to the trusted host.
+    ///
+    /// # Errors
+    ///
+    /// Returns a denial when the requested read or write is outside the
+    /// tenant or is not authorized. Returns an archive error if the reader
+    /// expires or the required invariant definition cannot be verified.
     pub async fn invariant_contract_checked(
         &self,
         access: &Access,
@@ -837,4 +978,213 @@ struct Artifact {
     bytes: u64,
     etag: Box<str>,
     provenance: Option<PublicationProvenance>,
+}
+
+#[cfg(test)]
+mod range_flight_tests {
+    use std::future::{pending, ready};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use tokio::sync::oneshot;
+
+    use super::{
+        Artifact, Generation, Key, MAX_TRACKED_RANGE_DOWNLOADS, RangeFlights,
+        RemoteError, Window, within,
+    };
+    use crate::archive::RangeRequest;
+
+    fn artifact() -> Artifact {
+        Artifact {
+            id: Generation::new(),
+            pin: [0; 32],
+            bytes: 256,
+            etag: "\"fixture\"".into(),
+            provenance: None,
+        }
+    }
+
+    fn range(offset: u64) -> RangeRequest {
+        RangeRequest {
+            sha256: [1; 32],
+            length: 1,
+            offset,
+        }
+    }
+
+    struct DropProbe(Arc<AtomicUsize>);
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test]
+    async fn either_reader_can_expire_without_handing_its_window_to_the_other()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for expire_first in [true, false] {
+            let flights = RangeFlights::default();
+            let artifact = artifact();
+            let key = Key::new(&artifact, range(0));
+            let (send, receive) = oneshot::channel::<Arc<[u8]>>();
+            let downloads = AtomicUsize::new(0);
+            let first = flights.join(key, &artifact, || {
+                downloads.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async move {
+                    receive.await.map_err(|_| RemoteError::Unavailable)
+                })
+            });
+            let second = flights.join(key, &artifact, || {
+                downloads.fetch_add(1, Ordering::Relaxed);
+                Box::pin(ready(Err(RemoteError::Unavailable)))
+            });
+            let (expiring, surviving) = if expire_first {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            let short = Window::new(Duration::from_millis(5));
+            let long = Window::new(Duration::from_secs(5));
+
+            assert_eq!(
+                within(short, expiring).await,
+                Err(RemoteError::Expired)
+            );
+            let payload: Arc<[u8]> = b"fixture".as_slice().into();
+            let released = Arc::downgrade(&payload);
+            send.send(Arc::clone(&payload))
+                .map_err(|_| "range dropped")?;
+            let result = within(long, surviving).await?;
+            assert!(Arc::ptr_eq(&result, &payload));
+            drop(result);
+            drop(payload);
+            assert!(released.upgrade().is_none());
+            assert_eq!(downloads.load(Ordering::Relaxed), 1);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dropping_the_last_range_reader_releases_an_unfinished_download() {
+        let flights = RangeFlights::default();
+        let artifact = artifact();
+        let key = Key::new(&artifact, range(0));
+        let released = Arc::new(AtomicUsize::new(0));
+        let tracker = DropProbe(Arc::clone(&released));
+        let first = flights.join(key, &artifact, || {
+            Box::pin(async move {
+                let _tracker = tracker;
+                pending().await
+            })
+        });
+        let mut first = Box::pin(first);
+        assert!(futures::poll!(&mut first).is_pending());
+        let second = flights.join(key, &artifact, || {
+            Box::pin(ready(Err(RemoteError::Integrity)))
+        });
+        drop(first);
+        assert_eq!(released.load(Ordering::Relaxed), 0);
+        drop(second);
+        assert_eq!(released.load(Ordering::Relaxed), 1);
+
+        assert_eq!(
+            flights
+                .join(key, &artifact, || Box::pin(ready(Err(
+                    RemoteError::Missing
+                ))))
+                .await,
+            Err(RemoteError::Missing)
+        );
+    }
+
+    #[tokio::test]
+    async fn exact_transport_metadata_and_integrity_qualify_shared_ranges()
+    -> Result<(), RemoteError> {
+        let flights = RangeFlights::default();
+        let artifact = artifact();
+        let request = range(0);
+        let key = Key::new(&artifact, request);
+        let first = flights.join(key, &artifact, || {
+            Box::pin(ready(Ok(b"matched".as_slice().into())))
+        });
+        let different_etag = Artifact {
+            etag: "\"other\"".into(),
+            ..artifact.clone()
+        };
+        let different_length = Artifact {
+            bytes: artifact.bytes + 1,
+            ..artifact.clone()
+        };
+        let different_generation = Artifact {
+            id: Generation::new(),
+            ..artifact.clone()
+        };
+        let variants = [
+            (&different_etag, request),
+            (&different_length, request),
+            (&different_generation, request),
+            (&artifact, range(1)),
+            (
+                &artifact,
+                RangeRequest {
+                    sha256: [2; 32],
+                    ..request
+                },
+            ),
+        ];
+        for (different, range) in variants {
+            let variant =
+                flights.join(Key::new(different, range), different, || {
+                    Box::pin(ready(Err(RemoteError::Integrity)))
+                });
+            assert_eq!(variant.await, Err(RemoteError::Integrity));
+        }
+        assert_eq!(first.await?.as_ref(), b"matched");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tracker_saturation_and_recent_failures_fall_back_to_another_read()
+    -> Result<(), RemoteError> {
+        let flights = RangeFlights::default();
+        let artifact = artifact();
+        let active = (0..MAX_TRACKED_RANGE_DOWNLOADS)
+            .map(|offset| {
+                flights.join(
+                    Key::new(&artifact, range(offset as u64)),
+                    &artifact,
+                    || Box::pin(pending()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let overflow =
+            Key::new(&artifact, range(MAX_TRACKED_RANGE_DOWNLOADS as u64));
+        let first = flights.join(overflow, &artifact, || Box::pin(pending()));
+        assert_eq!(
+            flights
+                .join(overflow, &artifact, || Box::pin(ready(Err(
+                    RemoteError::Capacity
+                ))))
+                .await,
+            Err(RemoteError::Capacity)
+        );
+        drop(first);
+        drop(active);
+
+        let failed = flights.join(overflow, &artifact, || {
+            Box::pin(ready(Err(RemoteError::Unavailable)))
+        });
+        let follower = flights.join(overflow, &artifact, || {
+            Box::pin(ready(Err(RemoteError::Capacity)))
+        });
+        assert_eq!(failed.await, Err(RemoteError::Unavailable));
+        let retried = flights.join(overflow, &artifact, || {
+            Box::pin(ready(Ok(b"retry".as_slice().into())))
+        });
+        assert_eq!(retried.await?.as_ref(), b"retry");
+        assert_eq!(follower.await, Err(RemoteError::Unavailable));
+        Ok(())
+    }
 }

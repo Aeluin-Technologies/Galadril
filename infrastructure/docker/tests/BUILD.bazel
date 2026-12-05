@@ -4,10 +4,23 @@ load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 # gazelle:ignore
 
 py_library(
+    name = "configuration",
+    testonly = True,
+    srcs = ["configuration.py"],
+    deps = [
+        "@pip//pydantic",
+        "@pip//pyyaml",
+    ],
+)
+
+py_library(
     name = "models",
     testonly = True,
     srcs = ["test_models.py"],
-    deps = ["//infrastructure/dev:bootstrap"],
+    deps = [
+        ":configuration",
+        "//infrastructure/dev:bootstrap",
+    ],
 )
 
 py_test(
@@ -48,7 +61,10 @@ py_test(
         "//infrastructure/docker:compose_configuration",
         "//tests/e2e:environment/compose.yaml",
     ],
-    deps = ["//infrastructure/dev:bootstrap"],
+    deps = [
+        ":configuration",
+        "//infrastructure/dev:bootstrap",
+    ],
     legacy_create_init = False,
     main = "test_models.py",
 )
@@ -63,7 +79,7 @@ py_test(
         "//infrastructure/observability:collector_configuration",
     ],
     legacy_create_init = False,
-    deps = ["@pip//pyyaml"],
+    deps = [":configuration"],
 )
 
 py_test(
@@ -74,5 +90,5 @@ py_test(
         "//infrastructure/kubernetes-overlays:configuration",
     ],
     legacy_create_init = False,
-    deps = ["@pip//pyyaml"],
+    deps = [":configuration"],
 )

@@ -4,6 +4,11 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 /// Validates an exact email domain before ownership verification.
+///
+/// # Errors
+///
+/// Returns an error for IP addresses or names outside the accepted DNS label
+/// syntax and length limits.
 pub fn validate_domain(domain: &str) -> Result<()> {
     ensure!(
         domain.len() <= 253 && domain.contains('.'),
@@ -47,6 +52,10 @@ pub struct ConnectionInput {
 impl ConnectionInput {
     /// Identifies the one selected protocol before crossing an adapter
     /// boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request supplies both or neither protocol.
     pub fn protocol(&self) -> Result<SsoProtocol> {
         match (self.oidc_issuer.is_some(), self.saml_metadata.is_some()) {
             (true, false) => Ok(SsoProtocol::Oidc),
@@ -56,6 +65,11 @@ impl ConnectionInput {
     }
 
     /// Rejects ambiguous protocols and oversized secrets before network I/O.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid domain, ambiguous protocol, invalid
+    /// OIDC issuer or credentials, or unsupported SAML metadata.
     pub fn validate(&self) -> Result<()> {
         validate_domain(&self.domain)?;
         match (&self.oidc_issuer, &self.saml_metadata) {
@@ -214,6 +228,10 @@ pub struct RelationObject {
 }
 
 /// Prevents import identifiers from carrying an alternate tenant namespace.
+///
+/// # Errors
+///
+/// Returns an error for an empty, oversized, or non-local identifier.
 pub fn validate_identifier(value: &str) -> Result<()> {
     ensure!(
         !value.is_empty() &&
@@ -227,6 +245,11 @@ pub fn validate_identifier(value: &str) -> Result<()> {
 
 impl PermissionManifest {
     /// Validates the complete batch before any administrative side effect.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsupported manifest version, an invalid batch
+    /// size, or an operation with invalid identifiers or permission fields.
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.version == 1 &&

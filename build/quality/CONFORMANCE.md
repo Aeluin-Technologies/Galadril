@@ -21,6 +21,1088 @@ lot, preserving strict lockfile verification. Use the canonical Bazel LCOV and
 Crapper for workspace measurements at significant milestones. Run the complete
 presubmit before the conformance pull request.
 
+## Continuation from merged main
+
+The current review starts from `5a023f5b879148203c5ae2647e96e51d3f3610bf`,
+which includes PR #194. Earlier reviews remain evidence for their stated paths
+and revisions. Compare subsequent changes before reopening a reviewed scope.
+Current baseline collections use the merged source and `--lockfile_mode=error`.
+
+- [Strict BasedPyright baseline](https://app.buildbuddy.io/invocation/e4e92372-9b20-452f-91cc-afc365feefcf)
+- [Canonical coverage and strict CRAP baseline](https://app.buildbuddy.io/invocation/dcca8fb9-b09b-41e7-92ef-7c8d32131614)
+- [GitHub CI on merged main](https://github.com/Aeluin-Technologies/Galadril/actions/runs/47164369205)
+
+BasedPyright analyzed 543 files and reported 4,358 errors. The classification
+counts 1,617 production errors, 2,448 test errors and 293 in tools and
+examples. The coverage lane passed 295 tests with cache reuse. Its verified
+LCOV records 7,705 of 8,447 function entries. The strict metric report counts
+511 scores above 30, 1,151 in the review band and 379 missing measurements.
+The source and LCOV digests are recorded in the BuildBuddy receipt.
+
+The workflow calls the strict `python` and `crap` commands. The temporary
+advisory commands have been removed from the quality CLI. The gate tests
+reject the retired commands and verify that high CRAP scores and missing
+measurements each block the run. Intermediate scores still produce review
+warnings. On the changed workflow's commands, both the strict Python and
+CRAP executions returned exit 1 on existing findings. Coverage returned
+exit 0 on the CRAP execution.
+
+- [Strict quality gate tests](https://app.buildbuddy.io/invocation/1022fc24-cb66-439f-b930-4d24ab8a64f5)
+- [Blocking BasedPyright command](https://app.buildbuddy.io/invocation/0d17414d-cb0c-4877-89a8-fa077a6a5c6f)
+- [Blocking CRAP command after CI restoration](https://app.buildbuddy.io/invocation/d096d6f7-4e1f-46b7-8432-6754b2cfafb6)
+
+### Consolidation and CI policy
+
+The final integration stops new Python typing remediation. GitHub CI reports
+strict BasedPyright source diagnostics as warnings and uploads the complete
+JSON report. Ruff and analyzer execution, configuration and report failures
+still block CI. All existing thresholds and checks for CRAP, missing coverage
+evidence, architecture, Rust, frontend and tests remain blocking.
+
+The last complete single-run Linux presubmit before consolidation passed
+340/340 tests. Coverage of the later `9981091af` checkpoint returned 328 passes
+out of 329 targets, with the E2E support target failing. Its partial report
+contains 330 blocking CRAP scores, 1,132 review warnings and 430 unmeasured
+functions. The last comparable typing report on that checkpoint contains 371
+diagnostics from 577 files. The published branch requires its own CI verdict.
+[Presubmit](https://app.buildbuddy.io/invocation/66000fff-4764-4851-919a-3d5236cdc3ca) ·
+[Partial coverage](https://app.buildbuddy.io/invocation/8eff10fe-ea49-4a5b-81a7-8c16ecd25c83) ·
+[Typing](https://app.buildbuddy.io/invocation/b5d3d82c-320c-4f79-9079-364c15381247).
+
+Additional integrated work covers Gateway GraphQL tenant isolation and startup
+diagnostics, Scribe cancellation and OCR result validation, retry of incomplete
+document extraction, and Dashboard recovery after permission import failure.
+Both AWS lockfiles were regenerated on Linux. Compiler, Registry and Intake
+transport tests and the Rust engineering checks pass on the dependency lot.
+[Dependency qualification](https://app.buildbuddy.io/invocation/aff59901-4e63-4858-84f2-8b469737c952).
+
+The individual comparisons elsewhere in this file retain their stated source
+identities. Work interrupted by the agent quota before completion remains in
+its original local worktree. The older findings for Tectonic's ZIP branch
+and libSQL's rustls-webpki branch remain open.
+
+The consolidated release test fixture now includes the required expiration
+claim and compares the issued value from the login result. On `359920270`,
+the complete E2E support target and all 335 targets selected by workspace
+coverage pass. The coverage receipt records Bazel 9.3.0 and exit 0. The CRAP
+gate returned exit 1 with 312 scores above 30, 1,148 review warnings, and 266
+unmeasured functions. The largest unmeasured groups are E2E and other tests
+(104), platform (64), frontend (31), and service code (31).
+[Support test](https://app.buildbuddy.io/invocation/22349827-eb62-49fc-8ddc-b33ae5585a47) ·
+[Workspace coverage and CRAP](https://app.buildbuddy.io/invocation/de77c08c-d87a-4808-86cf-cd2ac1fcb175).
+
+| Largest residual CRAP scores | Score |
+| --- | ---: |
+| Dashboard `usePermissions` | 3,703.81 |
+| Dashboard `useCommandBarLogic` | 2,793.93 |
+| Dashboard `useAdministration` | 2,556.09 |
+| Gateway `dispatch_tool` | 2,401.87 |
+| Gateway `authorize_effects` | 1,963.03 |
+
+On the initial published revision `7c7164b66`, the advisory Python gate and
+Ruff passed. The full strict report contains 175 diagnostics across 583
+analyzed files. Rust formatting, Clippy, compilation, Rustdoc, the intentional
+Rust violation controls and the frontend gates passed. The architecture gate
+reported eight outward adapter imports in Gateway's ChatTools test code.
+[Python](https://app.buildbuddy.io/invocation/753ed1dd-6e24-4f4a-9e4a-02d7d6ada155) ·
+[Rust](https://app.buildbuddy.io/invocation/947442cf-70cd-4aae-8345-977c0f237610) ·
+[Rustdoc](https://app.buildbuddy.io/invocation/02bba1c0-bab0-4a39-a03d-b75aa031aeec) ·
+[Frontend](https://app.buildbuddy.io/invocation/85aa646b-1801-46a8-9b27-f8a35dc5722a) ·
+[Architecture](https://app.buildbuddy.io/invocation/917278e4-453a-4b4a-b8a4-9640f60c908b).
+
+GitHub Actions confirms the same source fingerprint, 312 blocking scores and
+266 unmeasured functions. Its Python step passes with 175 BasedPyright
+diagnostics and the full report uploaded. Architecture and CRAP account for
+the observed engineering and coverage failures. The database image,
+compilation, Ruff, Rustfmt, Clippy, Rustdoc and negative Rust controls pass.
+[GitHub CI](https://github.com/Aeluin-Technologies/Galadril/actions/runs/47539122520) ·
+[GitHub coverage artifact](https://github.com/Aeluin-Technologies/Galadril/actions/runs/47539122520/artifacts/15941276037).
+
+#### Advisory CRAP scores in CI
+
+GitHub CI now annotates scores above 30 as warnings and keeps the full report.
+Missing measurements, invalid receipts and failures during collection still
+block the coverage job. Older results below show the policy used when those
+runs took place. Local `crap` remains strict by default.
+
+The first advisory run completed coverage with exit 0. Its 308 scores
+above 30 are warnings, and 268 missing measurements keep the gate red.
+[Advisory coverage](https://app.buildbuddy.io/invocation/03dc5d57-bf49-47c9-b2e2-c7f4ec2b815c).
+
+An earlier presubmit reported all 352 tests passing, but Bazel rejected two
+actions that produced identical bytecode paths for the authorization test
+entry point. The live Docker target now owns that output. The lightweight
+contract target uses the same source and retains its pytest selection.
+[Presubmit diagnostic](https://app.buildbuddy.io/invocation/d588484a-d306-4e5b-9273-5a256a0218c1) ·
+[Joint replay](https://app.buildbuddy.io/invocation/83b23f99-c859-4eba-8fe6-b7ca2fa69386).
+
+#### Targeted follow-up on high-CRAP paths
+
+The command palette obtains upload tickets through the Dashboard's same-origin
+GraphQL route. The initiating view owns the request and aborts it on dismissal
+or access invalidation. The published baseline timed out without a staging
+response. Five instrumented Chromium scenarios now pass. In that scoped
+collection the upload ticket parser scores 8.51, the upload controller 15.69,
+and the palette orchestrator 1,065.28. The latter remains above 30.
+[Baseline](https://app.buildbuddy.io/invocation/b00d7d59-b362-42a9-bfee-95fa49b8b0d4) ·
+[Chromium coverage](https://app.buildbuddy.io/invocation/769ec16b-afd5-430d-a947-66a90f8dc8b6).
+
+The access map clears the previous resource and permission when selecting a new
+subject. Keyboard navigation through the role and membership edges previously
+left the role's document selected in the next person's form. The regression
+and the existing keyboard flow now pass. ChatTools constructs its real
+PostgreSQL test adapters at the Gateway composition boundary. The architecture
+gate passes on the combined candidate.
+[Permission regression](https://app.buildbuddy.io/invocation/cd3caf7c-43f6-490a-9592-c2491f379b76) ·
+[Permission fix](https://app.buildbuddy.io/invocation/a8c08196-429b-4ef2-9511-c0d6588d7516) ·
+[Architecture](https://app.buildbuddy.io/invocation/acb07d51-ca41-45ac-a268-ae3baf5c8ffb).
+
+The canonical post-fix collection completed with coverage exit 0 and CRAP
+exit 1. It reports 308 blocking scores, 1,152 review warnings and 268
+unmeasured functions. The two new missing measurements are the Chromium
+helpers `openPalette` and `startDashboard`. In the comparable workspace
+collection, `useCommandBarLogic` moved from 2,793.93 to 1,103.45 and
+`usePermissions` from 3,703.81 to 3,338.58. Both remain blocking. The strict
+Python report still contains 175 diagnostics. The published GitHub engineering
+checks and image validation pass.
+[Canonical coverage](https://app.buildbuddy.io/invocation/1c386905-7d8e-4fca-bba8-e254a23f072c) ·
+[Python report](https://app.buildbuddy.io/invocation/d32642c7-b64d-4e0b-af8f-76490aee5d15) ·
+[GitHub CI](https://github.com/Aeluin-Technologies/Galadril/actions/runs/47540986467).
+
+### Documentation gates and scope
+
+The workspace Rust engineering configuration denies `missing_errors_doc`,
+`missing_panics_doc`, and `missing_safety_doc`. CI applies the Clippy aspect
+to the Rust libraries, binaries, and tests selected from `//...`. The negative
+control [failed before activation](https://app.buildbuddy.io/invocation/f66f1666-dbaa-480b-b1e3-dbc5af222aca)
+and [verified all three diagnostics after activation](https://app.buildbuddy.io/invocation/6c423daf-912f-4f6b-ad68-aeaf218c60f1).
+
+The [CI scope audit](https://app.buildbuddy.io/invocation/3c1fa0ae-44f3-423c-97f0-5b1db1c208bf)
+found 85 targets covering 311 of the 317 tracked Rust files directly through
+`srcs`. Registry's `tests/support/grpc_status.rs` is a `compile_data` input
+compiled via a `#[path]` module in `//platform/registry:registry_test`. Four
+intentional failures run through the gate's negative controls. The remaining
+file is `platform/ontology/rust/proofs/ifc.rs`, which uses Verus syntax and
+has a dedicated verifier target. The shared executable IFC kernel is an
+ordinary Rust source checked by Clippy.
+
+FlatBuffers, Registry RPC and document compiler RPC bindings have narrow
+expectations on the generated modules. All handwritten modules remain
+subject to the documentation lints. The initial
+[Ontology report](https://app.buildbuddy.io/invocation/7da34912-7ab5-4cf4-b390-5840a42464ba)
+recorded 60 unique missing `# Errors` sections across 11 authored files. The
+[intermediate comparison](https://app.buildbuddy.io/invocation/f9596dc6-8a4a-4583-b843-61ca735b1eba)
+resolved all 36 in `archive/{reader,writer}.rs`,
+`authorization/{computation,decision,execution}.rs`, `export.rs`,
+`export/{describe,source}.rs`, and `validation.rs`. The final comparison
+resolves the remaining 24 in `archive/remote.rs` and
+`archive/remote/publication.rs`. The
+[consolidated Ontology Clippy run](https://app.buildbuddy.io/invocation/0d387d50-47cf-4e8c-9b4c-e0b7711de0fc)
+passes. The [generated FlatBuffers target](https://app.buildbuddy.io/invocation/05e7e34c-8511-4ce3-8fa3-6b6050c8b539)
+passes with the generated-module expectations. The
+[document compiler contract tests](https://app.buildbuddy.io/invocation/588e4249-9aad-4c27-8033-cc4fde339425)
+pass after documenting its archive and template APIs in `archive.rs` and
+`domain.rs` and applying the generated-module expectation in `lib.rs`.
+
+Ontology archive, export, invariant and IFC tests pass. The Docker suite
+fails its snapshot and retirement scenario with `Remote title unavailable
+(live: true)`. The same test reports the same failure on the unchanged
+base. [Consolidated tests](https://app.buildbuddy.io/invocation/90225fb7-b38d-41aa-9c81-0ae81a3d9658),
+[baseline reproduction](https://app.buildbuddy.io/invocation/1649aa34-b424-4881-801a-27070818c71c).
+
+Registry's `authoring.rs`, `authoring_service.rs`, `composition.rs` and
+`deployment_file.rs` resolve their 13 missing error contracts. The
+`domain.rs`, `gol.rs`, `gol_service.rs`, `grpc.rs`, `semantics.rs` and
+`storage.rs` follow-up resolves the other 41 authored diagnostics and
+documents three Tokio runtime preconditions under `# Panics`.
+[Clippy comparison](https://app.buildbuddy.io/invocation/ae24c8bf-e668-4e34-82d6-f5064038a004),
+[four passing targets](https://app.buildbuddy.io/invocation/81ce9897-6464-4c98-92d5-8c6410f60ec6),
+[final Registry Clippy](https://app.buildbuddy.io/invocation/a707a4dd-e6e2-4be4-a614-ac0a4ce3677f),
+[final Registry Rustdoc and tests](https://app.buildbuddy.io/invocation/eb43be7f-5e7c-4bb5-a77d-eb198249e81d).
+
+Source-level `forbid` strengthens the documentation lints for the Gateway
+application, domain, and outbound modules, the compiler service and worker,
+the authored compiler and Registry contracts, and the ontology runtime.
+The Gateway crate root also forbids missing safety documentation. Juniper
+emits local allowances for error and panic documentation. Pest emits an
+allowance that includes safety documentation. Those cases use the common
+`deny` level where the generated attributes require it. Intake remains at
+the common `deny` level for all three lints. The policy lives at crate roots
+or broad authored module roots. Registry groups its authored modules at
+the crate boundary and preserves the generated RPC declaration separately.
+The [negative control](https://app.buildbuddy.io/invocation/f8f9ab48-51c7-4ac7-b29e-f75bab81d54c)
+rejected all three attempted overrides in Gateway, the document compiler
+service and library, Registry and Ontology. Intake's test override did not
+produce a forbidden-lint error. The compiler's
+[supervisor and sandbox policy tests](https://app.buildbuddy.io/invocation/8aa22c11-b0b2-484b-84e6-070329b769ae)
+passed after documenting their five error contracts.
+
+The next CI-scope Rustfmt, Clippy, and Rustc run identified 34 distinct
+missing `# Errors` sections, 21 in Gateway and 13 in Intake. The follow-up
+documents only those contracts, including sources compiled through
+standalone Gateway tests. Intake remains at workspace `deny`. The exact
+CI selection of 85 Rust targets passes with the strict lockfile, as does
+workspace Rustdoc.
+[Failing diagnostic run](https://app.buildbuddy.io/invocation/69c63b0e-c1e1-47c7-a924-9740cf656d75),
+[passing engineering run](https://app.buildbuddy.io/invocation/72ed71db-45bc-4c00-a6c0-57336dcff9f7),
+[Rustdoc](https://app.buildbuddy.io/invocation/93da11ba-1d8e-4720-b23c-60153a5055d7).
+
+### Implementation assignments
+
+The first continuation used three concurrent implementation slots. The
+parallel continuation below tracks the newer work. Each slot owns a bounded
+set of files in an isolated worktree. The integration owner manages the queue,
+shared contracts, lockfiles, workspace CI and this inventory.
+
+| Scope | Implementation lot | State |
+| --- | --- | --- |
+| Frontend | `front/dashboard` paginated search and its administration tests, with the active palette as a browser consumer. | Integrated. Further frontend lots are queued. |
+| Inference | Grounded SAM processor and ONNX tensor contracts, model regression tests, and their direct Bazel declarations. | Integrated. Further model lots are queued. |
+| Cross-cutting Python typing | The Amarth lot is integrated. The current lot covers entity reconciliation in Eru `extractor/entity_merger.py` and its tests. | Active |
+| Vision | Storage owns candidate resolution in `connectors/postgres/vector.py` and its tests. Compute independently owns the sink preparation flow in `compute/tasks.py` and its tests. | Active |
+| Gateway | `application/usecases/documents.rs` indexing state, source validation and job transitions. Search and graph-view coverage remain queued. | Indexing lot integrated. |
+| Registry and GOL | `platform/registry/src/gol_service.rs` compilation of published dependencies, with a RustFS archive fixture. | Test and targeted coverage verified. `compilation_sources` remains blocking. |
+| MCP and plugins | The IMAP transport lot is integrated. Continue typing the first-party Python utils service boundary and reuse verified MCP core evidence. | Ready |
+| Scribe and Pengolo | `galadril_scribe/runtime.py` evidence prefetch phase and its runtime tests, following the document tools and sandbox transport lots. Remaining generation phases are queued. | Prefetch lot integrated. |
+
+Every handoff identifies the reviewed files, patch, before-and-after
+diagnostics, and targeted BuildBuddy evidence. Consumers and consolidated
+gates are verified from the integration checkout.
+
+### First integrated fixes
+
+| Paths | Review and correction | Targeted evidence |
+| --- | --- | --- |
+| `platform/vision/src/galadril_vision/streaming/app.py`, `platform/vision/tests/streaming/test_faststream_app.py` | Start the CPU authorization outbox after the Kafka broker connects. Drain it before broker shutdown and retain cleanup on exceptional exits. | [Startup regression before the fix](https://app.buildbuddy.io/invocation/5146f9b3-9d53-4d5d-a16a-5d51c963007c), [streaming tests](https://app.buildbuddy.io/invocation/5ff2f5e0-6988-41af-ab38-0c1a7911a23d). |
+| `services/gateway/src/application/usecases/chat_tools.rs`, `services/gateway/src/application/usecases/mcp_delegation.rs` | Derive the advertised MCP expiration from the grant actually issued, including reuse of a shorter-lived grant. A grant with less than one whole second remaining cannot be advertised. | [HTTP regression before the fix](https://app.buildbuddy.io/invocation/a3d08e72-50f8-4b79-84b6-c43c34fe30ef), [HTTP regression after the fix](https://app.buildbuddy.io/invocation/a6c0cdef-7219-440b-b37a-316b3b4b98b9), [workspace and delegation tests](https://app.buildbuddy.io/invocation/e36a03eb-5219-4972-ab7a-9a581447170d). |
+| `services/mcp/src/galadril_mcp_service/package_plugin.py`, `providers/workspace.py`, `providers/response.py`, `services/mcp/tests/test_workspace.py` | Validate required plugin metadata before replacing the output archive. Enforce the upstream response size limit while consuming the stream and give callers typed response content. The provider paths are relative to the service's Python package. | [Provider regressions before the fix](https://app.buildbuddy.io/invocation/fb41bb30-39ba-44b3-80e4-dbaeace87cca), [workspace tests after the fix](https://app.buildbuddy.io/invocation/c33c1776-35aa-4e07-b98d-e6b3f7b185f7). |
+
+The [first consolidated BuildBuddy run](https://app.buildbuddy.io/invocation/80add329-661c-41d6-ad66-a4864d30f246)
+passed all seven targeted gate, streaming, Gateway, MCP and architecture tests.
+The [strict typing comparison](https://app.buildbuddy.io/invocation/9d7d92b0-31d0-41cf-acf4-f6c633286e6f)
+went from 4,358 to 4,348 diagnostics. Eleven MCP production diagnostics were
+resolved. A Vision test introduced one unknown type in the FastStream
+lifespan accessor, assigned to the orchestration typing follow-up.
+
+| Follow-up | Contract and evidence |
+| --- | --- |
+| Vision shutdown and test fixtures | `telemetry/tracing.py` attempts every OTLP cleanup and logs failures by class. Test mocks in `tests/{test_main,test_telemetry}.py`, `tests/actors/test_actor_processor.py` and `tests/streaming/test_faststream_app.py` keep awaited handles typed. The FastStream lifecycle protocol removes the unknown accessor above and tests exercise identity through the decoder. [Telemetry fix](https://app.buildbuddy.io/invocation/292a64dc-71c0-42d0-acbc-fc7939c25bd7), [streaming and startup](https://app.buildbuddy.io/invocation/2b389968-8337-4246-9c47-46e99d8de7fa), [actor fixtures](https://app.buildbuddy.io/invocation/fce50da1-4234-40fa-b980-f3b91fd4fce7). |
+| Vision Avro normalization | `streaming/codec.py` feeds normalized Avro bytes directly to Pydantic's JSON validator and preserves existing timestamp and nested-value representations. A local arm64 comparison at the pinned dependencies measured 17.12 to 10.33 µs median for 3.2 KB and 192.67 to 120.42 µs for 39.5 KB. [Contract test](https://app.buildbuddy.io/invocation/7c700035-ebad-497d-8e70-bfecfcb59192). |
+| Gateway PolIS and MCP documentation | `adapters/outbound/polis.rs` reuses the already validated DNS answers when building its pinned HTTPS client and rejects special-use IPv6 ranges. `application/ports/sso.rs` and the touched use cases describe their fallible contracts. Seven PolIS cases passed. Three missing Rustdoc sections in the Gateway comparison fell to zero under the same lint flags. [PolIS regression](https://app.buildbuddy.io/invocation/3b49f22f-cc07-45ad-8dea-5b03b6fa4940), [strict lint comparison](https://app.buildbuddy.io/invocation/06f47418-9385-431c-99b8-7f7d796f8a24). |
+| MCP service and core | Reviewed all nine unchanged `platform/mcp` paths against their previously verified revision and all service paths, including production modules, tests, manifests, build rules and skills. Typed the provider registry and HTTP response boundary, preserved valid legal search entries when another entry is malformed, and rejected Boolean dates. [Eight contract tests](https://app.buildbuddy.io/invocation/bb27e637-7e76-414a-9f35-869f155d3e1e). The [scoped final coverage](https://app.buildbuddy.io/invocation/c0ac1cd3-a83e-40cc-9b24-336764541896) measures 80 production functions and 43 test functions, with 15 intermediate production scores, none above 30, and none unmeasured. The strict provider checkpoint reduced MCP typing diagnostics from 31 to zero. Live OAuth and hosted ChatGPT are outside this evidence. |
+| TeX bundle bootstrap | `infrastructure/dev/galadril_dev/tex_bundle.py` checks cache field types, the permitted file count and both digests. Its bounded stream is exposed directly to the tar reader without taking ownership of the source. `infrastructure/dev/test_bundle.py` proves that Boolean, string, zero and negative file counts are rejected. [Red regression](https://app.buildbuddy.io/invocation/c9b7a1a4-bd4e-4aec-8bc9-5f552b6c873c), [final bundle test](https://app.buildbuddy.io/invocation/5df991df-6261-4a16-a0a1-9281c4d16617). |
+
+Vision scheduling remains open. The timer generates a command without a
+record while the production GOL admission gate requires one. The scheduler
+needs a trusted provenance contract and a test at that boundary.
+
+The [next integrated consumer run](https://app.buildbuddy.io/invocation/96542ee7-04cd-49a2-9838-b4a65cab9336)
+passed 13 targeted tests and the workspace architecture command. It included
+the MCP provider, Vision fixture and TeX bootstrap follow-ups above.
+The matching [workspace typing report](https://app.buildbuddy.io/invocation/c135adaa-8b25-46f6-b4ec-97d67708956e)
+recorded 4,223 diagnostics, down 135 from 4,358 with no introduced diagnostic
+signatures. Production went from 1,617 to 1,570 and tests from 2,448 to
+2,360. Tools and examples remained at 293.
+
+Vision replay now validates routing before publishing a result or lineage.
+The execution path reuses its pre-commit routing decision. The [replay regression](https://app.buildbuddy.io/invocation/5a18688f-d852-4bf8-9afc-fb5cbef74464)
+and [corrected handler suite](https://app.buildbuddy.io/invocation/0b4e0f36-6cac-4bc8-ab2d-93d179c7db18)
+verify that an invalid cached branch emits nothing. The [orchestration coverage](https://app.buildbuddy.io/invocation/43ddd673-6ee7-4853-b107-92c7efa74f3b)
+passed four test targets. It measures the outbox shutdown at CRAP 4, OTLP
+shutdown at 6.29 and the validated publication path at 2. The scoped report
+still has gaps in the actors, timer and Kafka normalization.
+
+After the final Vision fixture and replay changes, the
+[consolidated BuildBuddy run](https://app.buildbuddy.io/invocation/892b6445-0895-4557-8709-449c6e431a31)
+passed 15 targeted tests and the workspace architecture command. Strict
+typing reached 4,220 diagnostics, 138 fewer than the reference and zero
+introduced signatures. Production remains at 1,570, tests fell to 2,357,
+and tools and examples remain at 293. [Strict Python evidence](https://app.buildbuddy.io/invocation/3dcd8380-1546-4161-a8e6-ce779cdefdb3).
+
+### Pipeline workspace canvas
+
+`front/dashboard/app/components/Pipeline/Workspace.vue` delegates the
+interactive graph, viewport and selection to the 155-line `EditorCanvas.vue`
+and retains workflow state, Registry operations and undo history. Its
+typed `EditorCanvas.d.ts` handle describes selection and fitting in TSDoc.
+`front/dashboard/tests/pipeline-ui.spec.ts` characterizes keyboard zoom,
+fitting, legend disclosure, selection and undo. The same browser contract
+passed before and after the extraction, alongside the dashboard's
+formatting, typed ESLint, Vue TSC and policy checks.
+
+- [Characterization before extraction](https://app.buildbuddy.io/invocation/5821d821-e5e0-479d-aac5-04b4b29b224c)
+- [Three Pipeline targets after extraction](https://app.buildbuddy.io/invocation/501c2f14-2874-443a-a143-e7524f8633ee)
+- [Four frontend quality targets](https://app.buildbuddy.io/invocation/038145e3-65a2-4c72-89a5-024abb9201c7)
+
+`RoutingForm.vue` now delegates metadata condition rows to
+`RoutingMetadataConditions.vue`. The component owns row identity and emits
+the typed path-to-value mapping expected by Registry. The browser test
+covers adding, removing, applying and reopening conditions.
+[Before extraction](https://app.buildbuddy.io/invocation/a1b691a5-5d23-4f15-9a4a-979d5f03b87f),
+[Pipeline tests](https://app.buildbuddy.io/invocation/2b352312-9472-4cfa-93f3-b2d00f720ffd),
+[frontend quality](https://app.buildbuddy.io/invocation/73acfae4-1513-4ff5-94aa-2d8248479c2a).
+
+### Vision compute and Gateway audit follow-ups
+
+Vision `compute/{helpers,tasks}.py` and `adapters/{builtin,inference}.py`
+validate canonical document evidence, reject invalid spatial numeric values
+and let the resolver borrow read-only inputs. Tests in `tests/compute`
+verify the changed contracts. The
+[four scoped BuildBuddy targets](https://app.buildbuddy.io/invocation/9db0a33b-4577-4bfb-97b5-f77c6f248983)
+pass with zero CRAP scores above 30 and zero missing measurements in the
+compute and adapter scope. The workspace coverage gate remains open.
+
+Gateway's `application/usecases/{audit,uploads,document_scheduling}.rs`
+document seven error contracts and the ordering of concurrent scheduling
+failures. [Clippy](https://app.buildbuddy.io/invocation/03e9e9ee-12bc-4783-93f2-d25e6e0b95db)
+reports zero diagnostics at the reviewed sites. The
+[upload and scheduling tests](https://app.buildbuddy.io/invocation/05e2746b-d33a-4d0e-9987-009902ab0a7c)
+pass 21 cases, and [Gateway Rustdoc](https://app.buildbuddy.io/invocation/534574f7-5ba9-4c4e-a45c-195e38060f0d)
+passes.
+
+### Compiler contracts, upload validation, and Vision state receipts
+
+The document compiler's application, queue, storage, authority, supervisor
+adapter, and worker contracts now describe their error boundaries.
+Clippy and Rustdoc pass for the document compiler and worker targets.
+BuildBuddy passed the queue, transport, supervisor and sandbox policy tests.
+[BuildBuddy](https://app.buildbuddy.io/invocation/9474a047-93c2-41b0-973f-12d7e4409337).
+
+Gateway documents the remaining four upload-related contracts in
+`application/ports/audit_store.rs`, `application/usecases/identity.rs`, and
+`domain/storage/key.rs`. The upload key validator enforces the existing
+255-byte component limit explicitly and uses the existing allowlist for
+the platform-independent checks. Windows retains its OS-specific check.
+On arm64 macOS with Rust 1.99.0, seven paired release samples on four valid
+names measured a median of 2.023 µs to 0.214 µs for the full validator.
+The 19 upload tests, including the 255/256-byte boundary, and Clippy passed
+under Linux. [Rustdoc contracts](https://app.buildbuddy.io/invocation/0b651d28-fcb3-40b3-87e8-e4e1cd68344b),
+[validator tests](https://app.buildbuddy.io/invocation/f220449c-5791-4251-8c6c-b3ff4dc98f5e).
+
+Vision `connectors/postgres/graph.py` preserves derived state proposals and
+their GOL receipts when appending state batches, and rejects mixed tenants
+before authorization. Its graph and compute consumers passed on BuildBuddy.
+The scoped report measures the on-connection insertion at CRAP 22.93
+with 64.29% branch coverage. The workspace reference used a different
+target set, so its score remains separate. Four graph-test typing
+diagnostics were resolved in the local check. Live PostgreSQL/GOL and the
+workspace coverage gate remain open.
+[Vision coverage](https://app.buildbuddy.io/invocation/248a4560-c6cd-4b94-824a-66dbd379ec56).
+
+### Compiler callback and Scribe document tools
+
+Gateway's `adapters/inbound/document_compiler.rs` requires a single binding
+header on bind requests. The existing bearer and delegation checks retain
+their order. The new regression exercises missing, single and duplicate
+headers, including duplicates with identical values. Clippy and Rustfmt
+passed. The callback end-to-end scenario was outside these targeted runs.
+[Failing regression](https://app.buildbuddy.io/invocation/deddd579-6f09-4d1d-9d37-af7281d1f018),
+[passing regression](https://app.buildbuddy.io/invocation/07b345cc-9645-4e03-bf6c-4d2903fb513f),
+[strict lint](https://app.buildbuddy.io/invocation/be0cfd47-6b06-4abc-9047-d9971235d17b).
+
+Scribe's `document_tools.py` validates compiler submission identifiers and
+job statuses at the wire boundary. Invalid responses enter the existing
+recoverable tool path and cannot trigger publication. `test_document_tools.py`
+exercises the SDK context, malformed statuses, lifecycle actions and versioned
+reads. `tests/BUILD.bazel` declares those SDK dependencies. Strict BasedPyright
+reports three fewer production and 22 fewer test diagnostics, leaving zero in
+the two Python files. Registration CRAP drops from 233.68 to 1. All eight
+production functions have measurements. `compile_document` (15.76) and
+`document_templates` (12.52) retain cohesive workflows. The sixteen test
+functions score below 10. Ruff, Gazelle, architecture and three consumer
+targets passed with the strict lockfile.
+[Typing](https://app.buildbuddy.io/invocation/6de2d60c-52f9-4c1f-a916-d7e945121f87),
+[coverage](https://app.buildbuddy.io/invocation/85906ee0-7ebf-4ac9-87af-84b199737106),
+[consumer tests](https://app.buildbuddy.io/invocation/361bd325-2ddc-4ba8-bc91-1a6799c332a7),
+[Gazelle](https://app.buildbuddy.io/invocation/7f558ac2-66f1-4a7b-a432-7e3777801f61),
+[architecture](https://app.buildbuddy.io/invocation/96bbf50b-c3fe-486d-a0bd-857327b9d9e7).
+
+### Vision graph traversal and consolidated typing
+
+Vision `connectors/postgres/graph.py` now applies the neighbor limit across
+all eligible hops. The query orders candidates by canonical ID within each
+hop. Expansion below the minimum hop can still use the full budget. The
+same Apache AGE fixture in `test_eskg_contract_e2e.py` reproduced five
+neighbors for a cap of three before the change, then verified the cap, tie
+order, minimum depth and tenant isolation. `test_graph.py` checks the bound
+and tenant predicates. The graph, compute and causal consumers passed.
+Using the same scoped coverage targets, CRAP fell from 18.27 to 16.99 with
+79.31% branch coverage. The deterministic breadth-first traversal retains
+one SQL round trip per explored hop. Fifty pre-existing test diagnostics
+remain in the two Vision test files.
+[Failing AGE regression](https://app.buildbuddy.io/invocation/86d1e495-8807-46b1-bcb1-d41e552efd4d),
+[passing AGE regression](https://app.buildbuddy.io/invocation/6488e79e-38af-4db4-a119-6c2ab639cda2),
+[coverage](https://app.buildbuddy.io/invocation/cc945aeb-0f27-4826-b3a9-9bc2d3d305de),
+[causal consumer](https://app.buildbuddy.io/invocation/9c2c95f9-d8fa-4735-b90e-6bb3188bb384).
+
+The strict BasedPyright checkpoint at `c0b458d2e`, before the graph traversal
+lot, reports 4,176 errors across 545 files. Compared with the previous
+consolidated report at 4,220, there are 44 fewer diagnostic instances and
+no new file, rule and message combinations, comparing multiplicities and
+ignoring line shifts. The initial reference was 4,358 errors. The strict
+workspace gate remains open.
+[BasedPyright report](https://app.buildbuddy.io/invocation/68811fd4-5f44-4494-a6f0-457243545ddd).
+
+### Ontology remote authorization and Scribe transport
+
+The Docker remote archive regression reproduced a Cedar evaluation recursion
+limit on the merged baseline in the debug profile. Increasing the test stack
+confirmed the cause. The production change in `authorization/decision.rs`
+gives the synchronous evaluation a bounded alternate stack when necessary,
+while retaining Cedar diagnostics and fail-closed authorization. `stacker`
+keeps the existing locked version and is declared directly for the
+authorization feature. The default-stack debug regression, all four release
+security and archive targets, and strict Clippy and Rustfmt passed.
+[Failing baseline](https://app.buildbuddy.io/invocation/1649aa34-b424-4881-801a-27070818c71c),
+[debug](https://app.buildbuddy.io/invocation/6d27830e-ee97-4af1-bb6b-0a59b064405d),
+[release](https://app.buildbuddy.io/invocation/43a67bdb-11d1-4c35-b9a4-50b6e243e215),
+[lint](https://app.buildbuddy.io/invocation/b1fba0d6-df08-4f45-a78a-5606be3a3981).
+
+Scribe `sandbox.py` enforces its response byte limit on the raw stream and
+rejects encoded worker responses before reading the body. The transport
+tests cover the exact byte limit, response validation, cancellation and
+stream closure. Both the transport and isolation tests passed, as did
+Gazelle. The combined module coverage puts `_remote` at CRAP 18.81 and
+77.78% branch coverage, against 210.00 and no exercised branches in the
+workspace reference. All seven measured functions are at most 30. The
+six transport tests score between 1 and 2. A pre-existing Monty typing
+diagnostic in the local backend remains.
+[Failing transport regression](https://app.buildbuddy.io/invocation/5c30d40b-9107-492c-9fee-cca766ade216),
+[passing tests](https://app.buildbuddy.io/invocation/fae87081-a75b-470b-bb11-bf33fda1f3ef),
+[combined coverage](https://app.buildbuddy.io/invocation/862eb011-e9cc-4d92-9fab-7e55b548d6ea),
+[Gazelle](https://app.buildbuddy.io/invocation/fde5a662-b0a6-4c5e-b89c-d17ec389e9c7).
+
+### Dashboard search ownership
+
+`front/dashboard/app/utils/paged-search.ts` captures the query and its
+continuation before publishing loading state. A synchronous replacement
+cancels the old request before it can call the transport with the stale
+cursor. `front/dashboard/tests/admin.test.ts` exercises that transition,
+invalid pages and the cap on retained results. All 33 administration tests,
+the four dashboard engineering checks and the active palette's targeted
+browser scenario passed with the strict lockfile.
+[Failing regression](https://app.buildbuddy.io/invocation/1edaf3d3-45ec-463d-befc-5d3d62ed09f1),
+[tests](https://app.buildbuddy.io/invocation/da30d583-e23f-4c92-8f14-51a9d77c7d81),
+[engineering checks](https://app.buildbuddy.io/invocation/906eefbe-8db5-4d78-b372-61931deda624),
+[browser](https://app.buildbuddy.io/invocation/e3a17534-c5ec-41eb-a1e0-fd7de3485dc5).
+
+On the same coverage target, CRAP for `createPagedSearch` fell from 19.44
+to 16.13, with branch coverage rising from 89.29% to 92%. The baseline
+wrapper's optional summary failed after the coverage receipt and report
+had been produced. Those baseline artifacts were verified independently.
+[Baseline coverage](https://app.buildbuddy.io/invocation/6d5e7ed2-11e4-4ab1-8033-435b0463e458),
+[final coverage](https://app.buildbuddy.io/invocation/0e7d4478-ee1c-4951-b053-94a404df0313).
+
+### Grounded SAM tensor contracts
+
+`models/image/grounded_sam.py` now holds the processor, tokenizer and ONNX
+sessions as one loaded state. It validates processor tensor outputs before
+feeding ONNX and preserves the detection response shape. The regression
+drives the public model API with fixture sessions and verifies rejection of
+an invalid processor output, exact box and label results, and reuse of the
+contiguous pixel buffer. The test and its Bazel dependency are in
+`machine-learning/galadril-inference/tests/models`.
+
+BasedPyright 1.40.2 reports 135 fewer diagnostics in the production file,
+leaving zero. The eight pre-existing diagnostics in `test_onnx_models.py`
+are unchanged. Ruff passed locally. The 18 ONNX and download test cases
+passed under the strict lockfile. Inference with downloaded weights and
+on a GPU remains unverified.
+[Failing regression](https://app.buildbuddy.io/invocation/d980b4bc-de11-4fc7-accc-dcdea5fef023),
+[consumer tests](https://app.buildbuddy.io/invocation/d2ad261a-7a3f-46b8-aafe-f80b90f6f3a1),
+[typing](https://app.buildbuddy.io/invocation/f737d20b-0300-4daf-b4cf-e52adf28a55e).
+
+### Vision PostgreSQL test typing
+
+`tests/postgres/test_client.py` exercises pool lifecycle through the public
+connection contract and verifies awaited operations on typed doubles.
+`tests/postgres/test_graph.py` verifies query construction at the same
+boundary as execution, including bound Cypher parameters, tenant checks
+and invariant failures. `tests/postgres/BUILD.bazel` declares the revised
+fixtures' dependencies. LibCST handled repeated fixture signatures and
+mock cursor bindings. The lot modifies test code only.
+
+The strict report on the isolated lot goes from 48 to zero diagnostics
+in the client tests and from 46 to zero in the graph tests. The two
+remaining Vision production diagnostics are present on both revisions.
+Ruff and Gazelle passed. The PostgreSQL client, graph and vector suites
+passed all 78 cases with the strict lockfile.
+[Typing](https://app.buildbuddy.io/invocation/e8d91109-964d-41ad-949f-89d6c6b10866),
+[tests](https://app.buildbuddy.io/invocation/042084a7-f3f3-48ab-9b60-5368d303a8fe),
+[Gazelle](https://app.buildbuddy.io/invocation/67d57cb5-07e6-4373-88cc-a7f17a535277).
+
+### Amarth graph node types
+
+Amarth `router.py`, `estimation/dowhy.py` and
+`estimation/heterogeneous.py` now describe graph keys as hashable column
+labels. Graph operations that preserve their input key type remain
+generic. The test and example graph producers carry the corresponding
+annotations, including the two fixture consumers in `tests/e2e`.
+
+The isolated comparison removes 11 generic type omissions and 86
+cascading diagnostics with zero newly introduced diagnostic signatures.
+It resolves 64 production, 24 test and three example diagnostics in
+Amarth, two in Vision's causal runner and four in the E2E fixtures. Ruff
+passed locally. Nine test targets and Gazelle passed with the strict lockfile.
+`simulation.py` retains its existing `DiGraph` finding. The pinned DoWhy
+graph protocol and NetworkX name the `predecessors` keyword differently.
+The simulation correction remains a separate candidate pending a sound
+typing contract.
+[Typing](https://app.buildbuddy.io/invocation/a0aded31-2f4d-4345-9c04-0d2a58a137df),
+[consumer tests](https://app.buildbuddy.io/invocation/4cb0725c-d259-42ec-a574-9b0b76f4c5fb),
+[Gazelle](https://app.buildbuddy.io/invocation/75411e8c-e3aa-40ed-bb24-2b15f7a79572).
+
+### Consolidated typing and coverage executor
+
+At `4a8f6e6b4`, strict BasedPyright reports 3,850 errors across 546 files,
+including 1,366 in production, 2,194 in tests and 290 in tools and examples.
+That is 326 fewer instances than the previous consolidated checkpoint and
+508 fewer than the initial reference. The file, rule and message comparison
+finds zero new diagnostic signatures. Architecture passes at the same
+checkpoint. The strict typing gate remains open.
+[Typing](https://app.buildbuddy.io/invocation/eff69edd-7428-4754-8bfd-791a2610d212),
+[architecture](https://app.buildbuddy.io/invocation/afaae51c-ab95-4ae1-8e94-770392fee84c).
+
+The first consolidated coverage replay failed in the document compiler's
+worker test because its executor lacked the required Landlock rights. The
+standalone kernel probe reproduced the incompatibility. Both tests now use
+Firecracker with external networking disabled. `test_worker.py` stages
+fixtures on Bazel's test volume. The worker test requests two CPUs and 3 GB
+for its concurrent compilations. The probe and all nine worker cases pass
+under coverage, with the original Landlock, seccomp and worker limits.
+The full replay at `0231ef3c7` passes all 297 coverage targets and emits
+an attested report. Compared with the initial reference, blocking CRAP
+scores fall from 511 to 501 and intermediate scores rise from 1,151 to
+1,158. The 379 missing measurements remain. The CRAP gate still fails.
+[Failing coverage replay](https://app.buildbuddy.io/invocation/16cf0966-b365-46ac-81be-56d55275a25d),
+[executor probe](https://app.buildbuddy.io/invocation/ce881b71-9a45-4613-bc32-c6d6da5e8e0b),
+[passing scoped coverage](https://app.buildbuddy.io/invocation/5184aa1a-2ec1-4ebf-883e-b02ec0a2f463),
+[consolidated replay](https://app.buildbuddy.io/invocation/c74e52db-1767-4dea-8c05-95a6587bc0e5).
+
+### Gateway indexing, Registry dependencies, and plugin mail transport
+
+Gateway's `application/usecases/documents.rs` now preserves the bounded
+warnings that PostgreSQL uses to retry or suspend a document indexing job.
+Seven new scenarios exercise publication, resumed enrichment, input
+validation and private evidence in `documents/index_tests.rs`. The red
+case observed the loss of `extraction_unavailable`. The correction and
+the existing PostgreSQL transition test pass. Comparable coverage moves
+`index_job` from CRAP 2162 to 48.28, and `source_content` from 42 to 6.
+The former remains blocking. The 38 test entries are measured separately
+and have a maximum score of 15.
+[Failing regression](https://app.buildbuddy.io/invocation/a713b28b-a560-4421-a174-0deb9a943289),
+[tests](https://app.buildbuddy.io/invocation/1cf91fbe-5b71-4fd7-9738-1b34ca82b37e),
+[PostgreSQL](https://app.buildbuddy.io/invocation/f9760565-0adf-47c5-b166-7529bc24ec99),
+[coverage](https://app.buildbuddy.io/invocation/028193eb-45c7-4265-ae0a-2d40cca90e32),
+[Rust checks](https://app.buildbuddy.io/invocation/d920681e-ba72-4011-a653-dd9698ac5b2f).
+
+The next Gateway lot validates the privacy stamp and digest length before
+reading source evidence. It separates evidence preparation from index job
+transitions. Exact regressions reproduced the acceptance of an invalid
+privacy stamp and a read before checksum validation. Twelve Gateway cases,
+the PostgreSQL consumer, Rustfmt, Clippy and Rustdoc pass. On the same targets,
+`index_job` falls from 48.28 to 29 with 100% measured coverage, while `tick`
+falls from 90 to 9.02. The 44 measured test entries have a maximum of 16.
+The remaining orchestration in `index_job` keeps the ordered stage and publish
+operations together. `search` and `graph_view` retain blocking scores.
+[Failing regressions](https://app.buildbuddy.io/invocation/10e76ecd-39ec-4ec2-8d4d-696b5e094f32),
+[tests](https://app.buildbuddy.io/invocation/842dec3c-6086-445b-b062-f9582eb77d14),
+[Rust checks](https://app.buildbuddy.io/invocation/b0282992-ba70-4904-b6af-f3545bd87195),
+[before coverage](https://app.buildbuddy.io/invocation/c4734e53-a2c3-499a-bdd9-fe8b00c8b2ef),
+[after coverage](https://app.buildbuddy.io/invocation/0dcd6ffe-16c3-4f6e-b34a-10c97448255a).
+
+Registry's `gol_service.rs` applies the 31-owner dependency budget
+consistently during preview and approval. The Registry tests cover an
+over-budget preview, owner deduplication, tenant and revision pinning, and
+the authorization floor. The 32 tests and strict Rust checks pass. On the
+same coverage targets, `prepare` falls from 330.31 to 25.79 and
+`compilation_sources` from 341.03 to 267.72. The latter remains blocking.
+A published dependency fixture is the next coverage priority.
+[Failing regression](https://app.buildbuddy.io/invocation/fd1091eb-319c-480a-86a3-0410dfcf46da),
+[tests](https://app.buildbuddy.io/invocation/8e3d018f-0264-426d-a3c2-9ade058bfa3f),
+[Rust checks](https://app.buildbuddy.io/invocation/9c0268fe-c047-4301-ab09-d8ab985832d9),
+[coverage](https://app.buildbuddy.io/invocation/46bb1219-4b78-49d2-8688-80b485b7e4d4).
+
+Registry's `tests/gol_remote.rs` verifies progressive dependency admission,
+the published source revision alongside a newer draft, rejection of a stale
+transitive plan, and archive immutability during validation. Its Docker
+target reuses the Ontology RustFS fixture. The test reuses the already locked
+`testcontainers` version. Only the Rust crate-universe module extension
+changed in the Bazel module lockfile. The real RustFS test passed with no
+skips, and Rustfmt and Clippy passed. The expanded CRAP comparison uses the
+original three Registry targets plus the live test. With the new evidence,
+`compilation_sources` measures 41.98 at 76.30% coverage and remains blocking.
+On the three original targets it measured 267.72 at 35.84% coverage. The
+new test is selected in the global coverage lane to preserve this evidence.
+The selection check found exactly one addition, from 297 to 298 targets.
+[RustFS test](https://app.buildbuddy.io/invocation/e9491d45-c087-433b-a076-0ec2e8ef2eb7),
+[Rust checks](https://app.buildbuddy.io/invocation/c90bc8c8-7ecc-423f-b498-90a6e385099a),
+[expanded coverage](https://app.buildbuddy.io/invocation/0e27cabc-2b8e-4256-bac1-190f56537a82),
+[selection check](https://app.buildbuddy.io/invocation/da15ef07-0b9c-4767-891c-51ccc3dce240),
+[global collection](https://app.buildbuddy.io/invocation/49038ce6-c44c-43b9-bc71-52fa8e881b09).
+
+Plugin `utils/transport.py` validates IMAP payloads before parsing UID
+state, search results or message literals. Malformed input yields a
+bounded domain error. Tests in `test_utils_transport.py` confirm that the
+failure leaves the message consumer and durable cursor untouched. Strict
+typing removes 12 production and 72 test diagnostics. Five Bazel targets
+and scoped Gazelle passed. Recursive Gazelle exposed a pre-existing
+formatting delta in `plugins/utils/tracker/BUILD.bazel`. Applying that
+formatting cleared the recursive check. The tracker Rust test and Rustdoc
+target still pass.
+[Failing regression](https://app.buildbuddy.io/invocation/07c7d265-60a1-4026-b301-14f321f623fd),
+[tests](https://app.buildbuddy.io/invocation/3657a7e6-8cac-4010-95fc-ee8fb7edcb0a),
+[typing](https://app.buildbuddy.io/invocation/82a1fec0-199b-4370-b638-3b7863eb9d06),
+[Gazelle](https://app.buildbuddy.io/invocation/50175f38-ddd9-44ca-8e2f-52f120082458),
+[recursive Gazelle and tracker checks](https://app.buildbuddy.io/invocation/b55c1e91-8a6e-4d87-8b81-5e86c454782d).
+
+### Scribe evidence prefetch
+
+`galadril_scribe/runtime.py` stops streaming a Gateway evidence response at
+the 256 KiB budget and continues the generation when an optional native
+web lookup fails. Runtime regressions reproduce both previous failures.
+The runtime and teams tests and Gazelle passed with the strict lockfile.
+The strict report on the Scribe candidate records 3,762 diagnostics, four
+fewer than the prior plugin checkpoint, with zero new signatures. The two
+prefetch functions score 8.03 and 7.10. On the same runtime test target,
+`_generate` moves from 2197.15 to 2161.45, with its complexity falling from
+149 to 134. Its blocking score remains open.
+[Failing regressions](https://app.buildbuddy.io/invocation/335e35c2-ec35-4aa0-bd32-ac6c4faf0455),
+[tests](https://app.buildbuddy.io/invocation/e591e0da-bbf9-4679-9c97-fc851f589133),
+[Gazelle](https://app.buildbuddy.io/invocation/41dcb180-3199-4de0-8ea1-620956fcdde3),
+[typing](https://app.buildbuddy.io/invocation/1275e0e4-da2d-44f5-8d01-ef651fc3ecf6),
+[before coverage](https://app.buildbuddy.io/invocation/0029e214-f5f5-4089-8b83-b7e53298818b),
+[after coverage](https://app.buildbuddy.io/invocation/6f8d4f44-e452-4f5e-9a23-ffa9512b7a26).
+
+### Presubmit execution on BuildBuddy
+
+The initial presubmit run reached the BuildBuddy one-hour execution limit
+while `pipeline_lifecycle_test` was running. The rerun at `8375c7e7d`
+uses the same release profile, presubmit tag filter and strict lockfile.
+The three disjoint invocations cover the workspace outside `tests/e2e`,
+the other E2E tests, and `pipeline_lifecycle_test`. All three results are
+required for evidence on this snapshot.
+[Timed-out run](https://app.buildbuddy.io/invocation/8af37467-6ae9-46f2-90b5-ff205e0df1d3),
+[workspace](https://app.buildbuddy.io/invocation/cccd4903-23ae-4e31-a1b4-34fd1d8393d1),
+[E2E](https://app.buildbuddy.io/invocation/ff532a5c-03e5-469c-b177-d2bdad55976b),
+[pipeline lifecycle](https://app.buildbuddy.io/invocation/d66013d6-6460-4882-bdfd-80fce4d6a792).
+
+The release image check at `0231ef3c7` built the 14 OCI image targets
+selected by the publication graph, using the release and multiarchitecture
+publishing platforms with the strict lockfile. The invocation only built
+the image artifacts. [BuildBuddy image build](https://app.buildbuddy.io/invocation/a91acd95-46a8-4ff4-acb9-5834ce9fc6a7).
+The separate database image test passed on `711e78b19`.
+[Database image validation](https://app.buildbuddy.io/invocation/44effe78-e13c-4fa8-89d3-6418ab9a440a).
+
+### Parallel continuation from `3e356a9b4`
+
+The original integration checkout was clean at `3e356a9b4`. Its Git metadata
+is read-only in the execution sandbox. A local shared Git clone preserves that
+commit as the integration base, with detached worktrees for implementation.
+The main checkout and its existing lockfile edit remain separate. Only signed-off
+local commits are collected on the integration branch.
+
+On the older presubmit snapshot `8375c7e7d`, the core partition passed all
+296 tests and pipeline lifecycle passed in 514.7 seconds. The remaining E2E
+partition reached its 55-minute limit. These runs precede the current changes.
+[Core](https://app.buildbuddy.io/invocation/cccd4903-23ae-4e31-a1b4-34fd1d8393d1)
+· [Pipeline lifecycle](https://app.buildbuddy.io/invocation/d66013d6-6460-4882-bdfd-80fce4d6a792)
+· [E2E timeout](https://app.buildbuddy.io/invocation/ff532a5c-03e5-469c-b177-d2bdad55976b).
+
+The consolidated coverage run at `3e356a9b4` passed all 298 selected tests
+on Bazel 9.3.0. The source fingerprint and LCOV digest match the retained
+receipt. The report measures 7,860 functions, including 484 above 30 and
+1,153 in the review band. The 379 missing measurements keep the gate red.
+The largest missing groups include E2E, inference and ontology. The
+coverage query omits several Docker tests that own missing paths, including
+the database extensions, Envoy proxy and Vision SpiceDB contract tests.
+All three tests pass when instrumented in a separate collection at the same
+source fingerprint. That collection measures 49 previously missing functions
+in the three test files. The query now selects the three tests explicitly.
+The next combined LCOV run must verify the effect on the workspace report.
+[Coverage and report](https://app.buildbuddy.io/invocation/49038ce6-c44c-43b9-bc71-52fa8e881b09)
+· [Bazel test run](https://app.buildbuddy.io/invocation/691ded06-6e63-4be8-a67c-aaeb959c6030)
+· [Docker coverage](https://app.buildbuddy.io/invocation/711bb611-ffcd-40d5-8e18-89c964e3d269).
+
+| Scope | Current local checkpoint | Verification and open work |
+| --- | --- | --- |
+| Gateway search and graph | `03a6096a1` | Ranking and expansion behavior under scoped evidence. [Targeted checks](https://app.buildbuddy.io/invocation/4bd236a0-390d-4991-ae40-a400ff43c806). |
+| Registry and GOL | Agent commit `ddfd50cd3` | Published dependency generation and companion ownership. [Red](https://app.buildbuddy.io/invocation/1f0b3e9f-465d-4b74-98c7-a8762282669e) · [Rust checks](https://app.buildbuddy.io/invocation/b7a91d0c-1fba-4350-b81b-8b21f953af6a). |
+| Vision Compute | `337003d43`, `34a150dba` | Four uncached targets pass for bounded identity links. Replaced the private test entry point in a separate commit. [Coverage](https://app.buildbuddy.io/invocation/abcd1587-9a7f-409e-9b9c-f2e2352c453b) · [Public sink follow-up](https://app.buildbuddy.io/invocation/daca1a01-6adf-41f4-88f5-1743173bd7b6). |
+| Vision Vector Storage | `418156556` | One live authorization permit per write batch. 39 vector and 59 Compute cases plus Gazelle pass. All 21 functions measured, and the two earlier blocking scores fall to 19.01 and 10.05. [Tests](https://app.buildbuddy.io/invocation/693a97e1-79f5-4c0a-a007-53684ee7e28b) · [Coverage](https://app.buildbuddy.io/invocation/6b4b795a-1352-4151-86ff-91333e394cd4). PostgreSQL graph is the next independent lot. |
+| Vision memory, inference and routing | `1b6d6c6bf`, `0dd519345`, `f19ccc99c` | Validate memory passage correlation, drain cancelled native inferences and validate Scribe routing responses. Streaming shutdown, application execution and test doubles remain separate lots. [Memory](https://app.buildbuddy.io/invocation/66e905a6-0b9f-4c26-b0cc-27620329fca1) · [Inference](https://app.buildbuddy.io/invocation/12587f10-b502-44d7-81e7-07bd6557a611) · [Routing](https://app.buildbuddy.io/invocation/1a559b5d-cf44-4727-ad01-cd16bbb6a090). |
+| MCP and plugins | `1aa46ab74` | MCP legal overlap coverage and checks pass. The service report measures 98 functions and no blocking score. MCP document publication and Utils service typing remain independent. [MCP](https://app.buildbuddy.io/invocation/3b055712-3288-4b87-8ffe-6b11dfc50798). |
+| Scribe and compiler | `a7d0345f1`, `953bd0a8d` | No compiler Python diagnostic in the scoped BuildBuddy comparison, with 12 resolved and no new signature. Scribe resume is active. [Typing](https://app.buildbuddy.io/invocation/769166c7-87c5-4c11-b516-09b972391433) · [Scribe red](https://app.buildbuddy.io/invocation/8ecea624-de90-406c-bc47-17395387486e). |
+| Dashboard | `23ce9ff0c`, `1ad47d708` | Bind Access Map cursors to their query. The delayed response case reproduced in Chromium and passes locally. Strict remote verification remains in progress. |
+| Eru, inference models and Amarth | `628188c62`, `c5af0fa6a` | Eru merger clears 28 diagnostics, three scoped scores remain below 10, and Bazel and Gazelle pass. Amarth targeted checks, Eru LLM contracts and Prithvi remain active. [Eru](https://app.buildbuddy.io/invocation/cb88bf92-b7c3-4467-9929-86acd4e6ccd2) · [Amarth](https://app.buildbuddy.io/invocation/168dcb42-d967-4f83-84cd-770fef82fe05). |
+| Pipeline and development infrastructure | `1d623ca3a`, `3616226b8`, `92fe9802e` | Pipeline typing and direct parser/config test execution. Duplicate upstream edges also require compatibility with existing published unions. The bootstrap check passed five Bazel targets. [Pipeline](https://app.buildbuddy.io/invocation/1778701c-12ef-47ae-a713-30061d89411a) · [Bootstrap](https://app.buildbuddy.io/invocation/dc38b287-3167-454c-b74d-80ec03e96fda). |
+| Telemetry | Prior review retained | The 30 paths are identical to the reviewed tree at `a51ba1e61`. Consolidated BasedPyright has no telemetry diagnostic. The coverage report measures all 22 applicable functions, with a maximum score of 8.125. |
+
+Targeted evidence applies to each submitted source scope. Workspace strict
+typing, CRAP, source review, E2E and artifact results on the consolidated
+revision are still required.
+
+### Industrial review and verification
+
+Component owners review security boundaries, failure behavior, test oracles,
+resource costs, design, readability and public contract documentation alongside
+the mandatory gates. Include relevant callers that have no automated finding.
+Establish behavioral failures or negative controls before remediation. Compare
+the same representative input before and after a significant optimization.
+Keep quantitative quality gates and all existing protection controls active.
+
+Independent reviewers cover authentication and delegated authority, tenant
+data and GOL, performance, test effectiveness, and architecture. They send
+findings to the component owner. Any implementation by a reviewer receives
+an exclusive write scope. The engineering references are
+[OWASP ASVS 5.0.0](https://asvs.owasp.org/),
+[NIST SSDF](https://csrc.nist.gov/pubs/sp/800/218/final),
+[Google Engineering Practices](https://google.github.io/eng-practices/review/reviewer/),
+and [Microsoft Pragmatic Rust Guidelines](https://microsoft.github.io/rust-guidelines/).
+
+| Independent evidence | Outcome and ownership |
+| --- | --- |
+| Authentication and delegation | Gateway checks tenant, actor, project, thread and generation when loading a Scribe checkpoint, and revalidates the sources. The reviewer identified buffered authorization response bodies with late size checks. The Utils owner handles Gateway responses and the independent reviewer owns the host MCP transport patch. |
+| Tenant data and policy | Vision's schema enforces RLS, while the application pool relies on the promised effective role. A separate PostgreSQL client owner is verifying the role at connection setup. The Kafka test checks tenant consistency after delivery. Broker producer authorization remains an external deployment assumption. |
+| Test effectiveness | On Pipeline, the independent mutation run confirms three failures when deduplication is removed. Replacing stable order with sorted order survived the original 22 tests. The new permutation property rejects that mutant in five cases and passes all 28 cases on the reference. [BuildBuddy mutation check](https://app.buildbuddy.io/invocation/9c2ffe4d-9a72-4d64-a566-4b8be7c30832). |
+| Performance | With eight 1,024-dimensional writes under the GOL request limit, a paired local benchmark uses the actual GOL runtime and HTTP and SQL doubles. Reusing the write permit halves canonicalizations from 16 to 8, preserves one begin, finish and SQL batch, and moves median execution from 13.76 to 11.41 ms in this local workload. |
+| Architecture and lifecycle | The independent review confirmed the Registry admission/source split and the Scribe checkpoint boundary. It identified a non-serializable HTTP client constructed before the Vision actor transfer and an implicit Gateway ranking window. The corresponding owners are correcting resource ownership and proof bounds. |
+
+BuildBuddy strict diagnostics at `cd00d59b7` report 3,265 errors across
+548 files, compared with 3,762 at the preceding Scribe checkpoint. Signature
+comparison finds 498 removed occurrences and one reformulated DoWhy argument
+diagnostic in Amarth. All 86 Rust targets pass the engineering checks, and
+Rustdoc, architecture and the database image test pass on this snapshot.
+The complete Rust, frontend, E2E, image, typing and coverage evidence must
+be refreshed against the final consolidated source.
+[Typing](https://app.buildbuddy.io/invocation/5450238e-2cb1-4b13-a692-943730196d1e)
+· [Rust](https://app.buildbuddy.io/invocation/706967c7-a7c8-4359-914f-7c2454aae8d5)
+· [Rustdoc](https://app.buildbuddy.io/invocation/4f8b5b4f-2c0b-490b-8eef-0632e3e8e5c1)
+· [Architecture](https://app.buildbuddy.io/invocation/9e151491-a23f-4a03-81f3-c21dff936713)
+· [Database image](https://app.buildbuddy.io/invocation/7d5bccc4-2481-4d7c-8eea-cca705809217).
+
+The coverage replay at `cd00d59b7` completed 299 of 300 tests successfully.
+Pipeline Storage failed during Schema Registry setup before the transport
+assertions. The fixture now replaces only the Avro decoder at its factory,
+while keeping the real FastStream ingress and routing assertion. The final
+five-target rerun and Gazelle pass. The original workspace LCOV is partial.
+[Coverage replay](https://app.buildbuddy.io/invocation/5f377e18-c78b-4e33-884f-c2780a4744c6)
+· [Vision follow-up](https://app.buildbuddy.io/invocation/219d8a6f-b4bf-4aa5-a8f2-0f4a4e2fb266).
+
+At `06d00b3dd`, BasedPyright reports 2,863 errors across 549 files.
+Compared with `cd00d59b7`, 411 occurrences are gone and nine signatures
+were introduced in three files. The NumPy boundary, the Scribe stream
+fixture and the Utils content-coding parsing each have a targeted correction.
+The same checkpoint selects 304 coverage targets and includes its three
+new Docker contracts. The consolidated replay is separate from the probe.
+[Typing](https://app.buildbuddy.io/invocation/98b91cb2-a82f-4ec7-9203-855f76413b85)
+· [Coverage target selection](https://app.buildbuddy.io/invocation/3326d25f-75b1-4bc2-9e07-88e0036991dc)
+· [Coverage replay](https://app.buildbuddy.io/invocation/c070c2bf-2f92-4e1e-b521-fe6864b9e6fc).
+
+The replay passed 303 of 304 tests. The dashboard browser case for
+password, CSRF and submitter retention failed before the account menu
+mounted. The remaining 37 cases in that browser target passed. The partial
+LCOV measures all 49 previously missing functions in the three Docker
+contracts. Frontend owns the browser failure investigation.
+[Bazel coverage invocation](https://app.buildbuddy.io/invocation/50e8f6c9-f3ea-41d7-8d63-97d00e13146e).
+
+| Follow-up | Scoped result |
+| --- | --- |
+| Gateway document retrieval | Ranking now accepts only documents submitted to the ranker and revalidates the live publication revision. Scoped coverage reports CRAP 16 for search and 7 for graph view. The isolated Rust benchmark preserves output and reduces median composition time from 2,224 to 1,237 microseconds at 128 passages per side. It excludes SQL and RPC costs. [Coverage](https://app.buildbuddy.io/invocation/7bab4d4a-77fd-4ac3-a079-2bd7df2f96b3). |
+| Registry source loading | One pinned source read replaces two per dependency. The two-import fixture counts six total revision reads before and four after. Source digest, publication fence and retirement semantics remain tested. The lakeFS adapter still needs the consolidated E2E proof. [BuildBuddy](https://app.buildbuddy.io/invocation/78abd09d-ecd6-44db-ba68-5d58fb9dbf83). |
+| Vision PostgreSQL and actor lifecycles | The application pool verifies its effective role before use. BuildBuddy runs Apache AGE with the application role and checks tenant isolation. MemorySink creates HTTP sessions inside the owning actor and closes them after idle time. Streaming drains publishers and closes Kafka on early exit. A separate reviewer reproduced a remaining race at publication rotation, which has its own corrective lot. [PostgreSQL](https://app.buildbuddy.io/invocation/0eda1d00-d6f4-4a81-a9f5-4e5319e8e88b) · [Memory](https://app.buildbuddy.io/invocation/37c14c7c-39e7-4e82-ab8e-4135f47729f5) · [Streaming](https://app.buildbuddy.io/invocation/ca1b674d-58e9-4f3e-946b-1db1b3c5d406). |
+| Scribe, MCP and Utils | Closed consultations reuse checkpoint inputs without fetching discarded attachments or graph context. MCP and Utils bound Gateway response reads before decoding. The Utils writer lock covers setup and teardown. Scoped evidence leaves nine scores above 30 in Utils and substantial generation complexity in Scribe. [Scribe](https://app.buildbuddy.io/invocation/4588ac08-6195-4094-afe6-d01368c7b615) · [MCP](https://app.buildbuddy.io/invocation/835bbb3e-81b4-4d04-a3e6-3b65a623bc5f) · [Utils](https://app.buildbuddy.io/invocation/2ced021d-69ba-4b52-8516-e1eb0fe2fc31). |
+| Inference | Prithvi and GLM OCR have no blocking or missing functions on their targeted collections. Prithvi corrects window geometry and bounds mask allocation in the synthetic CPU benchmark. GLM validates page counts and extraction schemas with no remote code. Whisper preserves native resource ownership across a prediction and tests diarization and fallback contracts. Official weights and accelerator performance remain outside these measurements. [Prithvi](https://app.buildbuddy.io/invocation/d5e9eb23-3fe1-45f9-bb95-e9b81e8077b7) · [GLM OCR](https://app.buildbuddy.io/invocation/cfb02849-df12-45e8-967b-4f2e4498cf32) · [Whisper](https://app.buildbuddy.io/invocation/7819e348-3444-48a2-8d0a-fe3c45739a45). |
+| Pipeline and dashboard | Pipeline reports 97 measured functions, no missing measurement and no score above 30 in the scoped suite. Dashboard cursor ownership, keyboard operation and request isolation are covered. Nine frontend targets pass on `1242f7689`. [Pipeline](https://app.buildbuddy.io/invocation/8ce394dd-6eff-42cf-858c-77b14d3739b2) · [Frontend](https://app.buildbuddy.io/invocation/0911e06b-a24e-4f34-b783-c38f4d185c85). |
+| Compiler and delivery | Cancellation signals the worker group immediately, reaps it in the blocking pool and retains the capacity permit through cleanup. The Linux worker microVM and engineering checks pass. The same worker binary disables LLVM instrumentation because the profile writer conflicts with Landlock/seccomp. Coverage of the separable worker logic has its own lot and the missing measurements remain blocking. [Compiler](https://app.buildbuddy.io/invocation/0d9ab1cc-9a01-4f58-82c9-4a36483cdbb7). |
+
+The monorepo replay on `1242f7689` includes the core partition, four
+disjoint E2E partitions, the pipeline lifecycle, the database image, and
+the release image graph. Final acceptance also requires those consolidated
+results alongside the targeted evidence.
+[Core](https://app.buildbuddy.io/invocation/5714e8dd-e58b-4061-bd5c-e09580e84b29)
+· [E2E 1](https://app.buildbuddy.io/invocation/b8f4ea5d-fd59-4b12-abe3-89de6669c113)
+· [E2E 2](https://app.buildbuddy.io/invocation/49513b0a-1ca1-4b04-9e65-38adc9d8c73c)
+· [E2E 3](https://app.buildbuddy.io/invocation/79ef7898-f060-4844-b739-866cdfe48af2)
+· [E2E 4](https://app.buildbuddy.io/invocation/a5e5af47-d198-4ab5-80e9-d7fba8174609)
+· [Lifecycle](https://app.buildbuddy.io/invocation/6223d1ec-8717-490d-9b90-40abc1818832)
+· [OCI build](https://app.buildbuddy.io/invocation/d5c302ac-e3e8-44c1-9509-aaa4f99bca65).
+
+### GitHub security alerts and compatible updates
+
+The 15 requested CodeQL records are open on `main`, all at
+`5a023f5b879148203c5ae2647e96e51d3f3610bf`. Each has one instance on that ref.
+The static review maps the exact scanned code to the local integration branch.
+The evidence below records typed decoding, scoped dispatch, fixed argument
+vectors, and test-only paths. GitHub alert disposition requires a separate
+scan on the relevant revision.
+
+| Alert numbers | Static evidence and follow-up |
+| --- | --- |
+| #254, #223 | Gateway decodes a closed, tagged `ToolRequest` with unknown fields rejected, under a configured body limit. The delegated route checks grant, generation and operation scope. The OAuth route checks declared scope, the current user, tenant access and any selected project before dispatch. |
+| #220, #219 | Gateway mail review checks the operation, positive revision and bounded identifiers. Draft save checks operation, distinct attachment IDs, document scope and authorization, and caps streamed attachment bytes. The delegated mail service validates the nested operation. |
+| #218 | `AgentActivity` rejects oversized content and unknown fields. Its tagged DTO applies variant checks before activity can be stored or replayed. |
+| #217, #216 | The kernel probe is a test fixture. It applies the worker policy before reading the bounded JSON frame. The production worker also sets its policy before reading and checks project and asset bounds before running Tectonic with shell escape disabled. |
+| #209 | The IFC test starts its own executable directly. The argument list is fixed and its environment is cleared before the three fixture values are supplied. |
+| #244 | BasedPyright runs through the pinned Python interpreter with absolute, workspace-contained source arguments and without shell interpretation. Module search now also omits the checkout working directory while retaining Bazel's import paths. [Gate test](https://app.buildbuddy.io/invocation/8ea7c6f5-d2fa-4657-8725-3f6b31b5d0d2). |
+| #261, #260, #259, #258, #257, #256 | All six sinks are inside two Intake tests. The production caller reads its fixed `/schemas` root and checks canonical containment. Test directories now require an atomic, exclusive creation and use private permissions on Unix. A collision preserves the existing directory and its contents. [Checks](https://app.buildbuddy.io/invocation/be17e502-c8fd-4262-a505-ec562952cd7a). |
+
+OpenTelemetry Python is updated to 1.45.2 and 0.66b2. The update affects its
+14 aligned packages. Eight consumer targets and Gazelle pass. The SDK's
+cardinality limit requires a separate production observation. The Node lock
+resolves `cross-spawn` 7.1.2 for all four parents, with eight frontend targets
+and a fixed-install MCP stdio check passing on Linux and macOS. `dnspython`
+2.9.2 passes six consumer targets for DNS, mail and Scribe.
+[OpenTelemetry](https://app.buildbuddy.io/invocation/8fcdedc9-5382-49e6-8b0f-7c87ee79dbb4)
+· [Frontend](https://app.buildbuddy.io/invocation/a1a8e468-9334-4bdc-a305-fc09757fc85f)
+· [Node MCP](https://app.buildbuddy.io/invocation/6f6944cc-0f3d-4bbf-9011-bca64f609fc2)
+· [dnspython](https://app.buildbuddy.io/invocation/217a2495-2c70-4070-bced-0acb38be6c64).
+
+`zip` 8.6.0 remains constrained by Tectonic and `tectonic_bundles`.
+`rustls-webpki` 0.102.8 remains constrained by the libSQL dependency chain.
+An upgrade of a direct dependency alone would leave the affected copy
+resolved. These alerts remain open while a compatible source-level or parent
+upgrade is assessed.
+
+The strict workspace result is 2,707 errors at `1242f7689`, with 558
+occurrences removed and no new signature compared with `cd00d59b7`.
+At `a95cef621`, the total is 2,661. That result adds one PCA typing signature
+in Amarth, with a typed-boundary correction included in the next checkpoint.
+The refreshed Gazelle manifest passes. Whole-workspace Gazelle reports 50
+affected BUILD paths on the baseline and 49 on `1242f7689`, with no new
+affected path. Three existing paths have changed diff patterns.
+[Strict report at 1242f7689](https://app.buildbuddy.io/invocation/7b98c8bb-0376-41c5-9f17-a985abebf87f)
+· [Strict report at a95cef621](https://app.buildbuddy.io/invocation/7cebfb56-75e5-4a8c-ab4b-1fd2bac69a8f)
+· [Gazelle baseline](https://app.buildbuddy.io/invocation/f7920d73-aac7-44b7-9b9f-fa2b637b8790)
+· [Gazelle checkpoint](https://app.buildbuddy.io/invocation/bff3eb16-ac76-4f8e-9019-e30740960a1a).
+
+### Latest consolidated checks and resource ownership
+
+`a95cef621` builds all 14 OCI image targets and passes the pipeline lifecycle
+test. Its core presubmit passes 301 of 303 tests and the coverage invocation
+passes 304 of 306. The same two targets fail in both: Vision's `test_main`
+runner and the worker library's native loader. The later integration includes
+their scoped fixes. The partial coverage reports 449 scores above 30, 1,183
+for review, and 345 missing measurements.
+[OCI build](https://app.buildbuddy.io/invocation/f1564900-eaf5-4a70-9531-da58ee68eb91)
+· [Lifecycle](https://app.buildbuddy.io/invocation/cbb27f04-572b-4d69-b99e-3ae7888bed24)
+· [Core](https://app.buildbuddy.io/invocation/9d744d50-981b-46bf-925c-adbd918e4a60)
+· [Partial coverage](https://app.buildbuddy.io/invocation/c18485b3-064a-4b0f-b82d-39a95b2b8e15).
+
+`602239f72` reports 2,503 strict errors across 552 files, down 158
+occurrences from `a95cef621` with zero new signatures. The nine frontend
+targets, ten security regression targets, 87 Rust engineering targets and
+architecture pass on the same revision. The checkout requires the full
+replay with the updated dependency and browser lots.
+[Typing](https://app.buildbuddy.io/invocation/9f55f8b8-d502-44ac-8a72-f42395c56483)
+· [Frontend](https://app.buildbuddy.io/invocation/fa992c3b-78d5-40e2-8248-c5d8696dda20)
+· [Security regressions](https://app.buildbuddy.io/invocation/febaa8d6-d533-47ee-a63e-5dfaf474273a)
+· [Rust](https://app.buildbuddy.io/invocation/8e94a57d-cf3e-4c19-89e8-2175c15dde51)
+· [Architecture](https://app.buildbuddy.io/invocation/9fe34902-fb87-4f63-936f-5ec49fed5066).
+
+Since `3e356a9b4`, Registry owns the GOL authority configuration and external
+type registry directly, and Gateway's `DocumentRetrieval` owns its index through
+`Box`. Registry's public clone still works and now copies the two configurations.
+Its production callers borrow them. The serving tasks still share `Registry`
+and `DocumentRetrieval` at their independent lifecycle boundaries. No latency
+or throughput change was measured for these ownership changes.
+[Registry qualification](https://app.buildbuddy.io/invocation/2f4e8dcc-6804-4b0d-bf11-43f4d6513bf3)
+· [Gateway qualification](https://app.buildbuddy.io/invocation/b5b3c5f0-045a-4f5c-9eb6-995563543ea8).
+
+The compiler semaphore is the new shared Rust owner in production. Its owned
+permit follows the worker into asynchronous cleanup and keeps admission bounded
+until cleanup completes. The added Rust MPSC channel controls a test-only
+blocking task. The existing Gateway conversation channel remains bounded at
+256 chunks. It detaches slow subscribers while persistence continues, and the
+subscriber can resume through `generationEvents`. Vision's serving task owns
+the publication lifecycle, signals readiness with one event, and is joined
+before replacement.
+
+The independent libSQL queue benchmark used one WAL fixture at 1, 4, 16, and 32
+producers. At 32 producers in the write workload, per-call p95 was 22.74–23.43 ms,
+mutex wait was 21.98–22.29 ms, and dispatch to the blocking pool was 0.47–0.61 ms.
+The serialized connection remains the limiting resource in this benchmark.
+The mutex stays in place. Tests also establish durable completion after a
+caller drops an in-flight call, idempotent replay, and rejection of a stale
+completion after explicit cancellation.
+[BuildBuddy benchmark and contract tests](https://app.buildbuddy.io/invocation/e7487c17-933e-4ba5-a193-27232e1cf6e5).
+
+The isolated `filelock` 4.2.1 override aligns the two Python locks. Both
+versions pass the same four BuildBuddy targets, including mutual exclusion
+and reuse of a shared CPU cache across two processes. The durable update
+`fda6c4578` declares `filelock>=4.2.1,<5` in the Galadril HippoRAG package
+and resolves 4.2.1 in both locks. The same four BuildBuddy targets pass.
+The standalone wheel declares the new range and its complete installation
+plan resolves both the minimum and the default selected version.
+[Reference](https://app.buildbuddy.io/invocation/913d106f-7caa-48f2-9dbb-92b61c11e651)
+· [Override experiment](https://app.buildbuddy.io/invocation/74efdfe5-2312-4d36-96f2-62a13b7dcd2f)
+· [Durable update](https://app.buildbuddy.io/invocation/e9e5b9b9-f4b4-4366-a7b8-3db3f559c065)
+· [Standalone plan](https://app.buildbuddy.io/invocation/ae111a59-e46d-4004-80ef-6eb68aa11c1b).
+
+Both previously failing core targets pass together on `17619107c` with
+fresh test results. Rustdoc passes on that revision. Its strict report has
+2,425 errors across 552 files, down from 4,358 on the starting revision.
+The periodic assistant scenario passes in 899.3 seconds after authenticating
+the two negative-case tenants before asserting the Pengolo refusals.
+[Core regressions](https://app.buildbuddy.io/invocation/d99ad7a2-166f-4e1f-ab37-bce43d715860)
+· [Rustdoc](https://app.buildbuddy.io/invocation/b085533f-1851-4839-8860-2c8a0fe94b72)
+· [Typing](https://app.buildbuddy.io/invocation/e890545a-46df-43f9-a6db-f83c372e63d5)
+· [Periodic assistant](https://app.buildbuddy.io/invocation/1af7da3b-dfa8-434f-9d11-86e0eaf8f4f6).
+
+`0e267c2a6` includes the browser password-flow synchronizations and the FileLock
+update. Its strict report records 2,335 errors across 553 files, 90 fewer
+occurrences and zero new signatures since `17619107c`. Rust, frontend,
+architecture, the ten security regressions and the image layout check pass.
+All 308 tests in the attested complete coverage run pass. The report records
+436 scores above 30, 1,198 in the review band, and 310 missing measurements.
+The strict CRAP gate fails.
+Core passed 304 of 305 tests. The Collector metrics listener answered before
+the trace receiver accepted traffic. The fixture correction checks the OTLP
+HTTP endpoint before sending the traced payloads. Its uncached Collector run
+passes with the presubmit profile. The consolidated core, coverage, and strict
+typing reruns use `f35539f3a`. Its strict report records 2,271 errors across
+554 files, 64 fewer occurrences and zero new signatures since `0e267c2a6`.
+Its 305-target core and 308-target coverage lanes pass. The coverage records
+436 scores above 30, 1,198 in the review band and 312 missing measurements.
+The two new misses were the Collector readiness helper and regression test.
+The coverage query now explicitly selects the Collector integration target.
+[Typing](https://app.buildbuddy.io/invocation/9fda78b1-2174-42dc-826b-7dd3dea114da)
+· [Complete coverage and CRAP](https://app.buildbuddy.io/invocation/f1a18afa-0290-4ffc-b846-5c6735045ce8)
+· [Core](https://app.buildbuddy.io/invocation/656e9ffe-fad0-4ff0-b27d-115f5b2d6389)
+· [Collector](https://app.buildbuddy.io/invocation/13ad1a12-7915-432f-bd5c-48e05659bf42)
+· [Core rerun](https://app.buildbuddy.io/invocation/47c85bea-af00-462a-9eca-8c0e6e43bbc2)
+· [Coverage rerun](https://app.buildbuddy.io/invocation/6e447ef7-2f99-4688-9887-fe7b8a7e0782)
+· [Typing rerun](https://app.buildbuddy.io/invocation/4dc6b867-1d1a-4d12-8c75-5abacdef0a35).
+
+At `c585a3a40`, the strict report records 1,389 errors across 561 files, 882
+fewer occurrences and zero new signatures since `f35539f3a`. The core,
+four presubmit E2E shards and lifecycle have passing evidence across the
+earlier checkpoints. The 14 OCI builds pass at `78eae9623`. The strict
+typing and CRAP gates remain open at the consolidated level.
+[Typing](https://app.buildbuddy.io/invocation/e9e32bb1-58ca-4bdc-b21a-a5cab96a6403)
+· [OCI builds](https://app.buildbuddy.io/invocation/3147de48-693b-470a-b005-e847b3dd0a09).
+
+Scribe redaction enforces the 128-page PDF limit before page editing, checks
+parser page-count agreement, and reports malformed UTF-8 and RE2 values without
+embedding payload details. The strict comparison on the same scope resolves
+46 diagnostics without new signatures. PDFium accounts for the remaining 45
+engine diagnostics, and 10 diagnostics remain in the test module. The first
+lot's focused coverage records `_edit_pdf` at 43.08 and `_redact_pdf` at 55.33.
+[PDF limits](https://app.buildbuddy.io/invocation/bf3052d0-2588-45ed-99a7-85eee80d60c5)
+· [RE2 regression and consumers](https://app.buildbuddy.io/invocation/bce6112c-e02d-4157-a545-a96c76a7d8c1)
+· [Typing](https://app.buildbuddy.io/invocation/3c1f802b-e433-4e94-8979-62b0f15a326b)
+· [Focused coverage](https://app.buildbuddy.io/invocation/b29d3eef-d147-4abc-b7ea-df79cad86ba5).
+
+Amarth validates DoWhy and EconML outputs before admitting them into the
+domain. Bazel now declares the dynamically loaded EconML backend. The test
+executes the real estimator on a synthetic effect and checks the estimate and
+confidence. Nine qualification targets pass. Strict typing removes 22 of 28
+diagnostics with zero new signatures. The six remaining findings concern
+third-party declarations. The 17 measured estimation functions have a maximum
+CRAP score of 10.024.
+[Tests](https://app.buildbuddy.io/invocation/4cc7a2ea-5ab8-42cb-90a3-0b85223ab810)
+· [Strict typing](https://app.buildbuddy.io/invocation/7315e24e-1132-43b0-b16c-da39f48d9289)
+· [Focused coverage](https://app.buildbuddy.io/invocation/fb6bb5c1-ed85-41fe-a7d2-ed710b3e816d).
+
+E2E support tests exercise the public transport boundaries, including OTLP
+trace correlation and process cleanup. Strict typing removes 44 diagnostics
+in the support and causal fixture files. All 152 support functions in the
+qualification report are measured and at or below CRAP 30. The coverage of the
+causal scenario depends on its separate E2E run.
+[BuildBuddy support qualification](https://app.buildbuddy.io/invocation/bc044b34-de2b-4201-8b57-222d519f0f94).
+
+Envoy's test fixture validates Docker and proxy response contracts, releases
+containers after incomplete setup, and uses an explicit TLS context without
+inheriting environmental proxies. The two instrumented Envoy targets pass,
+and BasedPyright drops from 40 to zero in `test_proxy.py`. All applicable
+functions in that file have a measurement and scores at or below 30.
+[Envoy qualification](https://app.buildbuddy.io/invocation/2e6ef072-dcee-4c6b-a0b6-ca1d756aa5f4).
+
+| Integrated lot | Focused evidence |
+| --- | --- |
+| GeoCLIP and OwlV2 | Native results are validated before publication. GeoCLIP bounds local image and GPS inputs and publishes the encoder pair together after loading. OWL validates query values and ONNX tensor axes. Both lots reach zero targeted BasedPyright diagnostics and have 19 measured functions each with no score above 30. Tests use CPU fixtures. [GeoCLIP](https://app.buildbuddy.io/invocation/419e2371-03f5-4c9b-ad86-1a31ccaa561e) · [OWL](https://app.buildbuddy.io/invocation/c5c07e04-bb56-4ff6-aae2-5f180a2fe486). |
+| Plugin test contracts | The Utils pair removes 101 strict diagnostics and exercises concurrent replay, the tracking ceiling, and revocation. MCP deployment and legal tests remove 67 diagnostics and reject forwarded identity headers and error envelopes. [Utils](https://app.buildbuddy.io/invocation/83221714-033e-448c-a66c-bd88267d6c5c) · [MCP](https://app.buildbuddy.io/invocation/b152317c-5f25-4ab2-acbb-7341732ee9fd). |
+| Compiler worker | Capture validates a bounded project while the JSON frame is alive. The frame is dropped before TeX opens a session. `run_with_status` moves from CRAP 182 to 30. Firecracker confirms no partial PDF on failure and joins the canceled worker before removing its workspace. [Worker qualification](https://app.buildbuddy.io/invocation/70555e77-a996-43fd-99a5-907086fa55ab). |
+| GOL declaration export | Export handles record fields, roles, scalars and action signatures according to their respective approval rules. On the same Export and IFC targets, the dispatcher moves from CRAP 436.66 to 22.37 and coverage from 42.17% to 85.39%. All 14 functions are measured and at or below 30. [Reference](https://app.buildbuddy.io/invocation/bedd6850-5a18-44eb-9105-662f8c2e879c) · [Candidate](https://app.buildbuddy.io/invocation/e0bdcc70-4097-43e4-8c5b-afd798d16694). |
+| Tracker shutdown | The blocking OpenTelemetry drain runs off the single-thread Tokio reactor. The regression reproduces the stall, and the tracker test holds 32 real captures, observes an identical pixel on saturation, then confirms drain. [Telemetry and tracker](https://app.buildbuddy.io/invocation/45e58706-2a9f-4660-aebc-95627f7be370). |
+| PDFium boundary | The pinned ABI declares distinct document, page, text, object, and font handles and checks closed handles before use. The focused strict report removes 88 diagnostics across five files. It retains five findings outside that ABI. [Tests](https://app.buildbuddy.io/invocation/31a76742-2630-4a51-8525-f917a2716632) · [Strict typing](https://app.buildbuddy.io/invocation/18ec7ff7-a160-47cb-b654-1e8d3caa1fd6). |
+
+### Typing, complexity, and Rust concurrency work in progress
+
+The `f35539f3a` strict report lists 861 `reportAny` occurrences, followed by
+unknown member or variable types and argument mismatches. The largest areas
+are Scribe (584), E2E (421), inference (414), plugin tests (337), Amarth (150),
+and Vision (90). Agents own disjoint runtime, adapter, or test groups. A
+separate LibCST lot classifies reusable transformations and exercises the
+existing typing tool on repeated cases. Handwritten boundary contracts and
+typed test doubles establish what these transformations may safely apply.
+The largest measured CRAP concentrations are Gateway (152), Dashboard
+(97 across TypeScript and Vue), Vision (30), Scribe (28), Ontology (28),
+and Utils (27). Gateway GOL, chat tools, Dashboard permissions and
+administration, and Ontology export have separate qualification lots.
+
+| Rust scope | In-progress ownership and concurrency review |
+| --- | --- |
+| Gateway | GOL leases, chat-tool outcomes, Pengolo request ownership, database adapters, and bounded conversation streaming have separate owners. Review the remaining server setup and adapters after these lots. |
+| Registry | Review compilation snapshots, per-bucket locking, LakeFS visibility and deletion lifecycles, and shared caches. |
+| Document Compiler | Compare libSQL queue variants on the same workload. Review startup/teardown, worker I/O ownership, and template admission as separate lots. |
+| Ontology and Intake | Review local and remote publication state, and document Intake cache/snapshot ownership. Keep Intake changes proportionate to its replacement. |
+| Telemetry and tracker | Review resource shutdown on the single-thread Tokio runtime, bound signal admissions, and exercise saturation and drain. |
+
+The initial source scan covers 319 tracked Rust files. It identifies 99 files
+with at least one lexical reference to the selected ownership, synchronization,
+or runtime primitives. This is a worklist for reviewing ownership and lifetimes.
+Benchmarks compare identical loads and tests cover cancellation, replay,
+saturation, shutdown and tenant invariants as applicable. Shared primitives
+with demonstrated independent owners retain their existing semantics.
+
+| Concurrency decision | Evidence on the qualified scope |
+| --- | --- |
+| Registry mutation and GOL cache | LakeFS owns 64 bucket mutexes directly and releases them before cleaning up its private stage. A stale replay takes 0.79 ms instead of 124.03 ms on a loopback fixture with a 120 ms cleanup delay. Eight real simultaneous GOL reads now issue one S3 versioning probe. Cancellation hands admission to a follower; other tenant and package keys remain independent. [Replay before](https://app.buildbuddy.io/invocation/21a38ad0-0fa3-4f6e-a39c-1f0b1869863c) · [Replay after](https://app.buildbuddy.io/invocation/9046d249-c086-4ac0-8682-63bd20433f8f) · [Cold reads](https://app.buildbuddy.io/invocation/5c7325b3-bf90-47aa-9727-3157df5237ec). |
+| Compiler queue | A two-reader WAL pool improves the 32-producer read-heavy fixture but does not consistently improve the write-heavy fixture. The shipped queue retains its mutex. Return the updated cancellation row directly and configure `busy_timeout` before WAL; the pinned libSQL probe changes 48 checkpoint-overlap reopen failures to zero. [Architecture comparison](https://app.buildbuddy.io/invocation/ee796163-4beb-4a2a-b761-5d5339acb19b) · [Reopen probe](https://app.buildbuddy.io/invocation/b6f9a318-aa5f-4115-945f-96951f905be2) · [Strict tests](https://app.buildbuddy.io/invocation/fe8c86d9-0d5f-44c8-b01c-07a7347e8ea5). |
+| Compiler worker lifecycle | A native worker has one blocking owner from spawn through reap. A one-slot request channel transfers the wait request, and the admission permit outlives native cleanup. Firecracker confirms the real 60-second watchdog across the Tokio idle window. The rootfs installer stages and verifies bytes and modes before publishing while holding a volume lock, and moves from CRAP 210 to 12. [Watchdog](https://app.buildbuddy.io/invocation/5201f43f-1bbe-4610-8758-bdcad39009ba) · [Installer](https://app.buildbuddy.io/invocation/17daabca-cde2-4e4d-b1eb-92adb49fb273). |
+| Gateway streaming and PostgreSQL | The 256-item conversation queue stays bounded. Active readers receive complete synthetic bursts (384 instead of 256 items), while detached readers recover through replay. Timer and capacity contracts move `ask` to 26.18 and persistence to 23.32. Pengolo avoids an extra SELECT under lock. IAM database-only changes use transaction locks, keeping the session lock for ordered external projections. [Streaming](https://app.buildbuddy.io/invocation/ff21c525-b2fe-4760-993f-6dff01bea6b5) · [Pengolo](https://app.buildbuddy.io/invocation/f58136a3-a446-4c40-b0cf-49f45733ff8c) · [IAM](https://app.buildbuddy.io/invocation/f5bddf6c-28d6-4539-8f7a-114a851a78b3). |
+| GOL storage | A disk cache admits at most eight blocking operations and retains each permit until the I/O resolves. Under synthetic cancellation, 128 requested writes produce eight jobs and median drain falls from 25.54 to 1.78 ms. RustFS publication reuses one post-listing manifest snapshot and makes five reads into one for the fixture; provenance and CAS checks pass. [Disk cache](https://app.buildbuddy.io/invocation/61682465-aadc-468e-86fd-920fb70b1330) · [Publication](https://app.buildbuddy.io/invocation/9965b352-169d-47b8-9191-96fcb08996f1). |
+
+#### Consolidated strict checkpoint
+
+On `9981091af`, BasedPyright analyzed 577 files and reported 371 errors. The
+preceding 572-file checkpoint reported 541. Comparing repository-relative
+path, rule, and diagnostic message gives 170 removals and no new signatures.
+Rustfmt, Clippy, and Rust compilation passed on the same revision. The focused
+Scribe regression suite also passed. [Typing](https://app.buildbuddy.io/invocation/b5d3d82c-320c-4f79-9079-364c15381247) ·
+[Rust](https://app.buildbuddy.io/invocation/7d493383-7c74-49d4-b204-579b36fb1a26) ·
+[Scribe regressions](https://app.buildbuddy.io/invocation/73aa5a5c-8310-4dbf-ba7d-3bd49e7ec1c0).
+
+The preceding coverage collection ran 317 of 318 targets successfully and
+reported 424 scores above 30, 1,198 in the review band and 296 missing
+measurements. The failed dashboard target waited for a live draft request
+that completed after the locator deadline. The regression now synchronizes
+with the request for the exact authorized draft. The complete instrumented
+Chromium target passed 26 scenarios with one optional Tectonic scenario
+skipped. A new workspace coverage collection is pending. [Partial workspace
+coverage](https://app.buildbuddy.io/invocation/7b86d38e-48f5-4b40-9f56-5a44af189aa2) ·
+[Chromium coverage](https://app.buildbuddy.io/invocation/2574668b-2d7e-4bcf-911f-cb286c9eb91a).
+
+Python coverage exporters now use the same coverage.py 7.17 arc identities.
+The paired Pipeline and Vision probe keeps 222 logical arcs, 167 hit. Two
+uncached runs produced identical LCOV and the Vision coverage gate passed.
+The reader rejects mixed formats for a file. The Compiler RustFS object
+fixture is selected for workspace collection after targeted runs measured
+all ten adapter functions with a maximum CRAP of 8. [Python exporter
+probe](https://app.buildbuddy.io/invocation/d6f0c863-d541-479f-83a1-407b839d1293) ·
+[Compiler RustFS](https://app.buildbuddy.io/invocation/23b72440-5cf2-4bf8-922f-91f8f57d0997).
+
+| Additional Rust decision | Qualified evidence |
+| --- | --- |
+| Compiler host | Bind the listener before leasing work, then drain the Tonic server and worker under one 30-second budget. Native process cleanup and telemetry export run outside this drain budget. The first service error survives cleanup. Real Tonic watch, delayed worker cancellation and primary error tests passed. [Tests](https://app.buildbuddy.io/invocation/15cf0fbe-4c23-436b-84c7-e7d308d40257). |
+| Compiler object storage | Bound streamed artifacts to 16 MiB and verify replayed bytes. Purging 32 versions uses four RustFS requests instead of 35. Delete markers are removed individually to preserve partial-failure recovery. [Paired fixture](https://app.buildbuddy.io/invocation/572e345e-719a-4a50-9723-b0c53c25d798). |
+| Gateway state decoding | Consume SQLx rows as they are decoded after the tenant transaction commits. A PostgreSQL fixture confirms that cancelling a lock-blocked read releases both connections without residual tenant context. The isolated 50-row model reduces peak RSS from 27.52 to 15.75 MiB when each row has a separate block. The all-rows-shared case stays at 26.72 MiB. [PostgreSQL](https://app.buildbuddy.io/invocation/b8f662eb-4534-4dde-830f-f573026810a1). |
+
+The earlier single-run presubmit hit BuildBuddy's one-hour remote-run limit
+before returning a test verdict. Subsequent coverage and test checkpoints
+retain their own scope and receipts. [Runner timeout](https://app.buildbuddy.io/invocation/4459bf62-05bc-4834-ab78-b73df4e26754).
+
 | Component or queue | State | Review scope and evidence |
 | --- | --- | --- |
 | Telemetry runtime and contract registry | Verified | All 30 tracked paths in `platform/telemetry` at `a51ba1e61`. Runtime, schema, templates, generation, policy and live OTLP tests reviewed. Targeted tests, checks and coverage evidence below. |

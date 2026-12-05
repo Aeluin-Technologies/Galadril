@@ -1,8 +1,10 @@
 """Prove coverage identity, provenance and classification independently of CI."""
 
+import json
 import os
 import sys
 import unittest
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -65,7 +67,7 @@ class CoverageContractTest(unittest.TestCase):
                         fingerprint,
                     ],
                     [
-                        "crap-ci",
+                        "crap",
                         "--artifact",
                         "artifact",
                         "--output",
@@ -93,7 +95,7 @@ class CoverageContractTest(unittest.TestCase):
                     patch.object(
                         sys,
                         "argv",
-                        ["check", "crap-ci", "--artifact", "artifact"],
+                        ["check", "crap", "--artifact", "artifact"],
                     ),
                     self.assertRaises(ValueError),
                 ):
@@ -111,23 +113,66 @@ class CoverageContractTest(unittest.TestCase):
         )
         self.assertEqual(sources["src/rule.py"].lines, {2: True})
 
-    def test_python_entry_arc_is_not_a_source_line(self) -> None:
+    def test_legacy_python_exit_arc_is_not_a_source_line(self) -> None:
         text = "SF:src/rule.py\nBRDA:0,1,1,1\nDA:2,0\nend_of_record\n"
         records = read_lcov(text, {"src/rule.py": 2}, ())
         self.assertEqual(records["src/rule.py"].percent(1, 2), 0.0)
 
     def test_merge_normalized_copies_by_branch_identity(self) -> None:
         text = (
-            "SF:/buildbuddy-execroot/src/rule.py\nDA:2,0\n"
+            "SF:/buildbuddy-execroot/src/rule.rs\nDA:2,0\n"
             "BRDA:2,0,0,-\nBRDA:2,0,1,1\nend_of_record\n"
-            "SF:src/rule.py\nDA:2,1\n"
+            "SF:src/rule.rs\nDA:2,1\n"
             "BRDA:2,0,0,1\nBRDA:2,0,1,0\nend_of_record\n"
         )
         records = read_lcov(
-            text, {"src/rule.py": 3}, (Path("/buildbuddy-execroot"),)
+            text, {"src/rule.rs": 3}, (Path("/buildbuddy-execroot"),)
         )
-        self.assertEqual(records["src/rule.py"].percent(2, 2), 100.0)
-        self.assertEqual(len(records["src/rule.py"].branches), 2)
+        self.assertEqual(records["src/rule.rs"].percent(2, 2), 100.0)
+        self.assertEqual(len(records["src/rule.rs"].branches), 2)
+
+    def test_python_branch_identity_is_independent_of_hits(self) -> None:
+        text = (
+            "SF:/buildbuddy-execroot/src/rule.py\n"
+            "BRDA:2,0,jump to line 4,1\n"
+            "BRDA:2,0,jump to line 5,0\n"
+            "BRDA:3,0,jump to line 4,0\nend_of_record\n"
+            "SF:src/rule.py\n"
+            "BRDA:2,0,jump to line 4,0\n"
+            "BRDA:2,0,jump to line 5,1\n"
+            "BRDA:3,0,jump to line 4,0\nend_of_record\n"
+        )
+
+        records = read_lcov(
+            text, {"src/rule.py": 5}, (Path("/buildbuddy-execroot"),)
+        )
+
+        self.assertEqual(
+            records["src/rule.py"].branches,
+            {
+                (2, "0", "jump to line 4"): True,
+                (2, "0", "jump to line 5"): True,
+                (3, "0", "jump to line 4"): False,
+            },
+        )
+
+    def test_rejects_mixed_python_branch_identity_formats(self) -> None:
+        for record_separator in ("", "end_of_record\nSF:src/rule.py\n"):
+            text = (
+                "SF:/buildbuddy-execroot/src/rule.py\n"
+                "BRDA:4,1,0,1\nBRDA:5,1,1,-\n"
+                f"{record_separator}BRDA:2,0,jump to line 4,0\n"
+                "BRDA:2,0,jump to line 5,1\nend_of_record\n"
+            )
+            with (
+                self.subTest(record_separator=record_separator),
+                self.assertRaisesRegex(
+                    ValueError, "Conflicting Python branch identity formats"
+                ),
+            ):
+                read_lcov(
+                    text, {"src/rule.py": 5}, (Path("/buildbuddy-execroot"),)
+                )
 
     def test_reject_stale_line_numbers_and_incomplete_records(self) -> None:
         for record in (
@@ -272,6 +317,94 @@ class CoverageContractTest(unittest.TestCase):
             path.write_text("return 3\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 open_evidence(root, ["rule.py"], artifact)
+
+    def test_capture_binds_the_combined_lcov_to_its_bazel_blob(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "rule.py").write_text("pass\n", encoding="utf-8")
+            paths = ["rule.py"]
+            fingerprint = source_fingerprint(root, paths)
+            report = root / "raw.dat"
+            payload = b"SF:rule.py\nDA:1,1\nend_of_record\n"
+            report.write_bytes(payload)
+            digest = sha256(payload).hexdigest()
+            size = len(payload)
+            different = sha256(payload.replace(b"1,1", b"1,0")).hexdigest()
+            base = "bytestream://cache.example/namespace/build"
+            blob = f"{base}/blobs/{digest}/{size}"
+            cases = (
+                ("cas", blob, False, None),
+                (
+                    "compressed",
+                    f"{base}/compressed-blobs/zstd/{digest}/{size}",
+                    False,
+                    None,
+                ),
+                ("local", report.as_uri(), False, None),
+                (
+                    "digest",
+                    f"{base}/blobs/{different}/{size}",
+                    False,
+                    "LCOV does not match",
+                ),
+                (
+                    "size",
+                    f"{base}/blobs/{digest}/{size + 1}",
+                    False,
+                    "LCOV does not match",
+                ),
+                (
+                    "missing-digest",
+                    f"{base}/blobs/{size}",
+                    False,
+                    "Invalid Bazel coverage CAS URI",
+                ),
+                ("duplicate", blob, True, "Multiple Bazel coverage reports"),
+            )
+            for name, uri, duplicate, error in cases:
+                artifact = root / name
+                logs = json.dumps(
+                    {
+                        "buildToolLogs": {
+                            "log": [
+                                {"name": "coverage_report.lcov", "uri": uri},
+                                {
+                                    "name": "baseline_report.lcov",
+                                    "uri": f"{base}/blobs/{different}/{size}",
+                                },
+                            ]
+                        }
+                    }
+                )
+                events = (
+                    '{"started":{"uuid":"00000000-0000-4000-8000-000000000001",'
+                    '"command":"coverage","buildToolVersion":"9.3.0"}}\n'
+                    '{"finished":{"exitCode":{"code":0}}}\n'
+                    f"{logs}\n"
+                    + (f"{logs}\n" if duplicate else "")
+                    + '{"id":{"buildMetrics":{}},"lastMessage":true}\n'
+                )
+                with self.subTest(case=name):
+                    if error is None:
+                        receipt = capture(
+                            root, paths, report, events, fingerprint, artifact
+                        )
+                        self.assertEqual(receipt.lcov_sha256, digest)
+                        self.assertEqual(
+                            open_evidence(root, paths, artifact)[1],
+                            payload.decode(),
+                        )
+                    else:
+                        with self.assertRaisesRegex(ValueError, error):
+                            capture(
+                                root,
+                                paths,
+                                report,
+                                events,
+                                fingerprint,
+                                artifact,
+                            )
+                        self.assertFalse(artifact.exists())
 
     def test_vue_diagnostics_use_sfc_line_numbers(self) -> None:
         with TemporaryDirectory() as directory:

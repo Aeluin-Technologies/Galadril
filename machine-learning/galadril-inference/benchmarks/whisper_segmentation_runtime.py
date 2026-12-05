@@ -7,19 +7,48 @@ import platform
 import sys
 import time
 from collections.abc import Sequence
+from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Literal, Protocol, runtime_checkable
 
 import numpy as np
-import onnxruntime as ort
 from galadril_inference.benchmarks import run_benchmark
-from galadril_inference.models.runtime import create_session
+from galadril_inference.models.runtime import OnnxSession, create_session
+from numpy.typing import NDArray
+from pydantic import BaseModel, ConfigDict, Field
 
 _LEGACY_PROVIDERS = (
     "CUDAExecutionProvider",
     "CoreMLExecutionProvider",
     "CPUExecutionProvider",
 )
+
+
+class _Options(BaseModel):
+    """Validated options required before constructing an ONNX session."""
+
+    model_config = ConfigDict(strict=True)
+
+    model_path: Path
+    runtime: Literal["legacy", "optimized"]
+    device: str
+    samples: Annotated[int, Field(gt=0)]
+    warmup: Annotated[int, Field(ge=0)]
+    iterations: Annotated[int, Field(gt=0)]
+    output: Path | None
+
+
+@runtime_checkable
+class _LegacyRuntime(Protocol):
+    def InferenceSession(
+        self, path: str, /, *, providers: list[str]
+    ) -> object: ...
+
+
+@runtime_checkable
+class _TensorType(Protocol):
+    @property
+    def type(self) -> object: ...
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -39,22 +68,30 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _legacy_session(model_path: Path) -> Any:
+def _legacy_session(model_path: Path) -> OnnxSession:
     """Reproduce the historical Whisper session construction exactly."""
-    return ort.InferenceSession(
+    runtime = import_module("onnxruntime")
+    if not isinstance(runtime, _LegacyRuntime):
+        raise TypeError("ONNX Runtime does not expose a session constructor.")
+    session = runtime.InferenceSession(
         str(model_path),
         providers=list(_LEGACY_PROVIDERS),
     )
+    if not isinstance(session, OnnxSession):
+        raise TypeError("ONNX Runtime did not create an inference session.")
+    return session
 
 
-def _input_buffer(session: Any, samples: int) -> tuple[str, np.ndarray]:
+def _input_buffer(
+    session: OnnxSession, samples: int
+) -> tuple[str, NDArray[np.float32]]:
     """Allocate one reusable input chunk matching the segmentation graph."""
-    if samples < 1:
-        raise ValueError("--samples must be positive.")
     inputs = session.get_inputs()
     if len(inputs) != 1:
         raise ValueError(f"Expected one graph input, found {len(inputs)}.")
     graph_input = inputs[0]
+    if not isinstance(graph_input, _TensorType):
+        raise ValueError("The graph input is missing its tensor type.")
     if graph_input.type != "tensor(float)":
         raise ValueError(f"Unsupported graph input type: {graph_input.type}.")
     return graph_input.name, np.zeros((1, 1, samples), dtype=np.float32)
@@ -62,16 +99,13 @@ def _input_buffer(session: Any, samples: int) -> tuple[str, np.ndarray]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run steady-state inference and persist a comparable JSON report."""
-    args = _parser().parse_args(argv)
-    if not args.model_path.is_file():
-        print(
-            f"benchmark failed: model not found: {args.model_path}",
-            file=sys.stderr,
-        )
-        return 1
-
-    started = time.perf_counter_ns()
+    parsed = _parser().parse_args(argv)
     try:
+        args = _Options.model_validate(vars(parsed))
+        if not args.model_path.is_file():
+            raise FileNotFoundError(f"model not found: {args.model_path}")
+
+        started = time.perf_counter_ns()
         session = (
             _legacy_session(args.model_path)
             if args.runtime == "legacy"
@@ -91,22 +125,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "device_request": args.device,
                 "input": "deterministic-zero-waveform",
                 "platform": platform.platform(),
-                "providers": session.get_providers(),
+                "providers": list(session.get_providers()),
                 "sample_rate": 16_000,
                 "audio_duration_seconds": args.samples / 16_000.0,
                 "load_time_ms": load_time_ms,
                 "runtime": args.runtime,
             },
         )
-    except (RuntimeError, ValueError, ort.OnnxRuntimeError) as exc:
+
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            report.write(args.output)
+        sys.stdout.write(report.to_json())
+    except Exception as exc:
         print(f"benchmark failed: {exc}", file=sys.stderr)
         return 1
 
-    rendered = report.to_json()
-    if args.output is not None:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        report.write(args.output)
-    sys.stdout.write(rendered)
     return 0
 
 

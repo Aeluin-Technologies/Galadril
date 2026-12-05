@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Sequence
+from collections.abc import Buffer, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TypedDict
+from itertools import chain
+from math import isfinite
+from typing import (
+    Protocol,
+    SupportsFloat,
+    SupportsIndex,
+    SupportsInt,
+    TypedDict,
+)
 
 import networkx as nx
 import numpy as np
@@ -19,6 +27,23 @@ from amarth.observations import (
     ObservationWindow,
     prepare_observation_window,
 )
+
+type _EmbeddingMatrix = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
+
+
+class _EmbeddingProjector(Protocol):
+    """The numerical operation used from the scikit-learn projector."""
+
+    def fit_transform(self, values: _EmbeddingMatrix, /) -> object: ...
+
+
+class _DirectedCycleFinder(Protocol):
+    """NetworkX cycle traversal without orientation annotations."""
+
+    def __call__[Node: Hashable](
+        self, graph: nx.DiGraph[Node], /
+    ) -> Iterable[tuple[Node, Node]]: ...
+
 
 logger = get_logger(__name__)
 
@@ -87,7 +112,7 @@ class AmarthRouter:
         window: ObservationWindow,
         target_outcome: str,
         *,
-        prior_graph: nx.DiGraph | None = None,
+        prior_graph: nx.DiGraph[Hashable] | None = None,
         analysis_window_size: str | None = None,
     ) -> AnalysisResult:
         """Natively analyzes heterogeneous observations from one ESKG window."""
@@ -109,14 +134,24 @@ class AmarthRouter:
         target_outcome: str,
         time_col: str | None = None,
         embedding_col: str | None = None,
-        prior_graph: nx.DiGraph | None = None,
+        prior_graph: nx.DiGraph[Hashable] | None = None,
         window_size: str | None = None,
         *,
         embedding_cols: Sequence[str] | None = None,
         sampling_interval_seconds: float | None = None,
         feature_node_ids: dict[str, tuple[str, ...]] | None = None,
     ) -> AnalysisResult:
-        """Runs causal discovery over scalar, vector, and graph-derived signals."""
+        """Runs causal discovery over scalar, vector, and graph-derived signals.
+
+        Temporal discovery aligns in stable timestamp order after parsing
+        timestamps as UTC. Static discovery normalizes prior labels to scalar
+        column names. The supplied frame and graph remain owned by the caller.
+
+        Raises:
+            ValueError: A temporal input lacks valid timestamps, a projected
+                embedding feature would overwrite a column, or the outcome
+                cannot be resolved.
+        """
         logger.info("amarth_router_started", rows=len(df), cols=len(df.columns))
         vectors = tuple(
             dict.fromkeys(
@@ -126,7 +161,8 @@ class AmarthRouter:
                 )
             )
         )
-        df_clean = self._preprocess_data(df, is_temporal=bool(time_col))
+        ordered = self._chronological_frame(df, time_col) if time_col else df
+        df_clean = self._preprocess_data(ordered, is_temporal=bool(time_col))
         params = self._infer_dynamic_parameters(
             df_clean, time_col, user_window_size=window_size
         )
@@ -188,6 +224,25 @@ class AmarthRouter:
             },
         }
 
+    @staticmethod
+    def _chronological_frame(df: pd.DataFrame, column: str) -> pd.DataFrame:
+        """Normalizes temporal order before imputation, discovery, and shifting."""
+        values = df.get(column)
+        if not isinstance(values, pd.Series) or values.empty:
+            raise ValueError(
+                "temporal analysis requires a non-empty timestamp column"
+            )
+        timestamps = pd.to_datetime(values, utc=True)
+        if timestamps.isna().any():
+            raise ValueError(
+                "temporal analysis requires a timestamp for every row"
+            )
+
+        normalized = df.assign(**{column: timestamps})
+        if timestamps.is_monotonic_increasing:
+            return normalized
+        return normalized.sort_values(column, kind="stable")
+
     def _infer_dynamic_parameters(
         self,
         df: pd.DataFrame,
@@ -224,7 +279,7 @@ class AmarthRouter:
             estimated_windows = max(
                 1, int(duration / pd.to_timedelta(analysis_window))
             )
-        except (TypeError, ValueError):
+        except (OverflowError, TypeError, ValueError, ZeroDivisionError):
             estimated_windows = 1
         return {
             "window_size": analysis_window,
@@ -268,43 +323,46 @@ class AmarthRouter:
         for column in embedding_columns:
             if column not in expanded.columns:
                 continue
-            vectors = expanded[column]
-            first = next(
-                (
-                    value
-                    for value in vectors
-                    if isinstance(value, (list, tuple, np.ndarray))
-                ),
-                None,
+            location = expanded.columns.get_loc(column)
+            if not isinstance(location, int):
+                raise ValueError(
+                    f"embedding '{column}' must identify one column"
+                )
+
+            matrix = _embedding_matrix(
+                expanded.iloc[:, location].to_list(), column
             )
-            if first is None:
+            if matrix is None:
                 expanded = expanded.drop(columns=[column])
                 continue
-            dimension = len(first)
-            matrix = np.empty((len(expanded), dimension), dtype=np.float64)
-            for row, value in enumerate(vectors):
-                vector = np.asarray(value, dtype=np.float64)
-                if vector.shape != (dimension,):
-                    raise ValueError(
-                        f"embedding '{column}' has inconsistent dimensions"
-                    )
-                matrix[row] = vector
 
+            dimension = matrix.shape[1]
             component_count = min(dimension, max(1, len(expanded) // 10), 16)
+            component_names = [
+                f"{column}.pc{component}"
+                for component in range(component_count)
+            ]
+            if not expanded.columns.intersection(component_names).empty:
+                raise ValueError(
+                    "embedding components overlap existing columns"
+                )
+
             if component_count < dimension:
-                matrix = PCA(
+                projector = PCA(
                     n_components=component_count,
                     svd_solver="randomized",
                     random_state=0,
-                ).fit_transform(matrix)
+                )
+                matrix = _project_embeddings(projector, matrix, component_count)
+
             expanded = expanded.drop(columns=[column])
-            for component in range(matrix.shape[1]):
-                expanded[f"{column}.pc{component}"] = matrix[:, component]
+            for component, name in enumerate(component_names):
+                expanded[name] = matrix[:, component]
             logger.info(
                 "embedding_projected",
                 feature=column,
                 original_dimensions=dimension,
-                retained_dimensions=matrix.shape[1],
+                retained_dimensions=component_count,
             )
         return expanded
 
@@ -315,9 +373,9 @@ class AmarthRouter:
         window_size: str,
         tau_max: int,
         stability_threshold: float,
-        prior_graph: nx.DiGraph | None,
+        prior_graph: nx.DiGraph[Hashable] | None,
         target_outcome: str,
-    ) -> nx.DiGraph:
+    ) -> nx.DiGraph[Hashable]:
         """Aggregates Tigramite results across sufficiently sampled time windows."""
         time_series = df.set_index(time_col).sort_index()
         scalar = time_series.select_dtypes(include=[np.number])
@@ -325,15 +383,24 @@ class AmarthRouter:
             scalar, target_outcome, prior_graph
         )
         min_samples = max(30, (tau_max * 3) + 1)
-        # Interpret the configured duration as a fixed width, not a calendar offset.
-        # Wall-clock boundaries can split one causal cohort into weak slices.
-        candidate_windows = [
-            group
-            for _, group in scalar.resample(
-                pd.to_timedelta(window_size), origin=time_series.index[0]
-            )
-            if len(group) >= min_samples
-        ]
+        timestamps = time_series.index
+        if not isinstance(timestamps, pd.DatetimeIndex):
+            raise ValueError("temporal analysis requires a timestamp index")
+        duration = pd.Timedelta(window_size)
+        if pd.isna(duration) or duration <= pd.Timedelta(0):
+            raise ValueError("analysis window size must be a positive duration")
+
+        candidate_windows: list[pd.DataFrame] = []
+        if not timestamps.empty:
+            # Anchor fixed-width groups to the first observation. Group labels
+            # depend on occupied rows, so gaps never allocate empty windows.
+            elapsed = timestamps - timestamps[0]
+            groups = elapsed // duration
+            candidate_windows = [
+                grouped_rows[1]
+                for grouped_rows in scalar.groupby(groups)
+                if len(grouped_rows[1]) >= min_samples
+            ]
         if not candidate_windows and len(scalar) >= min_samples:
             candidate_windows = [scalar]
         if len(candidate_windows) > self.max_analysis_windows:
@@ -369,37 +436,35 @@ class AmarthRouter:
         self,
         scalar: pd.DataFrame,
         target_outcome: str,
-        prior_graph: nx.DiGraph | None,
+        prior_graph: nx.DiGraph[Hashable] | None,
     ) -> pd.DataFrame:
         """Applies a deterministic feature budget around the requested outcome."""
         if len(scalar.columns) <= self.max_pcmci_variables:
             return scalar
 
-        selected: list[str] = []
-        if target_outcome in scalar.columns:
-            selected.append(target_outcome)
+        priors: Iterable[Hashable] = ()
         if prior_graph is not None and target_outcome in prior_graph:
-            for predecessor in prior_graph.predecessors(target_outcome):
-                name = str(predecessor)
-                if name in scalar.columns and name not in selected:
-                    selected.append(name)
-        for column in scalar.columns:
-            name = str(column)
-            if name not in selected:
-                selected.append(name)
-            if len(selected) >= self.max_pcmci_variables:
-                break
-        retained = selected[: self.max_pcmci_variables]
+            priors = prior_graph.predecessors(target_outcome)
+
+        candidates = chain(
+            (target_outcome,), map(str, priors), map(str, scalar.columns)
+        )
+        retained: dict[str, None] = {}
+        for name in candidates:
+            if name in scalar.columns:
+                retained[name] = None
+                if len(retained) == self.max_pcmci_variables:
+                    break
         logger.warning(
             "pcmci_feature_budget_applied",
             available=len(scalar.columns),
             retained=len(retained),
             target=target_outcome,
         )
-        return scalar.loc[:, retained]
+        return scalar.loc[:, list(retained)]
 
-    def _static_discovery(
-        self, df: pd.DataFrame, prior_graph: nx.DiGraph | None
+    def _static_discovery[Node: Hashable](
+        self, df: pd.DataFrame, prior_graph: nx.DiGraph[Node] | None
     ) -> nx.DiGraph[Hashable]:
         """Builds a static causal graph only from explicit ESKG priors."""
         if prior_graph is None:
@@ -438,7 +503,7 @@ class AmarthRouter:
                 edge = stats.setdefault(
                     (str(source), str(target)),
                     _EdgeStatistics(
-                        method=str(data.get("method", "tigramite.pcmci"))
+                        method=_edge_method(data, "tigramite.pcmci")
                     ),
                 )
                 edge.count += 1
@@ -473,9 +538,7 @@ class AmarthRouter:
                 weight=self._median_float(edge.effects),
                 p_value=self._median_optional(edge.p_values),
                 q_value=self._median_optional(edge.q_values),
-                confidence_score=float(
-                    np.clip(base_confidence * stability, 0.0, 1.0)
-                ),
+                confidence_score=_unit_interval(base_confidence * stability),
                 method=edge.method,
                 status="stable_temporal",
             )
@@ -506,7 +569,7 @@ class AmarthRouter:
         aligned = df.copy()
         max_shift = 0
         for predecessor in dag.predecessors(target):
-            lag = int(dag.edges[predecessor, target].get("optimal_lag", 0))
+            lag = _edge_lag(dag.edges[predecessor, target])
             if lag > 0:
                 aligned[predecessor] = aligned[predecessor].shift(lag)
                 max_shift = max(max_shift, lag)
@@ -515,7 +578,7 @@ class AmarthRouter:
         return aligned
 
     def _estimate_effects(
-        self, df: pd.DataFrame, dag: nx.DiGraph, target_outcome: str
+        self, df: pd.DataFrame, dag: nx.DiGraph[Hashable], target_outcome: str
     ) -> list[CausalEstimateResult]:
         """Uses DoWhy to validate each direct antecedent of the requested outcome."""
         if target_outcome not in dag:
@@ -536,7 +599,7 @@ class AmarthRouter:
                     "causal_effect_estimation_failed",
                     treatment=treatment,
                     outcome=target_outcome,
-                    error=str(exc),
+                    error_type=type(exc).__name__,
                 )
                 continue
             if result is not None and result.refutation_passed:
@@ -551,48 +614,64 @@ class AmarthRouter:
         feature_node_ids: dict[str, tuple[str, ...]],
     ) -> list[CausalLink]:
         """Converts discovery edges into graph-store-ready causal contracts."""
-        links: list[CausalLink] = []
-        for source, target, data in dag.edges(data=True):
-            lag_steps = int(data.get("optimal_lag", 0))
-            source_name = str(source)
-            target_name = str(target)
-            links.append(
-                CausalLink(
-                    source_feature=source_name,
-                    target_feature=target_name,
-                    confidence_score=float(
-                        np.clip(data.get("confidence_score", 0.0), 0.0, 1.0)
-                    ),
-                    time_lag_seconds=lag_steps * sampling_interval_seconds,
-                    lag_steps=lag_steps,
-                    effect_size=float(
-                        data.get("effect_size", data.get("weight", 0.0))
-                    ),
-                    p_value=self._optional_probability(data.get("p_value")),
-                    q_value=self._optional_probability(data.get("q_value")),
-                    stability=float(
-                        np.clip(data.get("stability", 1.0), 0.0, 1.0)
-                    ),
-                    method=str(data.get("method", "eskg.prior")),
-                    source_node_ids=feature_node_ids.get(
-                        self._feature_family(source_name), ()
-                    ),
-                    target_node_ids=feature_node_ids.get(
-                        self._feature_family(target_name), ()
-                    ),
-                    supports_counterfactual=nx.is_directed_acyclic_graph(dag),
-                )
+        supports_counterfactual = nx.is_directed_acyclic_graph(dag)
+        return [
+            self._causal_link(
+                str(source),
+                str(target),
+                attributes,
+                sampling_interval_seconds,
+                feature_node_ids,
+                supports_counterfactual,
             )
-        return links
+            for source, target, attributes in dag.edges(data=True)
+        ]
+
+    def _causal_link(
+        self,
+        source: str,
+        target: str,
+        attributes: Mapping[str, object],
+        interval: float,
+        feature_node_ids: dict[str, tuple[str, ...]],
+        supports_counterfactual: bool,
+    ) -> CausalLink:
+        """Validates numerical edge evidence before constructing a persisted link."""
+        lag = _edge_lag(attributes)
+        effect = attributes.get("effect_size", attributes.get("weight", 0.0))
+        return CausalLink(
+            source_feature=source,
+            target_feature=target,
+            confidence_score=_unit_interval(_edge_confidence(attributes)),
+            time_lag_seconds=lag * interval,
+            lag_steps=lag,
+            effect_size=_edge_number(effect, "effect_size"),
+            p_value=self._optional_probability(attributes.get("p_value")),
+            q_value=self._optional_probability(attributes.get("q_value")),
+            stability=_unit_interval(
+                _edge_number(attributes.get("stability", 1.0), "stability")
+            ),
+            method=_edge_method(attributes, "eskg.prior"),
+            source_node_ids=self._feature_provenance(source, feature_node_ids),
+            target_node_ids=self._feature_provenance(target, feature_node_ids),
+            supports_counterfactual=supports_counterfactual,
+        )
 
     @staticmethod
-    def _feature_family(feature: str) -> str:
-        return feature.split(".", 1)[0]
+    def _feature_provenance(
+        feature: str, feature_node_ids: dict[str, tuple[str, ...]]
+    ) -> tuple[str, ...]:
+        """Looks up the most specific known family of a qualified feature."""
+        while feature:
+            if feature in feature_node_ids:
+                return feature_node_ids[feature]
+            feature, _, _ = feature.rpartition(".")
+        return ()
 
     @staticmethod
     def _optional_probability(value: object) -> float | None:
-        if isinstance(value, (int, float)) and np.isfinite(value):
-            return float(np.clip(value, 0.0, 1.0))
+        if isinstance(value, (int, float)) and isfinite(value):
+            return _unit_interval(float(value))
         return None
 
     @staticmethod
@@ -625,10 +704,84 @@ class AmarthRouter:
         """Removes the least confident edge until DoWhy receives a valid DAG."""
         clean = dag.copy()
         while not nx.is_directed_acyclic_graph(clean):
-            cycle = nx.find_cycle(clean)
-            weakest = min(
-                cycle,
-                key=lambda edge: clean.edges[edge].get("confidence_score", 0.0),
-            )
-            clean.remove_edge(*weakest)
+            source, target = _weakest_cycle_edge(clean)
+            clean.remove_edge(source, target)
         return clean
+
+
+def _embedding_matrix(
+    values: Sequence[object], feature: str
+) -> _EmbeddingMatrix | None:
+    """Parses a dense modality while preserving omission of scalar columns."""
+    if not any(
+        isinstance(value, (list, tuple, np.ndarray)) for value in values
+    ):
+        return None
+
+    problem = f"embedding '{feature}' has inconsistent dimensions or is not made of finite vectors of equal width"
+    try:
+        matrix = np.asarray(values, dtype=np.float64)
+    except (OverflowError, TypeError, ValueError) as error:
+        raise ValueError(problem) from error
+    if matrix.ndim != 2 or matrix.size == 0 or not np.isfinite(matrix).all():
+        raise ValueError(problem)
+    return matrix
+
+
+def _project_embeddings(
+    projector: _EmbeddingProjector, matrix: _EmbeddingMatrix, width: int
+) -> _EmbeddingMatrix:
+    """Checks the PCA output without copying its float64 buffer."""
+    projected = projector.fit_transform(matrix)
+    if not isinstance(projected, Buffer):
+        raise TypeError("PCA returned an invalid embedding projection")
+    reduced = np.asarray(memoryview(projected), dtype=np.float64)
+    if reduced.shape != (len(matrix), width):
+        raise ValueError("PCA returned an invalid embedding projection shape")
+    return reduced
+
+
+def _edge_method(attributes: Mapping[str, object], default: str) -> str:
+    return str(attributes.get("method", default))
+
+
+def _edge_lag(attributes: Mapping[str, object]) -> int:
+    value = attributes.get("optimal_lag", 0)
+    if isinstance(value, (str, SupportsInt, SupportsIndex)):
+        try:
+            return int(value)
+        except (OverflowError, TypeError, ValueError) as error:
+            raise ValueError(
+                "causal edge lag must be a finite integer"
+            ) from error
+    raise ValueError("causal edge lag must be a finite integer")
+
+
+def _edge_number(value: object, field: str) -> float:
+    if isinstance(value, (str, SupportsFloat, SupportsIndex)):
+        try:
+            number = float(value)
+        except (OverflowError, TypeError, ValueError) as error:
+            raise ValueError(f"causal edge {field} must be finite") from error
+        if isfinite(number):
+            return number
+    raise ValueError(f"causal edge {field} must be finite")
+
+
+def _edge_confidence(attributes: Mapping[str, object]) -> float:
+    return _edge_number(
+        attributes.get("confidence_score", 0.0), "confidence_score"
+    )
+
+
+def _unit_interval(value: float) -> float:
+    return min(1.0, max(0.0, value))
+
+
+def _weakest_cycle_edge[Node: Hashable](
+    graph: nx.DiGraph[Node], find_cycle: _DirectedCycleFinder = nx.find_cycle
+) -> tuple[Node, Node]:
+    """Ranks the edges of one directed cycle on validated confidence only."""
+    return min(
+        find_cycle(graph), key=lambda edge: _edge_confidence(graph.edges[edge])
+    )

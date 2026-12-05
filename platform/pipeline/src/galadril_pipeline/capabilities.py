@@ -78,6 +78,23 @@ class ExecutionProfile(BaseModel):
     isolation: Literal["standard", "sealed"] = "standard"
     role: Literal["specialist", "orchestrator"] = "specialist"
 
+    def validate_plugin_binding(
+        self, plugin_id: PluginId, kind: CapabilityKind
+    ) -> None:
+        """Checks context ownership and the kind required for sealed execution."""
+        namespace = f"{plugin_id}."
+        if any(
+            not context.id.startswith(namespace) for context in self.contexts
+        ):
+            raise ValueError("Execution context must belong to its plugin")
+        if (
+            self.requires_context is not None
+            and not self.requires_context.startswith(namespace)
+        ):
+            raise ValueError("Execution context must belong to its plugin")
+        if self.isolation == "sealed" and kind is not CapabilityKind.SKILL:
+            raise ValueError("Sealed execution requires a Skill")
+
 
 class Capability(BaseModel):
     """Keeps plugin identity separate from configurable infrastructure secrets."""
@@ -136,23 +153,10 @@ class Capability(BaseModel):
                 raise ValueError(
                     "Execution profiles require registered plugin provenance"
                 )
-            if any(
-                not context.id.startswith(self.plugin_id + ".")
-                for context in self.execution_profile.contexts
-            ):
-                raise ValueError("Execution context must belong to its plugin")
-            if (
-                self.execution_profile.requires_context is not None
-                and not self.execution_profile.requires_context.startswith(
-                    self.plugin_id + "."
-                )
-            ):
-                raise ValueError("Execution context must belong to its plugin")
-            if (
-                self.execution_profile.isolation == "sealed"
-                and self.kind != CapabilityKind.SKILL
-            ):
-                raise ValueError("Sealed execution requires a Skill")
+            self.execution_profile.validate_plugin_binding(
+                self.plugin_id, self.kind
+            )
+
         if self.origin == "plugin":
             if (
                 self.plugin_id is None

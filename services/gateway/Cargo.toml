@@ -15,7 +15,7 @@ graphql-parser = "0.4"
 juniper = { version = "0.17", features = ["schema-language"] }
 juniper_axum = { version = "0.3", features = ["subscriptions"] }
 juniper_graphql_ws = "0.5"
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
 sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "chrono", "time", "migrate"] }
 pgvector = { version = "0.4", features = ["sqlx"] }
 serde = { workspace = true, features = ["derive"] }

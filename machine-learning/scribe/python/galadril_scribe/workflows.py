@@ -97,7 +97,11 @@ StateAccess = Callable[[str, JsonValue | None], Awaitable[JsonValue]]
 
 
 class WorkflowToolset(FunctionToolset[Dependencies]):
-    """Trusted plugin code supplies policy; model arguments cannot widen it."""
+    """Trusted plugin policy and scoped tools for a registered workflow.
+
+    Workflow instructions apply to the coordinator and child missions.
+    PydanticAI owns the toolset's native instruction registration.
+    """
 
     def __init__(
         self,
@@ -109,7 +113,7 @@ class WorkflowToolset(FunctionToolset[Dependencies]):
         role_instructions: dict[str, str] | None = None,
     ) -> None:
         super().__init__()
-        self.instructions = instructions
+        self.workflow_instructions = instructions
         self.skill_ids = skill_ids
         self.research_factory = research_factory
         self.namespace = ""

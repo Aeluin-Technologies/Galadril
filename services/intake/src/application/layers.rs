@@ -34,6 +34,11 @@ pub fn observation_ids(event: &FileEvent) -> ObservationIds {
 }
 
 /// Validates and attaches the shared LI-ESKG observation contract to a record.
+///
+/// # Errors
+///
+/// Returns an error for a non-object record or a supplied ID with an empty
+/// or non-string value.
 pub fn enrich_record(
     record: &mut Value,
     event: &FileEvent,

@@ -224,6 +224,11 @@ pub enum AgentActivity {
 impl AgentActivity {
     /// Screens progress before storage so private reasoning cannot enter
     /// replay.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the payload exceeds its size limit, fails JSON
+    /// decoding, or violates the bounds for its activity kind.
     pub fn parse(content: &str) -> Result<Self> {
         ensure!(content.len() <= 65536, "Activity exceeds limit");
         let activity: Self = serde_json::from_str(content)
@@ -448,8 +453,13 @@ pub struct AnswerInput {
     pub temporary: bool,
 }
 impl AnswerInput {
-    /// Gateway validates shape; Scribe validates labels against the live
+    /// Validates answer shape before Scribe checks it against the live
     /// question.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid payload or scope, inconsistent
+    /// cancellation, or oversized, duplicate or ambiguous answer values.
     pub fn parse(value: Value) -> Result<Self> {
         ensure!(
             serde_json::to_vec(&value)?.len() <= 65536,

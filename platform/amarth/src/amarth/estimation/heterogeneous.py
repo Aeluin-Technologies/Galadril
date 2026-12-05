@@ -4,9 +4,14 @@ Uses Double Machine Learning (DML) with LightGBM to handle high-dimensional
 embeddings (e.g., pgvector) as confounders while avoiding statistical bias.
 """
 
+from __future__ import annotations
+
 import warnings
+from collections.abc import Buffer, Hashable, Sequence
 from dataclasses import dataclass
+from math import isfinite
 from time import perf_counter
+from typing import Protocol, TypedDict, runtime_checkable
 
 import lightgbm as lgb
 import networkx as nx
@@ -27,6 +32,73 @@ warnings.filterwarnings(
     "ignore", message="Co-variance matrix is underdetermined.*"
 )
 
+type _EmbeddingMatrix = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
+
+
+class _EmbeddingProjector(Protocol):
+    """Narrow sklearn PCA to the operation needed by the estimator."""
+
+    def fit_transform(self, vectors: _EmbeddingMatrix, /) -> object:
+        """Fits and projects numeric vectors."""
+        ...
+
+
+class _DmlModel(Protocol):
+    """The DoWhy operations used by the heterogeneous estimator."""
+
+    def identify_effect(
+        self, *, proceed_when_unidentifiable: bool
+    ) -> object: ...
+
+    def estimate_effect(
+        self,
+        estimand: object,
+        /,
+        *,
+        method_name: str,
+        method_params: dict[str, object],
+    ) -> object: ...
+
+    def refute_estimate(
+        self,
+        estimand: object,
+        estimate: object,
+        /,
+        *,
+        method_name: str,
+        subset_fraction: float,
+        num_simulations: int,
+        n_jobs: int,
+    ) -> object: ...
+
+
+@runtime_checkable
+class _WithEstimator(Protocol):
+    @property
+    def estimator(self) -> object: ...
+
+
+@runtime_checkable
+class _PredictsEffects(Protocol):
+    def effect(self, modifiers: pd.DataFrame, /) -> object: ...
+
+
+@runtime_checkable
+class _InfersAte(Protocol):
+    def ate_inference(self, modifiers: _EmbeddingMatrix, /) -> object: ...
+
+
+@runtime_checkable
+class _ReportsPValue(Protocol):
+    def pvalue(self) -> object: ...
+
+
+@runtime_checkable
+class _RefutationOutcome(Protocol):
+    @property
+    def new_effect(self) -> object: ...
+
+
 logger = get_logger(__name__)
 
 
@@ -41,6 +113,18 @@ class HeterogeneousEstimateResult:
     refutation_passed: bool
     summary: str
     p_value: float | None
+
+
+class _LightGbmNuisanceOptions(TypedDict):
+    """Tree and thread limits shared by the DML nuisance estimators."""
+
+    n_estimators: int
+    max_depth: int
+    num_leaves: int
+    min_child_samples: int
+    learning_rate: float
+    n_jobs: int
+    verbose: int
 
 
 class EmbeddingConfounderEstimator:
@@ -89,9 +173,18 @@ class EmbeddingConfounderEstimator:
         treatment: str,
         outcome: str,
         embedding_col: str,
-        dag: nx.DiGraph | None = None,
+        dag: nx.DiGraph[Hashable] | None = None,
     ) -> HeterogeneousEstimateResult | None:
-        """Estimates the causal effect controlling for the embedding vector."""
+        """Estimates the causal effect controlling for the embedding vector.
+
+        When a graph is provided, its node keys identify additional dataframe
+        columns that may confound the treatment and outcome.
+
+        Raises:
+            ValueError: The embedding column is absent or ambiguous, the
+                vectors are invalid, or the generated features overlap
+                existing columns.
+        """
         n_samples = len(df)
         df_processed, emb_feature_names = self._unpack_embeddings(
             df, embedding_col
@@ -103,7 +196,7 @@ class EmbeddingConfounderEstimator:
             samples=n_samples,
         )
 
-        confounders = set(emb_feature_names)
+        confounders: set[Hashable] = set(emb_feature_names)
         if dag is not None:
             if treatment in dag:
                 confounders.update(dag.predecessors(treatment))
@@ -117,13 +210,12 @@ class EmbeddingConfounderEstimator:
                 mediators = nx.descendants(dag, treatment)
                 confounders -= mediators
 
-        model = CausalModel(
-            data=df_processed,
-            treatment=treatment,
-            outcome=outcome,
-            common_causes=list(confounders),
-            effect_modifiers=emb_feature_names,
-            graph=None,
+        model = _dml_model(
+            df_processed,
+            treatment,
+            outcome,
+            list(confounders),
+            emb_feature_names,
         )
 
         try:
@@ -131,7 +223,7 @@ class EmbeddingConfounderEstimator:
                 proceed_when_unidentifiable=False
             )
         except ValueError as e:
-            logger.error("unidentifiable_effect", error=str(e))
+            logger.error("unidentifiable_effect", error_type=type(e).__name__)
             return None
 
         model_y, model_t, cv_folds = self._build_nuisance_models(n_samples)
@@ -170,22 +262,18 @@ class EmbeddingConfounderEstimator:
         )
 
         effect_modifiers = df_processed.loc[:, emb_feature_names]
-        cates = np.asarray(
-            estimate.estimator.effect(effect_modifiers), dtype=np.float64
-        )
+        if not isinstance(estimate, _WithEstimator):
+            raise TypeError("DoWhy returned an estimate without an estimator")
+        estimator = estimate.estimator
+        if not isinstance(estimator, _PredictsEffects):
+            raise TypeError(
+                "DoWhy returned an estimator without a treatment effect"
+            )
+
+        cates = _numerical_result(estimator.effect(effect_modifiers))
         ate = np.mean(cates)
         cate_std = np.std(cates)
-
-        p_value = None
-        try:
-            inference = estimate.estimator.estimator.ate_inference(
-                effect_modifiers.to_numpy(dtype=np.float64, copy=False)
-            )
-            raw_p = np.asarray(inference.pvalue(), dtype=np.float64).reshape(-1)
-            if raw_p.size > 0 and np.isfinite(raw_p[0]):
-                p_value = float(np.clip(raw_p[0], 0.0, 1.0))
-        except Exception as e:
-            logger.warning("failed_to_extract_p_value", error=str(e))
+        p_value = _inference_p_value(estimator, effect_modifiers)
 
         refutation_passed = False
         if self.refutation_simulations > 0:
@@ -198,6 +286,10 @@ class EmbeddingConfounderEstimator:
                 num_simulations=self.refutation_simulations,
                 n_jobs=self.n_jobs,
             )
+            if not isinstance(refute, _RefutationOutcome):
+                raise TypeError(
+                    "DoWhy returned a refutation without an effect result"
+                )
             refutation_passed = refute.new_effect is not None
             logger.info(
                 "dml_refutation_completed",
@@ -244,9 +336,9 @@ class EmbeddingConfounderEstimator:
             n_estimators = 96
 
         # Enforce minimum samples per leaf to prevent memorization of noise.
-        min_child = int(np.clip(n_samples * 0.02, 20, 500))
+        min_child = int(min(500.0, max(20.0, n_samples * 0.02)))
 
-        lgb_params = {
+        lgb_params: _LightGbmNuisanceOptions = {
             "n_estimators": n_estimators,
             "max_depth": max_depth,
             "num_leaves": (2**max_depth) - 1,
@@ -268,34 +360,119 @@ class EmbeddingConfounderEstimator:
     def _unpack_embeddings(
         self, df: pd.DataFrame, col_name: str
     ) -> tuple[pd.DataFrame, list[str]]:
-        """Flattens a column of iterables into separate scalar columns."""
-        df_work = df.copy()
+        """Expands validated embeddings into scalar columns with the same index."""
+        column = df.get(col_name)
+        if not isinstance(column, pd.Series):
+            raise ValueError(
+                "embedding column must identify exactly one column"
+            )
 
-        emb_matrix = np.stack(df_work[col_name].values).astype(
-            np.float64, copy=False
-        )
+        emb_matrix = _embedding_matrix(column.to_list())
         dimension = emb_matrix.shape[1]
         retained_dimensions = min(
             dimension,
             self.max_embedding_components,
             len(emb_matrix),
         )
+        feature_names = [
+            f"{col_name}_{index}" for index in range(retained_dimensions)
+        ]
+        if not df.columns.intersection(feature_names).empty:
+            raise ValueError("embedding features overlap existing columns")
+
         if retained_dimensions < dimension:
-            emb_matrix = PCA(
+            projector = PCA(
                 n_components=retained_dimensions,
                 svd_solver="randomized",
                 random_state=0,
                 copy=False,
-            ).fit_transform(emb_matrix)
+            )
+            emb_matrix = _project_embeddings(
+                projector, emb_matrix, retained_dimensions
+            )
 
-        feature_names = [
-            f"{col_name}_{index}" for index in range(retained_dimensions)
-        ]
-
-        df_emb = pd.DataFrame(
-            emb_matrix, columns=feature_names, index=df_work.index
+        features = pd.DataFrame(
+            emb_matrix, columns=feature_names, index=df.index
         )
-        df_work = pd.concat([df_work, df_emb], axis=1)
-        df_work = df_work.drop(columns=[col_name])
+        processed = pd.concat([df.drop(columns=[col_name]), features], axis=1)
+        return processed, feature_names
 
-        return df_work, feature_names
+
+def _embedding_matrix(
+    values: Sequence[object],
+) -> _EmbeddingMatrix:
+    """Parses a non-empty matrix of finite, equally sized embedding vectors."""
+    problem = "embeddings must be non-empty, finite vectors of equal width"
+    try:
+        matrix = np.asarray(values, dtype=np.float64)
+    except (OverflowError, TypeError, ValueError) as error:
+        raise ValueError(problem) from error
+    if matrix.ndim != 2 or matrix.size == 0 or not np.isfinite(matrix).all():
+        raise ValueError(problem)
+    return matrix
+
+
+def _project_embeddings(
+    projector: _EmbeddingProjector, matrix: _EmbeddingMatrix, width: int
+) -> _EmbeddingMatrix:
+    """Checks the third-party projection's shape at the numeric boundary."""
+    projected = projector.fit_transform(matrix)
+    if not isinstance(projected, Buffer):
+        raise TypeError("PCA returned an invalid embedding projection")
+    result = np.asarray(memoryview(projected), dtype=np.float64)
+    if result.shape != (len(matrix), width):
+        raise ValueError("PCA returned an invalid embedding projection shape")
+    return result
+
+
+def _dml_model(
+    data: pd.DataFrame,
+    treatment: str,
+    outcome: str,
+    confounders: list[Hashable],
+    modifiers: list[str],
+) -> _DmlModel:
+    """Binds the untyped DoWhy class to its DML operations."""
+    return CausalModel(
+        data=data,
+        treatment=treatment,
+        outcome=outcome,
+        common_causes=confounders,
+        effect_modifiers=modifiers,
+        graph=None,
+    )
+
+
+def _numerical_result(value: object) -> _EmbeddingMatrix:
+    """Reads a numeric EconML scalar or array without copying float64 arrays."""
+    if isinstance(value, Buffer):
+        return np.asarray(memoryview(value), dtype=np.float64)
+    if isinstance(value, (float, int)):
+        return np.asarray(value, dtype=np.float64)
+    raise TypeError("EconML returned a non-numeric result")
+
+
+def _inference_p_value(
+    estimator: _PredictsEffects, modifiers: pd.DataFrame
+) -> float | None:
+    """Reads optional ATE inference while keeping third-party failures private."""
+    try:
+        if not isinstance(estimator, _WithEstimator):
+            raise TypeError("DoWhy did not expose the fitted EconML estimator")
+        fitted = estimator.estimator
+        if not isinstance(fitted, _InfersAte):
+            raise TypeError("EconML did not expose ATE inference")
+        inference = fitted.ate_inference(
+            modifiers.to_numpy(dtype=np.float64, copy=False)
+        )
+        if not isinstance(inference, _ReportsPValue):
+            raise TypeError("EconML did not expose a p-value")
+        raw_p = _numerical_result(inference.pvalue())
+        first = next(raw_p.flat, None)
+        if first is not None and isfinite(first):
+            return min(1.0, max(0.0, float(first)))
+    except Exception as error:
+        logger.warning(
+            "failed_to_extract_p_value", error_type=type(error).__name__
+        )
+    return None

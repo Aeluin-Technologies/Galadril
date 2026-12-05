@@ -23,6 +23,11 @@ pub fn requires_content(parser_type: &str) -> bool {
 }
 
 /// Parses an object into JSON records accepted by route-specific Avro schemas.
+///
+/// # Errors
+///
+/// Returns an error for an unknown parser, malformed content, or a media
+/// type incompatible with the selected reference parser.
 pub fn parse_content(
     parser_type: &str,
     content: &[u8],

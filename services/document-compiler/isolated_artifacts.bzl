@@ -31,3 +31,19 @@ isolated_artifacts = rule(
     },
     doc = "Forwards production artifacts without linking LLVM profile writers into the sandbox.",
 )
+
+def _library_path(repo, triple):
+    return "../{repo}/usr/lib/{triple}:../{repo}/lib/{triple}".format(repo = repo.repo_name, triple = triple)
+
+def worker_test_runtime_env(fixture_bundle):
+    """Resolve the pinned ELF libraries relative to the test's runfiles root."""
+    return select({
+        "@platforms//cpu:arm64": {
+            "DOCUMENT_COMPILER_TEST_BUNDLE": fixture_bundle,
+            "LD_LIBRARY_PATH": _library_path(Label("@document_native_arm64//:marker"), "aarch64-linux-gnu"),
+        },
+        "//conditions:default": {
+            "DOCUMENT_COMPILER_TEST_BUNDLE": fixture_bundle,
+            "LD_LIBRARY_PATH": _library_path(Label("@document_native_amd64//:marker"), "x86_64-linux-gnu"),
+        },
+    })

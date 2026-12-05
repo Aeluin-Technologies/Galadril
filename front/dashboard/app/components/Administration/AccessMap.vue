@@ -22,6 +22,7 @@ type Controller = Pick<
   | "selectAccessEdge"
 >;
 const props = defineProps<{ controller: Controller }>();
+const { t } = useI18n();
 const {
   busy,
   perform,
@@ -41,20 +42,44 @@ const flowNodes = computed(() =>
     targetPosition: Position.Left,
   })),
 );
-function selectWithKeyboard(event: KeyboardEvent) {
+const flowEdges = computed(() => {
+  const labels = new Map(
+    graph.value.nodes.map((node) => [node.id, node.ariaLabel]),
+  );
+  return graph.value.edges.map((edge) => {
+    const source = labels.get(edge.source);
+    const target = labels.get(edge.target);
+
+    return {
+      ...edge,
+      // Vue Flow emits camel-case tabIndex, which SVG does not recognize.
+      domAttributes: { tabindex: 0 },
+      ariaLabel:
+        source && target
+          ? t("administration.connection_accessible_name", {
+              source,
+              target,
+              relationship: edge.label,
+            })
+          : edge.label,
+    };
+  });
+});
+
+const selectWithKeyboard = (event: KeyboardEvent) => {
   if (
     (event.key !== "Enter" && event.key !== " ") ||
     !(event.target instanceof Element)
   )
     return;
   const node = event.target.closest(".vue-flow__node");
-  const edge = event.target.closest(".vue-flow__edge");
-  const id = (node ?? edge)?.getAttribute("data-id");
+  const element = node ?? event.target.closest(".vue-flow__edge");
+  const id = element?.getAttribute("data-id");
   if (!id) return;
   event.preventDefault();
   if (node) selectAccessNode.value(id);
   else selectAccessEdge.value(id);
-}
+};
 </script>
 <template>
   <UiCard class="">
@@ -139,7 +164,7 @@ function selectWithKeyboard(event: KeyboardEvent) {
       <VueFlow
         v-if="graph.nodes.length"
         :nodes="flowNodes"
-        :edges="graph.edges"
+        :edges="flowEdges"
         :nodes-draggable="false"
         :nodes-connectable="false"
         fit-view-on-init

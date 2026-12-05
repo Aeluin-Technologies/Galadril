@@ -8,14 +8,25 @@ import io
 import json
 import os
 import re
+import shlex
 import signal
+import sqlite3
 import ssl
 import sys
 import tarfile
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager, closing
+from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
-from uuid import uuid4
+from threading import Event
+from typing import cast
+from uuid import uuid4, uuid5
 
 import authentication as e2e_authentication
 import clients as e2e_clients
@@ -26,13 +37,12 @@ import pytest
 from assertions import (
     complete_tempo_trace,
     eventually,
+    require_mapping,
     require_tempo_ray_spans,
     tempo_service_names,
 )
 from clients import (
     VISION_RUNTIME_READY_TIMEOUT_SECONDS,
-    _vision_consumer_groups_have_members,
-    _vision_consumers_ready,
     lineage_statuses_complete,
     require_pipeline_execution_not_failed,
     statuses_by_step,
@@ -41,7 +51,6 @@ from environment import (
     PIPELINE_LIFECYCLE_TIMEOUT_SECONDS,
     CommandFailure,
     ComposeEnvironment,
-    _run,
     configuration_archive,
     image_loader_command,
     pipeline_environment,
@@ -60,10 +69,52 @@ from galadril_pipeline.telemetry_contract import (
     ErrorCode,
     VisionPhase,
 )
+from pydantic import JsonValue, TypeAdapter
 
 E2E_COMPOSE = Path(__file__).parent / "environment" / "compose.yaml"
 E2E_CONNECTORS = Path(__file__).parent / "fixtures" / "connectors.yaml"
 E2E_OTEL_COLLECTOR = Path(__file__).parent / "fixtures" / "otel-collector.yaml"
+_JSON = TypeAdapter(JsonValue)
+
+
+def _json_object(raw: bytes | str, label: str) -> dict[str, object]:
+    """Parse a fixture payload before asserting its named fields."""
+    return require_mapping(_JSON.validate_json(raw), label)
+
+
+@asynccontextmanager
+async def _gateway_client(
+    monkeypatch: pytest.MonkeyPatch,
+    respond: Callable[[httpx.Request], httpx.Response],
+) -> AsyncGenerator[e2e_clients.GatewayClient]:
+    """Exercise the real Gateway client against an in-process HTTP transport."""
+    client_type = httpx.AsyncClient
+    tls = ssl.create_default_context()
+
+    def fake_tls_context() -> ssl.SSLContext:
+        return tls
+
+    def client(
+        *,
+        timeout: float,
+        verify: ssl.SSLContext | bool = True,
+        limits: httpx.Limits | None = None,
+    ) -> httpx.AsyncClient:
+        return client_type(
+            timeout=timeout,
+            verify=verify,
+            limits=limits or httpx.Limits(),
+            transport=httpx.MockTransport(respond),
+        )
+
+    with monkeypatch.context() as context:
+        context.setattr(e2e_clients, "gateway_tls_context", fake_tls_context)
+        context.setattr(e2e_clients.httpx, "AsyncClient", client)
+        gateway = e2e_clients.GatewayClient()
+        try:
+            yield gateway
+        finally:
+            await gateway.close()
 
 
 def test_fixture_clearance_grant_is_public_and_preserves_existing_clearance(
@@ -98,12 +149,147 @@ def test_fixture_clearance_grant_is_public_and_preserves_existing_clearance(
     assert query.endswith("ON CONFLICT (tenant_id, user_id) DO NOTHING")
 
 
+def test_pipeline_probe_rejects_a_malformed_outbox_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a PostgreSQL integer zero proves that the outbox is drained."""
+    correlation_id = str(uuid4())
+
+    class Cursor:
+        def __init__(self, query: str) -> None:
+            self.query = query
+
+        async def fetchone(self) -> tuple[object, ...]:
+            if "authz_outbox" in self.query:
+                return (0.25,)
+            return ("entity", {"label": "example"})
+
+        async def fetchall(self) -> list[tuple[str, str, str, None]]:
+            return [
+                (step, "completed", correlation_id, None)
+                for step in ("infer", "resolve", "sink")
+            ]
+
+    class Connection:
+        async def __aenter__(self) -> Connection:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def execute(
+            self, query: str, _parameters: tuple[str, ...]
+        ) -> Cursor:
+            return Cursor(query)
+
+    async def connect(_dsn: str) -> Connection:
+        return Connection()
+
+    monkeypatch.setattr(e2e_clients.psycopg.AsyncConnection, "connect", connect)
+    with pytest.raises(
+        AssertionError, match="PostgreSQL count must be an integer"
+    ):
+        asyncio.run(e2e_clients.read_pipeline_state())
+
+
+@pytest.mark.parametrize("status", [200, 404, 403])
+def test_s3_probe_distinguishes_absence_from_denial(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """Close the SDK client on every path and propagate non-404 failures."""
+    calls: list[str] = []
+    key = f"{e2e_clients.TENANT_ID}/raw/default/nonce/source.txt"
+
+    class Client:
+        async def __aenter__(self) -> Client:
+            calls.append("open")
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            calls.append("close")
+
+        async def head_object(
+            self, *, Bucket: str, Key: str
+        ) -> dict[str, dict[str, str]]:
+            assert (Bucket, Key) == ("lake", key)
+            calls.append("head")
+            if status != 200:
+                raise e2e_clients.ClientError(
+                    {
+                        "Error": {"Code": str(status), "Message": "fixture"},
+                        "ResponseMetadata": {
+                            "HTTPStatusCode": status,
+                            "RequestId": "fixture",
+                            "HostId": "fixture",
+                            "HTTPHeaders": {},
+                            "RetryAttempts": 0,
+                        },
+                    },
+                    "HeadObject",
+                )
+            return {"Metadata": {"tenant-id": e2e_clients.TENANT_ID}}
+
+        async def get_object_tagging(
+            self, *, Bucket: str, Key: str
+        ) -> dict[str, list[dict[str, str]]]:
+            assert (Bucket, Key) == ("lake", key)
+            calls.append("tags")
+            return {"TagSet": [{"Key": "source", "Value": "fixture"}]}
+
+    class Session:
+        def client(self, service: str, **_configuration: object) -> Client:
+            assert service == "s3"
+            return Client()
+
+    monkeypatch.setattr(e2e_clients.aioboto3, "Session", Session)
+    if status == 403:
+        with pytest.raises(e2e_clients.ClientError):
+            asyncio.run(e2e_clients.read_s3_object(key))
+    else:
+        result = asyncio.run(e2e_clients.read_s3_object(key))
+        if status == 200:
+            assert result == e2e_clients.S3ObjectEvidence(
+                metadata={"tenant-id": e2e_clients.TENANT_ID},
+                tags={"source": "fixture"},
+            )
+        else:
+            assert result is None
+
+    assert calls == (
+        ["open", "head", "tags", "close"]
+        if status == 200
+        else ["open", "head", "close"]
+    )
+
+
+def test_tempo_decode_error_does_not_log_trace_contents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the decoding error without echoing private span attributes."""
+    client_type = httpx.AsyncClient
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, content=b'{"privateMarker":"unclosed trace content'
+        )
+
+    def client(*, timeout: float) -> httpx.AsyncClient:
+        return client_type(
+            timeout=timeout, transport=httpx.MockTransport(respond)
+        )
+
+    monkeypatch.setattr(e2e_clients.httpx, "AsyncClient", client)
+    with pytest.raises(ValueError) as error:
+        asyncio.run(e2e_clients.read_tempo_trace("fixture-trace"))
+    assert "privateMarker" not in str(error.value)
+
+
 def test_causal_dispatch_continues_the_completed_sink_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The causal command must carry the same admitted input as its parent."""
     source_key = f"{e2e_clients.TENANT_ID}/raw/default/nonce/source.txt"
-    record = {"storage_path": f"s3://lake/{source_key}"}
+    record: dict[str, JsonValue] = {"storage_path": f"s3://lake/{source_key}"}
     result = StepResult(
         correlation_id=uuid4(),
         tenant_id=e2e_clients.TENANT_ID,
@@ -320,6 +506,7 @@ def test_authentication_login_observes_every_auth_response_and_never_retries_429
         "mfa_generation": 0,
         "iss": "https://aeluin.gravitalia.com",
         "aud": "galadril",
+        "exp": 2_000_000_000,
     }
     token = (
         "header."
@@ -393,7 +580,8 @@ def test_authentication_login_observes_every_auth_response_and_never_retries_429
             with pytest.raises(AssertionError, match="HTTP 429"):
                 await session.login("actor", "tenant")
         else:
-            assert await session.login("actor", "tenant") == token
+            login = await session.login("actor", "tenant")
+            assert login.token == token
 
     asyncio.run(exercise())
     assert requests == (
@@ -506,6 +694,7 @@ def test_graphql_forbidden_requires_public_code_exact_path_and_successful_transp
 
 @pytest.mark.parametrize("status", (200, 503))
 def test_gateway_client_preserves_structured_graphql_error_contract(
+    monkeypatch: pytest.MonkeyPatch,
     status: int,
 ) -> None:
     errors = [
@@ -516,16 +705,11 @@ def test_gateway_client_preserves_structured_graphql_error_contract(
         }
     ]
 
+    def respond(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"data": None, "errors": errors})
+
     async def exercise() -> None:
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(
-                lambda _request: httpx.Response(
-                    status, json={"data": None, "errors": errors}
-                )
-            )
-        ) as client:
-            gateway = object.__new__(e2e_clients.GatewayClient)
-            gateway._client = client
+        async with _gateway_client(monkeypatch, respond) as gateway:
             with pytest.raises(e2e_clients.GraphQLOperationError) as denied:
                 await gateway.execute(
                     "fixture-token",
@@ -544,11 +728,22 @@ def test_gateway_client_preserves_structured_graphql_error_contract(
     asyncio.run(exercise())
 
 
-def test_orchestration_uses_the_declared_compose_tool() -> None:
+def test_orchestration_uses_the_declared_compose_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Prevents remote executor versions from changing the deployment graph."""
-    environment = ComposeEnvironment()
-    assert Path(environment._command[0]).name == "docker-compose"
-    assert Path(environment._command[0]).is_file()
+    commands: list[tuple[str, ...]] = []
+
+    async def record_run(command: Sequence[str], **_kwargs: object) -> str:
+        commands.append(tuple(command))
+        return ""
+
+    monkeypatch.setattr(e2e_environment, "_run", record_run)
+    asyncio.run(ComposeEnvironment().close())
+    assert commands
+    executable = Path(commands[0][0])
+    assert executable == runfile("infrastructure/docker/docker-compose")
+    assert executable.name == "docker-compose" and executable.is_file()
 
 
 def test_proxy_volume_contains_its_own_server_credentials() -> None:
@@ -648,16 +843,24 @@ def test_ci_fails_on_the_first_test_failure() -> None:
     assert attempts == ["1"]
 
 
-def test_vision_kafka_probe_has_a_transport_deadline(
+def _stub_vision_groups(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Prevents librdkafka cleanup from trapping readiness diagnostics."""
+    members_for: Callable[[str], list[object] | str],
+) -> dict[str, object]:
+    """Provide concrete Kafka group observations through the admin boundary."""
     configuration: dict[str, object] = {}
 
+    @dataclass(frozen=True, slots=True)
+    class Description:
+        members: list[object] | str
+
     class Future:
-        def result(self, timeout: float | None = None) -> object:
+        def __init__(self, group_id: str) -> None:
+            self._group_id = group_id
+
+        def result(self, timeout: float | None = None) -> Description:
             assert timeout == 3.0
-            return SimpleNamespace(members=(object(),))
+            return Description(members_for(self._group_id))
 
     class Admin:
         def __init__(self, settings: dict[str, object]) -> None:
@@ -667,11 +870,32 @@ def test_vision_kafka_probe_has_a_transport_deadline(
             self, group_ids: list[str], *, request_timeout: float
         ) -> dict[str, Future]:
             assert request_timeout == 3.0
-            return {group_id: Future() for group_id in group_ids}
+            return {group_id: Future(group_id) for group_id in group_ids}
+
+    async def database_ready() -> bool:
+        return True
 
     monkeypatch.setattr(e2e_clients, "AdminClient", Admin)
+    monkeypatch.setattr(e2e_clients, "vision_database_ready", database_ready)
+    return configuration
 
-    assert _vision_consumers_ready() is True
+
+@pytest.mark.parametrize("valid_members", [True, False])
+def test_vision_kafka_probe_has_a_transport_deadline(
+    monkeypatch: pytest.MonkeyPatch, valid_members: bool
+) -> None:
+    """Bounds broker waits and rejects malformed readiness observations."""
+    configuration = _stub_vision_groups(
+        monkeypatch, lambda _group: [object()] if valid_members else "malformed"
+    )
+
+    if valid_members:
+        assert asyncio.run(e2e_clients.vision_runtime_ready())
+    else:
+        with pytest.raises(
+            AssertionError, match="Kafka group members must be a list"
+        ):
+            asyncio.run(e2e_clients.vision_runtime_ready())
     assert configuration == {
         "bootstrap.servers": "127.0.0.1:19092",
         "request.timeout.ms": 3000,
@@ -798,8 +1022,9 @@ def test_eventually_preserves_completed_empty_results(value: object) -> None:
 def test_eventually_bounds_one_stuck_observation() -> None:
     """Ensures one blocked probe cannot bypass the polling deadline."""
 
-    async def blocked() -> None:
+    async def blocked() -> str | None:
         await asyncio.Event().wait()
+        return None
 
     async def exercise() -> None:
         with pytest.raises(
@@ -842,12 +1067,13 @@ def test_eventually_keeps_progress_when_the_final_read_hits_the_deadline() -> (
 ):
     calls = 0
 
-    async def probe() -> None:
+    async def probe() -> str | None:
         nonlocal calls
         calls += 1
         if calls == 1:
             raise RuntimeError("observed generation running")
         await asyncio.Event().wait()
+        return None
 
     with pytest.raises(AssertionError, match="observed generation running"):
         asyncio.run(
@@ -868,6 +1094,394 @@ def test_pipeline_failure_preserves_step_and_error() -> None:
     require_pipeline_execution_not_failed([("infer", "completed", None)])
 
 
+def test_lineage_probe_closes_consumer_when_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner closes the Kafka consumer before cancellation returns."""
+    started = Event()
+    closed = Event()
+    poll_wait = Event()
+
+    class Consumer:
+        def __init__(self, _configuration: dict[str, object]) -> None:
+            pass
+
+        def subscribe(self, topics: list[str]) -> None:
+            assert topics == ["pipeline.lineage.v1"]
+
+        def poll(self, timeout: float) -> None:
+            started.set()
+            poll_wait.wait(timeout)
+
+        def close(self) -> None:
+            closed.set()
+
+    monkeypatch.setattr(e2e_clients, "Consumer", Consumer)
+
+    async def exercise() -> None:
+        operation = asyncio.create_task(
+            e2e_clients.consume_lineage(
+                {"infer": frozenset({"completed"})},
+                "expected-correlation",
+                1.0,
+            )
+        )
+        assert await asyncio.to_thread(started.wait, 1.0)
+        operation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await operation
+        assert closed.is_set()
+
+    asyncio.run(exercise())
+
+
+def test_lineage_probe_limits_poll_to_remaining_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A final Kafka poll cannot consume the next scenario's time budget."""
+    times = iter((0.0, 0.8, 1.0))
+    polls: list[float] = []
+    closed = Event()
+
+    class Clock:
+        def monotonic(self) -> float:
+            return next(times)
+
+    class Consumer:
+        def __init__(self, _configuration: dict[str, object]) -> None:
+            pass
+
+        def subscribe(self, topics: list[str]) -> None:
+            assert topics == ["pipeline.lineage.v1"]
+
+        def poll(self, timeout: float) -> None:
+            polls.append(timeout)
+
+        def close(self) -> None:
+            closed.set()
+
+    monkeypatch.setattr(e2e_clients, "time", Clock())
+    monkeypatch.setattr(e2e_clients, "Consumer", Consumer)
+    with pytest.raises(AssertionError, match="Missing lineage statuses"):
+        asyncio.run(
+            e2e_clients.consume_lineage(
+                {"infer": frozenset({"completed"})},
+                "expected-correlation",
+                1.0,
+            )
+        )
+    assert polls == pytest.approx([0.2])
+    assert closed.is_set()
+
+
+class _KafkaProbeMessage:
+    def __init__(self, value: bytes | None) -> None:
+        self._value = value
+
+    def value(self) -> bytes | None:
+        return self._value
+
+    def error(self) -> None:
+        return None
+
+
+class _KafkaProbe:
+    """Records the ordered broker reads and the final close."""
+
+    def __init__(self, topic: str, values: list[bytes | None]) -> None:
+        self._topic = topic
+        self._messages = iter(map(_KafkaProbeMessage, values))
+        self.closed = False
+
+    def connect(self, _configuration: dict[str, object]) -> _KafkaProbe:
+        return self
+
+    def subscribe(self, topics: list[str]) -> None:
+        assert topics == [self._topic]
+
+    def poll(self, timeout: float) -> _KafkaProbeMessage | None:
+        assert 0 < timeout <= 0.5
+        return next(self._messages, None)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_lineage_probe_ignores_other_commands_and_tenants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only matching events can satisfy the expected transitions."""
+    tenant = e2e_clients.TENANT_ID
+    correlation = str(uuid4())
+    pipeline = f"{tenant}/{e2e_clients.PIPELINE_ID}/revision"
+
+    def event(
+        status: str, tenant_id: str, correlation_id: str, pipeline_id: str
+    ) -> bytes:
+        return json.dumps(
+            {
+                "tenant_id": tenant_id,
+                "correlation_id": correlation_id,
+                "pipeline": pipeline_id,
+                "step": "infer",
+                "status": status,
+            }
+        ).encode()
+
+    broker = _KafkaProbe(
+        "pipeline.lineage.v1",
+        [
+            None,
+            b"[]",
+            event("running", tenant, correlation, pipeline),
+            event("completed", tenant, str(uuid4()), pipeline),
+            event("completed", "another-tenant", correlation, pipeline),
+            event("completed", tenant, correlation, f"{tenant}/other/revision"),
+            event("completed", tenant, correlation, pipeline),
+        ],
+    )
+    monkeypatch.setattr(e2e_clients, "Consumer", broker.connect)
+    observed = asyncio.run(
+        e2e_clients.consume_lineage(
+            {"infer": frozenset({"running", "completed"})}, correlation, 1.0
+        )
+    )
+    assert [entry["status"] for entry in observed] == ["running", "completed"]
+    assert [
+        (entry["tenant_id"], entry["correlation_id"], entry["pipeline"])
+        for entry in observed
+    ] == [(tenant, correlation, pipeline)] * 2
+    assert broker.closed
+
+
+def test_dead_letter_probe_ignores_other_pipelines_and_tenants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The terminal result remains bound to the fixture tenant and pipeline."""
+    tenant = e2e_clients.TENANT_ID
+
+    def failure(tenant_id: str, pipeline_id: str) -> StepResult:
+        return StepResult(
+            correlation_id=uuid4(),
+            tenant_id=tenant_id,
+            pipeline=f"{tenant_id}/{pipeline_id}/revision",
+            step="infer",
+            step_type=StepType.INFERENCE,
+            resource_class=ResourceClass.CPU,
+            command_id=uuid4(),
+            status=EventStatus.FAILED,
+            duration_seconds=0.1,
+        )
+
+    expected = failure(tenant, e2e_clients.PIPELINE_ID)
+    broker = _KafkaProbe(
+        "pipeline.dead-letter.v1",
+        [
+            None,
+            failure("another-tenant", e2e_clients.PIPELINE_ID)
+            .model_dump_json()
+            .encode(),
+            failure(tenant, "other").model_dump_json().encode(),
+            expected.model_dump_json().encode(),
+        ],
+    )
+    monkeypatch.setattr(e2e_clients, "Consumer", broker.connect)
+    assert asyncio.run(e2e_clients.consume_dead_letter()) == expected
+    assert broker.closed
+
+
+def test_causal_result_requires_the_same_command_and_analysis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unrelated executions and stale analyses cannot prove this command."""
+    tenant = e2e_clients.TENANT_ID
+    correlation_id = uuid4()
+    entity_id = "expected-entity"
+    target = f"entity:{entity_id}"
+
+    def summary(cache_key: str, observation_count: int) -> str:
+        value: dict[str, JsonValue] = {
+            "cache_key": cache_key,
+            "target": target,
+            "causal_links": 1,
+            "validated_effects": 1,
+            "entity_scope_size": 1,
+            "event_scope_size": observation_count,
+            "observation_count": observation_count,
+            "effect_sizes": [],
+            "confidence_scores": [],
+            "lag_seconds": [],
+            "p_values": [],
+            "q_values": [],
+            "stabilities": [],
+            "counterfactual_flags": [],
+        }
+        return json.dumps({"gol_value": value})
+
+    with closing(sqlite3.connect(":memory:")) as database:
+        json_value = TypeAdapter(JsonValue)
+
+        def decode_json_columns(
+            cursor: sqlite3.Cursor, row: tuple[object, ...]
+        ) -> tuple[object, ...]:
+            return tuple(
+                json_value.validate_json(value)
+                if column[0] in {"result", "result_summary"}
+                and isinstance(value, str)
+                else value
+                for column, value in zip(cursor.description, row, strict=True)
+            )
+
+        database.row_factory = decode_json_columns
+        database.executescript(
+            """
+            CREATE TABLE causal_runs (
+                tenant_id TEXT, target TEXT, cache_key TEXT, status TEXT,
+                result_summary TEXT, created_at INTEGER
+            );
+            CREATE TABLE pipeline_executions (
+                tenant_id TEXT, correlation_id TEXT, command_id TEXT, step TEXT,
+                status TEXT, error TEXT, result TEXT, created_at INTEGER
+            );
+            """
+        )
+        database.execute(
+            "INSERT INTO causal_runs VALUES (?, ?, ?, 'success', ?, 1)",
+            (
+                tenant,
+                target,
+                "completed-analysis",
+                summary("completed-analysis", 30),
+            ),
+        )
+        database.execute(
+            "INSERT INTO causal_runs VALUES (?, ?, ?, 'success', ?, 2)",
+            (tenant, target, "stale-analysis", summary("stale-analysis", 15)),
+        )
+        for owner, observed_entity, correlation, order in (
+            (tenant, entity_id, correlation_id, 1),
+            (tenant, "unrelated-entity", uuid4(), 2),
+            ("another-tenant", entity_id, correlation_id, 3),
+        ):
+            command_id = uuid5(correlation, "e2e:causal")
+            result = StepResult(
+                correlation_id=correlation,
+                tenant_id=owner,
+                entity_id=observed_entity,
+                pipeline=f"{owner}/{e2e_clients.PIPELINE_ID}/revision",
+                step="causal",
+                step_type=StepType.CAUSAL,
+                resource_class=ResourceClass.CAUSAL,
+                command_id=command_id,
+                status=EventStatus.COMPLETED,
+                duration_seconds=0.1,
+                output={"data": {"cache_key": "completed-analysis"}},
+            )
+            status = "completed" if order == 1 else "failed"
+            database.execute(
+                """
+                INSERT INTO pipeline_executions
+                VALUES (?, ?, ?, 'causal', ?, ?, ?, ?)
+                """,
+                (
+                    owner,
+                    str(correlation),
+                    str(command_id),
+                    status,
+                    None if status == "completed" else "unrelated failure",
+                    result.model_dump_json() if status == "completed" else None,
+                    order,
+                ),
+            )
+
+        class Cursor:
+            def __init__(self, value: sqlite3.Cursor) -> None:
+                self._value = value
+
+            async def fetchone(self) -> tuple[object, ...] | None:
+                row = cast(object, self._value.fetchone())
+                if row is None:
+                    return None
+                assert isinstance(row, tuple)
+                return cast(tuple[object, ...], row)
+
+        class Connection:
+            async def __aenter__(self) -> Connection:
+                return self
+
+            async def __aexit__(self, *_: object) -> None:
+                return None
+
+            async def execute(
+                self, query: str, parameters: tuple[str | bool | None, ...]
+            ) -> Cursor:
+                return Cursor(
+                    database.execute(query.replace("%s", "?"), parameters)
+                )
+
+        async def connect(_dsn: str) -> Connection:
+            return Connection()
+
+        monkeypatch.setattr(
+            e2e_clients.psycopg.AsyncConnection, "connect", connect
+        )
+        outcome = asyncio.run(e2e_clients.read_causal_state(entity_id))
+        assert outcome is not None
+        assert outcome["observation_count"] == 30
+
+        def exact_result(entity: str = entity_id) -> dict[str, object] | None:
+            return asyncio.run(
+                e2e_clients.read_causal_state(
+                    entity, correlation_id=str(correlation_id)
+                )
+            )
+
+        assert exact_result() == outcome
+        assert (
+            asyncio.run(
+                e2e_clients.read_causal_state(
+                    entity_id, correlation_id=str(uuid4())
+                )
+            )
+            is None
+        )
+        with pytest.raises(
+            AssertionError, match="does not match the command scope"
+        ):
+            exact_result("unrelated-entity")
+
+        command = str(uuid5(correlation_id, "e2e:causal"))
+        set_status = """
+            UPDATE pipeline_executions SET status = ?
+            WHERE tenant_id = ? AND command_id = ?
+        """
+        database.execute(set_status, ("running", tenant, command))
+        assert exact_result() is None
+        database.execute(set_status, ("completed", tenant, command))
+
+        database.execute(
+            "UPDATE causal_runs SET status = 'failed' WHERE cache_key = ?",
+            ("completed-analysis",),
+        )
+        with pytest.raises(
+            AssertionError, match="Amarth causal run did not succeed"
+        ):
+            exact_result()
+        database.execute(
+            "UPDATE causal_runs SET status = 'success', result_summary = ? WHERE cache_key = ?",
+            (summary("stale-analysis", 15), "completed-analysis"),
+        )
+        with pytest.raises(
+            AssertionError, match="Amarth evidence does not match"
+        ):
+            exact_result()
+        database.execute(
+            "DELETE FROM causal_runs WHERE cache_key = ?",
+            ("completed-analysis",),
+        )
+        assert exact_result() is None
+
+
 @pytest.mark.parametrize(
     ("probe", "rows", "step"),
     [
@@ -877,8 +1491,10 @@ def test_pipeline_failure_preserves_step_and_error() -> None:
             "sink",
         ),
         (
-            lambda: e2e_clients.read_causal_state("entity_one"),
-            [None, ("causal", "failed", "effect denied")],
+            lambda: e2e_clients.read_causal_state(
+                "entity_one", correlation_id=str(uuid4())
+            ),
+            [("causal", "failed", "effect denied", None)],
             "causal",
         ),
         (
@@ -917,10 +1533,14 @@ def test_causal_observations_propagate_durable_failure(
         return Connection()
 
     monkeypatch.setattr(e2e_clients.psycopg.AsyncConnection, "connect", connect)
+
+    async def exercise() -> object:
+        return await probe()
+
     with pytest.raises(
         e2e_clients.PipelineExecutionError, match=f"{step}: effect denied"
     ):
-        asyncio.run(probe())
+        asyncio.run(exercise())
 
 
 def test_tempo_service_names_read_otlp_resource_attributes() -> None:
@@ -945,28 +1565,27 @@ def test_tempo_service_names_read_otlp_resource_attributes() -> None:
 
 def test_tempo_trace_waits_for_every_required_service() -> None:
     """A queryable trace can precede export of its other service spans."""
-    partial = {
-        "batches": [
-            {
-                "resource": {
-                    "attributes": [
-                        {
-                            "key": "service.name",
-                            "value": {"stringValue": "galadril-vision"},
-                        }
-                    ]
-                }
+    batches = [
+        {
+            "resource": {
+                "attributes": [
+                    {
+                        "key": "service.name",
+                        "value": {"stringValue": "galadril-vision"},
+                    }
+                ]
             }
-        ]
-    }
+        }
+    ]
+    partial: dict[str, object] = {"batches": batches}
     required = frozenset({"galadril-intake", "galadril-vision"})
 
     assert complete_tempo_trace(None, required) is None
     assert complete_tempo_trace(partial, required) is None
 
-    complete = {
+    complete: dict[str, object] = {
         "batches": [
-            *partial["batches"],
+            *batches,
             {
                 "resource": {
                     "attributes": [
@@ -1223,9 +1842,8 @@ def test_compose_diagnostics_expose_outbox_worker_state(
     """Keeps terminal E2E failures actionable without runner access."""
     commands: list[tuple[str, ...]] = []
 
-    async def record_run(command: object, **_kwargs: object) -> str:
-        assert isinstance(command, tuple)
-        commands.append(command)
+    async def record_run(command: Sequence[str], **_kwargs: object) -> str:
+        commands.append(tuple(command))
         return ""
 
     monkeypatch.setattr(e2e_environment, "_run", record_run)
@@ -1242,7 +1860,23 @@ def test_compose_diagnostics_expose_outbox_worker_state(
     assert commands[-1][-2].endswith(":/tmp/galadril-e2e-logs.jsonl")
 
 
-def test_pipeline_diagnostics_retain_only_structured_failure_details() -> None:
+def _stub_collector_log(
+    monkeypatch: pytest.MonkeyPatch, lines: Sequence[str]
+) -> None:
+    """Supply collector output at the Compose copy boundary."""
+
+    async def copy_log(command: Sequence[str], **_kwargs: object) -> str:
+        assert command[-3] == "cp"
+        assert command[-2] == "otel-collector:/tmp/galadril-e2e-logs.jsonl"
+        Path(command[-1]).write_text("\n".join(lines), encoding="utf-8")
+        return ""
+
+    monkeypatch.setattr(e2e_environment, "_run", copy_log)
+
+
+def test_pipeline_diagnostics_retain_only_structured_failure_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     occurrence = str(uuid4())
     attributes = {
         "galadril.error.code": {"stringValue": "access_denied"},
@@ -1267,7 +1901,8 @@ def test_pipeline_diagnostics_retain_only_structured_failure_details() -> None:
     logs = json.dumps(
         {"resourceLogs": [{"scopeLogs": [{"logRecords": entries}]}]}
     )
-    assert e2e_environment._pipeline_failure_events([logs, "partial {"]) == [
+    _stub_collector_log(monkeypatch, (logs, "partial {"))
+    assert asyncio.run(ComposeEnvironment().pipeline_failure_events()) == [
         {
             "event": "galadril.vision.step.failed",
             "code": ErrorCode.ACCESS_DENIED,
@@ -1280,14 +1915,22 @@ def test_pipeline_diagnostics_retain_only_structured_failure_details() -> None:
     ]
 
 
-def test_pipeline_failure_correlation_accepts_otlp_trace_ids() -> None:
+@pytest.mark.parametrize("case", ("complete", "missing-phase", "unrelated"))
+def test_pipeline_failure_correlation_accepts_otlp_trace_ids(
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """The ingestion assertion joins all expected OTLP phases to the dead letter."""
     failure = Failure(code=ErrorCode.INTERNAL, phase=VisionPhase.EXECUTE)
+    observed_id = uuid4() if case == "unrelated" else failure.occurrence_id
     entries: list[dict[str, object]] = []
     for phase in (
         VisionPhase.EXECUTE,
         VisionPhase.DISPATCH,
         VisionPhase.RESULT,
     ):
+        if case == "missing-phase" and phase is VisionPhase.RESULT:
+            continue
         attributes: list[dict[str, object]] = [
             {
                 "key": "galadril.error.code",
@@ -1295,7 +1938,7 @@ def test_pipeline_failure_correlation_accepts_otlp_trace_ids() -> None:
             },
             {
                 "key": "galadril.error.occurrence_id",
-                "value": {"stringValue": str(failure.occurrence_id)},
+                "value": {"stringValue": str(observed_id)},
             },
             {"key": "galadril.vision.phase", "value": {"stringValue": phase}},
             {"key": "galadril.pipeline.attempt", "value": {"intValue": "0"}},
@@ -1317,14 +1960,89 @@ def test_pipeline_failure_correlation_accepts_otlp_trace_ids() -> None:
     logs = json.dumps(
         {"resourceLogs": [{"scopeLogs": [{"logRecords": entries}]}]}
     )
-    observations = e2e_environment._pipeline_failure_events([logs])
-    assert e2e_pipeline_ingestion._has_correlated_failure(observations, failure)
-    assert not e2e_pipeline_ingestion._has_correlated_failure(
-        observations[:-1], failure
+    _stub_collector_log(monkeypatch, (logs,))
+
+    tenant = e2e_clients.TENANT_ID
+    terminal = StepResult(
+        correlation_id=uuid4(),
+        tenant_id=tenant,
+        pipeline=f"{tenant}/{e2e_clients.PIPELINE_ID}/revision",
+        step="infer",
+        step_type=StepType.INFERENCE,
+        resource_class=ResourceClass.CPU,
+        command_id=uuid4(),
+        status=EventStatus.FAILED,
+        duration_seconds=0.1,
+        failure=failure,
     )
-    assert not e2e_pipeline_ingestion._has_correlated_failure(
-        observations, failure.model_copy(update={"occurrence_id": uuid4()})
+    broker = _KafkaProbe(
+        "pipeline.dead-letter.v1", [terminal.model_dump_json().encode()]
     )
+    monkeypatch.setattr(e2e_clients, "Consumer", broker.connect)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT":
+            assert request.url.path == "/lake/staging"
+            return httpx.Response(200)
+        query = _json_object(request.content, "GraphQL request").get("query")
+        assert isinstance(query, str)
+        if "requestStagingUpload" in query:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "requestStagingUpload": {
+                            "uploadUrl": "http://127.0.0.1:19000/lake/staging",
+                            "stagingKey": f"{tenant}/staging/nonce",
+                        }
+                    }
+                },
+            )
+        assert "completeUpload" in query
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "completeUpload": f"{tenant}/raw/default/nonce/e2e-failing-record.txt",
+                }
+            },
+        )
+
+    async def wait_for_event(
+        operation: Callable[[], Awaitable[bool]],
+        *,
+        timeout_seconds: float,
+        description: str,
+    ) -> bool:
+        assert timeout_seconds == 45.0
+        return await eventually(
+            operation, timeout_seconds=0.1, description=description
+        )
+
+    monkeypatch.setattr(e2e_pipeline_ingestion, "eventually", wait_for_event)
+
+    async def exercise() -> None:
+        async with _gateway_client(monkeypatch, respond) as gateway:
+            scenario = e2e_pipeline_ingestion.GatewayScenario(
+                ComposeEnvironment(),
+                gateway,
+                e2e_clients.SpiceDBProbe(),
+                "fixture-uploader-token",
+                "fixture-outsider-token",
+            )
+            if case == "complete":
+                await e2e_pipeline_ingestion.assert_failed_ingestion(scenario)
+            else:
+                with pytest.raises(
+                    AssertionError,
+                    match="corresponding Ray and Vision OTLP failure events",
+                ):
+                    await e2e_pipeline_ingestion.assert_failed_ingestion(
+                        scenario
+                    )
+
+    asyncio.run(exercise())
+    assert broker.closed
 
 
 def test_vision_database_probe_sets_transport_and_statement_deadlines(
@@ -1380,28 +2098,99 @@ def test_vision_database_probe_sets_transport_and_statement_deadlines(
     assert "graphid = namespace::oid" in query
 
 
-@pytest.mark.parametrize("closed_bucket", [False, True])
-def test_causal_cohort_waits_for_the_last_event_bucket_to_close(
-    monkeypatch: pytest.MonkeyPatch, closed_bucket: bool
+@dataclass(frozen=True, slots=True)
+class _CausalCohortEvidence:
+    rows: tuple[tuple[str, str, str | None, int], ...] = (
+        ("alpha", "alpha-entity", "1", 30),
+        ("decoy", "decoy-entity", "2", 6),
+    )
+    completed_sink_count: int = 36
+    pending_outbox_count: int = 0
+    alignment: tuple[int, float, bool] | None = (30, 0.0, True)
+
+
+@pytest.mark.parametrize(
+    ("evidence", "entity", "error"),
+    [
+        pytest.param(_CausalCohortEvidence(), "alpha-entity", None, id="ready"),
+        pytest.param(
+            _CausalCohortEvidence(alignment=(30, 0.0, False)),
+            None,
+            None,
+            id="open-event-bucket",
+        ),
+        pytest.param(
+            _CausalCohortEvidence(completed_sink_count=35),
+            None,
+            "incomplete sink results",
+            id="unfinished-sink",
+        ),
+        pytest.param(
+            _CausalCohortEvidence(pending_outbox_count=1),
+            None,
+            "authz outbox is pending",
+            id="pending-outbox",
+        ),
+        pytest.param(
+            _CausalCohortEvidence(alignment=None),
+            None,
+            "no embedding alignment",
+            id="missing-alignment",
+        ),
+        pytest.param(
+            _CausalCohortEvidence(alignment=(30, 0.002, True)),
+            None,
+            "not event-time aligned",
+            id="misaligned-event-time",
+        ),
+        pytest.param(
+            _CausalCohortEvidence(
+                rows=(
+                    ("alpha", "alpha-entity", "1", 29),
+                    ("alpha", "split-entity", "3", 1),
+                    ("decoy", "decoy-entity", "2", 6),
+                )
+            ),
+            None,
+            "split a deterministic cohort",
+            id="split-cohort",
+        ),
+        pytest.param(
+            _CausalCohortEvidence(
+                rows=(
+                    ("alpha", "alpha-entity", "1", 30),
+                    ("decoy", "decoy-entity", "1", 6),
+                )
+            ),
+            None,
+            "merged distinct cohorts",
+            id="shared-identity",
+        ),
+    ],
+)
+def test_causal_cohort_requires_complete_distinct_observations(
+    monkeypatch: pytest.MonkeyPatch,
+    evidence: _CausalCohortEvidence,
+    entity: str | None,
+    error: str | None,
 ) -> None:
+    """Wait for a complete and separately resolved cohort in a closed bucket."""
+
     class Cursor:
         def __init__(self, query: str) -> None:
             self.query = query
 
-        async def fetchall(self) -> list[tuple[str, str, str, int]]:
-            return [
-                ("alpha", "alpha-entity", "1", 30),
-                ("decoy", "decoy-entity", "2", 6),
-            ]
+        async def fetchall(self) -> list[tuple[str, str, str | None, int]]:
+            return list(evidence.rows)
 
         async def fetchone(self) -> tuple[object, ...] | None:
             if "status = 'failed'" in self.query:
                 return None
             if "pipeline_executions" in self.query:
-                return (36,)
+                return (evidence.completed_sink_count,)
             if "authz_outbox" in self.query:
-                return (0,)
-            return (30, 0.0, closed_bucket)
+                return (evidence.pending_outbox_count,)
+            return evidence.alignment
 
     class Connection:
         async def __aenter__(self) -> Connection:
@@ -1422,9 +2211,11 @@ def test_causal_cohort_waits_for_the_last_event_bucket_to_close(
         return Connection()
 
     monkeypatch.setattr(e2e_clients.psycopg.AsyncConnection, "connect", connect)
-    assert asyncio.run(e2e_clients.read_causal_cohort()) == (
-        "alpha-entity" if closed_bucket else None
-    )
+    if error is not None:
+        with pytest.raises(AssertionError, match=error):
+            asyncio.run(e2e_clients.read_causal_cohort())
+    else:
+        assert asyncio.run(e2e_clients.read_causal_cohort()) == entity
 
 
 def test_runfile_resolution_ignores_environment_roots(
@@ -1490,24 +2281,35 @@ def test_vision_uses_a_stable_grpc_resolver_for_embedded_ray() -> None:
     assert 'RAY_raylet_start_wait_time_s: "60"' in vision
 
 
-def test_vision_readiness_requires_every_runtime_consumer_group() -> None:
+@pytest.mark.parametrize("causal_ready", [False, True])
+def test_vision_readiness_requires_every_runtime_consumer_group(
+    monkeypatch: pytest.MonkeyPatch, causal_ready: bool
+) -> None:
     """Prevents database migrations from masquerading as broker readiness."""
-    assert not _vision_consumer_groups_have_members(
-        {
-            "galadril-e2e-ingress": 1,
-            "galadril-e2e-cpu": 1,
-            "galadril-e2e-gpu": 1,
-            "galadril-e2e-causal": 0,
-        }
-    )
-    assert _vision_consumer_groups_have_members(
-        {
-            "galadril-e2e-ingress": 1,
-            "galadril-e2e-cpu": 1,
-            "galadril-e2e-gpu": 1,
-            "galadril-e2e-causal": 1,
-        }
-    )
+    requested: set[str] = set()
+
+    def members_for(group: str) -> list[object]:
+        requested.add(group)
+        return (
+            []
+            if group == "galadril-e2e-causal" and not causal_ready
+            else [object()]
+        )
+
+    _stub_vision_groups(monkeypatch, members_for)
+    if causal_ready:
+        assert asyncio.run(e2e_clients.vision_runtime_ready())
+    else:
+        with pytest.raises(
+            RuntimeError, match="Kafka consumer groups are not ready"
+        ):
+            asyncio.run(e2e_clients.vision_runtime_ready())
+    assert requested == {
+        "galadril-e2e-ingress",
+        "galadril-e2e-cpu",
+        "galadril-e2e-gpu",
+        "galadril-e2e-causal",
+    }
 
 
 def test_environment_preserves_structured_failure_events_without_metric_dumps() -> (
@@ -1654,17 +2456,25 @@ def test_gol_effect_receipts_use_an_isolated_ephemeral_key() -> None:
 
         profile_file = first.extractfile("application/gol-authorities.json")
         assert profile_file is not None
-        profile = json.load(profile_file)
-        assert "location" not in profile["cedar_context"]
-        assert "context.hour_utc" in profile["cedar_policies"]
+        profile = _json_object(profile_file.read(), "GOL authority fixture")
+        context = require_mapping(profile["cedar_context"], "GOL Cedar context")
+        assert "location" not in context
+        policies = profile.get("cedar_policies")
+        assert isinstance(policies, str) and "context.hour_utc" in policies
         runtime_file = first.extractfile("application/gol-runtime.json")
         assert runtime_file is not None
-        runtime = json.load(runtime_file)
-        assert set(runtime["ingress_floors"]) == {
+        runtime = _json_object(runtime_file.read(), "GOL runtime fixture")
+        floors = require_mapping(
+            runtime["ingress_floors"], "GOL ingress floors"
+        )
+        assert set(floors) == {
             f"debug_tenant/{group}"
             for group in ("default", "sales", "returns", "trial")
         }
-        assert runtime["shared_state_floor"]["classification"] == "Restricted"
+        shared = require_mapping(
+            runtime["shared_state_floor"], "GOL shared state floor"
+        )
+        assert shared.get("classification") == "Restricted"
 
     with tarfile.open(fileobj=io.BytesIO(configuration_archive())) as second:
         second_key = second.extractfile("gol-secrets/gol-effect-key")
@@ -1676,26 +2486,35 @@ def test_gol_effect_receipts_use_an_isolated_ephemeral_key() -> None:
     assert compose.count("source: e2e-worker-secrets") == 2
 
 
-def test_spicedb_probe_allowed_supports_canonical_resources() -> None:
+def test_spicedb_probe_allowed_supports_canonical_resources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Prevents double-canonicalization when probing pre-escaped SpiceDB object IDs."""
-    requests: list[object] = []
+    requests: list[e2e_clients.CheckPermissionRequest] = []
 
-    class MockClient:
-        async def CheckPermission(self, request: object) -> SimpleNamespace:
+    class PermissionClient:
+        def __init__(self, _address: str, _credentials: object) -> None:
+            pass
+
+        async def CheckPermission(
+            self, request: e2e_clients.CheckPermissionRequest
+        ) -> e2e_clients.CheckPermissionResponse:
             requests.append(request)
-            return SimpleNamespace(permissionship=1)
+            return e2e_clients.CheckPermissionResponse(
+                permissionship=e2e_clients.CheckPermissionResponse.PERMISSIONSHIP_HAS_PERMISSION
+            )
 
-    probe = object.__new__(e2e_clients.SpiceDBProbe)
-    probe._client = MockClient()
+    monkeypatch.setattr(e2e_clients, "AsyncClient", PermissionClient)
 
     async def exercise() -> None:
-        await probe.allowed(
+        probe = e2e_clients.SpiceDBProbe()
+        assert await probe.allowed(
             resource_type="raw",
             resource_id="tenant/raw/report.txt",
             permission="view",
             user_id="user_1",
         )
-        await probe.allowed(
+        assert await probe.allowed(
             resource_type="raw",
             resource_id="tenant/raw/report=2Etxt",
             permission="view",
@@ -1741,15 +2560,17 @@ def test_environment_tears_down_after_startup_failure(
         }
 
     async def close(_environment: ComposeEnvironment) -> None:
-        report = json.loads(
-            (tmp_path / "integration-performance.json").read_text()
+        report = _json_object(
+            (tmp_path / "integration-performance.json").read_bytes(),
+            "integration report",
         )
         assert report["outcome"] == "failed"
         assert report["diagnostics"] == {
             "postgres": {"blocked_sessions": 1},
             "failure_events": ["catalog event"],
         }
-        assert set(report["phases_seconds"]) == {
+        phases = require_mapping(report["phases_seconds"], "integration phases")
+        assert set(phases) == {
             "load_images",
             "prepare_configuration",
             "start_core",
@@ -1757,7 +2578,10 @@ def test_environment_tears_down_after_startup_failure(
         assert "startup failed" not in json.dumps(report)
         calls.append("close")
 
-    monkeypatch.setattr(ComposeEnvironment, "__init__", lambda _self: None)
+    def initialize(_environment: ComposeEnvironment) -> None:
+        pass
+
+    monkeypatch.setattr(ComposeEnvironment, "__init__", initialize)
     monkeypatch.setattr(ComposeEnvironment, "load_images", load_images)
     monkeypatch.setattr(ComposeEnvironment, "logs", raw_logs)
     monkeypatch.setattr(
@@ -1797,7 +2621,10 @@ def test_environment_preserves_failure_when_teardown_fails(
     async def close(_environment: ComposeEnvironment) -> None:
         raise CommandFailure("cleanup failed")
 
-    monkeypatch.setattr(ComposeEnvironment, "__init__", lambda _self: None)
+    def initialize(_environment: ComposeEnvironment) -> None:
+        pass
+
+    monkeypatch.setattr(ComposeEnvironment, "__init__", initialize)
     monkeypatch.setattr(ComposeEnvironment, "load_images", succeed)
     monkeypatch.setattr(ComposeEnvironment, "prepare_configuration", succeed)
     monkeypatch.setattr(ComposeEnvironment, "start_core", start_core)
@@ -1856,18 +2683,53 @@ def _cleanup_orchestration_child(directory: Path) -> None:
             pass
 
 
+def _orchestration_loader(
+    monkeypatch: pytest.MonkeyPatch, directory: Path
+) -> ComposeEnvironment:
+    """Run the real image-loading lifecycle with a controlled subprocess tree."""
+    loader = directory / "load_gateway.sh"
+    loader.write_text(
+        "exec " + shlex.join(_orchestration_tree_command(directory)) + "\n",
+        encoding="utf-8",
+    )
+
+    def fixture_runfile(path: str) -> Path:
+        if path == "tests/e2e/load_gateway.sh":
+            return loader
+        if path == "infrastructure/docker/docker-compose":
+            return directory / "docker-compose"
+        assert path == "tests/e2e/environment/compose.yaml"
+        return E2E_COMPOSE
+
+    monkeypatch.setenv("GALADRIL_E2E_IMAGES", "gateway")
+    monkeypatch.setattr(e2e_environment, "runfile", fixture_runfile)
+    return ComposeEnvironment()
+
+
 def test_orchestration_timeout_preserves_output_and_terminates_children(
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     """Keeps loader progress and prevents descendants from retaining pipes."""
+    environment = _orchestration_loader(monkeypatch, tmp_path)
+    wait_for = asyncio.wait_for
+
+    async def shorten_loader_deadline[T](
+        operation: Awaitable[T], timeout: float | None
+    ) -> T:
+        return await wait_for(
+            operation, timeout=1.0 if timeout == 600.0 else timeout
+        )
+
+    monkeypatch.setattr(
+        e2e_environment.asyncio, "wait_for", shorten_loader_deadline
+    )
 
     async def exercise() -> None:
         with pytest.raises(
-            CommandFailure, match="timed out after 1.00s"
+            CommandFailure, match="timed out after 600.00s"
         ) as error:
-            await _run(
-                _orchestration_tree_command(tmp_path), timeout_seconds=1.0
-            )
+            await environment.load_images()
         assert str(error.value).endswith(
             "loading fixture layer\nloader diagnostic\n"
         )
@@ -1879,14 +2741,17 @@ def test_orchestration_timeout_preserves_output_and_terminates_children(
         _cleanup_orchestration_child(tmp_path)
 
 
-def test_orchestration_cancellation_terminates_children(tmp_path: Path) -> None:
+def test_orchestration_cancellation_terminates_children(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """Prevents a cancelled E2E owner from orphaning Docker or tar processes."""
+    environment = _orchestration_loader(monkeypatch, tmp_path)
 
     async def ready() -> bool | None:
         return True if (tmp_path / "ready").exists() else None
 
     async def exercise() -> None:
-        task = asyncio.create_task(_run(_orchestration_tree_command(tmp_path)))
+        task = asyncio.create_task(environment.load_images())
         try:
             await eventually(
                 ready, timeout_seconds=5.0, description="orchestration child"
@@ -2012,13 +2877,17 @@ def test_authentication_readiness_accepts_the_complete_route(
     ],
 )
 def test_gateway_readiness_waits_for_the_scribe_model_catalog(
+    monkeypatch: pytest.MonkeyPatch,
     catalog: dict[str, object] | None,
     expected: bool | None,
 ) -> None:
     async def exercise() -> None:
         def respond(request: httpx.Request) -> httpx.Response:
             assert request.headers["authorization"] == "Bearer fixture-token"
-            query = json.loads(request.content)["query"]
+            query = _json_object(request.content, "GraphQL request").get(
+                "query"
+            )
+            assert isinstance(query, str)
             if "scribeModels" not in query:
                 return httpx.Response(
                     200, json={"data": {"__typename": "Query"}}
@@ -2040,11 +2909,7 @@ def test_gateway_readiness_waits_for_the_scribe_model_catalog(
                 json={"data": {"__typename": "Query", "scribeModels": catalog}},
             )
 
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(respond)
-        ) as client:
-            gateway = object.__new__(e2e_clients.GatewayClient)
-            gateway._client = client
+        async with _gateway_client(monkeypatch, respond) as gateway:
             if catalog is None:
                 with pytest.raises(e2e_clients.GraphQLOperationError):
                     await gateway.ready("fixture-token")
@@ -2063,20 +2928,19 @@ def test_gateway_readiness_waits_for_the_scribe_model_catalog(
     ],
 )
 def test_gol_readiness_checks_registry_and_creation_grants(
-    payload: dict[str, object], ready: bool | None
+    monkeypatch: pytest.MonkeyPatch,
+    payload: dict[str, object],
+    ready: bool | None,
 ) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
-        query = json.loads(request.content)["query"]
+        query = _json_object(request.content, "GraphQL request").get("query")
+        assert isinstance(query, str)
         assert "golOntologies" in query
         assert "golOntologyCanManage(action: CREATE)" in query
         return httpx.Response(200, json={"data": payload})
 
     async def exercise() -> bool | None:
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(respond)
-        ) as client:
-            gateway = object.__new__(e2e_clients.GatewayClient)
-            gateway._client = client
+        async with _gateway_client(monkeypatch, respond) as gateway:
             return await gateway.gol_authoring_ready("fixture-token")
 
     assert asyncio.run(exercise()) is ready

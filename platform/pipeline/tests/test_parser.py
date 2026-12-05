@@ -48,3 +48,7 @@ def test_compile_streaming_routes(tmp_path: Path) -> None:
 
     assert routes.entry_steps("ingress") == ("compute_layer",)
     assert routes.route("compute_layer").downstream == ()
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

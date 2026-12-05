@@ -74,6 +74,11 @@ the desired tool scopes. Enter the client ID manually and use PKCE S256 with
 token endpoint authentication method `none`. Existing connections can keep
 using `/law/mcp` or `/workspace/mcp` with their original clients and scopes.
 
+Set `MCP_PUBLIC_ORIGIN` to the public HTTPS origin, for example
+`https://mcp.example:8443`. Set each resource path in `MCP_NAMESPACES`.
+Startup rejects a path prefix on the origin so OAuth audiences and the MCP
+router use the same path.
+
 ### Sending email
 
 1. Read accessible accounts and, for replies, the original message/thread.
@@ -109,6 +114,8 @@ Published files retain the existing IAM, checksum checks and retention policy.
 Publication returns both `resource_link` and a textual HTTPS download URL. The
 URL requires a Galadril browser session and current file access. Raw object-store
 keys, credentials and PDF bytes are not included in model results.
+If the MCP download origin is unavailable, the response retains the saved file's
+metadata and reports that it cannot provide a download link.
 
 ## Pengolo transport
 

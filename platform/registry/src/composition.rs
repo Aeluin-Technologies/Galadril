@@ -36,6 +36,12 @@ fn identity(value: &str) -> bool {
 }
 
 /// Rejects reserved compiler fields before reading any referenced artifact.
+///
+/// # Errors
+///
+/// Returns an error for malformed block collections or pinned references,
+/// reserved fields, transfers that are scheduled, nonterminal, or select
+/// plugin code or a model, and exceeded block or transfer budgets.
 pub fn references(definition: &Value) -> Result<Vec<PipelineReference>> {
     let sources = definition
         .get("sources")
@@ -299,6 +305,11 @@ impl Expansion<'_> {
 
 /// Expands each occurrence while preserving pinned ontology and replay
 /// identities.
+///
+/// # Errors
+///
+/// Propagates [`compile_with_stats`] errors for invalid or cyclic graphs,
+/// unavailable pinned revisions or inputs, and exceeded expansion budgets.
 pub fn compile(
     pipeline_id: &str,
     revision_id: &str,
@@ -324,6 +335,13 @@ pub struct CompiledPipeline {
 
 /// Shares exact admission counters with the editor without trusting client
 /// totals.
+///
+/// # Errors
+///
+/// Returns an error if an authored graph or dependency is invalid, an exact
+/// linked revision or receiving source is absent, a transfer would create an
+/// implicit stateful join, a cycle is detected, or an expansion budget is
+/// exceeded.
 #[tracing::instrument(skip_all, name = "pipeline.composition.compile")]
 pub fn compile_with_stats(
     pipeline_id: &str,

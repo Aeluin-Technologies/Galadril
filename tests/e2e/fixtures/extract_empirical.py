@@ -6,12 +6,13 @@ import argparse
 import csv
 import hashlib
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import closing
 from datetime import datetime
+from importlib import import_module
 from pathlib import Path
+from typing import IO, Protocol, runtime_checkable
 from zipfile import ZipFile
-
-from openpyxl import load_workbook
 
 RETAIL_SHA256 = (
     "f5385cbb54bbebf7196389109c6b0621faab0c304e3702548165e71c84aede8b"
@@ -19,6 +20,50 @@ RETAIL_SHA256 = (
 TRIAL_SHA256 = (
     "af33885a0754f3023abd658c61f2d70d0d6f51b0f9d2c4ff9e866097a71ce8d4"
 )
+
+
+class _ExtractionArguments(argparse.Namespace):
+    retail_zip: Path
+    trial_xlsx: Path
+    output_dir: Path
+
+
+class _Worksheet(Protocol):
+    @property
+    def values(self) -> Iterator[tuple[object, ...]]: ...
+
+
+class _ReadOnlyWorkbook(Protocol):
+    @property
+    def active(self) -> _Worksheet | None: ...
+
+    def __getitem__(self, sheet: str, /) -> _Worksheet: ...
+
+    def close(self) -> None: ...
+
+
+@runtime_checkable
+class _WorkbookLoader(Protocol):
+    def load_workbook(
+        self, source: Path | IO[bytes], /, *, read_only: bool, data_only: bool
+    ) -> _ReadOnlyWorkbook: ...
+
+
+def _open_workbook(source: Path | IO[bytes]) -> _ReadOnlyWorkbook:
+    """Load the optional openpyxl reader used by the standalone fixture script."""
+    try:
+        loader = import_module("openpyxl")
+    except ModuleNotFoundError as error:
+        if error.name != "openpyxl":
+            raise
+        raise RuntimeError(
+            "Run the fixture extraction with uv --with openpyxl"
+        ) from None
+    if not isinstance(loader, _WorkbookLoader):
+        raise RuntimeError(
+            "The installed openpyxl package has no workbook loader"
+        )
+    return loader.load_workbook(source, read_only=True, data_only=True)
 
 
 def _verify(path: Path, digest: str) -> None:
@@ -33,114 +78,111 @@ def _verify(path: Path, digest: str) -> None:
 
 def _retail_rows(source: Path) -> list[tuple[str, ...]]:
     """Selects stable real invoices, including one cancellation per customer."""
-    with ZipFile(source) as archive:
-        with archive.open("Online Retail.xlsx") as workbook:
-            sheet = load_workbook(
-                workbook, read_only=True, data_only=True
-            ).active
-            if sheet is None:
-                raise ValueError("Retail workbook has no active sheet")
-            iterator = sheet.values
-            if next(iterator) != (
-                "InvoiceNo",
-                "StockCode",
-                "Description",
-                "Quantity",
-                "InvoiceDate",
-                "UnitPrice",
-                "CustomerID",
-                "Country",
-            ):
-                raise ValueError("Unexpected retail columns")
-            by_customer: dict[
-                int,
-                tuple[
-                    list[tuple[int, tuple[object, ...]]],
-                    list[tuple[int, tuple[object, ...]]],
-                ],
-            ] = {}
-            for source_row, values in enumerate(iterator, start=2):
-                if source_row > 50_001:
+    with (
+        ZipFile(source) as archive,
+        archive.open("Online Retail.xlsx") as source_workbook,
+        closing(_open_workbook(source_workbook)) as workbook,
+    ):
+        sheet = workbook.active
+        if sheet is None:
+            raise ValueError("Retail workbook has no active sheet")
+        iterator = sheet.values
+        if next(iterator) != (
+            "InvoiceNo",
+            "StockCode",
+            "Description",
+            "Quantity",
+            "InvoiceDate",
+            "UnitPrice",
+            "CustomerID",
+            "Country",
+        ):
+            raise ValueError("Unexpected retail columns")
+        by_customer: dict[
+            int,
+            tuple[
+                list[tuple[int, tuple[object, ...]]],
+                list[tuple[int, tuple[object, ...]]],
+            ],
+        ] = {}
+        for source_row, values in enumerate(iterator, start=2):
+            if source_row > 50_001:
+                break
+            customer = values[6]
+            invoice = str(values[0]) if values[0] is not None else ""
+            if not isinstance(customer, (int, float)) or not invoice:
+                continue
+            sales, returns = by_customer.setdefault(int(customer), ([], []))
+            selected = returns if invoice.startswith("C") else sales
+            if not invoice.startswith("C") or not selected:
+                selected.append((source_row, values))
+        eligible = sorted(
+            customer
+            for customer, (sales, returns) in by_customer.items()
+            if len(sales) >= 9
+            and len(returns) == 1
+            and len({str(values[0]) for _, values in sales}) >= 2
+        )[:24]
+        if len(eligible) != 24:
+            raise ValueError("Expected 24 eligible retail customers")
+        output: list[tuple[str, ...]] = []
+        for customer in eligible:
+            sales, returns = by_customer[customer]
+            first_per_invoice: dict[str, tuple[int, tuple[object, ...]]] = {}
+            for sale in sales:
+                first_per_invoice.setdefault(str(sale[1][0]), sale)
+                if len(first_per_invoice) == 2:
                     break
-                customer = values[6]
-                invoice = str(values[0]) if values[0] is not None else ""
-                if not isinstance(customer, (int, float)) or not invoice:
-                    continue
-                sales, returns = by_customer.setdefault(int(customer), ([], []))
-                selected = returns if invoice.startswith("C") else sales
-                if not invoice.startswith("C") or not selected:
-                    selected.append((source_row, values))
-            eligible = sorted(
-                customer
-                for customer, (sales, returns) in by_customer.items()
-                if len(sales) >= 9
-                and len(returns) == 1
-                and len({str(values[0]) for _, values in sales}) >= 2
-            )[:24]
-            if len(eligible) != 24:
-                raise ValueError("Expected 24 eligible retail customers")
-            output: list[tuple[str, ...]] = []
-            for customer in eligible:
-                sales, returns = by_customer[customer]
-                first_per_invoice: dict[
-                    str, tuple[int, tuple[object, ...]]
-                ] = {}
-                for sale in sales:
-                    first_per_invoice.setdefault(str(sale[1][0]), sale)
-                    if len(first_per_invoice) == 2:
-                        break
-                selected_sales = list(first_per_invoice.values())
-                selected_rows = {source_row for source_row, _ in selected_sales}
-                selected_sales.extend(
-                    sale for sale in sales if sale[0] not in selected_rows
-                )
-                for source_row, values in sorted(
-                    (*selected_sales[:9], *returns)
-                ):
-                    (
-                        invoice,
-                        stock,
-                        description,
-                        quantity,
-                        date,
-                        price,
-                        _,
-                        country,
-                    ) = values
-                    if not isinstance(date, datetime):
-                        raise ValueError(
-                            f"Invalid invoice date at row {source_row}"
-                        )
-                    output.append(
-                        (
-                            str(source_row),
-                            str(customer),
-                            str(invoice),
-                            str(stock),
-                            str(description or ""),
-                            str(quantity),
-                            date.isoformat(),
-                            str(price),
-                            str(country),
-                        )
+            selected_sales = list(first_per_invoice.values())
+            selected_rows = {source_row for source_row, _ in selected_sales}
+            selected_sales.extend(
+                sale for sale in sales if sale[0] not in selected_rows
+            )
+            for source_row, values in sorted((*selected_sales[:9], *returns)):
+                (
+                    invoice,
+                    stock,
+                    description,
+                    quantity,
+                    date,
+                    price,
+                    _,
+                    country,
+                ) = values
+                if not isinstance(date, datetime):
+                    raise ValueError(
+                        f"Invalid invoice date at row {source_row}"
                     )
-            return output
+                output.append(
+                    (
+                        str(source_row),
+                        str(customer),
+                        str(invoice),
+                        str(stock),
+                        str(description or ""),
+                        str(quantity),
+                        date.isoformat(),
+                        str(price),
+                        str(country),
+                    )
+                )
+        return output
 
 
 def _trial_rows(source: Path) -> list[tuple[str, ...]]:
     """Retains assignment and primary outcome without participant identifiers."""
-    workbook = load_workbook(source, read_only=True, data_only=True)
-    sheet = workbook["MainData"]
     output: list[tuple[str, ...]] = []
-    for source_row, values in enumerate(sheet.values, start=1):
-        if source_row == 1 or values[1] not in (1, 6):
-            continue
-        if values[4] != "INCLUDE":
-            continue
-        outcome = values[3]
-        if not isinstance(outcome, (int, float)) or outcome < 0:
-            continue
-        output.append((str(len(output) + 1), str(values[1]), str(outcome)))
+    with closing(_open_workbook(source)) as workbook:
+        sheet = workbook["MainData"]
+        for source_row, values in enumerate(sheet.values, start=1):
+            if source_row == 1 or values[1] not in (1, 6):
+                continue
+            if values[4] != "INCLUDE":
+                continue
+            outcome = values[3]
+            if not isinstance(outcome, (int, float)) or outcome < 0:
+                continue
+            output.append((str(len(output) + 1), str(values[1]), str(outcome)))
     if Counter(row[1] for row in output) != {"1": 101, "6": 104}:
         raise ValueError("Unexpected trial sample sizes")
     return output
@@ -162,7 +204,7 @@ def main() -> None:
     parser.add_argument("retail_zip", type=Path)
     parser.add_argument("trial_xlsx", type=Path)
     parser.add_argument("output_dir", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(namespace=_ExtractionArguments())
     _verify(args.retail_zip, RETAIL_SHA256)
     _verify(args.trial_xlsx, TRIAL_SHA256)
     args.output_dir.mkdir(parents=True, exist_ok=True)

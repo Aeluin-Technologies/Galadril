@@ -21,12 +21,24 @@ metadata in a dedicated update and review the resulting lockfile diff.
 The CI workflow selects the Rust target set, runs the checks as required jobs
 for publication, and propagates command failures. The gate tests verify named
 diagnostics so that setup failures cannot satisfy the deliberate-violation cases.
+The Clippy gate requires RFC 1574 `# Errors`, `# Panics` and `# Safety`
+sections where applicable. The negative control checks each lint by name.
+Critical crates strengthen the three documentation lints to `forbid` at a
+crate or parent module boundary. Gateway applies all three to its application,
+domain and outbound adapters. Juniper and Pest expansions keep the applicable
+repository-level `deny` where their generated attributes conflict with
+`forbid`. Intake uses the repository-level `deny` for all three lints.
 Architecture checks enforce inward imports in named domain and application
 layers, the shared UI boundary, the host/plugin checks in `//tests/architecture`,
 and Python and Vue type-suppression directives. Domain modeling, vertical separation,
 lifetime design and design-level coupling still require code review.
 
 Ruff and BasedPyright consume the existing uv lock and Bazel Python environment.
+GitHub CI runs `python-ci --output <path>`. Ruff remains blocking. BasedPyright
+uses the strict project configuration and emits annotations for its source
+diagnostics. CI uploads the analyzer's complete JSON. Analyzer execution or
+configuration failures and invalid or missing reports fail the check. The
+local `python` and `python-diagnostics` commands retain strict exit statuses.
 The frontend uses the existing pnpm lock and Bazel Node toolchain. Nuxt-generated
 typing runs in isolated temporary directories. The UI, dashboard and
 infrastructure tools check first-party TypeScript and Vue through typed ESLint,
@@ -112,6 +124,11 @@ provenance and benchmark consumers still run in the test suite.
 
 ## Coverage and CRAP
 
+GitHub CI uses `crap --warn-high-crap` to annotate scores above 30 while
+retaining the complete score report. Missing measurements, invalid evidence
+and failed coverage collection block CI. The default `crap` command still
+blocks on scores above 30.
+
 Run the CI coverage lane from the repository root:
 
 ```sh
@@ -125,10 +142,11 @@ Bazel's combined report with a receipt containing the invocation ID, Bazel
 version, exit code and source and report digests. Crapper verifies both
 digests. A report produced with failing tests is partial and keeps the gate
 red. Retrieve the LCOV and receipt together when auditing a BuildBuddy run.
-The coverage query includes the fast suite and the Gateway and document
-compiler transport integration tests on Docker-capable executors. The
-transport test exercises the compiler's gRPC and application paths against
-the real queue and object store. Bazel writes one combined report.
+The coverage query includes the fast suite and selected integration tests
+on Docker-capable executors. These exercise Registry dependency publication,
+Gateway, the document compiler's gRPC transport against the real queue and
+object store, PostgreSQL extensions, the Envoy proxy, and the Vision
+SpiceDB contract. Bazel writes one combined report.
 
 Playwright collects the Chromium V8 profile for locally built test servers.
 The [AST mapper used by Vitest](https://vitest.dev/guide/coverage.html) remaps

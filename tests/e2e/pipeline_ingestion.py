@@ -37,7 +37,11 @@ from galadril_pipeline.telemetry_contract import (
     ErrorCode,
     VisionPhase,
 )
-from gateway_scenario import GatewayScenario, _field, _string
+from gateway_scenario import (
+    GatewayScenario,
+    require_graphql_object_field,
+    require_nonempty_string_field,
+)
 
 _EXPECTED_STEPS = frozenset({"infer", "resolve", "sink"})
 _EXPECTED_LINEAGE_STATUSES = {
@@ -132,9 +136,9 @@ async def _upload_text(
         """,
         trace_id=_GATEWAY_TRACE_ID,
     )
-    staging = _field(upload_data, "requestStagingUpload")
-    staging_url = _string(staging, "uploadUrl")
-    staging_key = _string(staging, "stagingKey")
+    staging = require_graphql_object_field(upload_data, "requestStagingUpload")
+    staging_url = require_nonempty_string_field(staging, "uploadUrl")
+    staging_key = require_nonempty_string_field(staging, "stagingKey")
     await upload_presigned(
         staging_url,
         content,
@@ -315,7 +319,7 @@ async def assert_ingestion_lineage(state: DerivedPipelineState) -> None:
     assert len(lineage_trace_ids) == 1
     lineage_trace_id = next(iter(lineage_trace_ids))
     completed_commands = frozenset(
-        _string(event, "command_id")
+        require_nonempty_string_field(event, "command_id")
         for event in lineage
         if event.get("status") == "completed"
     )

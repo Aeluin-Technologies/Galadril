@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, cast
 
@@ -41,6 +45,7 @@ from galadril_vision.compute.tasks import PostgresRuntimeState, get_pg_stores
 logger = get_logger(__name__)
 _OBJECT = TypeAdapter(dict[str, JsonValue])
 _ID = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+_HTTP_IDLE_SECONDS = 5.0
 
 
 class Contract(BaseModel):
@@ -78,6 +83,34 @@ class Embedded(Contract):
 type _PassageFeatures = tuple[str, tuple[Fact, ...], str, tuple[float, ...]]
 
 
+@dataclass(frozen=True, slots=True)
+class _EvidenceSource:
+    record_id: str
+    event_time: datetime
+    raw: dict[str, JsonValue]
+
+    @classmethod
+    def parse(cls, record_input: object) -> _EvidenceSource:
+        record = _OBJECT.validate_python(record_input)
+        raw = _OBJECT.validate_python(record.get("raw_payload"))
+        record_id = record.get("record_id")
+        if (
+            not isinstance(record_id, str)
+            or not record_id
+            or len(record_id) > 252
+        ):
+            raise ValueError("Invalid evidence record identity")
+
+        timestamp = record.get("timestamp")
+        if not isinstance(timestamp, str):
+            raise ValueError("Missing evidence timestamp")
+        event_time = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if event_time.tzinfo is None:
+            raise ValueError("Evidence timestamp must include its timezone")
+
+        return cls(record_id=record_id, event_time=event_time, raw=raw)
+
+
 def evidence_units(
     tenant: str, record: str, raw: dict[str, JsonValue]
 ) -> list[dict[str, str]]:
@@ -109,22 +142,84 @@ def evidence_units(
 
 
 class MemorySink:
-    __slots__ = ("_config", "_http", "_state")
+    """Keeps Scribe connections actor-local and releases idle connection pools."""
+
+    __slots__ = (
+        "_borrowed_http",
+        "_config",
+        "_http_users",
+        "_idle_http_close",
+        "_owned_http",
+        "_state",
+    )
 
     def __init__(
         self, config: VisionConfig, *, http: httpx.AsyncClient | None = None
     ) -> None:
+        """Store settings before the worker owns any network transport.
+
+        Args:
+            config: Published route and connector configuration.
+            http: Optional borrowed client. The caller owns its lifetime.
+        """
         self._config = config
-        self._http = http or httpx.AsyncClient(
-            timeout=httpx.Timeout(120), follow_redirects=False
-        )
+        self._borrowed_http = http
+        self._owned_http: httpx.AsyncClient | None = None
+        self._http_users = 0
+        self._idle_http_close: asyncio.Task[None] | None = None
         self._state = PostgresRuntimeState()
 
+    @asynccontextmanager
+    async def _inference_client(self) -> AsyncGenerator[httpx.AsyncClient]:
+        if self._borrowed_http is not None:
+            yield self._borrowed_http
+            return
+
+        # A sleeping close can be cancelled. Once it begins closing sockets,
+        # wait for it without transferring cancellation to the owned task.
+        while (closing := self._idle_http_close) is not None:
+            if self._owned_http is not None:
+                closing.cancel()
+                self._idle_http_close = None
+                break
+            await asyncio.shield(closing)
+
+        if self._owned_http is None:
+            self._owned_http = httpx.AsyncClient(
+                timeout=httpx.Timeout(120), follow_redirects=False
+            )
+        client = self._owned_http
+        self._http_users += 1
+        try:
+            yield client
+        finally:
+            self._http_users -= 1
+            if self._http_users == 0:
+                self._idle_http_close = asyncio.create_task(
+                    self._close_inference_client(client)
+                )
+
+    async def _close_inference_client(self, client: httpx.AsyncClient) -> None:
+        await asyncio.sleep(_HTTP_IDLE_SECONDS)
+        self._owned_http = None
+        try:
+            await client.aclose()
+        except Exception as error:
+            logger.warning(
+                "pipeline.memory.transport_close_failed",
+                error_type=type(error).__name__,
+            )
+        finally:
+            self._idle_http_close = None
+
     async def _operation(
-        self, operation: str, payload: dict[str, JsonValue]
+        self,
+        http: httpx.AsyncClient,
+        operation: str,
+        payload: dict[str, JsonValue],
     ) -> bytes:
         endpoint = self._config.connectors.scribe_endpoint.rstrip("/")
-        async with self._http.stream(
+        async with http.stream(
             "POST", f"{endpoint}/documents/{operation}", json=payload
         ) as response:
             response.raise_for_status()
@@ -175,12 +270,16 @@ class MemorySink:
             )
             for symbol in ontology.symbols
         )
-        async with protected_gol_effects(transfers, tenant_id=tenant_id):
+        async with (
+            protected_gol_effects(transfers, tenant_id=tenant_id),
+            self._inference_client() as http,
+        ):
             projection = ontology.projection().model_dump(mode="json")
             for start in range(0, len(units), 8):
                 batch = units[start : start + 8]
                 extracted = Extracted.model_validate_json(
                     await self._operation(
+                        http,
                         "extract",
                         {
                             "passages": cast(list[JsonValue], batch),
@@ -188,20 +287,24 @@ class MemorySink:
                         },
                     )
                 )
-                embedded = Embedded.model_validate_json(
-                    await self._operation(
-                        "embed", {"texts": [unit["text"] for unit in batch]}
-                    )
-                )
                 facts = {
                     passage.id: passage.facts for passage in extracted.passages
                 }
-                if (
-                    len(facts) != len(batch)
-                    or set(facts) != {unit["id"] for unit in batch}
-                    or len(embedded.vectors) != len(batch)
-                ):
+                if len(extracted.passages) != len(batch) or set(facts) != {
+                    unit["id"] for unit in batch
+                }:
                     raise ValueError("Evidence inference source mismatch")
+
+                embedded = Embedded.model_validate_json(
+                    await self._operation(
+                        http,
+                        "embed",
+                        {"texts": [unit["text"] for unit in batch]},
+                    )
+                )
+                if len(embedded.vectors) != len(batch):
+                    raise ValueError("Evidence inference source mismatch")
+
                 features.extend(
                     (unit["id"], facts[unit["id"]], embedded.profile_id, vector)
                     for unit, vector in zip(
@@ -214,24 +317,7 @@ class MemorySink:
         self, command: PipelineCommand, step: PipelineStep
     ) -> dict[str, JsonValue]:
         """Index a complete source under one admitted write scope."""
-        record = _OBJECT.validate_python(command.payload.get("record"))
-        raw = _OBJECT.validate_python(record.get("raw_payload"))
-        record_id = record.get("record_id")
-        if (
-            not isinstance(record_id, str)
-            or not record_id
-            or len(record_id) > 252
-        ):
-            raise ValueError("Invalid evidence record identity")
-        timestamp = record.get("timestamp")
-        if not isinstance(timestamp, str):
-            raise ValueError("Missing evidence timestamp")
-        event_time = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-        if event_time.tzinfo is None:
-            raise ValueError("Evidence timestamp must include its timezone")
-        units = evidence_units(command.tenant_id, record_id, raw)
-        metadata = source_metadata(raw)
-        checksum = hashlib.sha256(orjson.dumps(raw)).hexdigest()
+        source = _EvidenceSource.parse(command.payload.get("record"))
         ontology = active_gol_lease()
         if ontology is not None and ontology.tenant_id != command.tenant_id:
             raise ValueError("Evidence ontology tenant mismatch")
@@ -252,6 +338,16 @@ class MemorySink:
             )
         derived_target = derived_symbol.key
 
+        if step.origin is None:
+            pipeline = self._config.ontology_pipeline_id
+            revision = self._config.runtime_revision_id
+        else:
+            pipeline = step.origin.pipeline_id
+            revision = step.origin.revision_id
+        if not pipeline or not revision:
+            raise ValueError("Evidence requires a published pipeline revision")
+
+        units = evidence_units(command.tenant_id, source.record_id, source.raw)
         features = await self._extract_features(
             ontology, command.tenant_id, units
         )
@@ -262,7 +358,7 @@ class MemorySink:
         }
         values: tuple[dict[str, JsonValue], ...] = tuple(
             {
-                "source_id": record_id,
+                "source_id": source.record_id,
                 "facts": [
                     {
                         "subject": fact.subject,
@@ -285,8 +381,6 @@ class MemorySink:
             )
             for (unit_id, _, _, _), value in zip(features, values, strict=True)
         )
-        if not writes:
-            return {**command.payload, "indexed_units": 0}
         async with protected_gol_effects(
             writes, tenant_id=command.tenant_id
         ) as receipts:
@@ -301,6 +395,7 @@ class MemorySink:
                     "gol_receipt": receipt,
                     "gol_instance_id": unit_ids[unit_id],
                 }
+            metadata = source_metadata(source.raw)
             metadata["gol_provenance"] = {
                 "ontology_id": derived_symbol.key.partition("::")[0],
                 "ontology_version": derived_symbol.version,
@@ -309,32 +404,18 @@ class MemorySink:
                 "symbol_key": derived_target,
                 "context_id": ontology.context_id,
             }
-            client, _, _ = await get_pg_stores(
-                self._config.postgres, self._state
-            )
-            pipeline = (
-                step.origin.pipeline_id
-                if step.origin
-                else self._config.ontology_pipeline_id
-            )
-            revision = (
-                step.origin.revision_id
-                if step.origin
-                else self._config.runtime_revision_id
-            )
-            if not pipeline or not revision:
-                raise ValueError(
-                    "Evidence requires a published pipeline revision"
-                )
+            checksum = hashlib.sha256(orjson.dumps(source.raw)).hexdigest()
+            event_id = scoped_instance_id(f"evt_{source.record_id}")
+
             # PostgreSQL requires a hex digest. Preserve the original GOL
             # instance separately so its receipt can be verified on reads.
             rows = [
                 (
                     command.tenant_id,
-                    record_id,
+                    source.record_id,
                     hashlib.sha256(unit_ids[unit["id"]].encode()).hexdigest(),
-                    scoped_instance_id(f"evt_{record_id}"),
-                    event_time,
+                    event_id,
+                    source.event_time,
                     checksum,
                     unit["text"],
                     orjson.dumps(
@@ -350,6 +431,9 @@ class MemorySink:
                     units, features, values, strict=True
                 )
             ]
+            client, _, _ = await get_pg_stores(
+                self._config.postgres, self._state
+            )
             async with client.tenant_connection(
                 command.tenant_id
             ) as connection:

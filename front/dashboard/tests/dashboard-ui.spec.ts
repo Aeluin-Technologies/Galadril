@@ -323,8 +323,22 @@ async function signIn(page: Page) {
     .getByRole("textbox", { name: "Work email", exact: true })
     .fill("ui@example.test");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page.locator('input[name="password"]').fill("Fixture-only-password");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+
+  const password = page.locator('input[name="password"]');
+  // The login step focuses its field after the entering transition.
+  await expect(password).toBeFocused();
+  await password.fill("Fixture-only-password");
+  await expect(password).toHaveValue("Fixture-only-password");
+  const [submitted] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/identity/self-service/login",
+    ),
+    page.getByRole("button", { name: "Sign in", exact: true }).click(),
+  ]);
+  expect(submitted.ok()).toBe(true);
+  await expect(page).toHaveURL((url) => url.pathname === "/");
   await expect(page.getByLabel("Account menu")).toBeVisible();
 }
 
@@ -491,6 +505,1131 @@ test("administration disclosures, spacing and graph selections remain actionable
   await expect(
     page.locator(".vue-flow__node").filter({ hasText: "Alex Morgan" }),
   ).toBeVisible();
+});
+
+test("member permissions isolate pending reads and retry within the open panel", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  const firstStarted = Promise.withResolvers<undefined>();
+  const releaseFirst = Promise.withResolvers<undefined>();
+  const firstSettled = Promise.withResolvers<undefined>();
+  let secondAttempts = 0;
+  await page.route("**/graphql", async (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("assignedRoles(userId:")) {
+      if (variables.subject === "alex") {
+        firstStarted.resolve(undefined);
+        await releaseFirst.promise;
+        try {
+          await route.fulfill({
+            json: { errors: [{ message: "Earlier member read failed" }] },
+          });
+        } finally {
+          firstSettled.resolve(undefined);
+        }
+        return;
+      }
+
+      expect(variables.subject).toBe("blair");
+      secondAttempts++;
+      if (secondAttempts === 1)
+        return route.fulfill({
+          json: { errors: [{ message: "Current member read failed" }] },
+        });
+
+      return route.fulfill({
+        json: {
+          data: {
+            administration: {
+              roles: {
+                items: [{ roleName: "reviewer", displayName: "Reviewer" }],
+                assignedRoles: ["reviewer"],
+                after: null,
+              },
+            },
+          },
+        },
+      });
+    }
+
+    if (query.includes("users(search:"))
+      return route.fulfill({
+        json: {
+          data: {
+            administration: {
+              users: {
+                items: [
+                  { userId: "alex", displayName: "Alex", isActive: true },
+                  { userId: "blair", displayName: "Blair", isActive: true },
+                ],
+                after: null,
+              },
+            },
+          },
+        },
+      });
+
+    return route.fallback();
+  });
+
+  await page.goto("/settings/sso#users");
+  await page.getByRole("button", { name: "Manage Alex" }).click();
+  try {
+    await firstStarted.promise;
+    const firstPanel = page.getByRole("dialog", { name: "Access for Alex" });
+    await expect(
+      firstPanel.getByText("Loading roles…", { exact: true }),
+    ).toHaveAttribute("role", "status");
+    await firstPanel.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: "Manage Blair" }).click();
+    const panel = page.getByRole("dialog", { name: "Access for Blair" });
+    const retry = panel.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible({ timeout: 5_000 });
+    await expect(panel.getByRole("alert")).toContainText(
+      "Roles could not be loaded. Retry your search.",
+    );
+    await retry.click();
+    await expect(
+      panel.getByRole("checkbox", { name: "Reviewer" }),
+    ).toBeChecked();
+    expect(secondAttempts).toBe(2);
+    releaseFirst.resolve(undefined);
+    await firstSettled.promise;
+    await expect(panel.getByRole("alert")).toBeHidden();
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("pengolo-access-invalidated")),
+    );
+    await expect(panel).toBeHidden();
+  } finally {
+    releaseFirst.resolve(undefined);
+  }
+});
+
+test("the people directory only paginates results for the current search", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  const searchStarted = Promise.withResolvers<undefined>();
+  const releaseSearch = Promise.withResolvers<undefined>();
+  const requests: Record<string, unknown>[] = [];
+  await page.route("**/graphql", async (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (!query.includes("users(search:")) return route.fallback();
+
+    requests.push(variables);
+    const searched = variables.search === "Blair";
+    if (searched && !variables.after) {
+      searchStarted.resolve(undefined);
+      await releaseSearch.promise;
+    }
+
+    const name = variables.after ? "Blair Miles" : searched ? "Blair" : "Alex";
+    return route.fulfill({
+      json: {
+        data: {
+          administration: {
+            users: {
+              items: [{ userId: name, displayName: name, isActive: true }],
+              after: variables.after
+                ? null
+                : searched
+                  ? "blair-page"
+                  : "all-page",
+            },
+          },
+        },
+      },
+    });
+  });
+
+  await page.goto("/settings/sso#users");
+  const loadMore = page.getByRole("button", { name: "Load more people" });
+  await expect(loadMore).toBeVisible();
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+
+  try {
+    await page.getByRole("searchbox", { name: "Search people" }).fill("Blair");
+    await expect(loadMore).toBeHidden({ timeout: 1_000 });
+    await expect(
+      page.getByRole("button", { name: "Manage Alex" }),
+    ).toBeVisible();
+
+    await page.clock.runFor(250);
+    await searchStarted.promise;
+    await expect(
+      page.getByRole("button", { name: "Manage Alex" }),
+    ).toBeVisible();
+    await expect(loadMore).toBeHidden();
+  } finally {
+    releaseSearch.resolve(undefined);
+    await page.clock.resume();
+  }
+
+  await expect(
+    page.getByRole("button", { name: "Manage Blair", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Manage Alex" })).toBeHidden();
+  await loadMore.click();
+  await expect(
+    page.getByRole("button", { name: "Manage Blair Miles" }),
+  ).toBeVisible();
+  expect(requests).toEqual([
+    { search: null, after: null },
+    { search: "Blair", after: null },
+    { search: "Blair", after: "blair-page" },
+  ]);
+});
+
+test("a failed people page keeps the existing results and can be retried", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  const attemptedCursors: unknown[] = [];
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (!query.includes("users(search:")) return route.fallback();
+
+    if (variables.after) {
+      attemptedCursors.push(variables.after);
+      if (attemptedCursors.length === 1)
+        return route.fulfill({
+          json: { errors: [{ message: "Directory replica unavailable" }] },
+        });
+    }
+
+    const name = variables.after ? "Blair" : "Alex";
+    return route.fulfill({
+      json: {
+        data: {
+          administration: {
+            users: {
+              items: [{ userId: name, displayName: name, isActive: true }],
+              after: variables.after ? null : "next-page",
+            },
+          },
+        },
+      },
+    });
+  });
+
+  await page.goto("/settings/sso#users");
+  const loadMore = page.getByRole("button", { name: "Load more people" });
+  const alex = page.getByRole("button", { name: "Manage Alex" });
+  const feedback = page.getByRole("alert", { name: "Administration feedback" });
+
+  await loadMore.click();
+  await expect(feedback).toHaveText(
+    "More people could not be loaded. Try again.",
+  );
+  await expect(alex).toBeVisible();
+
+  await loadMore.click();
+  await expect(feedback).toBeHidden();
+  await expect(alex).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Manage Blair" }),
+  ).toBeVisible();
+  expect(attemptedCursors).toEqual(["next-page", "next-page"]);
+});
+
+for (const protocol of ["HTTP", "GraphQL"]) {
+  test(`directory access refusal clears rendered people (${protocol})`, async ({
+    page,
+  }) => {
+    await mockDashboard(page);
+    await page.route("**/graphql", (route) => {
+      const { query, variables } = graphQL(route.request().postDataJSON());
+      if (!query.includes("users(search:")) return route.fallback();
+
+      if (variables.after)
+        return protocol === "HTTP"
+          ? route.fulfill({ status: 403 })
+          : route.fulfill({
+              json: {
+                errors: [
+                  {
+                    message: "Directory access no longer allowed",
+                    extensions: { code: "FORBIDDEN" },
+                  },
+                ],
+              },
+            });
+
+      return route.fulfill({
+        json: {
+          data: {
+            administration: {
+              users: {
+                items: [
+                  { userId: "alex", displayName: "Alex", isActive: true },
+                ],
+                after: "next-page",
+              },
+            },
+          },
+        },
+      });
+    });
+
+    await page.goto("/settings/sso#users");
+    const loadMore = page.getByRole("button", { name: "Load more people" });
+    const alex = page.getByRole("button", { name: "Manage Alex" });
+    await expect(alex).toBeVisible();
+    await loadMore.click();
+
+    await expect(
+      page.getByRole("alert", { name: "Administration feedback" }),
+    ).toBeVisible();
+    await expect(alex).toBeHidden({ timeout: 1_000 });
+    await expect(loadMore).toBeHidden();
+  });
+}
+
+test("access map connections expose names and actions to keyboard users", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  await page.goto("/settings/sso#permissions");
+  await page.getByRole("button", { name: /Manage roles and people/ }).click();
+
+  const map = page.getByRole("region", { name: "Access map" });
+  const membership = map.getByRole("group", {
+    name: "From User: Alex to Role: analyst. Has role.",
+    exact: true,
+  });
+  await expect(membership).toBeVisible({ timeout: 5_000 });
+  await expect(
+    map.getByRole("group", {
+      name: "From Role: analyst to Document: Quarterly report. 2 permissions.",
+      exact: true,
+    }),
+  ).toBeVisible();
+
+  await page
+    .getByRole("searchbox", { name: "Find people, roles or resources" })
+    .focus();
+  await page.keyboard.press("Tab");
+  await expect(membership).toBeFocused();
+  await page.keyboard.press("Enter");
+  const editor = page.getByRole("dialog", { name: "Access for Alex" });
+  await expect(editor).toBeVisible();
+  await expect(
+    editor.getByRole("combobox", { name: "Role to assign" }),
+  ).toContainText("analyst");
+  await editor.getByRole("button", { name: "Close access editor" }).click();
+  await expect(membership).toBeFocused();
+
+  const role = map.getByRole("group", { name: "Role: analyst", exact: true });
+  await role.press("Space");
+  await expect(
+    page.getByRole("dialog", { name: "Access for analyst" }),
+  ).toBeVisible();
+});
+
+test("access map does not reuse a data grant when selecting another subject", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  await page.goto("/settings/sso#permissions");
+  await page.getByRole("button", { name: /Manage roles and people/ }).click();
+
+  const map = page.getByRole("region", { name: "Access map" });
+  await map
+    .getByRole("group", {
+      name: "From Role: analyst to Document: Quarterly report. 2 permissions.",
+      exact: true,
+    })
+    .press("Enter");
+  const analyst = page.getByRole("dialog", { name: "Access for analyst" });
+  await expect(
+    analyst.getByRole("combobox", { name: "Data resource" }),
+  ).toContainText("Quarterly report");
+  await analyst.getByRole("button", { name: "Close access editor" }).click();
+
+  await map
+    .getByRole("group", {
+      name: "From User: Alex to Role: analyst. Has role.",
+      exact: true,
+    })
+    .press("Enter");
+  const alex = page.getByRole("dialog", { name: "Access for Alex" });
+  await expect(
+    alex.getByRole("combobox", { name: "Role to assign" }),
+  ).toContainText("analyst");
+  await expect(
+    alex.getByRole("combobox", { name: "Data resource" }),
+  ).toContainText("Choose a visible resource");
+  await expect(
+    alex.getByRole("button", { name: "Grant data access" }),
+  ).toBeDisabled();
+});
+
+test("access map pagination uses the cursor returned for the current search", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  const searchStarted = Promise.withResolvers<undefined>();
+  const releaseSearch = Promise.withResolvers<undefined>();
+  const pages: Record<string, unknown>[] = [];
+  await page.route("**/graphql", async (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("accessGraph(search:")) {
+      const searched = variables.search === "report";
+      if (searched) {
+        searchStarted.resolve(undefined);
+        await releaseSearch.promise;
+      }
+
+      return route.fulfill({
+        json: {
+          data: {
+            administration: {
+              accessGraph: {
+                nodes: [
+                  {
+                    id: "document:report",
+                    label: "Quarterly report",
+                    kind: "document",
+                    resourceId: "report",
+                  },
+                ],
+                edges: [],
+                truncated: false,
+              },
+              users: {
+                items: [],
+                after: searched ? "report-users" : "all-users",
+              },
+              roles: {
+                items: [],
+                after: searched ? "report-roles" : "all-roles",
+              },
+            },
+          },
+        },
+      });
+    }
+
+    if (variables.after) {
+      pages.push(variables);
+      return route.fulfill({
+        json: {
+          data: {
+            administration: { users: { items: [], after: null } },
+          },
+        },
+      });
+    }
+
+    return route.fallback();
+  });
+
+  await page.goto("/settings/sso#permissions");
+  await page.getByRole("button", { name: /Manage roles and people/ }).click();
+  const morePeople = page.getByRole("button", { name: "Load more people" });
+  const moreRoles = page.getByRole("button", { name: "Load more roles" });
+  await expect(morePeople).toBeVisible();
+  await expect(moreRoles).toBeVisible();
+
+  await page
+    .getByRole("searchbox", { name: "Find people, roles or resources" })
+    .fill("report");
+  try {
+    await searchStarted.promise;
+    await expect(
+      page.getByText("Quarterly report", { exact: false }),
+    ).toBeVisible();
+    await expect(morePeople).toBeHidden({ timeout: 1_000 });
+    await expect(moreRoles).toBeHidden();
+  } finally {
+    releaseSearch.resolve(undefined);
+  }
+
+  await morePeople.click();
+  await expect(morePeople).toBeHidden();
+  expect(pages).toEqual([{ search: "report", after: "report-users" }]);
+});
+
+test("access map drops denied data and ignores replies from an invalidated scope", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  const searchStarted = Promise.withResolvers<undefined>();
+  const releaseSearch = Promise.withResolvers<undefined>();
+  const searchSettled = Promise.withResolvers<undefined>();
+  let graphResponse: "normal" | "delayed" | "FORBIDDEN" | "UNAUTHENTICATED" =
+    "normal";
+  await page.route("**/graphql", async (route) => {
+    const { query } = graphQL(route.request().postDataJSON());
+    if (query.includes("query AccessMapProjectNames"))
+      return route.fulfill({
+        json: { errors: [{ extensions: { code: "FORBIDDEN" } }] },
+      });
+    if (!query.includes("accessGraph(search:")) return route.fallback();
+
+    if (graphResponse === "normal") return route.fallback();
+    if (graphResponse !== "delayed")
+      return route.fulfill({
+        json: {
+          errors: [
+            {
+              message: "Internal directory refusal",
+              extensions: { code: graphResponse },
+            },
+          ],
+        },
+      });
+
+    searchStarted.resolve(undefined);
+    await releaseSearch.promise;
+    try {
+      await route.fulfill({
+        json: {
+          data: {
+            administration: {
+              accessGraph: {
+                nodes: [
+                  {
+                    id: "document:delayed",
+                    label: "Previous access scope",
+                    kind: "document",
+                    resourceId: "delayed",
+                  },
+                ],
+                edges: [],
+                truncated: false,
+              },
+              users: { items: [], after: null },
+              roles: { items: [], after: null },
+            },
+          },
+        },
+      });
+    } finally {
+      searchSettled.resolve(undefined);
+    }
+  });
+
+  await page.goto("/settings/sso#permissions");
+  const open = page.getByRole("button", { name: /Manage roles and people/ });
+  const map = page.getByRole("region", { name: "Access map" });
+  const report = map.getByRole("group", {
+    name: "Document: Quarterly report",
+    exact: true,
+  });
+  const reload = page.getByRole("button", { name: "Reload access map" });
+  await open.click();
+  await expect(report).toBeVisible();
+
+  for (const [code, feedback] of [
+    ["FORBIDDEN", "Your administrator access does not allow this change."],
+    ["UNAUTHENTICATED", "Your session needs verification."],
+  ] as const) {
+    graphResponse = code;
+    await reload.click();
+    await expect(page.getByRole("alert", { name: "Feedback" })).toContainText(
+      feedback,
+    );
+    await expect(report).toBeHidden();
+
+    graphResponse = "normal";
+    await reload.click();
+    await expect(report).toBeVisible();
+  }
+
+  graphResponse = "delayed";
+  await page
+    .getByRole("searchbox", { name: "Find people, roles or resources" })
+    .fill("delayed");
+  try {
+    await searchStarted.promise;
+    await report.click();
+    const editor = page.getByRole("dialog", {
+      name: "Access for Quarterly report",
+    });
+    await expect(editor).toBeVisible();
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("pengolo-access-invalidated")),
+    );
+    await expect(editor).toBeHidden();
+    await expect(map).toBeHidden();
+  } finally {
+    graphResponse = "normal";
+    releaseSearch.resolve(undefined);
+  }
+  await searchSettled.promise;
+  await open.click();
+  await expect(report).toBeVisible();
+  await expect(page.getByText("Previous access scope")).toBeHidden();
+});
+
+test("saved policies discard denied and superseded scope data", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  const delayedRequest = Promise.withResolvers<undefined>();
+  const releaseDelayed = Promise.withResolvers<undefined>();
+  const delayedSettled = Promise.withResolvers<undefined>();
+  let response: "normal" | "denied" | "delayed" | "current" = "normal";
+  await page.route("**/graphql", async (route) => {
+    const { query } = graphQL(route.request().postDataJSON());
+    if (!query.includes("cedarPolicies {")) return route.fallback();
+
+    if (response === "denied")
+      return route.fulfill({
+        json: { errors: [{ extensions: { code: "FORBIDDEN" } }] },
+      });
+
+    const id = {
+      normal: "private-hours",
+      delayed: "previous-scope-policy",
+      current: "current-scope-policy",
+    }[response];
+    const reply = () =>
+      route.fulfill({
+        json: {
+          data: {
+            administration: {
+              cedarPolicies: [
+                {
+                  id,
+                  content: `// ${id}\nforbid(principal, action, resource);`,
+                  active: true,
+                },
+              ],
+            },
+          },
+        },
+      });
+
+    if (response !== "delayed") return reply();
+    delayedRequest.resolve(undefined);
+    await releaseDelayed.promise;
+    try {
+      await reply();
+    } finally {
+      delayedSettled.resolve(undefined);
+    }
+  });
+
+  await page.goto("/settings/sso#permissions");
+  const showRules = page.getByRole("button", {
+    name: /Set general access rules/,
+  });
+  const back = page.getByRole("button", { name: "All permission options" });
+  const savedRules = page.getByRole("heading", { name: "Saved rules" });
+  await showRules.click();
+  await expect(savedRules).toBeVisible();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const source = page.locator("#cedar-code");
+  await expect(source).toHaveValue(/private-hours/);
+
+  response = "denied";
+  await back.click();
+  await showRules.click();
+  await expect(page.getByRole("alert", { name: "Feedback" })).toContainText(
+    "Your administrator access does not allow this change.",
+  );
+  await expect(savedRules).toBeHidden();
+  await page.getByRole("button", { name: "Cedar code" }).click();
+  await expect(source).toHaveValue("");
+
+  response = "delayed";
+  await back.click();
+  await showRules.click();
+  try {
+    await delayedRequest.promise;
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("pengolo-access-invalidated")),
+    );
+    await expect(showRules).toBeVisible();
+  } finally {
+    response = "current";
+    releaseDelayed.resolve(undefined);
+  }
+  await delayedSettled.promise;
+  await showRules.click();
+  await expect(
+    page.getByText("current-scope-policy", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("previous-scope-policy", { exact: false }),
+  ).toBeHidden();
+});
+
+const mockPermissionImport = async (
+  page: Page,
+  importsEnabled: () => boolean = () => true,
+) => {
+  await mockDashboard(page);
+  await page.route("**/graphql", (route) => {
+    const { query } = graphQL(route.request().postDataJSON());
+    if (!query.includes("permission_import: permissionImport"))
+      return route.fallback();
+    return route.fulfill({
+      json: {
+        data: {
+          administration: {
+            ssoSettings: {
+              organization_name: "Galadril",
+              passkey_mfa: false,
+              permission_import: importsEnabled(),
+              connections: [
+                {
+                  connection_id: "research",
+                  domain: "research.example.test",
+                  enabled: true,
+                },
+                {
+                  connection_id: "operations",
+                  domain: "operations.example.test",
+                  enabled: true,
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+  });
+};
+
+const openPermissionImport = async (page: Page) => {
+  await page.goto("/settings/sso#permissions");
+  await page
+    .getByRole("button", { name: /Import permissions automatically/ })
+    .click();
+};
+
+test("permission synchronization edits a saved connection without changing its saved draft", async ({
+  page,
+}) => {
+  await mockPermissionImport(page);
+  const saved = {
+    connectionId: "research",
+    claim: "raw.research_groups",
+    enabled: true,
+    mappings: [{ externalGroup: "Research team", roleName: "analyst" }],
+  };
+  const writes: unknown[] = [];
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("configureRoleSync")) {
+      writes.push(variables.configuration);
+      return route.fulfill({
+        json: { data: { administration: { configureRoleSync: true } } },
+      });
+    }
+    if (!query.includes("roleSyncConfigurations")) return route.fallback();
+    return route.fulfill({
+      json: {
+        data: {
+          administration: {
+            roleSyncConfigurations: [saved],
+            roles: {
+              items: [{ roleName: "analyst", displayName: "Analyst" }],
+              after: null,
+            },
+            users: { items: [], after: null },
+          },
+        },
+      },
+    });
+  });
+
+  await openPermissionImport(page);
+  const connection = page.getByRole("combobox", {
+    name: "Company sign-in connection",
+  });
+  const selectConnection = async (domain: string) => {
+    await connection.click();
+    await page.getByRole("option", { name: domain }).click();
+    await expect(page.getByRole("listbox")).toBeHidden({ timeout: 3_000 });
+  };
+  await selectConnection("research.example.test");
+  await page.getByText("Provider attribute · advanced").click();
+  const claim = page.getByRole("textbox", { name: "Group attribute" });
+  await expect(claim).toHaveValue("raw.research_groups");
+  await claim.fill("raw.unsaved");
+
+  await selectConnection("operations.example.test");
+  await expect(claim).toHaveValue("raw.groups");
+  await selectConnection("research.example.test");
+  await expect(claim).toHaveValue("raw.research_groups");
+
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Company group" }),
+  ).toHaveValue("Research team");
+  await page
+    .getByRole("textbox", { name: "Company group" })
+    .fill("Research leads");
+  await page.getByRole("button", { name: "Review matches" }).click();
+  await page.getByRole("button", { name: "Save synchronization" }).click();
+  await expect(
+    page.getByRole("status", { name: "Administration feedback" }),
+  ).toContainText("Company role synchronization saved.");
+  expect(writes).toEqual([
+    {
+      ...saved,
+      mappings: [{ externalGroup: "Research leads", roleName: "analyst" }],
+    },
+  ]);
+
+  await selectConnection("operations.example.test");
+  await selectConnection("research.example.test");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Company group" }),
+  ).toHaveValue("Research leads");
+});
+
+test("permission import reports a partial result and keeps the reviewed input for correction", async ({
+  page,
+}) => {
+  await mockPermissionImport(page);
+  const writes: unknown[] = [];
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("importPermissions(manifest:")) {
+      writes.push(variables.manifest);
+      return route.fulfill({
+        json: {
+          data: {
+            administration: {
+              importPermissions: { applied: 1, complete: false, failedAt: 1 },
+            },
+          },
+        },
+      });
+    }
+    if (!query.includes("roleSyncConfigurations")) return route.fallback();
+    return route.fulfill({
+      json: {
+        data: {
+          administration: {
+            roleSyncConfigurations: [],
+            roles: { items: [], after: null },
+            users: { items: [], after: null },
+          },
+        },
+      },
+    });
+  });
+  const changes = [
+    { user: "lex", role: "analyst", enabled: true },
+    { user: "blair", role: "analyst", enabled: false },
+  ];
+  const code = JSON.stringify({
+    version: 1,
+    operations: changes.map((change) => ({
+      kind: "role_assignment",
+      ...change,
+    })),
+  });
+  await openPermissionImport(page);
+  await page.getByRole("button", { name: "Code", exact: true }).click();
+  const manifest = page.getByRole("textbox", { name: "Permission manifest" });
+  await manifest.fill(code);
+  await page.getByRole("button", { name: "Review changes" }).click();
+  const review = page.getByRole("dialog", {
+    name: "Apply these access changes?",
+  });
+  await expect(review).toBeVisible();
+  expect(writes).toEqual([]);
+  await review.getByRole("button", { name: "Confirm" }).click();
+  await expect(review).toBeHidden();
+  await expect(page.getByRole("alert", { name: "Feedback" })).toContainText(
+    "1 changes applied; change 2 could not be applied. Earlier changes remain applied.",
+  );
+  await expect(manifest).toHaveValue(code);
+  expect(writes).toEqual([
+    {
+      version: 1,
+      operations: changes.map((roleAssignment) => ({ roleAssignment })),
+    },
+  ]);
+});
+
+test("permission import leaves an invalidated configuration and forgets its previous cursor", async ({
+  page,
+}) => {
+  await mockPermissionImport(page);
+  const loadStarted = Promise.withResolvers<undefined>();
+  const releaseLoad = Promise.withResolvers<undefined>();
+  const loadSettled = Promise.withResolvers<undefined>();
+  let pageCursor = "previous-people";
+  await page.route("**/graphql", async (route) => {
+    const { query } = graphQL(route.request().postDataJSON());
+    if (!query.includes("roleSyncConfigurations")) return route.fallback();
+
+    const cursor = pageCursor;
+    if (cursor === "previous-people") {
+      loadStarted.resolve(undefined);
+      await releaseLoad.promise;
+    }
+    try {
+      await route.fulfill({
+        json: {
+          data: {
+            administration: {
+              roleSyncConfigurations: [],
+              roles: { items: [], after: null },
+              users: { items: [], after: cursor || null },
+            },
+          },
+        },
+      });
+    } finally {
+      if (cursor === "previous-people") loadSettled.resolve(undefined);
+    }
+  });
+
+  await openPermissionImport(page);
+  const enter = page.getByRole("button", {
+    name: /Import permissions automatically/,
+  });
+  try {
+    await loadStarted.promise;
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("pengolo-access-invalidated")),
+    );
+    await expect(enter).toBeVisible({ timeout: 1_000 });
+  } finally {
+    releaseLoad.resolve(undefined);
+  }
+  await loadSettled.promise;
+
+  pageCursor = "";
+  await enter.click();
+  const code = page.getByRole("button", { name: "Code", exact: true });
+  await code.click();
+  const manifest = page.getByRole("textbox", { name: "Permission manifest" });
+  await manifest.fill("draft from the previous authority");
+  await expect(
+    page.getByRole("button", { name: "Load more people" }),
+  ).toBeHidden();
+
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("pengolo-access-invalidated")),
+  );
+  await expect(enter).toBeVisible();
+  await enter.click();
+  await code.click();
+  await expect(manifest).toHaveValue("");
+});
+
+const configurationDirectory = {
+  roleSyncConfigurations: [],
+  roles: {
+    items: [{ roleName: "analyst", displayName: "Analyst" }],
+    after: null,
+  },
+  users: {
+    items: [{ userId: "alex", displayName: "Alex Fixture", isActive: true }],
+    after: "more-import-people",
+  },
+};
+
+test("permission import preserves its visual draft on a transient directory error and closes it on refusal", async ({
+  page,
+}) => {
+  await mockPermissionImport(page);
+  const cursors: unknown[] = [];
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("roleSyncConfigurations"))
+      return route.fulfill({
+        json: { data: { administration: configurationDirectory } },
+      });
+    if (!query.includes("users(search:") || !variables.after)
+      return route.fallback();
+
+    cursors.push(variables.after);
+    return route.fulfill({
+      json: {
+        errors: [
+          {
+            extensions: {
+              code: cursors.length === 1 ? "UNAVAILABLE" : "FORBIDDEN",
+            },
+          },
+        ],
+      },
+    });
+  });
+
+  await openPermissionImport(page);
+  const morePeople = page.getByRole("button", { name: "Load more people" });
+  await expect(morePeople).toBeVisible();
+  await page.getByRole("button", { name: /Assign a role/ }).click();
+  const person = page.getByRole("combobox", { name: "Person" });
+  await person.click();
+  await page.getByRole("option", { name: "Alex Fixture" }).click();
+  const role = page.getByRole("combobox", { name: "Role", exact: true });
+  await role.click();
+  await page.getByRole("option", { name: "Analyst" }).click();
+  await expect(
+    page.getByRole("button", { name: "Review changes" }),
+  ).toBeEnabled();
+
+  const feedback = page.getByRole("alert", { name: "Feedback" });
+  await morePeople.click();
+  await expect(feedback).toHaveText("More people could not be loaded.");
+  await expect(person).toContainText("Alex Fixture");
+  await expect(role).toContainText("Analyst");
+  await expect(morePeople).toBeVisible();
+
+  await morePeople.click();
+  await expect(feedback).toContainText(
+    "Your administrator access does not allow this change.",
+  );
+  const enter = page.getByRole("button", {
+    name: /Import permissions automatically/,
+  });
+  await expect(enter).toBeVisible({ timeout: 1_000 });
+  await expect(person).toBeHidden();
+  expect(cursors).toEqual(["more-import-people", "more-import-people"]);
+
+  await enter.click();
+  await expect(morePeople).toBeVisible();
+  await expect(person).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Review changes" }),
+  ).toBeDisabled();
+});
+
+test("permission import sends a reviewed manifest only on confirmation and offers a retry after transport failure", async ({
+  page,
+}) => {
+  await mockPermissionImport(page);
+  const writes: unknown[] = [];
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("roleSyncConfigurations"))
+      return route.fulfill({
+        json: { data: { administration: configurationDirectory } },
+      });
+    if (!query.includes("importPermissions(manifest:")) return route.fallback();
+
+    writes.push(variables.manifest);
+    return writes.length === 1
+      ? route.fulfill({ status: 503 })
+      : route.fulfill({
+          json: {
+            data: {
+              administration: {
+                importPermissions: {
+                  applied: 1,
+                  complete: true,
+                  failedAt: null,
+                },
+              },
+            },
+          },
+        });
+  });
+
+  await openPermissionImport(page);
+  await page.getByRole("button", { name: "Code", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Permission manifest" });
+  const review = page.getByRole("button", { name: "Review changes" });
+  await editor.fill('{"version":2,"operations":[]}');
+  await review.click();
+  await expect(page.getByRole("alert", { name: "Feedback" })).toContainText(
+    "Complete each permission change or correct the configuration",
+  );
+  expect(writes).toEqual([]);
+
+  const roleAssignment = { user: "alex", role: "analyst", enabled: true };
+  const manifest = JSON.stringify({
+    version: 1,
+    operations: [{ kind: "role_assignment", ...roleAssignment }],
+  });
+  const dialog = page.getByRole("dialog", {
+    name: "Apply these access changes?",
+  });
+  await editor.fill(manifest);
+  await review.click();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(editor).toHaveValue(manifest);
+  expect(writes).toEqual([]);
+
+  const approved = { version: 1, operations: [{ roleAssignment }] };
+  await review.click();
+  const confirm = dialog.getByRole("button", { name: "Confirm" });
+  await confirm.click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "The permission configuration could not be imported.",
+    { timeout: 3_000 },
+  );
+  await expect(dialog).toBeVisible();
+  expect(writes).toEqual([approved]);
+
+  await confirm.click();
+  await expect(dialog).toBeHidden();
+  await expect(
+    page.getByRole("status", { name: "Administration feedback" }),
+  ).toHaveText("1 access changes applied.");
+  expect(writes).toEqual([approved, approved]);
+});
+
+test("permission import settings change only after confirmation and refresh from the server", async ({
+  page,
+}) => {
+  let enabled = true;
+  await mockPermissionImport(page, () => enabled);
+  const writes: unknown[] = [];
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("roleSyncConfigurations"))
+      return route.fulfill({
+        json: { data: { administration: configurationDirectory } },
+      });
+    if (!query.includes("setPermissionImport(")) return route.fallback();
+
+    writes.push(variables.enabled);
+    enabled = variables.enabled === true;
+    return route.fulfill({
+      json: { data: { administration: { setPermissionImport: true } } },
+    });
+  });
+
+  await openPermissionImport(page);
+  const allow = page.getByRole("checkbox", {
+    name: "Allow permission imports",
+  });
+  await expect(allow).toBeChecked();
+  await allow.click();
+  const disable = page.getByRole("dialog", {
+    name: "Turn off permission imports?",
+  });
+  await disable.getByRole("button", { name: "Cancel" }).click();
+  await expect(allow).toBeChecked();
+  expect(writes).toEqual([]);
+
+  await allow.click();
+  await disable.getByRole("button", { name: "Confirm" }).click();
+  await expect(allow).not.toBeChecked();
+  await expect(
+    page.getByRole("status", { name: "Administration feedback" }),
+  ).toContainText(
+    "Permission import disabled. Existing access stays in place.",
+  );
+
+  await allow.click();
+  const enable = page.getByRole("dialog", {
+    name: "Allow permission imports?",
+  });
+  await enable.getByRole("button", { name: "Confirm" }).click();
+  await expect(allow).toBeChecked();
+  await expect(
+    page.getByRole("status", { name: "Administration feedback" }),
+  ).toContainText("Permission import enabled for your organization.");
+  expect(writes).toEqual([false, true]);
 });
 
 test("Pengolo row actions, project editing and tool menus preserve their contracts", async ({

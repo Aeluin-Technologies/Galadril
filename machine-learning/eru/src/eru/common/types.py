@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import unicodedata
+from collections.abc import Set
 from typing import Protocol
 
 from pydantic import BaseModel, Field, JsonValue
@@ -14,6 +16,52 @@ class EntityMention(BaseModel):
     start_char: int
     end_char: int
     score: float
+
+    def matches_source(self, source_text: str) -> bool:
+        """Check that the half-open character span copies nonblank source text."""
+        return (
+            0 <= self.start_char < self.end_char <= len(source_text)
+            and self.end_char - self.start_char == len(self.text)
+            and not self.text.isspace()
+            and source_text.startswith(
+                self.text, self.start_char, self.end_char
+            )
+        )
+
+
+def _continues_word(character: str) -> bool:
+    return (
+        character.isalnum()
+        or character == "_"
+        or unicodedata.category(character).startswith("M")
+    )
+
+
+def _contains_delimited_mention(source_text: str, mention: str) -> bool:
+    """Find an exact additional mention without matching inside a word."""
+    if not mention or mention.isspace():
+        return False
+
+    left_delimiter_required = _continues_word(mention[0])
+    right_delimiter_required = _continues_word(mention[-1])
+    start = source_text.find(mention)
+    while start >= 0:
+        end = start + len(mention)
+        has_left_delimiter = (
+            not left_delimiter_required
+            or start == 0
+            or not _continues_word(source_text[start - 1])
+        )
+        has_right_delimiter = (
+            not right_delimiter_required
+            or end == len(source_text)
+            or not _continues_word(source_text[end])
+        )
+        if has_left_delimiter and has_right_delimiter:
+            return True
+        start = source_text.find(mention, start + 1)
+
+    return False
 
 
 class ExtractedCandidate(BaseModel):
@@ -37,6 +85,35 @@ class ReferenceResolution(BaseModel):
     """Wrapper containing identified reference clusters."""
 
     clusters: list[ReferenceCluster]
+
+    def grounded_mentions(
+        self, source_text: str, extracted_mentions: Set[str]
+    ) -> set[str] | None:
+        """Corroborate proposed mention strings against the source.
+
+        Args:
+            source_text: The document supplied to extraction and resolution.
+            extracted_mentions: Text copied from verified extraction spans.
+
+        Returns:
+            The extracted texts and any additional copied cluster members, or
+            ``None`` if a representative lacks an extraction span or a member
+            has no delimited occurrence in the source. Lexical corroboration
+            does not disambiguate repeated names or establish shared identity.
+        """
+        grounded = set(extracted_mentions)
+        for cluster in self.clusters:
+            if cluster.canonical_mention not in extracted_mentions:
+                return None
+
+            for mention in cluster.mentions:
+                if mention in grounded:
+                    continue
+                if not _contains_delimited_mention(source_text, mention):
+                    return None
+                grounded.add(mention)
+
+        return grounded
 
 
 class SemanticEntity(BaseModel):

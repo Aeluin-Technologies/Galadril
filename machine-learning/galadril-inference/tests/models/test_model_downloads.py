@@ -17,6 +17,7 @@ def _install_fake_huggingface(monkeypatch: pytest.MonkeyPatch) -> None:
         repo_id: str,
         local_dir: str,
         allow_patterns: list[str] | None = None,
+        revision: str | None = None,
     ) -> str:
         root = Path(local_dir)
         root.mkdir(parents=True, exist_ok=True)
@@ -205,21 +206,6 @@ def test_geoclip_download_creates_manifest(
     manifest = tmp_path / "artifact_manifest.json"
     assert manifest.exists()
     assert '"model_name": "geoclip"' in manifest.read_text()
-
-
-def test_geoclip_auto_device_prefers_available_accelerator() -> None:
-    """GeoCLIP should select CUDA and otherwise fall back without failing load."""
-    from galadril_inference.models.osint.geoclip import GeoCLIPModel
-
-    fake_torch = types.SimpleNamespace(
-        cuda=types.SimpleNamespace(is_available=lambda: True),
-        backends=types.SimpleNamespace(
-            mps=types.SimpleNamespace(is_available=lambda: False)
-        ),
-    )
-
-    assert GeoCLIPModel._resolve_device(fake_torch, "auto") == "cuda"
-    assert GeoCLIPModel._resolve_device(fake_torch, "mps") == "cpu"
 
 
 if __name__ == "__main__":

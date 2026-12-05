@@ -2,12 +2,21 @@
 
 import asyncio
 import json
+import os
 import tempfile
 import unittest
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from time import tzset
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import httpx
+from galadril_pipeline.config import PipelineStep, StepType
+from galadril_pipeline.events import PipelineCommand
+from galadril_pipeline.telemetry_contract import VisionResourceClass
+from galadril_plugins import PluginScope
 from galadril_plugins.utils.mime import compose_reply, parse_message
 from galadril_plugins.utils.models import (
     ConnectionInput,
@@ -19,9 +28,51 @@ from galadril_plugins.utils.models import (
 from galadril_plugins.utils.service import MailService, Operation, create_app
 from galadril_plugins.utils.store import MailError, MailStore
 from galadril_plugins.utils.transport import MailTransport
-from pydantic import SecretStr, ValidationError
+from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 
 from plugins.tests.json_assertions import json_at
+
+_JSON = TypeAdapter(JsonValue)
+
+
+def _messages(value: JsonValue) -> list[JsonValue]:
+    messages = json_at(value, "messages")
+    if not isinstance(messages, list):
+        raise AssertionError("Expected a message list")
+    return messages
+
+
+class _RecordingTransport(MailTransport):
+    def __init__(self) -> None:
+        super().__init__()
+        self.deliveries: list[tuple[str, ...]] = []
+
+    def send(
+        self,
+        config: ConnectionInput,
+        credentials: Credentials,
+        recipients: tuple[str, ...],
+        raw: bytes,
+    ) -> None:
+        self.deliveries.append(recipients)
+
+
+@asynccontextmanager
+async def _history_http(
+    handler: Callable[[httpx.Request], httpx.Response],
+) -> AsyncGenerator[None]:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler)
+    ) as client:
+
+        @asynccontextmanager
+        async def open_client(
+            _service: MailService,
+        ) -> AsyncGenerator[httpx.AsyncClient]:
+            yield client
+
+        with patch.object(MailService, "http", new=open_client):
+            yield
 
 
 class History(unittest.TestCase):
@@ -38,13 +89,12 @@ class History(unittest.TestCase):
             imap_host="imap.example.org",
             smtp_host="smtp.example.org",
         )
-        self.account = str(
-            self.store.create(
-                self.owner,
-                self.config,
-                Credentials(username="me", password=SecretStr("private")),
-            )["id"]
+        mailbox = self.store.create(
+            self.owner,
+            self.config,
+            Credentials(username="me", password=SecretStr("private")),
         )
+        self.account = json_at(mailbox, "id", expected=str)
         self.message = parse_message(
             b"From: sender@example.org\r\nTo: me@example.org\r\nMessage-ID: <source@example.org>\r\nSubject: Question\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nQuestion\r\n--x\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=note.txt\r\n\r\nPrivate attachment\r\n--x--"
         )
@@ -116,7 +166,7 @@ class History(unittest.TestCase):
             ):
                 draft = await service.pipeline_compose(request)
                 replay = await service.pipeline_compose(request)
-                identifier = str(draft["id"])
+                identifier = json_at(draft, "id", expected=str)
                 self.assertEqual(replay["id"], identifier)
                 self.assertNotIn("T25l", json.dumps(draft))
                 self.assertNotIn("VHdv", json.dumps(replay))
@@ -153,7 +203,7 @@ class History(unittest.TestCase):
         self,
     ) -> None:
         async def run() -> None:
-            transport = MagicMock(spec=MailTransport)
+            transport = _RecordingTransport()
             service = MailService(
                 self.store, transport, "k" * 48, "http://scribe", {}
             )
@@ -175,19 +225,22 @@ class History(unittest.TestCase):
                         Operation(
                             operation=operation,
                             account=self.account,
-                            draft=draft["id"],
-                            revision=draft["revision"],
+                            draft=json_at(draft, "id", expected=str),
+                            revision=json_at(draft, "revision", expected=int),
                         ),
                         delegated=True,
                     )
             self.assertEqual(
-                self.store.draft(self.owner, self.account, draft["id"])[
-                    "status"
-                ],
+                self.store.draft(
+                    self.owner, self.account, json_at(draft, "id", expected=str)
+                )["status"],
                 "draft",
             )
             self.store.approve(
-                self.owner, self.account, draft["id"], draft["revision"]
+                self.owner,
+                self.account,
+                json_at(draft, "id", expected=str),
+                json_at(draft, "revision", expected=int),
             )
             with self.assertRaisesRegex(MailError, "FORBIDDEN"):
                 await service.operate(
@@ -195,18 +248,18 @@ class History(unittest.TestCase):
                     Operation(
                         operation="send",
                         account=self.account,
-                        draft=draft["id"],
-                        revision=draft["revision"],
+                        draft=json_at(draft, "id", expected=str),
+                        revision=json_at(draft, "revision", expected=int),
                     ),
                     delegated=True,
                 )
             self.assertEqual(
-                self.store.draft(self.owner, self.account, draft["id"])[
-                    "status"
-                ],
+                self.store.draft(
+                    self.owner, self.account, json_at(draft, "id", expected=str)
+                )["status"],
                 "approved",
             )
-            transport.send.assert_not_called()
+            self.assertEqual(transport.deliveries, [])
 
         asyncio.run(run())
 
@@ -221,7 +274,7 @@ class History(unittest.TestCase):
 
         async def run() -> None:
             self.store.mark_ingested(self.owner, self.account, self.message_id)
-            transport = MagicMock(spec=MailTransport)
+            transport = _RecordingTransport()
             service = MailService(
                 self.store, transport, "k" * 48, "http://scribe", {}
             )
@@ -267,25 +320,22 @@ class History(unittest.TestCase):
                 ),
                 patch.object(MailService, "authorize", new=AsyncMock()),
             ):
-                async with httpx.AsyncClient(
-                    transport=httpx.MockTransport(decide)
-                ) as client:
-                    service._http = client
+                async with _history_http(decide):
                     decision = await service.pipeline_decide(request)
                     self.assertEqual(decision["status"], "not_required")
                     self.assertEqual(
                         await service.pipeline_decide(request), decision
                     )
                     output = PipelineMail(
-                        **request.model_dump(
-                            exclude={
-                                "instructions",
-                                "model_alias",
-                                "include_attachments",
-                                "decision_id",
-                            }
+                        tenant=request.tenant,
+                        pipeline_id=request.pipeline_id,
+                        revision_id=request.revision_id,
+                        account_id=request.account_id,
+                        email_id=request.email_id,
+                        draft_id=request.draft_id,
+                        decision_id=json_at(
+                            decision, "decision_id", expected=str
                         ),
-                        decision_id=decision["decision_id"],
                     )
                     self.assertEqual(
                         await service.pipeline_reply(output),
@@ -297,7 +347,7 @@ class History(unittest.TestCase):
                         )
             self.assertEqual(calls, ["/utils/draft"])
             self.assertEqual(self.store.drafts(self.owner, self.account), [])
-            transport.send.assert_not_called()
+            self.assertEqual(transport.deliveries, [])
 
         asyncio.run(run())
 
@@ -312,7 +362,7 @@ class History(unittest.TestCase):
 
         async def run() -> None:
             self.store.mark_ingested(self.owner, self.account, self.message_id)
-            transport = MagicMock(spec=MailTransport)
+            transport = _RecordingTransport()
             service = MailService(
                 self.store, transport, "k" * 48, "http://scribe", {}
             )
@@ -343,21 +393,18 @@ class History(unittest.TestCase):
                 ),
                 patch.object(MailService, "authorize", new=AsyncMock()),
             ):
-                async with httpx.AsyncClient(
-                    transport=httpx.MockTransport(
-                        lambda request: httpx.Response(
-                            200,
-                            json={
-                                "should_reply": True,
-                                "body": "A useful answer",
-                                "summary": "Question",
-                                "category": "support",
-                                "model": "local",
-                            },
-                        )
+                async with _history_http(
+                    lambda request: httpx.Response(
+                        200,
+                        json={
+                            "should_reply": True,
+                            "body": "A useful answer",
+                            "summary": "Question",
+                            "category": "support",
+                            "model": "local",
+                        },
                     )
-                ) as client:
-                    service._http = client
+                ):
                     decision = await service.pipeline_decide(request)
                     output = PipelineMail(
                         tenant=self.owner.tenant,
@@ -365,8 +412,10 @@ class History(unittest.TestCase):
                         revision_id="a" * 32,
                         account_id=self.account,
                         email_id=self.message_id,
-                        draft_id=decision["id"],
-                        decision_id=decision["decision_id"],
+                        draft_id=json_at(decision, "id", expected=str),
+                        decision_id=json_at(
+                            decision, "decision_id", expected=str
+                        ),
                     )
                     with self.assertRaisesRegex(MailError, "FORBIDDEN"):
                         await service.pipeline_reply(
@@ -376,14 +425,19 @@ class History(unittest.TestCase):
                         await service.pipeline_reply(
                             output.model_copy(update={"decision_id": "f" * 64})
                         )
-                    self.assertEqual(
-                        await service.pipeline_reply(output), {"status": "sent"}
+                    outcomes = await asyncio.gather(
+                        service.pipeline_reply(output),
+                        service.pipeline_reply(output),
+                    )
+                    self.assertCountEqual(
+                        outcomes,
+                        [{"status": "sent"}, {"status": "already_processed"}],
                     )
                     self.assertEqual(
                         await service.pipeline_reply(output),
                         {"status": "already_processed"},
                     )
-            transport.send.assert_called_once()
+            self.assertEqual(transport.deliveries, [("sender@example.org",)])
 
         asyncio.run(run())
 
@@ -439,16 +493,26 @@ class History(unittest.TestCase):
             json_at(draft["content"], "reply_source"),
             {"account": self.account, "message": self.message_id},
         )
-        self.store.approve(writer, self.account, draft["id"], draft["revision"])
+        self.store.approve(
+            writer,
+            self.account,
+            json_at(draft, "id", expected=str),
+            json_at(draft, "revision", expected=int),
+        )
         self.store.grant(
             self.owner, self.account, "writer", ("use", "approve", "send")
         )
         with self.assertRaises(MailError):
             self.store.claim_send(
-                writer, self.account, draft["id"], draft["revision"]
+                writer,
+                self.account,
+                json_at(draft, "id", expected=str),
+                json_at(draft, "revision", expected=int),
             )
         self.assertEqual(
-            self.store.draft(self.owner, self.account, draft["id"])["status"],
+            self.store.draft(
+                self.owner, self.account, json_at(draft, "id", expected=str)
+            )["status"],
             "approved",
         )
         with self.assertRaises(MailError):
@@ -567,10 +631,16 @@ class History(unittest.TestCase):
                             status == 200
                             and operation["operation"] == "attachment"
                         ):
+                            payload = _JSON.validate_json(response.content)
+                            if not isinstance(payload, dict):
+                                self.fail(
+                                    "Attachment response must be an object"
+                                )
                             self.assertIn(
-                                "Private attachment", response.json()["text"]
+                                "Private attachment",
+                                json_at(payload, "text", expected=str),
                             )
-                            self.assertNotIn("content", response.json())
+                            self.assertNotIn("content", payload)
                 with self.assertRaises(ValidationError):
                     Operation(
                         operation="attachment",
@@ -585,7 +655,6 @@ class History(unittest.TestCase):
         self,
     ) -> None:
         import base64
-        import json
 
         from galadril_plugins.utils.models import Attachment
 
@@ -611,7 +680,12 @@ class History(unittest.TestCase):
                 calls.append(request.url.path)
                 self.assertEqual(request.headers["x-utils-key"], "k" * 48)
                 self.assertEqual(
-                    json.loads(request.content)["mime"], "application/pdf"
+                    json_at(
+                        _JSON.validate_json(request.content),
+                        "mime",
+                        expected=str,
+                    ),
+                    "application/pdf",
                 )
                 return httpx.Response(
                     200,
@@ -625,10 +699,7 @@ class History(unittest.TestCase):
             service = MailService(
                 self.store, MailTransport(), "k" * 48, "http://scribe", {}
             )
-            async with httpx.AsyncClient(
-                transport=httpx.MockTransport(parse)
-            ) as client:
-                service._http = client
+            async with _history_http(parse):
                 result = await service.attachment_text(
                     self.owner, self.account, key, 0
                 )
@@ -658,9 +729,19 @@ class History(unittest.TestCase):
             )
             self.assertIn(
                 "Private attachment",
-                json_at(result["messages"], 0, "attachments", 0, "text"),
+                json_at(
+                    result,
+                    "messages",
+                    0,
+                    "attachments",
+                    0,
+                    "text",
+                    expected=str,
+                ),
             )
-            self.assertEqual(len(result["snapshot_id"]), 64)
+            self.assertEqual(
+                len(json_at(result, "snapshot_id", expected=str)), 64
+            )
             self.assertEqual(self.store.drafts(self.owner, self.account), [])
 
         asyncio.run(run())
@@ -695,17 +776,20 @@ class History(unittest.TestCase):
             reply = "Please contact private@example.org."
 
             def draft(request: httpx.Request) -> httpx.Response:
-                context = json.loads(json.loads(request.content)["message"])
+                request_body = _JSON.validate_json(request.content)
+                context = _JSON.validate_json(
+                    json_at(request_body, "message", expected=str)
+                )
                 self.assertEqual(
-                    [message["body"] for message in context["messages"]],
+                    [
+                        json_at(message, "body", expected=str)
+                        for message in _messages(context)
+                    ],
                     ["Question", "Previous question"],
                 )
                 return httpx.Response(200, json={"body": reply})
 
-            async with httpx.AsyncClient(
-                transport=httpx.MockTransport(draft)
-            ) as client:
-                service._http = client
+            async with _history_http(draft):
                 with self.assertRaisesRegex(MailError, "contact address"):
                     await service.generate(
                         self.owner,
@@ -749,7 +833,7 @@ class History(unittest.TestCase):
             self.store.approve_automatic(
                 self.owner,
                 self.account,
-                str(draft["id"]),
+                json_at(draft, "id", expected=str),
                 self.message,
                 policy=ResponseProfile(
                     model="local",
@@ -758,9 +842,9 @@ class History(unittest.TestCase):
                 ),
             )
         self.assertEqual(
-            self.store.draft(self.owner, self.account, str(draft["id"]))[
-                "status"
-            ],
+            self.store.draft(
+                self.owner, self.account, json_at(draft, "id", expected=str)
+            )["status"],
             "draft",
         )
 
@@ -789,7 +873,10 @@ class History(unittest.TestCase):
         )
         thread = self.store.thread(self.owner, self.account, self.message_id)
         self.assertEqual(
-            [row["message_id"] for row in thread["messages"]],
+            [
+                json_at(row, "message_id", expected=str)
+                for row in _messages(thread)
+            ],
             [self.message.message_id, early.message_id, late.message_id],
         )
 
@@ -833,9 +920,15 @@ class History(unittest.TestCase):
                     self.assertEqual(response.status_code, 200, response.text)
                     self.assertIn(
                         "Private attachment",
-                        response.json()["messages"][0]["attachments"][0][
-                            "text"
-                        ],
+                        json_at(
+                            _JSON.validate_json(response.content),
+                            "messages",
+                            0,
+                            "attachments",
+                            0,
+                            "text",
+                            expected=str,
+                        ),
                     )
                     denied = await client.post(
                         "/pipeline/reply",
@@ -889,21 +982,18 @@ class History(unittest.TestCase):
             service = MailService(
                 self.store, MailTransport(), "k" * 48, "http://scribe", {}
             )
-            async with httpx.AsyncClient(
-                transport=httpx.MockTransport(
-                    lambda request: httpx.Response(
-                        200,
-                        json={
-                            "should_reply": True,
-                            "body": "A different answer",
-                            "summary": "Question",
-                            "category": "support",
-                            "model": "local",
-                        },
-                    )
+            async with _history_http(
+                lambda request: httpx.Response(
+                    200,
+                    json={
+                        "should_reply": True,
+                        "body": "A different answer",
+                        "summary": "Question",
+                        "category": "support",
+                        "model": "local",
+                    },
                 )
-            ) as client:
-                service._http = client
+            ):
                 with self.assertRaises(MailError):
                     await service.generate(
                         self.owner,
@@ -973,15 +1063,16 @@ class History(unittest.TestCase):
             self.assertTrue(
                 json_at(result["messages"], 0, "attachments", 0, "truncated")
             )
-            self.assertEqual(len(result["messages"]), 8)
+            self.assertEqual(len(_messages(result)), 8)
             warnings = result["warnings"]
-            assert isinstance(warnings, list)
+            if not isinstance(warnings, list):
+                self.fail("Context warnings must be a list")
             self.assertIn("partial_thread", warnings)
             self.assertIn("context_truncated", warnings)
             selected = await service.context_snapshot(
                 self.owner, self.account, key, include_thread=False
             )
-            self.assertEqual(len(selected["messages"]), 1)
+            self.assertEqual(len(_messages(selected)), 1)
             self.assertEqual(
                 json_at(selected["messages"], 0, "attachments"), []
             )
@@ -1023,9 +1114,17 @@ class History(unittest.TestCase):
                 self.owner, self.account, key, 0
             )
             second = await service.attachment_text(
-                self.owner, self.account, key, 0, first["next_offset"]
+                self.owner,
+                self.account,
+                key,
+                0,
+                json_at(first, "next_offset", expected=int),
             )
-            self.assertEqual(len(first["text"]) + len(second["text"]), 17000)
+            self.assertEqual(
+                len(json_at(first, "text", expected=str))
+                + len(json_at(second, "text", expected=str)),
+                17000,
+            )
             self.assertEqual(second["next_offset"], 0)
             self.assertEqual(
                 (
@@ -1046,13 +1145,47 @@ class History(unittest.TestCase):
         asyncio.run(run())
 
     def test_naive_message_dates_have_the_same_chronology_as_utc(self) -> None:
-        from galadril_plugins.utils.store import _message_time
-
-        self.assertEqual(
-            _message_time("Mon, 19 Oct 2026 12:00:00"),
-            _message_time("Mon, 19 Oct 2026 12:00:00 +0000"),
+        dates = (
+            ("offset", "Mon, 19 Oct 2026 13:00:00 +0100"),
+            ("after", "Mon, 19 Oct 2026 12:00:01 +0000"),
+            ("naive", "Mon, 19 Oct 2026 12:00:00"),
+            ("before", "Mon, 19 Oct 2026 11:59:59 +0000"),
+            ("invalid", "not a date"),
         )
-        self.assertEqual(_message_time("not a date"), 0.0)
+        for uid, (name, date) in enumerate(dates, start=2):
+            message = self.message.model_copy(
+                update={
+                    "message_id": f"<{name}@example.org>",
+                    "references": self.message.message_id,
+                    "date": date,
+                }
+            )
+            self.store.record_message(
+                self.owner, self.account, "INBOX", 1, uid, message
+            )
+
+        try:
+            with patch.dict(os.environ, {"TZ": "UTC+05"}):
+                tzset()
+                thread = self.store.thread(
+                    self.owner, self.account, self.message_id
+                )
+        finally:
+            tzset()
+        self.assertEqual(
+            [
+                json_at(row, "message_id", expected=str)
+                for row in _messages(thread)
+            ],
+            [
+                self.message.message_id,
+                "<invalid@example.org>",
+                "<before@example.org>",
+                "<offset@example.org>",
+                "<naive@example.org>",
+                "<after@example.org>",
+            ],
+        )
 
     def test_pipeline_service_origin_and_options_cannot_override_trusted_scope(
         self,
@@ -1061,7 +1194,40 @@ class History(unittest.TestCase):
             EmailContextOptions,
             ReplyDecisionOptions,
         )
-        from galadril_plugins.utils.pipeline import _mail_endpoint
+        from galadril_plugins.utils.pipeline import email_reply
+
+        key_file = Path(self.directory.name) / "service-key"
+        key_file.write_text("k" * 48)
+        step = PipelineStep(
+            step="reply",
+            type=StepType.ALGORITHM,
+            capability_id="utils.algorithm.email",
+            capability_version="1.0.0",
+        )
+        scope = PluginScope(self.owner.tenant, "mail", "a" * 32)
+        command = PipelineCommand(
+            correlation_id=uuid4(),
+            pipeline=scope.pipeline_id,
+            tenant_id=scope.tenant_id,
+            step="reply",
+            step_type=StepType.ALGORITHM,
+            resource_class=VisionResourceClass.CPU,
+            payload={
+                "record": {
+                    "raw_payload": {
+                        "metadata": {
+                            "source_kind": "email",
+                            "account_id": self.account,
+                            "email_id": self.message_id,
+                            "message_id": self.message.message_id,
+                            "sender": self.message.sender,
+                            "recipients": list(self.message.recipients),
+                        }
+                    }
+                }
+            },
+        )
+        reply = email_reply(scope, step)
 
         for endpoint in (
             "",
@@ -1071,8 +1237,25 @@ class History(unittest.TestCase):
             "http://example.org?token=private",
             "http://example.org#fragment",
         ):
-            with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
-                _mail_endpoint(endpoint)
+            with (
+                self.subTest(endpoint=endpoint),
+                patch.dict(
+                    os.environ,
+                    {
+                        "UTILS_SERVICE_URL": endpoint,
+                        "UTILS_SERVICE_KEY_FILE": str(key_file),
+                    },
+                ),
+                patch.object(
+                    httpx,
+                    "AsyncClient",
+                    side_effect=AssertionError("Rejected origin opened HTTP"),
+                ),
+                self.assertRaisesRegex(
+                    ValueError, "^Email service deployment unavailable$"
+                ),
+            ):
+                _ = asyncio.run(reply.execute(command, step))
         for contract in (EmailContextOptions, ReplyDecisionOptions):
             with self.assertRaises(ValidationError):
                 contract.model_validate({"tenant": "foreign"})

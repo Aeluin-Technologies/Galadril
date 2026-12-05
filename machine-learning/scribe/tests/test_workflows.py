@@ -4,13 +4,190 @@ import asyncio
 import unittest
 from decimal import Decimal
 
+from galadril_scribe.dependencies import Dependencies, WebSearchBudget
 from galadril_scribe.workflow_execution import ArtifactReader
-from galadril_scribe.workflows import TaskGraph, TaskResult, TaskSpec
+from galadril_scribe.workflows import (
+    TaskGraph,
+    TaskResult,
+    TaskSpec,
+    WorkflowToolset,
+)
 from pydantic import JsonValue
+from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 
 class WorkflowTest(unittest.IsolatedAsyncioTestCase):
+    async def test_parallel_workflow_children_reserve_one_generation_web_budget(
+        self,
+    ) -> None:
+        from collections.abc import AsyncIterator
+
+        import httpx
+        from galadril_pipeline.capabilities import Capability
+        from galadril_scribe.builtin import SecretPolicy
+        from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
+        from galadril_scribe.media import StorageMedia
+        from galadril_scribe.runtime import Runtime, web_search
+        from galadril_scribe.teams import WorkflowSkill
+        from galadril_scribe.workflow_execution import WorkflowExecutor
+        from pydantic import SecretStr
+        from pydantic_ai.messages import (
+            ModelMessage,
+            ModelResponse,
+            TextPart,
+            ToolCallPart,
+            ToolReturnPart,
+        )
+        from pydantic_ai.models.function import (
+            AgentInfo,
+            DeltaToolCall,
+            FunctionModel,
+        )
+
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        dispatched: list[tuple[str, int]] = []
+
+        async def progress(_operation: str) -> None:
+            entered.set()
+            await release.wait()
+
+        async def search(query: str, limit: int) -> str:
+            dispatched.append((query, limit))
+            return "public evidence"
+
+        async def emit(_activity: str) -> None:
+            return None
+
+        async def storage(_key: str, _value: JsonValue | None) -> JsonValue:
+            return None
+
+        def responder(
+            messages: list[ModelMessage], _info: AgentInfo
+        ) -> ModelResponse:
+            for message in messages:
+                for part in message.parts:
+                    if isinstance(part, ToolReturnPart):
+                        return ModelResponse(
+                            parts=[TextPart(part.model_response_str())]
+                        )
+            query = "first" if "Research first" in str(messages) else "second"
+            return ModelResponse(
+                parts=[ToolCallPart("web_search", {"query": query})]
+            )
+
+        async def response_stream(
+            messages: list[ModelMessage], info: AgentInfo
+        ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+            for part in responder(messages, info).parts:
+                if isinstance(part, TextPart):
+                    yield part.content
+                elif isinstance(part, ToolCallPart):
+                    yield {
+                        0: DeltaToolCall(
+                            name=part.tool_name,
+                            json_args=part.args_as_json_str(),
+                        )
+                    }
+
+        skill = WorkflowSkill(
+            capability=Capability.model_validate(
+                {
+                    "id": "user.skill.web-research",
+                    "origin": "user",
+                    "kind": "skill",
+                    "targets": ["scribe"],
+                    "name": "Research",
+                    "description": "Research sources",
+                    "parameters_schema": {"type": "object"},
+                }
+            ),
+            instructions="Review public evidence.",
+        )
+        selected = RunRequest(prompt="Research", capability=SecretStr("a" * 64))
+        configured = Settings(
+            gateway_tools_url="http://gateway/tools",
+            models={
+                "local": ModelConfig(model="local", base_url="http://model/v1")
+            },
+            default_model="local",
+        )
+        model = FunctionModel(responder, stream_function=response_stream)
+        async with httpx.AsyncClient() as client:
+            runtime = Runtime(configured, client, model=model, skills=(skill,))
+            parent = Dependencies(
+                client,
+                configured.gateway_tools_url,
+                selected.capability.get_secret_value(),
+                None,
+                StorageMedia(client),
+                public_search=search,
+                web_budget=WebSearchBudget(2),
+                web_enabled=True,
+                progress=progress,
+            )
+            executor = WorkflowExecutor(
+                parent=parent,
+                request=selected,
+                workflow=WorkflowToolset(
+                    instructions="Research public sources.",
+                    skill_ids=(skill.capability.id,),
+                    research_factory=FunctionToolset[Dependencies],
+                ),
+                teams=runtime.teams,
+                catalog=runtime.capabilities,
+                agent=runtime.sealed_agent,
+                model=model,
+                model_settings={},
+                base_tools=FunctionToolset[Dependencies](tools=[web_search]),
+                policy=SecretPolicy(()),
+                emit=emit,
+                storage=storage,
+                team_id="research",
+            )
+
+            async def run(id: str) -> str:
+                return await executor(
+                    TaskSpec(
+                        id=id,
+                        prompt=f"Research {id}",
+                        skill_ids=(skill.capability.id,),
+                    ),
+                    (),
+                    UsageLimits(request_limit=4),
+                    RunUsage(),
+                )
+
+            async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+                first = group.create_task(run("first"))
+                await entered.wait()
+                second = group.create_task(run("second"))
+                await asyncio.sleep(0)
+                release.set()
+
+        self.assertEqual(first.result(), "public evidence")
+        self.assertIn("budget exhausted", second.result())
+        self.assertEqual(dispatched, [("first", 2)])
+
+    def test_workflow_policy_preserves_framework_instruction_registration(
+        self,
+    ) -> None:
+        workflow = WorkflowToolset(
+            instructions="Review only the selected evidence.",
+            skill_ids=(),
+            research_factory=FunctionToolset[Dependencies],
+        )
+
+        @workflow.instructions
+        def instruction() -> str:
+            return "Use the scoped test context."
+
+        self.assertEqual(instruction(), "Use the scoped test context.")
+        self.assertEqual(
+            workflow.workflow_instructions, "Review only the selected evidence."
+        )
+
     async def test_parallel_source_reviews_are_not_starved_by_a_large_request_ceiling(
         self,
     ) -> None:

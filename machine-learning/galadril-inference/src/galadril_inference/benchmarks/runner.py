@@ -12,7 +12,14 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Annotated, ClassVar, Final
+
+from pydantic import ConfigDict, Field, JsonValue, TypeAdapter
+
+type _NonnegativeFloat = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+type _PositiveFloat = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+type _NonnegativeInt = Annotated[int, Field(ge=0)]
+type _PositiveInt = Annotated[int, Field(gt=0)]
 
 _NANOSECONDS_PER_MILLISECOND: Final = 1_000_000.0
 _WORKLOAD_METADATA_KEYS: Final = (
@@ -34,34 +41,41 @@ _WORKLOAD_METADATA_KEYS: Final = (
 class BenchmarkSummary:
     """Stable aggregate metrics for a set of measured predictions."""
 
-    minimum_ms: float
-    mean_ms: float
-    p50_ms: float
-    p95_ms: float
-    p99_ms: float
-    maximum_ms: float
-    throughput_per_second: float
-    real_time_factor: float | None
+    __pydantic_config__: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
+
+    minimum_ms: _NonnegativeFloat
+    mean_ms: _PositiveFloat
+    p50_ms: _NonnegativeFloat
+    p95_ms: _NonnegativeFloat
+    p99_ms: _NonnegativeFloat
+    maximum_ms: _NonnegativeFloat
+    throughput_per_second: _PositiveFloat
+    real_time_factor: _NonnegativeFloat | None
 
 
 @dataclass(frozen=True, slots=True)
 class BenchmarkReport:
     """Serializable benchmark result including raw latency samples."""
 
+    __pydantic_config__: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
+
     model_name: str
     model_version: str
     backend: str
-    warmup_iterations: int
-    measured_iterations: int
-    samples_ms: tuple[float, ...]
+    warmup_iterations: _NonnegativeInt
+    measured_iterations: _PositiveInt
+    samples_ms: tuple[_NonnegativeFloat, ...]
     summary: BenchmarkSummary
-    peak_rss_mb: float
-    peak_rss_growth_mb: float
-    metadata: Mapping[str, Any]
+    peak_rss_mb: _NonnegativeFloat
+    peak_rss_growth_mb: _NonnegativeFloat
+    metadata: Mapping[str, JsonValue]
 
     def to_json(self) -> str:
         """Serialize the report with stable formatting for source comparison."""
-        return json.dumps(asdict(self), indent=2, sort_keys=True) + "\n"
+        return (
+            json.dumps(asdict(self), allow_nan=False, indent=2, sort_keys=True)
+            + "\n"
+        )
 
     def write(self, path: str | Path) -> None:
         """Persist the report to a UTF-8 JSON file."""
@@ -69,11 +83,15 @@ class BenchmarkReport:
 
     @classmethod
     def read(cls, path: str | Path) -> BenchmarkReport:
-        """Load and validate a previously generated report."""
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
-        summary = BenchmarkSummary(**payload.pop("summary"))
-        payload["samples_ms"] = tuple(payload["samples_ms"])
-        return cls(summary=summary, **payload)
+        """Load a report with finite metrics and its complete sample series."""
+        report = TypeAdapter(cls).validate_json(
+            Path(path).read_bytes(), strict=True
+        )
+        if len(report.samples_ms) != report.measured_iterations:
+            raise ValueError(
+                "measured_iterations does not match the recorded samples."
+            )
+        return report
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +107,10 @@ class BenchmarkComparison:
 
     def to_json(self) -> str:
         """Serialize comparison metrics with stable formatting."""
-        return json.dumps(asdict(self), indent=2, sort_keys=True) + "\n"
+        return (
+            json.dumps(asdict(self), allow_nan=False, indent=2, sort_keys=True)
+            + "\n"
+        )
 
 
 def run_benchmark(
@@ -101,10 +122,14 @@ def run_benchmark(
     warmup_iterations: int = 3,
     measured_iterations: int = 20,
     workload_seconds: float | None = None,
-    metadata: Mapping[str, Any] | None = None,
+    metadata: Mapping[str, JsonValue] | None = None,
     clock_ns: Callable[[], int] = time.perf_counter_ns,
 ) -> BenchmarkReport:
     """Measure repeated steady-state inference with a reused request.
+
+    Run in an isolated benchmark process. The clock measures the prediction
+    callable only. Peak RSS is the process high-water mark, and its growth
+    is the increase in that mark after the untimed warm-up.
 
     Args:
         operation: Fully prepared prediction callable.
@@ -121,24 +146,28 @@ def run_benchmark(
         A serializable report containing raw and aggregate measurements.
 
     Raises:
-        ValueError: If iteration counts or workload duration are invalid.
+        ValueError: If inputs are invalid or the clock cannot measure elapsed time.
+        RuntimeError: If the benchmark clock moves backwards.
     """
     if warmup_iterations < 0:
         raise ValueError("warmup_iterations cannot be negative.")
     if measured_iterations < 1:
         raise ValueError("measured_iterations must be positive.")
-    if workload_seconds is not None and workload_seconds <= 0.0:
-        raise ValueError("workload_seconds must be positive when provided.")
+    if workload_seconds is not None and not _is_positive_finite(
+        workload_seconds
+    ):
+        raise ValueError(
+            "workload_seconds must be finite and positive when provided."
+        )
 
-    for _ in range(warmup_iterations):
-        operation()
-
-    rss_before = _peak_rss_mb()
-    samples = [0.0] * measured_iterations
     gc_enabled = gc.isenabled()
-    if gc_enabled:
-        gc.disable()
     try:
+        for _ in range(warmup_iterations):
+            operation()
+
+        rss_before = _peak_rss_mb()
+        samples = [0.0] * measured_iterations
+        gc.disable()
         for index in range(measured_iterations):
             started = clock_ns()
             operation()
@@ -150,6 +179,8 @@ def run_benchmark(
     finally:
         if gc_enabled:
             gc.enable()
+        else:
+            gc.disable()
 
     rss_after = _peak_rss_mb()
     summary = _summarize(samples, workload_seconds)
@@ -189,14 +220,27 @@ def compare_reports(
             )
     baseline_latency = baseline.summary.p50_ms
     candidate_latency = candidate.summary.p50_ms
-    if baseline_latency <= 0.0 or candidate_latency <= 0.0:
-        raise ValueError("Compared reports must have positive median latency.")
+    if not (
+        _is_positive_finite(baseline_latency)
+        and _is_positive_finite(candidate_latency)
+    ):
+        raise ValueError(
+            "Compared reports must have finite positive median latency."
+        )
+
+    baseline_throughput = baseline.summary.throughput_per_second
+    candidate_throughput = candidate.summary.throughput_per_second
+    if not (
+        _is_positive_finite(baseline_throughput)
+        and _is_positive_finite(candidate_throughput)
+    ):
+        raise ValueError(
+            "Compared reports must have finite positive throughput."
+        )
 
     latency_improvement = (
         (baseline_latency - candidate_latency) / baseline_latency * 100.0
     )
-    baseline_throughput = baseline.summary.throughput_per_second
-    candidate_throughput = candidate.summary.throughput_per_second
     throughput_improvement = (
         (candidate_throughput - baseline_throughput)
         / baseline_throughput
@@ -218,6 +262,10 @@ def _summarize(
     """Calculate aggregates without introducing NumPy into the runner."""
     ordered = sorted(samples_ms)
     mean_ms = statistics.fmean(ordered)
+    if mean_ms <= 0.0:
+        raise ValueError(
+            "The benchmark clock did not record measurable elapsed time."
+        )
     p50_ms = _percentile(ordered, 0.50)
     real_time_factor = (
         p50_ms / (workload_seconds * 1000.0)
@@ -231,7 +279,7 @@ def _summarize(
         p95_ms=_percentile(ordered, 0.95),
         p99_ms=_percentile(ordered, 0.99),
         maximum_ms=ordered[-1],
-        throughput_per_second=(1000.0 / mean_ms) if mean_ms > 0.0 else math.inf,
+        throughput_per_second=1000.0 / mean_ms,
         real_time_factor=real_time_factor,
     )
 
@@ -252,3 +300,7 @@ def _peak_rss_mb() -> float:
     raw = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     bytes_used = raw if sys.platform == "darwin" else raw * 1024.0
     return bytes_used / (1024.0 * 1024.0)
+
+
+def _is_positive_finite(value: float) -> bool:
+    return value > 0.0 and math.isfinite(value)

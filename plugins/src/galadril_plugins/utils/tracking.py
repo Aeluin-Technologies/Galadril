@@ -6,14 +6,76 @@ import hashlib
 import ipaddress
 import re
 import secrets
+import sqlite3
 import time
+from contextlib import closing
+from typing import NamedTuple, Protocol
 from urllib.parse import urlsplit
 
 from galadril_plugins.utils.models import DraftInput, Principal
 from galadril_plugins.utils.store import MailError, MailStore
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 RETENTION_SECONDS = 90 * 86400
+_EVENT_LIMIT = 1000
+_PAGE_SIZE = 25
+
+
+class _TrackedDraft(NamedTuple):
+    encrypted_content: str
+    status: str
+
+
+class _TokenOwner(NamedTuple):
+    tenant: str
+    account: str
+    draft: str
+
+
+class _OpenEvent(NamedTuple):
+    sequence: int
+    opened_at: int
+    encrypted_address: str
+
+
+_DRAFT = TypeAdapter(_TrackedDraft | None)
+_PIXEL_SECRET = TypeAdapter(tuple[str] | None)
+_TOKEN_OWNER = TypeAdapter(_TokenOwner | None)
+_COUNT = TypeAdapter(tuple[int])
+_OPEN_EVENTS = TypeAdapter(list[_OpenEvent])
+
+
+class _RowReader(Protocol):
+    """Expose raw SQLite results for validation at the tracking boundary."""
+
+    def fetchone(self) -> object: ...
+
+    def fetchall(self) -> object: ...
+
+
+def _validate_rows[Result](
+    cursor: _RowReader, projection: TypeAdapter[Result], *, multiple: bool
+) -> Result:
+    rows = cursor.fetchall() if multiple else cursor.fetchone()
+    try:
+        return projection.validate_python(rows, strict=True)
+    except ValidationError:
+        raise MailError("Stored tracking record unavailable") from None
+
+
+def _query[Result](
+    db: sqlite3.Connection,
+    statement: str,
+    arguments: tuple[object, ...],
+    projection: TypeAdapter[Result],
+    *,
+    multiple: bool = False,
+) -> Result:
+    """Read an owned tuple projection without changing the connection's row factory."""
+    with closing(db.cursor()) as cursor:
+        cursor.row_factory = None
+        cursor.execute(statement, arguments)
+        return _validate_rows(cursor, projection, multiple=multiple)
 
 
 class OpenTracking:
@@ -49,30 +111,37 @@ class OpenTracking:
 
     def prepare(self, actor: Principal, account: str, draft: str) -> str | None:
         """Create pixels only after the approved revision has been claimed for sending."""
-        with self.store.database() as db:
-            self.store._account(db, actor, account, "send")
-            row = db.execute(
+        with self.store.account_database(actor, account, "send") as db:
+            row = _query(
+                db,
                 "SELECT content,status FROM drafts WHERE tenant=? AND account=? AND id=?",
                 (actor.tenant, account, draft),
-            ).fetchone()
+                _DRAFT,
+            )
             if row is None:
                 raise MailError("Draft unavailable")
             content = DraftInput.model_validate_json(
                 self.store.decrypt(
-                    actor.tenant, account, "draft:" + draft, row["content"]
+                    actor.tenant,
+                    account,
+                    "draft:" + draft,
+                    row.encrypted_content,
                 )
             )
-            if not content.track_opens or row["status"] != "sending":
+            if not content.track_opens or row.status != "sending":
                 return None
             if not self.origin:
                 raise MailError("Opening tracking has not been configured")
-            prior = db.execute(
+            prior = _query(
+                db,
                 "SELECT secret FROM email_tracking WHERE tenant=? AND account=? AND draft=?",
                 (actor.tenant, account, draft),
-            ).fetchone()
-            if prior:
+                _PIXEL_SECRET,
+            )
+            if prior is not None:
+                (encrypted_token,) = prior
                 token = self.store.decrypt(
-                    actor.tenant, account, "tracking:" + draft, prior["secret"]
+                    actor.tenant, account, "tracking:" + draft, encrypted_token
                 ).decode()
             else:
                 token = secrets.token_hex(32)
@@ -114,22 +183,26 @@ class OpenTracking:
         digest = hashlib.sha256(token.encode()).hexdigest()
         with self.store.database() as db:
             db.execute("DELETE FROM email_tracking WHERE expires<=?", (stamp,))
-            row = db.execute(
+            owner = _query(
+                db,
                 "SELECT tenant,account,draft FROM email_tracking WHERE token_hash=? AND expires>?",
                 (digest, stamp),
-            ).fetchone()
-            if row is None:
+                _TOKEN_OWNER,
+            )
+            if owner is None:
                 return
-            count = db.execute(
+            (count,) = _query(
+                db,
                 "SELECT count(*) FROM email_open_events WHERE token_hash=?",
                 (digest,),
-            ).fetchone()[0]
-            if count >= 1000:
+                _COUNT,
+            )
+            if count >= _EVENT_LIMIT:
                 return
             encrypted = self.store.encrypt(
-                row["tenant"],
-                row["account"],
-                "open:" + row["draft"],
+                owner.tenant,
+                owner.account,
+                "open:" + owner.draft,
                 address.encode(),
             )
             db.execute(
@@ -140,27 +213,35 @@ class OpenTracking:
     def history(
         self, actor: Principal, account: str, draft: str, *, before: int = 0
     ) -> dict[str, JsonValue]:
-        with self.store.database() as db:
-            self.store._account(db, actor, account, "read")
+        """Read a bounded page after checking the actor's current mailbox right."""
+        with self.store.account_database(actor, account, "read") as db:
             db.execute(
                 "DELETE FROM email_tracking WHERE expires<=?",
                 (int(time.time()),),
             )
-            rows = db.execute(
-                "SELECT e.sequence,e.opened_at,e.address FROM email_open_events e JOIN email_tracking t ON t.token_hash=e.token_hash WHERE t.tenant=? AND t.account=? AND t.draft=? AND (?=0 OR e.sequence<?) ORDER BY e.sequence DESC LIMIT 26",
-                (actor.tenant, account, draft, before, before),
-            ).fetchall()
+            rows = _query(
+                db,
+                "SELECT e.sequence,e.opened_at,e.address FROM email_open_events e JOIN email_tracking t ON t.token_hash=e.token_hash WHERE t.tenant=? AND t.account=? AND t.draft=? AND (?=0 OR e.sequence<?) ORDER BY e.sequence DESC LIMIT ?",
+                (actor.tenant, account, draft, before, before, _PAGE_SIZE + 1),
+                _OPEN_EVENTS,
+                multiple=True,
+            )
             items: list[JsonValue] = [
                 {
-                    "sequence": row["sequence"],
-                    "opened_at": row["opened_at"],
+                    "sequence": row.sequence,
+                    "opened_at": row.opened_at,
                     "ip": self.store.decrypt(
-                        actor.tenant, account, "open:" + draft, row["address"]
+                        actor.tenant,
+                        account,
+                        "open:" + draft,
+                        row.encrypted_address,
                     ).decode(),
                 }
-                for row in rows[:25]
+                for row in rows[:_PAGE_SIZE]
             ]
             return {
                 "items": items,
-                "next_before": rows[24]["sequence"] if len(rows) > 25 else 0,
+                "next_before": rows[_PAGE_SIZE - 1].sequence
+                if len(rows) > _PAGE_SIZE
+                else 0,
             }

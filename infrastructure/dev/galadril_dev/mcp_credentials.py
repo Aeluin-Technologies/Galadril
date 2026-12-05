@@ -6,6 +6,7 @@ import getpass
 import stat
 import warnings
 from dataclasses import dataclass
+from os import stat_result
 from pathlib import Path
 
 from rich.console import Console
@@ -47,7 +48,7 @@ CREDENTIALS = {
 }
 
 
-def private_file(path: Path) -> stat.StatResult | None:
+def private_file(path: Path) -> stat_result | None:
     """Inspect the mount source without following links or reading key material."""
     try:
         info = path.lstat()

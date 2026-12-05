@@ -9,15 +9,16 @@ import pengolo
 import pengolo_library
 import pytest
 from aiohttp import WSMsgType, test_utils, web
-from assertions import require_mapping
+from assertions import require_json_object
 from chatbot import (
     Generation,
-    _disconnect_after_first_content,
-    _events,
     decode_generation,
+    disconnect_after_first_content,
+    replay_generation_events,
+    require_denied_replay,
 )
 from clients import GatewayClient
-from pengolo_library import _mutation as pengolo_mutation
+from pengolo_library import execute_pengolo_mutation as pengolo_mutation
 
 
 @pytest.mark.parametrize(
@@ -56,10 +57,10 @@ def test_private_graph_denial_requires_warning_and_no_model_evidence(
         )
     page: dict[str, object] = {"status": status, "events": events}
     if accepted:
-        assert pengolo._graph_unavailable(page) is True
+        assert pengolo.require_graph_unavailable(page) is True
     else:
         with pytest.raises(AssertionError):
-            pengolo._graph_unavailable(page)
+            pengolo.require_graph_unavailable(page)
 
 
 @pytest.mark.parametrize(
@@ -81,7 +82,7 @@ def test_pengolo_input_denials_require_precise_graphql_validation(
 
         async def request(
             self,
-            token: str,
+            token: str | None,
             query: str,
             variables: Mapping[str, object] | None = None,
             *,
@@ -91,10 +92,11 @@ def test_pengolo_input_denials_require_precise_graphql_validation(
                 status, json={"errors": [{"message": message}]}
             )
 
-    monkeypatch.setattr(
-        "pengolo.authenticated_token", lambda actor: "fixture-token"
-    )
-    operation = pengolo._invalid_input(
+    def fixture_token(actor: str) -> str:
+        return "fixture-token"
+
+    monkeypatch.setattr(pengolo, "authenticated_token", fixture_token)
+    operation = pengolo.require_invalid_pengolo_input(
         ValidationGateway(),
         "sendPengolo",
         {"reasoningEffort": "high"},
@@ -131,11 +133,12 @@ def test_pengolo_follows_backend_events_with_the_initiating_actor(
             }
             return {"pengoloEvents": {"status": "completed", "events": []}}
 
-    monkeypatch.setattr(
-        pengolo, "authenticated_token", lambda actor: f"token:{actor}"
-    )
+    def fixture_token(actor: str) -> str:
+        return f"token:{actor}"
+
+    monkeypatch.setattr(pengolo, "authenticated_token", fixture_token)
     assert asyncio.run(
-        pengolo._completed(
+        pengolo.completed_pengolo_generation(
             EventsGateway(), "member-generation", actor="shared-project-member"
         )
     ) == {"status": "completed", "events": []}
@@ -172,12 +175,15 @@ def test_pengolo_reads_past_a_full_page_to_the_terminal_state(
                 },
             }
 
-    monkeypatch.setattr(
-        pengolo, "authenticated_token", lambda actor: "member-token"
-    )
+    def fixture_token(actor: str) -> str:
+        return "member-token"
+
+    monkeypatch.setattr(pengolo, "authenticated_token", fixture_token)
     gateway = PagedGateway()
     page = asyncio.run(
-        pengolo._completed(gateway, "generation", actor="member")
+        pengolo.completed_pengolo_generation(
+            gateway, "generation", actor="member"
+        )
     )
     assert page is not None
     assert page["events"] == [
@@ -205,7 +211,7 @@ def test_pengolo_terminal_failure_aborts_polling(
         assert temporary
         return {"status": status, "events": []}
 
-    monkeypatch.setattr(pengolo, "_events", events)
+    monkeypatch.setattr(pengolo, "read_pengolo_events", events)
 
     async def exercise() -> None:
         gateway = GatewayClient()
@@ -215,7 +221,7 @@ def test_pengolo_terminal_failure_aborts_polling(
                 match=f"Pengolo generation {status} after 0 events",
             ):
                 await pengolo.eventually(
-                    lambda: pengolo._completed(
+                    lambda: pengolo.completed_pengolo_generation(
                         gateway, "generation", temporary=True
                     ),
                     timeout_seconds=1,
@@ -249,6 +255,22 @@ def test_pengolo_terminal_failure_aborts_polling(
             },
             None,
         ),
+        (
+            {
+                "type": "next",
+                "id": "unrelated",
+                "payload": {
+                    "data": {
+                        "ask": {
+                            "kind": "CONTENT",
+                            "messageId": "generation",
+                            "responseMessageId": "response",
+                        }
+                    }
+                },
+            },
+            "Unexpected chat subscription",
+        ),
         ({"type": "error", "id": "chat"}, "Unexpected chat frame"),
         ({"type": "complete", "id": "chat"}, "Unexpected chat frame"),
         (
@@ -275,16 +297,16 @@ def test_stream_handles_keepalive_without_hiding_subscription_failures(
             socket = web.WebSocketResponse()
             await socket.prepare(request)
             received.append(
-                require_mapping(await socket.receive_json(), "init")
+                require_json_object(await socket.receive_str(), "init")
             )
             await socket.send_json({"type": "connection_ack"})
             await socket.send_json({"type": "pong"})
             received.append(
-                require_mapping(await socket.receive_json(), "subscribe")
+                require_json_object(await socket.receive_str(), "subscribe")
             )
             await socket.send_json({"type": "ping"})
             received.append(
-                require_mapping(await socket.receive_json(), "pong")
+                require_json_object(await socket.receive_str(), "pong")
             )
             await socket.send_json({"type": "pong"})
             await socket.send_json(terminal_frame)
@@ -300,7 +322,7 @@ def test_stream_handles_keepalive_without_hiding_subscription_failures(
                 "chatbot.GATEWAY_URL", str(server.make_url("/graphql"))
             )
             if error is None:
-                generation = await _disconnect_after_first_content(
+                generation = await disconnect_after_first_content(
                     "fixture-token",
                     "conversation",
                     {"question": "find evidence"},
@@ -310,7 +332,7 @@ def test_stream_handles_keepalive_without_hiding_subscription_failures(
                 )
             else:
                 with pytest.raises(AssertionError, match=error):
-                    await _disconnect_after_first_content(
+                    await disconnect_after_first_content(
                         "fixture-token",
                         "conversation",
                         {"question": "find evidence"},
@@ -340,6 +362,12 @@ def test_replay_waits_for_completion_and_decodes_ordered_fragments() -> None:
 @pytest.mark.parametrize(
     "events",
     [
+        [{"sequence": True, "kind": "content", "content": "{}"}],
+        [{"sequence": 1, "kind": [], "content": "{}"}],
+        [
+            {"sequence": 1, "kind": "content", "content": '{"secret":'},
+            {"sequence": 2, "kind": "completed", "content": ""},
+        ],
         [{"sequence": 1, "kind": "failed", "content": ""}],
         [{"sequence": 2, "kind": "content", "content": "{}"}],
         [
@@ -357,6 +385,37 @@ def test_replay_rejects_failed_missing_duplicate_or_late_events(
 ) -> None:
     with pytest.raises(AssertionError):
         decode_generation(events)
+
+
+@pytest.mark.parametrize(
+    ("status", "path", "message", "data", "denied"),
+    [
+        (200, ["generationEvents"], "Authorization denied", None, True),
+        (200, ["otherField"], "Authorization denied", None, False),
+        (503, ["generationEvents"], "Authorization denied", None, False),
+        (200, ["generationEvents"], "Database unavailable", None, False),
+        (
+            200,
+            ["generationEvents"],
+            "Authorization denied",
+            {"event": "visible"},
+            False,
+        ),
+    ],
+)
+def test_replay_denial_requires_the_expected_gateway_field_error(
+    status: int, path: list[str], message: str, data: object, denied: bool
+) -> None:
+    body = json.dumps(
+        {"data": data, "errors": [{"path": path, "message": message}]}
+    ).encode()
+    if denied:
+        require_denied_replay(status, body, reasons=("Authorization denied",))
+    else:
+        with pytest.raises(AssertionError):
+            require_denied_replay(
+                status, body, reasons=("Authorization denied",)
+            )
 
 
 def test_replay_follows_all_bounded_pages() -> None:
@@ -385,7 +444,7 @@ def test_replay_follows_all_bounded_pages() -> None:
 
     gateway = PagedGateway()
     events = asyncio.run(
-        _events(
+        replay_generation_events(
             gateway,
             "token",
             Generation("conversation", "generation", "response"),
@@ -482,7 +541,7 @@ def test_pengolo_object_mutations_reject_scalar_responses(
     )
     with pytest.raises(AssertionError, match="must be an object"):
         asyncio.run(
-            pengolo_library._object_mutation(
+            pengolo_library.execute_pengolo_object_mutation(
                 MutationGateway(), "finishPengoloUpload", {"id": "file-id"}
             )
         )

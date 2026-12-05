@@ -42,6 +42,17 @@ def _key(path: Path) -> ec.EllipticCurvePrivateKey:
     return key
 
 
+def _has_extension(
+    certificate: x509.Certificate, oid: x509.ObjectIdentifier
+) -> bool:
+    try:
+        certificate.extensions.get_extension_for_oid(oid)
+    except x509.ExtensionNotFound:
+        return False
+
+    return True
+
+
 def certificates(directory: Path, *, renew: bool = False) -> None:
     """Renew leaves before expiry while keeping private CA and workload keys."""
     private_directory(directory)
@@ -66,10 +77,7 @@ def certificates(directory: Path, *, renew: bool = False) -> None:
     if (
         ca is None
         or ca.not_valid_after_utc <= now + timedelta(days=7)
-        or not any(
-            ext.oid == ExtensionOID.SUBJECT_KEY_IDENTIFIER
-            for ext in ca.extensions
-        )
+        or not _has_extension(ca, ExtensionOID.SUBJECT_KEY_IDENTIFIER)
     ):
         subject = x509.Name(
             [
@@ -132,10 +140,7 @@ def certificates(directory: Path, *, renew: bool = False) -> None:
             renew
             or leaf is None
             or leaf.not_valid_after_utc <= now + timedelta(days=7)
-            or not any(
-                ext.oid == ExtensionOID.AUTHORITY_KEY_IDENTIFIER
-                for ext in leaf.extensions
-            )
+            or not _has_extension(leaf, ExtensionOID.AUTHORITY_KEY_IDENTIFIER)
         ):
             subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
             leaf = (

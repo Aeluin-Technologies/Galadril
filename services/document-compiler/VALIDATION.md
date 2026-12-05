@@ -124,10 +124,12 @@ The `isolated_artifacts` build transition disables coverage only for the engine,
 attack probe and diagnostic executable and their dependencies. The same engine
 artifact is packaged in the worker image. The Python integration test, API,
 supervisor and ordinary Rust unit tests retain their normal coverage settings.
-Native engine runtime lines are therefore not measured by LLVM coverage; real
-PDF, concurrency and kernel attack tests still execute under the unchanged
-Landlock/seccomp/resource-limit policy. A regression check rejects the LLVM
-profile writer in all three restricted executables.
+The instrumented `worker_logic_test` uses the worker library to measure its
+project bundle adapter and immutable runtime copy behavior. It does not collect
+coverage from the restricted process. Real PDF, concurrency and kernel policy
+tests still execute with Landlock, seccomp and resource limits in Firecracker.
+A regression check rejects the LLVM profile writer in all three restricted
+executables.
 
 The 11 compiler/domain targets and the new deployment contract pass with
 `bazel coverage`, `--instrumentation_filter=//...`, `--instrument_test_targets`

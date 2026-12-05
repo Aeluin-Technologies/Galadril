@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import logging
 import os
-import re
 import ssl
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, MutableMapping
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import cast
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -39,12 +37,19 @@ from pydantic import (
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Send
 
 from galadril_mcp_service.authorization import ToolScopeRequired
-from galadril_mcp_service.providers.unified import SCOPES as UNIFIED_SCOPES
-from galadril_mcp_service.providers.workspace import document_apps
+from galadril_mcp_service.providers import piste, unified, workspace
 from galadril_mcp_service.skills import PackagedSkills
+
+type NamespaceProvider = Literal["piste", "unified", "workspace"]
+type RegisterProvider = Callable[[MCPServer[None], httpx.AsyncClient], None]
+_REGISTRATIONS: dict[NamespaceProvider, RegisterProvider] = {
+    "piste": piste.register,
+    "unified": unified.register,
+    "workspace": workspace.register,
+}
 
 DOCUMENT_WORKFLOW = (
     "To produce a PDF, use document_templates to find and read the authorized "
@@ -68,14 +73,14 @@ LEGAL_WORKFLOW = (
 class NamespaceServer(MCPServer[None]):
     def __init__(
         self,
-        provider: str,
+        provider: NamespaceProvider,
         settings: MCPAuth,
         verifier: TokenVerifier,
         request_body_limit: int,
     ) -> None:
         extensions: list[Extension] = [PackagedSkills(provider)]
         if provider in {"unified", "workspace"}:
-            extensions.append(document_apps())
+            extensions.append(workspace.document_apps())
         super().__init__(
             provider,
             extensions=extensions,
@@ -160,7 +165,7 @@ def create_server(
     settings: MCPAuth,
     http: httpx.AsyncClient,
     *,
-    provider: str,
+    provider: NamespaceProvider,
     verifier: TokenVerifier | None = None,
     request_body_limit: int = 65536,
 ) -> NamespaceServer:
@@ -171,11 +176,16 @@ def create_server(
         http: Shared fixed-policy client used by the installed provider.
         provider: Installed provider name, never taken from model arguments.
         verifier: Optional authority verifier for native delegated calls.
+        request_body_limit: Maximum request body size in bytes.
 
     Returns:
         A stateless MCP server bound to the exact resource path and audience.
+
+    Raises:
+        ValueError: The provider or request body limit is unsupported.
     """
-    if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", provider) is None:
+    register = _REGISTRATIONS.get(provider)
+    if register is None:
         raise ValueError("Invalid installed MCP provider")
     if not 65536 <= request_body_limit <= 1024 * 1024:
         raise ValueError("Invalid MCP request body limit")
@@ -185,20 +195,15 @@ def create_server(
         verifier or OAuthVerifier(settings, http),
         request_body_limit,
     )
-    module = importlib.import_module(
-        "galadril_mcp_service.providers." + provider
-    )
-    register = cast("RegisterProvider", module.register)
     register(server, http)
     return server
 
 
-RegisterProvider = Callable[[MCPServer[None], httpx.AsyncClient], None]
-
-
 class Namespace(BaseModel):
+    """Operator configuration for one independently authorized MCP audience."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
-    provider: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    provider: NamespaceProvider
     capability_id: str = Field(pattern=r"^[a-z][a-z0-9_.-]{1,127}$")
     path: str = Field(pattern=r"^(?:/|/[a-z][a-z0-9_/-]{0,127}/mcp)$")
     scopes: tuple[str, ...] = Field(min_length=1, max_length=32)
@@ -215,9 +220,10 @@ class Hub:
         self.routes = routes
 
     async def __call__(
-        self, scope: Scope, receive: Receive, send: Send
+        self, scope: MutableMapping[str, object], receive: Receive, send: Send
     ) -> None:
-        app = self.routes.get(scope.get("path", ""))
+        path = scope.get("path")
+        app = self.routes.get(path) if isinstance(path, str) else None
         if app is None:
             await Response(status_code=404)(scope, receive, send)
             return
@@ -258,6 +264,11 @@ async def serve() -> None:
                 scopes=namespace.scopes,
                 clients=namespace.clients,
             )
+            if urlsplit(settings.resource).path != namespace.path:
+                raise ValueError(
+                    "MCP public origin must not prefix the namespace path"
+                )
+
             verifier = GatewayVerifier(
                 settings,
                 http,
@@ -280,7 +291,7 @@ async def serve() -> None:
                     {
                         "resource": settings.resource,
                         "authorization_servers": [settings.issuer],
-                        "scopes_supported": UNIFIED_SCOPES,
+                        "scopes_supported": unified.SCOPES,
                         "bearer_methods_supported": ["header"],
                     },
                     headers={"Cache-Control": "no-store"},

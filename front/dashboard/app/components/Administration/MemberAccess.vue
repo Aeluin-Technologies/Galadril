@@ -17,10 +17,11 @@ type Controller = Pick<
   | "roles"
   | "hasRole"
   | "rolesRefreshing"
+  | "rolesError"
   | "changeRole"
   | "rolesAfter"
-  | "run"
   | "refreshUserRoles"
+  | "closeUser"
   | "resetKey"
 >;
 const props = defineProps<{ controller: Controller }>();
@@ -38,10 +39,11 @@ const {
   roles,
   hasRole,
   rolesRefreshing,
+  rolesError,
   changeRole,
   rolesAfter,
-  run,
   refreshUserRoles,
+  closeUser,
   resetKey,
 } = toRefs(props.controller);
 </script>
@@ -55,7 +57,7 @@ const {
           })
         : ''
     "
-    @close="selectedUser = undefined"
+    @close="closeUser"
   >
     <p
       v-if="message && !pending"
@@ -95,6 +97,19 @@ const {
         type="search"
         :placeholder="$t('administration.copy.find_a_role')"
       />
+      <p v-if="rolesRefreshing" role="status" class="mt-4 text-sm text-muted">
+        {{ $t("administration.copy.loading_roles") }}
+      </p>
+      <UiAlert v-if="rolesError" tone="danger" class="mt-4">
+        <p>{{ rolesError }}</p>
+        <UiButton
+          variant="secondary"
+          class="mt-2"
+          :action="() => refreshUserRoles()"
+        >
+          {{ $t("administration.copy.try_again") }}
+        </UiButton>
+      </UiAlert>
       <label v-for="role in roles" :key="role.roleName" class="check"
         ><UiCheckbox
           type="checkbox"
@@ -114,20 +129,18 @@ const {
         type="button"
         variant="secondary"
         :disabled="rolesRefreshing || busy"
-        @click="
-          run(
-            () => refreshUserRoles(true),
-            '',
-            $t('administration.copy.more_roles_could_not_be_loaded_try_again'),
-          )
-        "
+        :action="() => refreshUserRoles(true)"
         >{{ $t("administration.copy.load_more_roles") }}</UiButton
       >
       <p
-        v-if="!roles.length"
+        v-if="!roles.length && !rolesRefreshing && !rolesError"
         class="mt-4 rounded-lg bg-canvas p-3 text-sm text-muted"
       >
-        {{ $t("administration.copy.no_roles_have_been_configured_yet") }}
+        {{
+          roleSearch.trim()
+            ? $t("administration.copy.no_roles_match_your_search")
+            : $t("administration.copy.no_roles_have_been_configured_yet")
+        }}
       </p>
       <div class="mt-6 border-t border-border pt-4 space-y-3">
         <h3 class="text-sm font-semibold text-foreground">
@@ -151,11 +164,9 @@ const {
       </div></template
     >
     <template #footer
-      ><UiButton
-        type="button"
-        variant="secondary"
-        @click="selectedUser = undefined"
-        >{{ $t("administration.copy.done") }}</UiButton
+      ><UiButton type="button" variant="secondary" @click="closeUser">{{
+        $t("administration.copy.done")
+      }}</UiButton
       ><UiButton
         v-if="selectedUser"
         type="button"

@@ -35,6 +35,7 @@ const MAX_ATTACHMENTS: usize = 8;
 const MAX_CONTENT_BYTES: usize = 64 * 1024;
 const MAX_TITLE_BYTES: usize = 256;
 const ATTACHMENT_URL_TTL: Duration = Duration::from_secs(15 * 60);
+const LIVE_GENERATION_QUEUE_CAPACITY: usize = 256;
 
 /// GraphQL-facing stream that remains backed by a persistence worker.
 pub type ConversationStream =
@@ -831,7 +832,21 @@ impl ConversationService {
         operation.succeeded().await
     }
 
-    /// Persists a user turn, streams Scribe, and persists its terminal result.
+    /// Persists a user turn and starts one independently owned Scribe
+    /// generation.
+    ///
+    /// The live subscriber receives ordered content. A full live queue stops
+    /// live delivery and instructs the caller to resume through
+    /// [the replay endpoint](Self::generation_events). Dropping the stream
+    /// leaves the accepted worker running. An available reader receives
+    /// failure only after the worker attempts terminal persistence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error before creating a stream if the request is invalid,
+    /// authorization fails, persistence rejects the request, or Scribe
+    /// cannot start. An accepted generation reports subsequent failures as
+    /// stream items.
     #[expect(
         clippy::too_many_arguments,
         reason = "generation requests carry explicit actor and conversation context"
@@ -1016,7 +1031,8 @@ impl ConversationService {
             },
         };
 
-        let (output_tx, mut output_rx) = mpsc::channel(256);
+        let (output_tx, mut output_rx) =
+            mpsc::channel(LIVE_GENERATION_QUEUE_CAPACITY);
         let lagged = Arc::new(AtomicBool::new(false));
         let worker_lagged = Arc::clone(&lagged);
         let store = Arc::clone(&self.store);
@@ -1026,27 +1042,40 @@ impl ConversationService {
         let generation_id = message_id.clone();
         let assistant_id = response_message_id.clone();
         let model_alias = model_alias.map(str::to_owned);
-        std::mem::drop(tokio::spawn(async move {
-            Self::persist_generation(
-                store,
-                operation,
-                tenant_id,
-                user_id,
-                conversation_id,
-                generation_id,
-                assistant_id,
-                model_alias,
-                agent_stream,
-                output_tx,
-                worker_lagged,
-            )
-            .await;
-        }));
+        let worker = tokio::spawn(Self::persist_generation(
+            store,
+            operation,
+            tenant_id,
+            user_id,
+            conversation_id,
+            generation_id,
+            assistant_id,
+            model_alias,
+            agent_stream,
+            output_tx,
+            worker_lagged,
+        ));
         let stream = async_stream::stream! {
             while let Some(chunk) = output_rx.recv().await {
-                yield chunk;
+                yield Ok(chunk);
             }
-            if lagged.load(Ordering::Acquire) { yield Err(anyhow::anyhow!("Subscriber fell behind; resume using generationEvents")); }
+            if lagged.load(Ordering::Acquire) {
+                yield Err(anyhow::anyhow!("Subscriber fell behind; resume using generationEvents"));
+                return;
+            }
+
+            match worker.await {
+                Ok(Ok(())) => {},
+                Ok(Err(error)) => yield Err(error),
+                Err(error) => {
+                    tracing::error!(
+                        event.name = "gateway.scribe.worker_terminated",
+                        panicked = error.is_panic(),
+                        "Generation worker ended before reporting its terminal outcome"
+                    );
+                    yield Err(anyhow::anyhow!("Generation worker terminated; resume using generationEvents"));
+                }
+            }
         };
         Ok(ConversationGeneration {
             message_id,
@@ -1055,8 +1084,11 @@ impl ConversationService {
         })
     }
 
-    /// Drains generation after client disconnect and persists exactly one
-    /// terminal state.
+    /// Persists an accepted generation independently of live delivery.
+    ///
+    /// A disconnected or saturated subscriber releases its queue while the
+    /// generation continues to write replay events. The live reader observes
+    /// a terminal error only after the worker attempts terminal persistence.
     #[expect(
         clippy::too_many_arguments,
         reason = "terminal persistence requires the immutable request identity"
@@ -1071,9 +1103,9 @@ impl ConversationService {
         assistant_id: String,
         model_alias: Option<String>,
         mut agent_stream: crate::application::ports::conversation_agent::AgentStream,
-        output_tx: mpsc::Sender<Result<AgentChunk>>,
+        output_tx: mpsc::Sender<AgentChunk>,
         lagged: Arc<AtomicBool>,
-    ) {
+    ) -> Result<()> {
         let mut content = String::new();
         let mut batch = String::with_capacity(8192);
         let mut next_flush =
@@ -1085,7 +1117,7 @@ impl ConversationService {
                 chunk = agent_stream.next() => chunk,
                 () = tokio::time::sleep_until(next_flush), if !batch.is_empty() => {
                     if let Err(error) = store.append_generation_content(&tenant_id, &conversation_id, &generation_id, &batch).await {
-                        failure = Some(error.to_string());
+                        failure = Some(error.context("Generation output persistence failed"));
                         break;
                     }
                     batch.clear();
@@ -1098,10 +1130,14 @@ impl ConversationService {
             };
             match chunk {
                 Ok(chunk) => {
+                    // Nonblocking sends and already-ready upstream frames
+                    // must still let the receiver and other requests run.
+                    tokio::task::consume_budget().await;
                     let AgentChunk::Content(fragment) = &chunk;
                     if content.len() + fragment.len() > 1024 * 1024 {
-                        failure =
-                            Some("Generation output exceeds limit".to_owned());
+                        failure = Some(anyhow::anyhow!(
+                            "Generation output exceeds limit"
+                        ));
                         break;
                     }
                     content.push_str(fragment);
@@ -1115,7 +1151,9 @@ impl ConversationService {
                             )
                             .await
                         {
-                            failure = Some(error.to_string());
+                            failure = Some(error.context(
+                                "Generation output persistence failed",
+                            ));
                             break;
                         }
                         batch.clear();
@@ -1131,7 +1169,9 @@ impl ConversationService {
                             )
                             .await
                         {
-                            failure = Some(error.to_string());
+                            failure = Some(error.context(
+                                "Generation output persistence failed",
+                            ));
                             break;
                         }
                         batch.clear();
@@ -1139,7 +1179,7 @@ impl ConversationService {
                             Duration::from_millis(100);
                     }
                     if let Some(sender) = &output_tx &&
-                        let Err(error) = sender.try_send(Ok(chunk))
+                        let Err(error) = sender.try_send(chunk)
                     {
                         if matches!(error, mpsc::error::TrySendError::Full(_))
                         {
@@ -1156,20 +1196,7 @@ impl ConversationService {
                     }
                 },
                 Err(error) => {
-                    failure = Some(error.to_string());
-                    if let Some(sender) = &output_tx &&
-                        sender.try_send(Err(error)).is_err()
-                    {
-                        lagged.store(true, Ordering::Release);
-                        tracing::debug!(
-                            event.name =
-                                "gateway.scribe.failure_client_detached",
-                            tenant_id,
-                            conversation_id,
-                            generation_id,
-                            "Scribe failure could not be delivered to detached client"
-                        );
-                    }
+                    failure = Some(error);
                     break;
                 },
             }
@@ -1185,7 +1212,8 @@ impl ConversationService {
                 )
                 .await
         {
-            failure = Some(error.to_string());
+            failure =
+                Some(error.context("Generation output persistence failed"));
         }
         if let Some(error) = failure {
             if let Err(persistence_error) = store
@@ -1220,7 +1248,7 @@ impl ConversationService {
                     "failed to persist Scribe failure audit"
                 );
             }
-            return;
+            return Err(error);
         }
 
         let assistant = NewConversationMessage {
@@ -1252,6 +1280,7 @@ impl ConversationService {
                         "failed to persist Scribe success audit"
                     );
                 }
+                Ok(())
             },
             Err(error) => {
                 tracing::error!(
@@ -1294,6 +1323,7 @@ impl ConversationService {
                         "failed to persist completion failure audit"
                     );
                 }
+                Err(anyhow::anyhow!("Generation completion failed"))
             },
         }
     }
@@ -1301,11 +1331,13 @@ impl ConversationService {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use anyhow::{Result, anyhow, ensure};
-    use futures::stream;
+    use futures::{FutureExt as _, stream};
+    use tokio::sync::Notify;
 
     use super::*;
     use crate::application::ports::attachment_store::AttachmentStore;
@@ -1316,7 +1348,19 @@ mod tests {
         AuthorizationDecision, TestAuthorization, audit, identity,
     };
 
-    struct FastAgent;
+    struct FastAgent {
+        chunks: usize,
+        fragment: &'static str,
+    }
+
+    impl Default for FastAgent {
+        fn default() -> Self {
+            Self {
+                chunks: 300,
+                fragment: "x",
+            }
+        }
+    }
 
     #[tokio::test]
     async fn capabilities_and_model_catalog_require_an_active_identity()
@@ -1433,9 +1477,10 @@ mod tests {
             &self,
             _request: AgentRequest<'_>,
         ) -> Result<AgentStream> {
-            Ok(Box::pin(stream::iter(
-                (0..300).map(|_| Ok(AgentChunk::Content("x".to_owned()))),
-            )))
+            let fragment = self.fragment;
+            Ok(Box::pin(stream::iter((0..self.chunks).map(move |_| {
+                Ok(AgentChunk::Content(fragment.to_owned()))
+            }))))
         }
     }
 
@@ -1446,7 +1491,7 @@ mod tests {
         let (audit, _) = audit();
         let service = ConversationService::new(
             store.clone(),
-            Arc::new(FastAgent),
+            Arc::new(FastAgent::default()),
             Arc::new(MemoryAttachmentStore),
             identity(true),
             TestAuthorization::new(AuthorizationDecision::Allow),
@@ -1468,33 +1513,252 @@ mod tests {
                 &[],
             )
             .await?;
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let current = store
-                    .get_conversation(
-                        "tenant_a",
-                        &conversation.conversation_id,
-                        false,
-                    )
-                    .await?
-                    .context("Missing conversation")?;
-                if current.active_generation_id.is_none() {
-                    return Ok::<_, anyhow::Error>(());
-                }
-                tokio::task::yield_now().await;
-            }
-        })
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            store.terminal.notified(),
+        )
         .await
-        .context("Slow subscriber blocked persistence")??;
-        drop(generation);
+        .context("Slow subscriber blocked persistence")?;
+        let chunks = generation.stream.collect::<Vec<_>>().await;
+        ensure!(chunks.iter().filter(|chunk| chunk.is_ok()).count() == 256);
+        ensure!(chunks.last().is_some_and(|chunk| {
+            chunk.as_ref().is_err_and(|error| {
+                error.to_string().contains("resume using generationEvents")
+            })
+        }));
+        let events = service
+            .generation_events(
+                "tenant_a",
+                "user_a",
+                &context,
+                &conversation.conversation_id,
+                &generation.message_id,
+                0,
+            )
+            .await?;
+        ensure!(
+            events ==
+                [
+                    GenerationEvent {
+                        sequence: 1,
+                        kind: "content".to_owned(),
+                        content: "x".repeat(300),
+                    },
+                    GenerationEvent {
+                        sequence: 2,
+                        kind: "completed".to_owned(),
+                        content: String::new(),
+                    },
+                ]
+        );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn continuously_reading_subscriber_can_keep_up_with_ready_chunks()
+    -> Result<()> {
+        let (audit, _) = audit();
+        let service = ConversationService::new(
+            Arc::new(MemoryConversationStore::default()),
+            Arc::new(FastAgent::default()),
+            Arc::new(MemoryAttachmentStore),
+            identity(true),
+            TestAuthorization::new(AuthorizationDecision::Allow),
+            audit,
+        );
+        let context = QueryContext::default();
+        let conversation = service
+            .create_conversation("tenant_a", "user_a", &context, "Chat")
+            .await?;
+        let generation = service
+            .ask(
+                "tenant_a",
+                "user_a",
+                &context,
+                &conversation.conversation_id,
+                "question",
+                None,
+                None,
+                &[],
+            )
+            .await?;
+        let chunks = generation.stream.collect::<Vec<_>>().await;
+        ensure!(chunks.len() == 300, "Continuous reader missed ready chunks");
+        ensure!(chunks.into_iter().all(|chunk| {
+            chunk.is_ok_and(|AgentChunk::Content(content)| content == "x")
+        }));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disconnected_subscriber_leaves_ordered_durable_output()
+    -> Result<()> {
+        let store = Arc::new(MemoryConversationStore::default());
+        let (audit, _) = audit();
+        let service = ConversationService::new(
+            store.clone(),
+            Arc::new(MemoryAgent),
+            Arc::new(MemoryAttachmentStore),
+            identity(true),
+            TestAuthorization::new(AuthorizationDecision::Allow),
+            audit,
+        );
+        let context = QueryContext::default();
+        let conversation = service
+            .create_conversation("tenant_a", "user_a", &context, "Chat")
+            .await?;
+        let generation = service
+            .ask(
+                "tenant_a",
+                "user_a",
+                &context,
+                &conversation.conversation_id,
+                "question",
+                None,
+                None,
+                &[],
+            )
+            .await?;
+        drop(generation.stream);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            store.terminal.notified(),
+        )
+        .await
+        .context("Disconnected generation did not finish")?;
+        let events = service
+            .generation_events(
+                "tenant_a",
+                "user_a",
+                &context,
+                &conversation.conversation_id,
+                &generation.message_id,
+                1,
+            )
+            .await?;
+        ensure!(
+            events ==
+                [GenerationEvent {
+                    sequence: 2,
+                    kind: "completed".to_owned(),
+                    content: String::new(),
+                }]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "instrumented generation fanout workload"]
+    async fn conversation_delivery_fanout_benchmark() -> Result<()> {
+        const GENERATIONS: usize = 24;
+        const CHUNKS: usize = 384;
+        const FRAGMENT: &str =
+            "The named conversation worker records each generated fragment.";
+
+        for sample in 0..8 {
+            let started = std::time::Instant::now();
+            let mut fanout = tokio::task::JoinSet::new();
+            for index in 0..GENERATIONS {
+                fanout.spawn(async move {
+                    let tenant_id = format!("tenant-{index}");
+                    let store = Arc::new(MemoryConversationStore::default());
+                    let (audit, _) = audit();
+                    let service = ConversationService::new(
+                        store.clone(),
+                        Arc::new(FastAgent {
+                            chunks: CHUNKS,
+                            fragment: FRAGMENT,
+                        }),
+                        Arc::new(MemoryAttachmentStore),
+                        identity(true),
+                        TestAuthorization::new(AuthorizationDecision::Allow),
+                        audit,
+                    );
+                    let context = QueryContext::default();
+                    let conversation = service
+                        .create_conversation(
+                            &tenant_id,
+                            "user_a",
+                            &context,
+                            "Benchmark",
+                        )
+                        .await?;
+                    let generation = service
+                        .ask(
+                            &tenant_id,
+                            "user_a",
+                            &context,
+                            &conversation.conversation_id,
+                            "request",
+                            None,
+                            None,
+                            &[],
+                        )
+                        .await?;
+                    let mut stream = generation.stream;
+                    let mode = index % 3;
+                    if mode == 2 {
+                        drop(stream);
+                        store.terminal.notified().await;
+                        return Ok::<_, anyhow::Error>((
+                            mode,
+                            0,
+                            started.elapsed().as_micros(),
+                        ));
+                    }
+                    if mode == 1 {
+                        store.terminal.notified().await;
+                    }
+                    let mut delivered = 0;
+                    while let Some(item) = stream.next().await {
+                        delivered += usize::from(item.is_ok());
+                    }
+                    Ok((mode, delivered, started.elapsed().as_micros()))
+                });
+            }
+            let mut active_delivered = 0;
+            let mut slow_delivered = 0;
+            let mut latencies = Vec::with_capacity(GENERATIONS);
+            while let Some(result) = fanout.join_next().await {
+                let (mode, delivered, elapsed) = result??;
+                latencies.push(elapsed);
+                match mode {
+                    0 => active_delivered += delivered,
+                    1 => slow_delivered += delivered,
+                    _ => {},
+                }
+            }
+            latencies.sort_unstable();
+            let p50 =
+                latencies.get(GENERATIONS / 2 - 1).context("No median")?;
+            let p95 =
+                latencies.get(GENERATIONS * 95 / 100).context("No p95")?;
+            println!(
+                "gateway_fanout sample={sample} generators={GENERATIONS} chunks={CHUNKS} bytes_per_chunk={} active_delivered={active_delivered} slow_delivered={slow_delivered} p50_us={p50} p95_us={p95} elapsed_us={}",
+                FRAGMENT.len(),
+                started.elapsed().as_micros()
+            );
+        }
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct FailureGate {
+        entered: Notify,
+        release: Notify,
     }
 
     #[derive(Default)]
     struct MemoryConversationStore {
         conversation: Mutex<Option<Conversation>>,
+        events: Mutex<BTreeMap<String, Vec<GenerationEvent>>>,
         reject_completion: AtomicBool,
+        reject_evidence: bool,
+        reject_append: bool,
+        append_notification: Option<Notify>,
         failed_generations: AtomicUsize,
+        failure_gate: Option<FailureGate>,
+        terminal: Notify,
     }
 
     impl MemoryConversationStore {
@@ -1524,6 +1788,24 @@ mod tests {
                 evidence: None,
             }
         }
+
+        fn record_event(
+            &self,
+            generation_id: &str,
+            kind: &str,
+            content: &str,
+        ) -> Result<()> {
+            let mut events = self.events.lock().map_err(|error| {
+                anyhow!("generation event test lock poisoned: {error}")
+            })?;
+            let events = events.entry(generation_id.to_owned()).or_default();
+            events.push(GenerationEvent {
+                sequence: i32::try_from(events.len() + 1)?,
+                kind: kind.to_owned(),
+                content: content.to_owned(),
+            });
+            Ok(())
+        }
     }
 
     #[async_trait::async_trait]
@@ -1535,6 +1817,10 @@ mod tests {
             generation_id: &str,
             sources: &[crate::application::ports::conversation_store::EvidenceSource],
         ) -> Result<()> {
+            ensure!(
+                !self.reject_evidence,
+                "fixture replay evidence unavailable"
+            );
             let mut state = self.lock()?;
             if let Some(message) = state.as_mut().and_then(|conversation| {
                 conversation
@@ -1551,9 +1837,15 @@ mod tests {
             &self,
             _tenant_id: &str,
             _conversation_id: &str,
-            _generation_id: &str,
-            _content: &str,
+            generation_id: &str,
+            content: &str,
         ) -> Result<()> {
+            ensure!(!self.reject_append, "fixture append unavailable");
+            ensure!(!content.is_empty() && content.len() <= 65536);
+            self.record_event(generation_id, "content", content)?;
+            if let Some(notification) = &self.append_notification {
+                notification.notify_one();
+            }
             Ok(())
         }
 
@@ -1586,15 +1878,26 @@ mod tests {
             &self,
             _tenant_id: &str,
             _conversation_id: &str,
-            _generation_id: &str,
-            _after: i32,
-            _limit: usize,
+            generation_id: &str,
+            after: i32,
+            limit: usize,
         ) -> Result<
             Vec<
                 crate::application::ports::conversation_store::GenerationEvent,
             >,
         > {
-            Ok(Vec::new())
+            ensure!(after >= 0 && (1..=64).contains(&limit));
+            let events = self.events.lock().map_err(|error| {
+                anyhow!("generation event test lock poisoned: {error}")
+            })?;
+            Ok(events
+                .get(generation_id)
+                .into_iter()
+                .flatten()
+                .filter(|event| event.sequence > after)
+                .take(limit)
+                .cloned()
+                .collect())
         }
 
         async fn create_conversation(
@@ -1795,6 +2098,8 @@ mod tests {
             conversation.messages.push(assistant);
             conversation.active_generation_id = None;
             conversation.revision += 1;
+            self.record_event(generation_id, "completed", "")?;
+            self.terminal.notify_one();
             Ok(())
         }
 
@@ -1806,6 +2111,10 @@ mod tests {
             message_id: &str,
             _changed_by: &str,
         ) -> Result<()> {
+            if let Some(gate) = &self.failure_gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
             self.failed_generations.fetch_add(1, Ordering::AcqRel);
             let mut state = self.lock()?;
             let conversation =
@@ -1824,6 +2133,8 @@ mod tests {
             pending.revision += 1;
             conversation.active_generation_id = None;
             conversation.revision += 1;
+            self.record_event(generation_id, "failed", "")?;
+            self.terminal.notify_one();
             Ok(())
         }
     }
@@ -1882,6 +2193,31 @@ mod tests {
         }
     }
 
+    struct PausedAgent {
+        resume: Arc<Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl ConversationAgent for PausedAgent {
+        async fn models(&self) -> Result<AgentModelCatalog> {
+            Ok(AgentModelCatalog::default())
+        }
+
+        async fn start(
+            &self,
+            _request: AgentRequest<'_>,
+        ) -> Result<AgentStream> {
+            let resume = Arc::clone(&self.resume);
+            let first =
+                stream::iter([Ok(AgentChunk::Content("first".to_owned()))]);
+            let next = stream::once(async move {
+                resume.notified().await;
+                Ok(AgentChunk::Content("second".to_owned()))
+            });
+            Ok(Box::pin(first.chain(next)))
+        }
+    }
+
     struct MemoryAttachmentStore;
 
     #[async_trait::async_trait]
@@ -1900,6 +2236,22 @@ mod tests {
                     url: format!("https://s3/{}", attachment.object_key),
                 })
                 .collect())
+        }
+    }
+
+    struct ExpiredAttachmentStore;
+
+    #[async_trait::async_trait]
+    impl AttachmentStore for ExpiredAttachmentStore {
+        async fn resolve_for_scribe(
+            &self,
+            _tenant_id: &str,
+            _user_id: &str,
+            attachments: &[MessageAttachment],
+            _expires_in: Duration,
+        ) -> Result<Vec<AgentAttachment>> {
+            ensure!(attachments.is_empty(), "fixture attachment expired");
+            Ok(Vec::new())
         }
     }
 
@@ -2013,7 +2365,7 @@ mod tests {
                 "question",
                 Some("writer"),
                 Some("high"),
-                &[],
+                std::slice::from_ref(&attachment),
             )
             .await?;
         let chunks = generation.stream.collect::<Vec<_>>().await;
@@ -2152,6 +2504,337 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_failure_waits_for_durable_failure() -> Result<()> {
+        let store = Arc::new(MemoryConversationStore {
+            failure_gate: Some(FailureGate::default()),
+            ..MemoryConversationStore::default()
+        });
+        let (audit, _) = audit();
+        let service = ConversationService::new(
+            store.clone(),
+            Arc::new(StreamFailureAgent),
+            Arc::new(MemoryAttachmentStore),
+            identity(true),
+            TestAuthorization::new(AuthorizationDecision::Allow),
+            audit,
+        );
+        let context = QueryContext::default();
+        let conversation = service
+            .create_conversation("tenant_a", "user_a", &context, "Chat")
+            .await?;
+        let mut generation = service
+            .ask(
+                "tenant_a",
+                "user_a",
+                &context,
+                &conversation.conversation_id,
+                "question",
+                None,
+                None,
+                &[],
+            )
+            .await?;
+        let gate = store
+            .failure_gate
+            .as_ref()
+            .context("missing failure gate")?;
+        tokio::time::timeout(Duration::from_secs(2), gate.entered.notified())
+            .await
+            .context("Worker did not begin failure persistence")?;
+        let premature = generation.stream.next().now_or_never();
+        gate.release.notify_one();
+        ensure!(premature.is_none(), "Live failure preceded durable failure");
+        let terminal =
+            generation.stream.next().await.context("Missing failure")?;
+        ensure!(terminal.is_err());
+        ensure!(generation.stream.next().await.is_none());
+        let events = service
+            .generation_events(
+                "tenant_a",
+                "user_a",
+                &context,
+                &conversation.conversation_id,
+                &generation.message_id,
+                0,
+            )
+            .await?;
+        ensure!(
+            events ==
+                [GenerationEvent {
+                    sequence: 1,
+                    kind: "failed".to_owned(),
+                    content: String::new(),
+                }]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn idle_agent_flushes_pending_replay_before_resuming() -> Result<()>
+    {
+        for reject_append in [false, true] {
+            let store = Arc::new(MemoryConversationStore {
+                reject_append,
+                append_notification: Some(Notify::new()),
+                ..MemoryConversationStore::default()
+            });
+            let resume = Arc::new(Notify::new());
+            let (audit, _) = audit();
+            let service = ConversationService::new(
+                store.clone(),
+                Arc::new(PausedAgent {
+                    resume: Arc::clone(&resume),
+                }),
+                Arc::new(MemoryAttachmentStore),
+                identity(true),
+                TestAuthorization::new(AuthorizationDecision::Allow),
+                audit,
+            );
+            let context = QueryContext::default();
+            let conversation = service
+                .create_conversation("tenant_a", "user_a", &context, "Chat")
+                .await?;
+            let mut generation = service
+                .ask(
+                    "tenant_a",
+                    "user_a",
+                    &context,
+                    &conversation.conversation_id,
+                    "question",
+                    None,
+                    None,
+                    &[],
+                )
+                .await?;
+            let first = generation
+                .stream
+                .next()
+                .await
+                .context("Missing fragment")??;
+            ensure!(first == AgentChunk::Content("first".to_owned()));
+            let replay = || {
+                service.generation_events(
+                    "tenant_a",
+                    "user_a",
+                    &context,
+                    &conversation.conversation_id,
+                    &generation.message_id,
+                    0,
+                )
+            };
+
+            if reject_append {
+                let failure = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    generation.stream.next(),
+                )
+                .await?
+                .context("Missing terminal failure")?;
+                ensure!(matches!(
+                    failure,
+                    Err(error) if error.to_string() == "Generation output persistence failed"
+                ));
+                ensure!(generation.stream.next().await.is_none());
+                ensure!(
+                    replay().await? ==
+                        [GenerationEvent {
+                            sequence: 1,
+                            kind: "failed".to_owned(),
+                            content: String::new(),
+                        }]
+                );
+            } else {
+                let append = store
+                    .append_notification
+                    .as_ref()
+                    .context("Missing flush notification")?;
+                tokio::time::timeout(
+                    Duration::from_secs(2),
+                    append.notified(),
+                )
+                .await
+                .context(
+                    "Buffered output was not flushed while Scribe was idle",
+                )?;
+                ensure!(
+                    replay().await? ==
+                        [GenerationEvent {
+                            sequence: 1,
+                            kind: "content".to_owned(),
+                            content: "first".to_owned(),
+                        }]
+                );
+                resume.notify_one();
+                let remaining = generation.stream.collect::<Vec<_>>().await;
+                ensure!(
+                    remaining.len() == 1 &&
+                        remaining.iter().all(Result::is_ok)
+                );
+                ensure!(
+                    replay()
+                        .await?
+                        .last()
+                        .is_some_and(|event| event.kind == "completed")
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn output_limit_fails_generation_after_the_allowed_prefix()
+    -> Result<()> {
+        static BLOCK: [u8; 8192] = [b'x'; 8192];
+        let store = Arc::new(MemoryConversationStore::default());
+        let (audit, _) = audit();
+        let service = ConversationService::new(
+            store.clone(),
+            Arc::new(FastAgent {
+                chunks: 129,
+                fragment: std::str::from_utf8(&BLOCK)?,
+            }),
+            Arc::new(MemoryAttachmentStore),
+            identity(true),
+            TestAuthorization::new(AuthorizationDecision::Allow),
+            audit,
+        );
+        let context = QueryContext::default();
+        let conversation = service
+            .create_conversation("tenant_a", "user_a", &context, "Chat")
+            .await?;
+        let generation = service
+            .ask(
+                "tenant_a",
+                "user_a",
+                &context,
+                &conversation.conversation_id,
+                "question",
+                None,
+                None,
+                &[],
+            )
+            .await?;
+        let chunks = generation.stream.collect::<Vec<_>>().await;
+        ensure!(chunks.iter().filter(|chunk| chunk.is_ok()).count() == 128);
+        ensure!(matches!(
+            chunks.last(),
+            Some(Err(error)) if error.to_string() == "Generation output exceeds limit"
+        ));
+        let terminal = service
+            .generation_events(
+                "tenant_a",
+                "user_a",
+                &context,
+                &conversation.conversation_id,
+                &generation.message_id,
+                128,
+            )
+            .await?;
+        ensure!(
+            terminal ==
+                [GenerationEvent {
+                    sequence: 129,
+                    kind: "failed".to_owned(),
+                    content: String::new(),
+                }]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generation_preflight_failures_release_the_reserved_conversation()
+    -> Result<()> {
+        for reject_evidence in [false, true] {
+            let store = Arc::new(MemoryConversationStore {
+                reject_evidence,
+                ..MemoryConversationStore::default()
+            });
+            let (audit, audit_store) = audit();
+            let service = ConversationService::new(
+                store.clone(),
+                Arc::new(StartFailureAgent),
+                Arc::new(ExpiredAttachmentStore),
+                identity(true),
+                TestAuthorization::new(AuthorizationDecision::Allow),
+                audit,
+            );
+            let context = QueryContext::default();
+            let conversation = service
+                .create_conversation("tenant_a", "user_a", &context, "Chat")
+                .await?;
+            if !reject_evidence {
+                store
+                    .create_message(
+                        "tenant_a",
+                        &conversation.conversation_id,
+                        &NewConversationMessage {
+                            message_id: "history",
+                            role: MessageRole::User,
+                            content: "an earlier request",
+                            model_alias: None,
+                            status: MessageStatus::Completed,
+                            created_by: "user_a",
+                            attachments: &[MessageAttachment {
+                                object_key: "tenant_a/raw/default/expired.pdf".to_owned(),
+                                kind: crate::application::ports::conversation_store::AttachmentKind::Document,
+                                file_name: None,
+                                content_type: None,
+                                size_bytes: None,
+                            }],
+                        },
+                    )
+                    .await?;
+            }
+            let result = service
+                .ask(
+                    "tenant_a",
+                    "user_a",
+                    &context,
+                    &conversation.conversation_id,
+                    "question",
+                    None,
+                    None,
+                    &[],
+                )
+                .await;
+            let (expected_error, expected_audit) = if reject_evidence {
+                (
+                    "fixture replay evidence unavailable",
+                    "history_provenance_failed",
+                )
+            } else {
+                ("fixture attachment expired", "history_resolution_failed")
+            };
+            ensure!(
+                matches!(result, Err(error) if error.to_string() == expected_error)
+            );
+            let persisted = store
+                .get_conversation(
+                    "tenant_a",
+                    &conversation.conversation_id,
+                    false,
+                )
+                .await?
+                .context("Conversation missing")?;
+            ensure!(persisted.active_generation_id.is_none());
+            ensure!(persisted.messages.last().is_some_and(|message| {
+                message.role == MessageRole::User &&
+                    message.status == MessageStatus::Failed
+            }));
+            let events = audit_store.events.lock().map_err(|error| {
+                anyhow!("audit test lock poisoned: {error}")
+            })?;
+            ensure!(
+                events
+                    .last()
+                    .and_then(|event| event.failure_kind.as_deref()) ==
+                    Some(expected_audit)
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn completion_persistence_failure_releases_generation_reservation()
     -> Result<()> {
         let store = Arc::new(MemoryConversationStore::default());
@@ -2185,7 +2868,8 @@ mod tests {
             )
             .await?;
         let chunks = generation.stream.collect::<Vec<_>>().await;
-        ensure!(chunks.len() == 2);
+        ensure!(chunks.len() == 3);
+        ensure!(chunks.last().is_some_and(Result::is_err));
 
         let persisted = store
             .get_conversation("tenant_a", &conversation.conversation_id, false)

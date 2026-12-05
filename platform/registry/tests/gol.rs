@@ -31,6 +31,135 @@ async fn a_new_tenant_has_an_empty_catalog_without_provisioning_storage()
 }
 
 #[tokio::test]
+async fn dependency_validation_requires_primary_identity_and_authority()
+-> anyhow::Result<()> {
+    use galadril_registry::domain::Registry;
+    use galadril_registry::gol_service::{
+        GolCompileApproval, SaveGolOntology,
+    };
+
+    let registry = Registry::new(memory::MemoryStore::default());
+    let cases = [
+        (
+            "workspace.missing",
+            r#"ontology workspace.other version "1.0.0" {}"#,
+            Vec::new(),
+            "invalid",
+            "gol::module_identity",
+        ),
+        (
+            "workspace.consumer",
+            r#"ontology workspace.consumer version "1.0.0" {
+                import workspace.upstream version "1.0.0";
+            }"#,
+            vec!["workspace.upstream".into()],
+            "pending_authority",
+            "gol::authority_unavailable",
+        ),
+    ];
+    for (ontology, source, approved_owners, status, code) in cases {
+        let draft = registry
+            .save_gol_ontology(SaveGolOntology {
+                tenant_id: "tenant_a",
+                ontology_id: ontology,
+                display_name: ontology,
+                files: vec![GolFile {
+                    path: "contract.gol".into(),
+                    text: source.into(),
+                }],
+                author: "alice",
+                expected_revision: None,
+                origin: None,
+            })
+            .await?;
+        let revision = &draft.summary.source_revision;
+        let preview = registry
+            .preview_gol_dependencies(
+                "tenant_a",
+                ontology,
+                revision,
+                &approved_owners,
+            )
+            .await?;
+        assert!(preview.dependencies.is_empty());
+        assert!(preview.required_owners.is_empty());
+        let approval = GolCompileApproval {
+            plan_pin: preview.plan_pin.ok_or_else(|| {
+                anyhow::anyhow!("diagnostic plan was not pinned")
+            })?,
+            approved_owners,
+        };
+
+        let validation = registry
+            .validate_gol_ontology("tenant_a", ontology, revision, &approval)
+            .await?;
+        assert_eq!(validation.status, status);
+        assert!(validation.dependencies.is_empty());
+        assert_eq!(validation.diagnostics.len(), 1);
+        assert_eq!(
+            validation
+                .diagnostics
+                .first()
+                .map(|issue| issue.code.as_str()),
+            Some(code)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pinned_source_reads_respect_the_deletion_fence_at_each_revision()
+-> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use galadril_registry::domain::Registry;
+    use galadril_registry::gol_service::SaveGolOntology;
+    use galadril_registry::storage::RevisionStore as _;
+
+    let tenant = "tenant_a";
+    let ontology = "workspace.fixture";
+    let store = memory::MemoryStore::default();
+    let registry = Registry::new(store.clone());
+    let draft = registry
+        .save_gol_ontology(SaveGolOntology {
+            tenant_id: tenant,
+            ontology_id: ontology,
+            display_name: "Fixture",
+            files: vec![GolFile {
+                path: "contract.gol".into(),
+                text: r#"ontology workspace.fixture version "1.0.0" {}"#
+                    .into(),
+            }],
+            author: "alice",
+            expected_revision: None,
+            origin: None,
+        })
+        .await?;
+    let revision = &draft.summary.source_revision;
+    let mut snapshot = store.load(tenant, Some(revision)).await?;
+    snapshot
+        .state
+        .ontologies
+        .get_mut(ontology)
+        .context("fixture package missing")?
+        .deletion_base = Some(revision.clone());
+    let fenced_revision = store
+        .commit(tenant, revision, &snapshot.state, "alice", "Fence deletion")
+        .await?;
+
+    assert!(
+        store
+            .load_gol_sources(tenant, &fenced_revision, ontology)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store.load_gol_sources(tenant, revision, ontology).await?,
+        draft.files
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn plugin_installation_is_idempotent_and_preserves_tenant_edits()
 -> anyhow::Result<()> {
     use galadril_registry::domain::Registry;
@@ -281,6 +410,172 @@ fn imports_are_checked_by_the_gol_compiler() -> Result<(), Box<dyn Error>> {
     let project = analyze_files(&[source], &environment)
         .map_err(|_| "GOL compilation failed")?;
     assert_eq!(project.modules().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dependency_preview_respects_the_approval_budget() -> anyhow::Result<()>
+{
+    use std::fmt::Write as _;
+
+    use galadril_registry::domain::Registry;
+    use galadril_registry::gol_service::{
+        GolCompileApproval, SaveGolOntology,
+    };
+
+    for count in [31, 32] {
+        let registry = Registry::new(memory::MemoryStore::default());
+        let mut source =
+            String::from("ontology fixture.budget version \"1.0.0\" {");
+        for index in 0..count {
+            write!(
+                source,
+                "import external.dependency{index} version \"1.0.0\";"
+            )?;
+        }
+        source.push('}');
+        let workspace = registry
+            .save_gol_ontology(SaveGolOntology {
+                tenant_id: "tenant_a",
+                ontology_id: "fixture.budget",
+                display_name: "Dependency budget",
+                files: vec![GolFile {
+                    path: "budget.gol".into(),
+                    text: source,
+                }],
+                author: "alice",
+                expected_revision: None,
+                origin: None,
+            })
+            .await?;
+        let revision = &workspace.summary.source_revision;
+
+        let preview = registry
+            .preview_gol_dependencies(
+                "tenant_a",
+                "fixture.budget",
+                revision,
+                &[],
+            )
+            .await?;
+        assert!(preview.dependencies.is_empty());
+        if count == 31 {
+            assert_eq!(preview.required_owners.len(), 31);
+            assert!(preview.plan_pin.is_none());
+            continue;
+        }
+
+        assert!(preview.required_owners.is_empty());
+        let approval = GolCompileApproval {
+            plan_pin: preview
+                .plan_pin
+                .ok_or_else(|| anyhow::anyhow!("missing plan pin"))?,
+            approved_owners: Vec::new(),
+        };
+        let validation = registry
+            .validate_gol_ontology(
+                "tenant_a",
+                "fixture.budget",
+                revision,
+                &approval,
+            )
+            .await?;
+        assert_eq!(validation.status, "invalid");
+        assert!(
+            validation
+                .diagnostics
+                .iter()
+                .any(|issue| issue.code == "gol::dependency_limit")
+        );
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn validation_requires_the_exact_tenant_and_source_plan()
+-> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use galadril_registry::domain::Registry;
+    use galadril_registry::gol_service::{
+        GolCompileApproval, SaveGolOntology,
+    };
+
+    let registry = Registry::new(memory::MemoryStore::default());
+    let write = |tenant_id, text: &str, expected_revision| SaveGolOntology {
+        tenant_id,
+        ontology_id: "fixture.plan",
+        display_name: "Pinned plan",
+        files: vec![GolFile {
+            path: "plan.gol".into(),
+            text: text.into(),
+        }],
+        author: "alice",
+        expected_revision,
+        origin: None,
+    };
+    let source = r#"ontology fixture.plan version "1.0.0" {}"#;
+    let original = registry
+        .save_gol_ontology(write("tenant_a", source, None))
+        .await?;
+    let other_tenant = registry
+        .save_gol_ontology(write("tenant_b", source, None))
+        .await?;
+    let revision = &original.summary.source_revision;
+    assert_eq!(revision, &other_tenant.summary.source_revision);
+    let approval = GolCompileApproval {
+        plan_pin: registry
+            .preview_gol_dependencies(
+                "tenant_a",
+                "fixture.plan",
+                revision,
+                &[],
+            )
+            .await?
+            .plan_pin
+            .context("missing plan pin")?,
+        approved_owners: Vec::new(),
+    };
+
+    let changed = registry
+        .save_gol_ontology(write(
+            "tenant_a",
+            "ontology unfinished",
+            Some(revision),
+        ))
+        .await?;
+    for (tenant, requested_revision) in [
+        ("tenant_b", revision),
+        ("tenant_a", &changed.summary.source_revision),
+    ] {
+        let rejected = registry
+            .validate_gol_ontology(
+                tenant,
+                "fixture.plan",
+                requested_revision,
+                &approval,
+            )
+            .await?;
+        assert_eq!(rejected.status, "invalid");
+        assert_eq!(rejected.diagnostics.len(), 1);
+        assert!(
+            rejected
+                .diagnostics
+                .iter()
+                .any(|issue| issue.code == "gol::dependency_plan")
+        );
+    }
+
+    let original = registry
+        .validate_gol_ontology("tenant_a", "fixture.plan", revision, &approval)
+        .await?;
+    assert_eq!(original.status, "pending_authority");
+    assert!(
+        original
+            .diagnostics
+            .iter()
+            .any(|issue| issue.code == "gol::authority_unavailable")
+    );
     Ok(())
 }
 

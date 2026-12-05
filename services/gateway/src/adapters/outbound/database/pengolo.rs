@@ -828,17 +828,19 @@ impl PengoloStore for PgPengoloStore {
         input: &SendInput,
         capability: &str,
     ) -> Result<Reservation> {
-        let mut tx = self.database.tenant(tenant).await?;
         let id = uuid::Uuid::parse_str(&input.idempotency_key)?
             .simple()
             .to_string();
+        let serialized = serde_json::to_value(input)?;
+        let reservation_key = format!("{tenant}/{id}");
+
+        let mut tx = self.database.tenant(tenant).await?;
         sqlx::query(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 59031))",
         )
-        .bind(format!("{tenant}/{id}"))
+        .bind(reservation_key)
         .execute(&mut *tx)
         .await?;
-        let serialized = serde_json::to_value(input)?;
         if let Some(generation) = Self::read(
             &mut tx,
             Collection::Generation,
@@ -934,7 +936,7 @@ impl PengoloStore for PgPengoloStore {
             .context("Invalid conversation messages")?;
         ensure!(messages.len() < 1000, "Conversation message limit reached");
         messages.push(json!({"id":id,"role":"user","text":input.prompt,"fileIds":input.file_ids,"generationId":id,"status":"pending"}));
-        Self::write(
+        chat.updated_at = Self::write(
             &mut tx,
             tenant,
             Collection::Chat,
@@ -943,6 +945,10 @@ impl PengoloStore for PgPengoloStore {
             expected,
         )
         .await?;
+        chat.revision = expected
+            .unwrap_or(0)
+            .checked_add(1)
+            .context("Conversation revision overflow")?;
         let generation = Record {
             id: id.clone(),
             owner_id: actor.into(),
@@ -950,7 +956,19 @@ impl PengoloStore for PgPengoloStore {
             expires_at: chat.expires_at,
             revision: 1,
             updated_at: now(),
-            data: json!({"chatId":chat.id,"input":serialized,"status":"pending","sequence":0,"response":"","evidence":[],"leaseExpires":now()+45000}),
+            data: Value::Object(
+                [
+                    ("chatId".into(), Value::String(chat.id.clone())),
+                    ("input".into(), serialized),
+                    ("status".into(), Value::from("pending")),
+                    ("sequence".into(), Value::from(0)),
+                    ("response".into(), Value::String(String::new())),
+                    ("evidence".into(), Value::Array(Vec::new())),
+                    ("leaseExpires".into(), Value::from(now() + 45000)),
+                ]
+                .into_iter()
+                .collect(),
+            ),
         };
         Self::write(
             &mut tx,
@@ -963,15 +981,10 @@ impl PengoloStore for PgPengoloStore {
         .await?;
         sqlx::query("INSERT INTO pengolo_capabilities(tenant_id,token,generation_id,temporary,expires_at) VALUES($1,$2,$3,$4,$5)").bind(tenant).bind(capability).bind(&id).bind(input.temporary).bind(now()+86_400_000).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO pengolo_retention(tenant_id,kind,id,temporary,expires_at) VALUES($1,'lease',$2,$3,$4)").bind(tenant).bind(&id).bind(input.temporary).bind(now()+45000).execute(&mut *tx).await?;
-        chat = Self::read(
-            &mut tx,
-            Collection::Chat,
-            &chat.id,
-            input.temporary,
-            false,
-        )
-        .await?
-        .context("Conversation unavailable")?;
+        ensure!(
+            chat.expires_at.is_none_or(|deadline| deadline > now()),
+            "Conversation unavailable"
+        );
         tx.commit().await?;
         Ok(Reservation {
             chat,
@@ -2505,6 +2518,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generation_reservation_validates_before_waiting_for_the_pool()
+    -> Result<()> {
+        let container = Postgres::default().with_init_sql(b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;".to_vec()).with_tag("18.6-alpine").start().await?;
+        let database = Database::connect_with_limit(
+            &format!(
+                "postgres://galadril_app:galadril_app@{}:{}/postgres",
+                container.get_host().await?,
+                container.get_host_port_ipv4(5432).await?,
+            ),
+            1,
+        )
+        .await?;
+        database.verify_security().await?;
+        let store = PgPengoloStore::new(database.clone());
+        let input = SendInput::parse(json!({
+            "idempotencyKey": "12345678-1234-1234-1234-123456789abc",
+            "prompt": "hello",
+            "modelAlias": "local",
+        }))?;
+        let invalid = SendInput {
+            idempotency_key: "invalid-uuid".into(),
+            ..input.clone()
+        };
+        let capability = "a".repeat(64);
+        let occupied = database.tenant("tenant_a").await?;
+        let invalid_result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            store.reserve("tenant_b", "actor", &invalid, &capability),
+        )
+        .await
+        .context("Invalid UUID waited on an occupied tenant pool")?;
+        assert!(invalid_result.is_err_and(|error| {
+            error.downcast_ref::<uuid::Error>().is_some()
+        }));
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(25),
+                store.reserve("tenant_b", "actor", &input, &capability),
+            )
+            .await
+            .is_err(),
+            "The valid attempt must wait until the transaction returns its lease"
+        );
+        occupied.rollback().await?;
+        let saved = store
+            .reserve("tenant_b", "actor", &input, &capability)
+            .await?;
+        assert!(saved.created);
+        assert!(
+            store
+                .get("tenant_a", Collection::Chat, &saved.chat.id, false)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn first_turn_is_atomic_idempotent_and_temporary_state_is_separate()
     -> anyhow::Result<()> {
         let container = Postgres::default().with_init_sql(b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;".to_vec()).with_tag("18.6-alpine").start().await?;
@@ -2523,6 +2594,14 @@ mod tests {
             .reserve("tenant_a", "actor", &input, &"a".repeat(64))
             .await?;
         assert!(first.created);
+        let persisted = store
+            .get("tenant_a", Collection::Chat, &first.chat.id, false)
+            .await?
+            .context("Missing reserved conversation")?;
+        assert_eq!(
+            serde_json::to_value(&first.chat)?,
+            serde_json::to_value(&persisted)?,
+        );
         let retry = store
             .reserve("tenant_a", "actor", &input, &"b".repeat(64))
             .await?;
@@ -2651,6 +2730,29 @@ mod tests {
             assert_eq!(
                 persisted.data.pointer("/messages/1/toolCheckpoints"),
                 Some(&json!([{"offset":7,"operation":"date_interval"}]))
+            );
+            interactive.idempotency_key = uuid::Uuid::new_v4().to_string();
+            interactive.chat_id = Some(generation.chat.id.clone());
+            let next_turn = store
+                .reserve("tenant_a", "actor", &interactive, &"e".repeat(64))
+                .await?;
+            let next_persisted = store
+                .get(
+                    "tenant_a",
+                    Collection::Chat,
+                    &next_turn.chat.id,
+                    temporary,
+                )
+                .await?
+                .context("Missing revised conversation")?;
+            assert!(next_turn.created);
+            assert_eq!(
+                persisted.revision.checked_add(1),
+                Some(next_turn.chat.revision)
+            );
+            assert_eq!(
+                serde_json::to_value(&next_turn.chat)?,
+                serde_json::to_value(&next_persisted)?,
             );
             store
                 .remove(

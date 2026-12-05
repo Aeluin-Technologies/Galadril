@@ -51,6 +51,7 @@ py_library(
         "@pip//pillow",
         "@pip//structlog",
         "@pip//transformers",
-        "@pip//torchao",
+        # Optional INT8 backend loaded through its native module boundary.
+        "@pip//torchao",  # keep
     ],
 )

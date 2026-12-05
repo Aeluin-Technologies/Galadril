@@ -42,6 +42,7 @@ py_test(
         "//platform/vision/src/galadril_vision/connectors/kafka",
         "@pip//confluent_kafka",
         "@pip//anyio",
+        "@pip//pydantic",
         "@pip//pytest",
         "@pip//testcontainers",
     ],

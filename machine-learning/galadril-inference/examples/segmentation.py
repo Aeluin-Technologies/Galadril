@@ -2,11 +2,18 @@
 
 import asyncio
 from pathlib import Path
+from typing import Annotated
 
 import cv2
 import numpy as np
-from galadril_inference import InferenceEngine, PredictionRequest
+from cv2.typing import MatLike
+from galadril_inference import (
+    InferenceEngine,
+    PredictionRequest,
+    PredictionResult,
+)
 from galadril_inference.loading.loader import ArtifactLoader
+from pydantic import BaseModel, Field, FiniteFloat
 
 
 class HuggingFaceMockLoader(ArtifactLoader):
@@ -35,34 +42,62 @@ COLORS = {
 }
 
 
+type _Byte = Annotated[int, Field(ge=0, le=255)]
+type _Box = Annotated[list[FiniteFloat], Field(min_length=4, max_length=4)]
+
+
+class _Detection(BaseModel):
+    box: _Box
+    score: FiniteFloat
+    mask: list[list[_Byte]] | None = None
+
+
+class _Concept(BaseModel):
+    count: int
+    instances: list[_Detection]
+
+
+class _Segmentation(BaseModel):
+    total_objects: int
+    concepts: dict[str, _Concept]
+
+
 def draw_and_save_predictions(
-    image_bgr, result, output_path, model_name
+    image_bgr: MatLike,
+    result: PredictionResult,
+    output_path: Path,
+    model_name: str,
 ) -> None:
-    """Helper function to draw bounding boxes/masks and save the image."""
-    concepts = result.prediction["concepts"]
+    """Write rendered detections without modifying the original image.
+
+    Raises:
+        ValueError: If the prediction contains malformed detections.
+        OSError: If OpenCV cannot write the rendered image.
+    """
+    segmentation = _Segmentation.model_validate(result.prediction, strict=True)
     canvas = image_bgr.copy()
 
     print(
-        f"\n[{model_name}] Total objects found: {result.prediction['total_objects']} (Latency: {result.latency_ms:.1f}ms):"
+        f"\n[{model_name}] Total objects found: {segmentation.total_objects} "
+        f"(Latency: {result.latency_ms:.1f}ms):"
     )
 
-    for name, data in concepts.items():
+    for name, data in segmentation.concepts.items():
         color = COLORS.get(name.lower(), COLORS["default"])
-        print(f"  {name}: {data['count']} found")
+        print(f"  {name}: {data.count} found")
 
-        for _i, inst in enumerate(data["instances"]):
-            box = inst["box"]
-            x1, y1, x2, y2 = map(int, box)
+        for detection in data.instances:
+            x1, y1, x2, y2 = map(int, detection.box)
             cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
 
-            if inst.get("mask") is not None:
-                mask_np = np.array(inst["mask"], dtype=np.uint8)
+            if detection.mask is not None:
+                mask_np = np.array(detection.mask, dtype=np.uint8)
                 contours, _ = cv2.findContours(
                     mask_np, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
                 )
                 cv2.drawContours(canvas, contours, -1, color, 2)
 
-            label = f"{name} {inst['score']:.2f}"
+            label = f"{name} {detection.score:.2f}"
             (w, h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
             cv2.rectangle(canvas, (x1, y1 - h - 5), (x1 + w, y1), color, -1)
             cv2.putText(
@@ -75,7 +110,8 @@ def draw_and_save_predictions(
                 1,
             )
 
-    cv2.imwrite(str(output_path), canvas)
+    if not cv2.imwrite(str(output_path), canvas):
+        raise OSError(f"Could not write result image: {output_path}")
     print(f"[{model_name}] Image saved to: {output_path}")
 
 
@@ -86,13 +122,15 @@ async def main() -> None:
         print(f"Please place an image file at {IMAGE_PATH} before running.")
         return
 
-    loader = HuggingFaceMockLoader()
-    engine = InferenceEngine(loader=loader)
-
     image_bgr = cv2.imread(str(IMAGE_PATH))
+    if image_bgr is None:
+        print(f"Could not read the image at {IMAGE_PATH}.")
+        return
     image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
     concepts_to_find = "soldier. tent. satellite dish"
 
+    loader = HuggingFaceMockLoader()
+    engine = InferenceEngine(loader=loader)
     print(f"\nDetecting '{concepts_to_find}'...")
 
     await engine.load_model("grounded_sam")

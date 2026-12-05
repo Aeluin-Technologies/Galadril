@@ -6,6 +6,7 @@ FastStream gateways and Ray actors. It intentionally contains no scheduler or
 in-process execution engine: Kafka/Redpanda is the durable workflow log,
 FastStream owns delivery and acknowledgement, and Ray owns compute placement.
 
-Non-scheduled steps must have exactly one upstream input. Multi-input joins
-require an explicit stateful stream processor so replay, watermarks, and late
-data semantics are designed rather than inferred from a batch DAG.
+Non-scheduled steps require one upstream input by default. Explicit forwarding
+unions accept independent events from multiple inputs and visit each declared
+edge once, preserving its first occurrence. Multi-input joins require a stateful
+stream processor that defines replay, watermarks, and late data semantics.

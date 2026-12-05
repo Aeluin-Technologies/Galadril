@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from collections.abc import Iterable
 from pathlib import Path
 from typing import cast
 
@@ -28,14 +29,45 @@ NODE_IMAGE = "gcr.io/distroless/nodejs26-debian13@sha256:c85d869757a6a10f68079a8
 
 def forwarded_port(output: str) -> int | None:
     """Reads kubectl's allocated port without reserving a racy placeholder."""
-    match = re.search(r"Forwarding from 127\.0\.0\.1:(\d+) -> 443", output)
-    return int(match.group(1)) if match else None
+    match = re.search(
+        r"^Forwarding from 127\.0\.0\.1:([0-9]{1,5}) -> 443$",
+        output,
+        re.MULTILINE,
+    )
+    if match is None:
+        return None
+    port = int(match.group(1))
+    return port if 1 <= port <= 65535 else None
 
 
 def mapping(value: object) -> dict[str, object]:
+    """Validate the keys while preserving the original mutable manifest."""
     if not isinstance(value, dict):
         raise TypeError("Expected Kubernetes object")
+    if not all(
+        isinstance(key, str) for key in cast(dict[object, object], value)
+    ):
+        raise TypeError("Expected Kubernetes object with string keys")
     return cast(dict[str, object], value)
+
+
+def objects(value: object) -> list[dict[str, object]]:
+    """Read an array of Kubernetes objects before inspecting individual fields."""
+    if not isinstance(value, list):
+        raise TypeError("Expected Kubernetes object list")
+    return [mapping(item) for item in cast(list[object], value)]
+
+
+def probe_status(output: str) -> int:
+    """Require curl's final write-out record before interpreting the status."""
+    match = re.search(
+        r"(?:^|\n)GALADRIL_HTTP_STATUS=(000|[1-5][0-9]{2})"
+        r"(?:\ncommand terminated with exit code [1-9][0-9]*)?\n?\Z",
+        output,
+    )
+    if match is None:
+        raise AssertionError("Kubernetes fixture did not report an HTTP status")
+    return int(match.group(1))
 
 
 def kubectl(*args: str, payload: str | None = None, check: bool = True) -> str:
@@ -61,10 +93,10 @@ class AmbientIntegrationTest(unittest.TestCase):
             raise RuntimeError(
                 "Set GALADRIL_MESH_E2E=1 on an isolated test cluster"
             )
-        namespaces = mapping(
-            json.loads(kubectl("get", "namespaces", "-o", "json"))
+        listing = cast(
+            object, json.loads(kubectl("get", "namespaces", "-o", "json"))
         )
-        items = cast(list[dict[str, object]], namespaces["items"])
+        items = objects(mapping(listing)["items"])
         if any(
             mapping(item["metadata"])["name"]
             in {"galadril", "galadril-plaintext"}
@@ -96,7 +128,7 @@ class AmbientIntegrationTest(unittest.TestCase):
                 "kustomize", str(target / "infrastructure/kubernetes")
             )
         documents: list[dict[str, object]] = []
-        for raw in yaml.safe_load_all(rendered):
+        for raw in cast(Iterable[object], yaml.safe_load_all(rendered)):
             document = mapping(raw)
             kind = document["kind"]
             if kind in {"Job", "Telemetry"} or (
@@ -133,9 +165,7 @@ class AmbientIntegrationTest(unittest.TestCase):
                     }
                 ]
                 if name == "auth":
-                    fixture = mapping(
-                        cast(list[dict[str, object]], pod["containers"])[0]
-                    )
+                    fixture = objects(pod["containers"])[0]
                     fixture["image"] = NODE_IMAGE
                     fixture["args"] = [
                         "-e",
@@ -155,9 +185,7 @@ class AmbientIntegrationTest(unittest.TestCase):
                     documents.append(document)
                     continue
                 # The echo fixture speaks HTTP; authorization sees the same RPC paths.
-                ports = cast(
-                    list[dict[str, object]], mapping(document["spec"])["ports"]
-                )
+                ports = objects(mapping(document["spec"])["ports"])
                 for port in ports:
                     port["name"] = "http"
                     port["appProtocol"] = "http"
@@ -173,10 +201,11 @@ class AmbientIntegrationTest(unittest.TestCase):
         namespace = next(
             item for item in documents if item["kind"] == "Namespace"
         )
-        kubectl("apply", "-f", "-", payload=yaml.safe_dump(namespace))
+        kubectl("create", "-f", "-", payload=yaml.safe_dump(namespace))
         cls.addClassCleanup(
             kubectl, "delete", "namespace", "galadril", "--wait=false"
         )
+        documents.remove(namespace)
         files = identity_files()
         documents.append(
             {
@@ -197,19 +226,24 @@ class AmbientIntegrationTest(unittest.TestCase):
                 },
             }
         )
-        for name in ("gateway", "intake", "vision", "scribe", "unknown"):
+        for name, namespace_name, account in (
+            ("gateway", "galadril", "gateway"),
+            ("intake", "galadril", "intake"),
+            ("vision", "galadril", "vision"),
+            ("scribe", "galadril", "scribe"),
+            ("unknown", "galadril", "default"),
+            ("plain", "galadril-plaintext", "default"),
+        ):
             documents.append(
                 {
                     "apiVersion": "v1",
                     "kind": "Pod",
                     "metadata": {
                         "name": f"caller-{name}",
-                        "namespace": "galadril",
+                        "namespace": namespace_name,
                     },
                     "spec": {
-                        "serviceAccountName": "default"
-                        if name == "unknown"
-                        else name,
+                        "serviceAccountName": account,
                         "automountServiceAccountToken": False,
                         "securityContext": {
                             "runAsUser": 1000,
@@ -230,20 +264,11 @@ class AmbientIntegrationTest(unittest.TestCase):
                     },
                 }
             )
-        documents.append(
-            {
-                "apiVersion": "v1",
-                "kind": "Namespace",
-                "metadata": {"name": "galadril-plaintext"},
-            }
+        kubectl(
+            "create",
+            "namespace",
+            "galadril-plaintext",
         )
-        plain = json.loads(json.dumps(documents[-2]))
-        plain["metadata"] = {
-            "name": "caller-plain",
-            "namespace": "galadril-plaintext",
-        }
-        plain["spec"]["serviceAccountName"] = "default"
-        documents.append(plain)
         cls.addClassCleanup(
             kubectl, "delete", "namespace", "galadril-plaintext", "--wait=false"
         )
@@ -294,6 +319,7 @@ class AmbientIntegrationTest(unittest.TestCase):
                 cadata=files["identity/gateway/ca.pem"].decode()
             ),
             timeout=10,
+            trust_env=False,
         )
         cls.addClassCleanup(cls.client.close)
         status = "no response"
@@ -331,7 +357,7 @@ class AmbientIntegrationTest(unittest.TestCase):
             cadata=identity_files()["identity/gateway/ca.pem"].decode()
         )
         context.maximum_version = ssl.TLSVersion.TLSv1_2
-        with httpx.Client(verify=context, timeout=5) as client:
+        with httpx.Client(verify=context, timeout=5, trust_env=False) as client:
             with self.assertRaises(httpx.TransportError):
                 client.post(self.endpoint + "/graphql")
 
@@ -344,36 +370,25 @@ class AmbientIntegrationTest(unittest.TestCase):
             "pod/caller-plain",
             "--timeout=120s",
         )
-        response = kubectl(
-            "-n",
-            "galadril-plaintext",
-            "exec",
-            "caller-plain",
-            "--",
-            "curl",
-            "--silent",
-            "--show-error",
-            "--max-time",
-            "5",
-            "--request",
-            "POST",
-            "--write-out",
-            "\n%{http_code}",
-            "http://registry.galadril.svc.cluster.local:50053/galadril.registry.v1.Registry/GetRuntimePipeline",
-            check=False,
+        status = self.request(
+            "plain",
+            "registry.galadril.svc.cluster.local:50053",
+            "/galadril.registry.v1.Registry/GetRuntimePipeline",
+            namespace="galadril-plaintext",
+            timeout_seconds=5,
         )
-        self.assertIn("000", response)
+        self.assertEqual(status, 0)
 
     def test_public_jwt_and_header_integrity(self) -> None:
-        for signed in (
-            "malformed",
-            token(exp=1),
-            token(exp=int(time.time()) - 1),
-            token(exp=None),
-            token(aud="other"),
-            token(iss="other"),
+        for case, signed in (
+            ("malformed", "malformed"),
+            ("early expiry", token(exp=1)),
+            ("expired", token(exp=int(time.time()) - 1)),
+            ("missing expiry", token(exp=None)),
+            ("other audience", token(aud="other")),
+            ("other issuer", token(iss="other")),
         ):
-            with self.subTest(token=signed[:12]):
+            with self.subTest(case=case):
                 self.assertIn(
                     self.client.post(
                         "/graphql",
@@ -404,10 +419,19 @@ class AmbientIntegrationTest(unittest.TestCase):
             (403, 404),
         )
 
-    def request(self, caller: str, address: str, path: str) -> str:
-        return kubectl(
+    def request(
+        self,
+        caller: str,
+        address: str,
+        path: str,
+        *,
+        namespace: str = "galadril",
+        timeout_seconds: int = 10,
+    ) -> int:
+        """Reports the fixture curl status, including 0 for no HTTP response."""
+        output = kubectl(
             "-n",
-            "galadril",
+            namespace,
             "exec",
             f"caller-{caller}",
             "--",
@@ -415,14 +439,15 @@ class AmbientIntegrationTest(unittest.TestCase):
             "--silent",
             "--show-error",
             "--max-time",
-            "10",
+            str(timeout_seconds),
             "--request",
             "POST",
             "--write-out",
-            "\n%{http_code}",
+            "\nGALADRIL_HTTP_STATUS=%{http_code}\n",
             f"http://{address}{path}",
             check=False,
         )
+        return probe_status(output)
 
     def test_workload_identity_and_rpc_permissions(self) -> None:
         read = "/galadril.registry.v1.Registry/GetRuntimePipeline"
@@ -430,47 +455,21 @@ class AmbientIntegrationTest(unittest.TestCase):
         discover = "/galadril.registry.v1.Registry/ListTenants"
         for caller in ("gateway", "intake", "vision", "scribe", "unknown"):
             response = self.request(caller, "registry:50053", discover)
-            self.assertTrue(
-                response.rstrip().endswith(
-                    "200" if caller in {"intake", "vision"} else "403"
-                )
+            self.assertEqual(
+                response, 200 if caller in {"intake", "vision"} else 403
             )
         for caller in ("gateway", "intake", "vision"):
-            self.assertTrue(
-                self.request(caller, "registry:50053", read)
-                .rstrip()
-                .endswith("200")
-            )
-        self.assertTrue(
-            self.request("gateway", "registry:50053", write)
-            .rstrip()
-            .endswith("200")
-        )
+            self.assertEqual(self.request(caller, "registry:50053", read), 200)
+        self.assertEqual(self.request("gateway", "registry:50053", write), 200)
         for caller in ("intake", "vision", "scribe", "unknown"):
-            self.assertTrue(
-                self.request(caller, "registry:50053", write)
-                .rstrip()
-                .endswith("403")
-            )
-        self.assertTrue(
-            self.request("gateway", "scribe:8091", "/runs")
-            .rstrip()
-            .endswith("200")
+            self.assertEqual(self.request(caller, "registry:50053", write), 403)
+        self.assertEqual(self.request("gateway", "scribe:8091", "/runs"), 200)
+        self.assertEqual(self.request("intake", "scribe:8091", "/runs"), 403)
+        self.assertEqual(
+            self.request("scribe", "gateway:8081", "/internal/chat/tools"), 200
         )
-        self.assertTrue(
-            self.request("intake", "scribe:8091", "/runs")
-            .rstrip()
-            .endswith("403")
-        )
-        self.assertTrue(
-            self.request("scribe", "gateway:8081", "/internal/chat/tools")
-            .rstrip()
-            .endswith("200")
-        )
-        self.assertTrue(
-            self.request("gateway", "gateway:8081", "/graphql")
-            .rstrip()
-            .endswith("403")
+        self.assertEqual(
+            self.request("gateway", "gateway:8081", "/graphql"), 403
         )
 
     def test_direct_pod_addresses_cannot_bypass_waypoint(self) -> None:
@@ -491,9 +490,9 @@ class AmbientIntegrationTest(unittest.TestCase):
                 "/galadril.registry.v1.Registry/PutPipeline",
             )
             if caller == "gateway":
-                self.assertTrue(response.rstrip().endswith("200"), response)
+                self.assertEqual(response, 200)
             else:
-                self.assertFalse(response.rstrip().endswith("200"), response)
+                self.assertIn(response, (0, 403))
 
 
 if __name__ == "__main__":

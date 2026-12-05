@@ -10,13 +10,21 @@ import os
 import re
 import ssl
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
 import httpx
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    TypeAdapter,
+    ValidationError,
+)
 
 
 class IdentityApiError(RuntimeError):
@@ -27,10 +35,14 @@ class IdentityApiError(RuntimeError):
         super().__init__(f"Private identity API returned HTTP {status}")
 
 
+_API_OBJECT = TypeAdapter(dict[str, object])
+
+
 def _mapping(value: object) -> Mapping[str, object]:
-    if not isinstance(value, dict):
-        raise ValueError("Expected an API object")
-    return cast(Mapping[str, object], value)
+    try:
+        return _API_OBJECT.validate_python(value, strict=True)
+    except ValidationError:
+        raise ValueError("Expected an API object") from None
 
 
 def identity_payload(email: str, password: str) -> dict[str, object]:
@@ -82,7 +94,13 @@ PrivateRequest = Callable[
 ]
 
 
-async def _private_request(
+class _IdentityResponse(BaseModel):
+    model_config = ConfigDict(frozen=True, strict=True)
+    status: int = Field(ge=100, le=599)
+    body: object = None
+
+
+async def request_private_identity(
     url: str,
     body: Mapping[str, object] | None,
     method: str,
@@ -91,6 +109,17 @@ async def _private_request(
     environment: Mapping[str, str] | None = None,
     root: Path | None = None,
 ) -> object:
+    """Call the private identity service from the managed Studio container.
+
+    The request body is passed through stdin and the container rejects redirects.
+
+    Raises:
+        IdentityApiError: The service returned a non-success HTTP status.
+        RuntimeError: The command failed, timed out or returned invalid data.
+        ValueError: No managed Compose command was supplied.
+        OSError: The command could not be started or supervised.
+        asyncio.CancelledError: The caller cancelled the request.
+    """
     if compose_command is None:
         raise ValueError("The managed Compose command is required")
     script = "const fs=require('node:fs');const x=JSON.parse(fs.readFileSync(0,'utf8'));fetch(x.url,{method:x.method,redirect:'error',signal:AbortSignal.timeout(20000),headers:{'content-type':'application/json'},body:x.body===null?undefined:JSON.stringify(x.body)}).then(async r=>{console.log(JSON.stringify({status:r.status,body:r.ok?await r.json():null}))}).catch(()=>process.exit(1))"
@@ -119,9 +148,13 @@ async def _private_request(
                 ),
                 30,
             )
-        except TimeoutError:
-            process.kill()
+        except (TimeoutError, asyncio.CancelledError) as error:
+            with suppress(ProcessLookupError):
+                process.kill()
             await process.communicate()
+
+            if isinstance(error, asyncio.CancelledError):
+                raise
             raise RuntimeError("Private identity API timed out") from None
         if process.returncode == 0:
             break
@@ -130,13 +163,14 @@ async def _private_request(
             raise RuntimeError(
                 "Private identity API unavailable; check the local-auth profile"
             )
-    response = _mapping(json.loads(output))
-    status = response.get("status")
-    if not isinstance(status, int):
-        raise RuntimeError("Invalid private identity API response")
-    if not 200 <= status < 300:
-        raise IdentityApiError(status)
-    return response.get("body")
+    try:
+        response = _IdentityResponse.model_validate_json(output)
+    except ValidationError:
+        raise RuntimeError("Invalid private identity API response") from None
+
+    if not 200 <= response.status < 300:
+        raise IdentityApiError(response.status)
+    return response.body
 
 
 async def saved_identity(
@@ -146,10 +180,10 @@ async def saved_identity(
 ) -> tuple[Mapping[str, object], Mapping[str, object]] | None:
     """Preserves retries unless the operator explicitly replaces a missing identity."""
     if request is None:
-        request = _private_request
+        request = request_private_identity
     if not state_path.exists():
         return None
-    state = _mapping(json.loads(state_path.read_text()))
+    state = _mapping(cast(object, json.loads(state_path.read_text())))
     try:
         identity = _mapping(
             await request(
@@ -203,7 +237,7 @@ async def enroll(
             "Local enrollment requires a verified loopback HTTPS origin"
         )
     request: PrivateRequest = partial(
-        _private_request,
+        request_private_identity,
         compose_command=compose_command,
         environment=env,
         root=root,
@@ -251,7 +285,7 @@ async def enroll(
             },
         )
         response.raise_for_status()
-        organization = _mapping(response.json())
+        organization = _mapping(cast(object, response.json()))
     await request(
         f"http://127.0.0.1:4434/admin/identities/{identity['id']}",
         bind_identity(identity, organization),

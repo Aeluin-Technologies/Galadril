@@ -1,11 +1,15 @@
 //! Private Polis management and authenticated public OIDC discovery.
 
+use std::borrow::Cow;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
+use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Method, Url};
 use secrecy::{ExposeSecret, SecretString};
+use serde::Serialize;
 use serde_json::{Value, json};
 use x509_cert::der::Decode;
 
@@ -16,15 +20,57 @@ const MAX_RESPONSE_BYTES: usize = 262_144;
 
 pub struct PolisBroker {
     http: Client,
-    private: Url,
-    key: SecretString,
+    connections: Url,
+    authorization: SecretString,
     origin: Url,
     registry: galadril_registry::grpc::RegistryClient,
+}
+
+/// The management request borrows metadata and saved credentials until send.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManagementConfiguration<'a> {
+    tenant: &'a str,
+    product: &'static str,
+    name: &'a str,
+    default_redirect_url: &'a str,
+    redirect_url: [&'a str; 1],
+    #[serde(flatten)]
+    provider: ProviderConfiguration<'a>,
+    #[serde(flatten)]
+    connection: Option<ManagementConnection<'a>>,
+}
+
+/// The two connection protocols have disjoint request fields.
+#[derive(Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum ProviderConfiguration<'a> {
+    Oidc {
+        oidc_client_id: Cow<'a, str>,
+        oidc_client_secret: Cow<'a, str>,
+        oidc_metadata: Value,
+    },
+    Saml {
+        raw_metadata: &'a str,
+    },
+}
+
+#[derive(Serialize)]
+struct ManagementConnection<'a> {
+    #[serde(rename = "clientID")]
+    id: &'a str,
+    #[serde(rename = "clientSecret")]
+    secret: &'a str,
 }
 
 impl PolisBroker {
     /// Disables redirects so trusted API credentials never follow another
     /// host.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the private broker URL, public origin URL or API
+    /// key is invalid or the HTTP client cannot be constructed.
     pub fn new(
         private: &str,
         key: SecretString,
@@ -33,8 +79,10 @@ impl PolisBroker {
     ) -> Result<Self> {
         let private = Url::parse(private)?;
         ensure!(
-            private.scheme() == "https" || private.scheme() == "http",
-            "Invalid Polis transport"
+            matches!(private.scheme(), "http" | "https") &&
+                private.username().is_empty() &&
+                private.password().is_none(),
+            "Invalid Polis authority"
         );
         let origin = Url::parse(origin)?;
         ensure!(
@@ -42,20 +90,33 @@ impl PolisBroker {
                 origin.path() == "/" &&
                 origin.query().is_none() &&
                 origin.fragment().is_none() &&
-                origin.username().is_empty(),
+                origin.username().is_empty() &&
+                origin.password().is_none(),
             "Invalid public origin"
         );
+        ensure!(!key.expose_secret().is_empty(), "Missing Polis API key");
+        let authorization =
+            SecretString::from(format!("Api-Key {}", key.expose_secret()));
+        HeaderValue::from_str(authorization.expose_secret())?;
         Ok(Self {
             http: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(10))
                 .connect_timeout(Duration::from_secs(3))
                 .build()?,
-            private,
-            key,
+            connections: private.join("/api/v1/sso")?,
+            authorization,
             origin,
             registry,
         })
+    }
+
+    /// Materializes one sensitive header for the inventory read and update.
+    fn authorization_header(&self) -> Result<HeaderValue> {
+        let mut header =
+            HeaderValue::from_str(self.authorization.expose_secret())?;
+        header.set_sensitive(true);
+        Ok(header)
     }
 
     /// Bounds response allocation and hides upstream payloads in errors.
@@ -292,7 +353,7 @@ impl PolisBroker {
             {
                 if let ProviderDiscovery::Saml { endpoints, .. } = &preview {
                     for endpoint in endpoints {
-                        Self::public_url(endpoint).await?;
+                        Self::resolve_public_endpoint(endpoint).await?;
                     }
                 }
                 return Ok(preview);
@@ -316,9 +377,16 @@ impl PolisBroker {
         Self::oidc_preview(&self.metadata(address).await?)
     }
 
-    /// Restricts discovery and every advertised endpoint to public HTTPS
-    /// hosts.
-    async fn public_url(value: &str) -> Result<Url> {
+    /// Validates public HTTPS endpoints and resolves the addresses to pin.
+    /// Rejects the entire answer if any address falls outside the policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a malformed or disallowed URL, a failed or
+    /// timed-out DNS lookup, or an empty or disallowed DNS answer.
+    async fn resolve_public_endpoint(
+        value: &str,
+    ) -> Result<(Url, Vec<SocketAddr>)> {
         let url = Url::parse(value)?;
         ensure!(
             url.scheme() == "https" &&
@@ -330,6 +398,7 @@ impl PolisBroker {
         );
         let host = url.host_str().context("Missing OIDC host")?;
         crate::domain::sso::validate_domain(host)?;
+
         let addresses = tokio::time::timeout(
             Duration::from_secs(3),
             tokio::net::lookup_host((host, 443)),
@@ -343,11 +412,11 @@ impl PolisBroker {
                     .all(|address| public_address(address.ip())),
             "OIDC endpoint must resolve publicly"
         );
-        Ok(url)
+        Ok((url, addresses))
     }
 
     async fn metadata(&self, issuer: &str) -> Result<Value> {
-        let issuer_url = Self::public_url(issuer).await?;
+        let (issuer_url, _) = Self::resolve_public_endpoint(issuer).await?;
         ensure!(
             issuer_url.query().is_none(),
             "OIDC issuer cannot contain a query"
@@ -368,7 +437,7 @@ impl PolisBroker {
             "jwks_uri",
             "userinfo_endpoint",
         ] {
-            Self::public_url(
+            Self::resolve_public_endpoint(
                 value
                     .get(field)
                     .and_then(Value::as_str)
@@ -380,22 +449,14 @@ impl PolisBroker {
     }
 
     /// Pins discovery DNS answers while preserving TLS hostname verification.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint cannot be resolved under the public
+    /// HTTPS policy or the restricted HTTP client cannot be constructed.
     async fn public_client(value: &str) -> Result<(Client, Url)> {
-        let url = Self::public_url(value).await?;
+        let (url, addresses) = Self::resolve_public_endpoint(value).await?;
         let host = url.host_str().context("Missing public host")?;
-        let addresses = tokio::time::timeout(
-            Duration::from_secs(3),
-            tokio::net::lookup_host((host, 443)),
-        )
-        .await??
-        .collect::<Vec<_>>();
-        ensure!(
-            !addresses.is_empty() &&
-                addresses
-                    .iter()
-                    .all(|address| public_address(address.ip())),
-            "Endpoint changed to a private address"
-        );
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -408,32 +469,29 @@ impl PolisBroker {
 
     /// Reuses encrypted credentials on updates instead of registering
     /// duplicate clients.
-    async fn credentials(
+    async fn credentials<'a>(
         &self,
-        input: &ConnectionInput,
-        current: Option<&Value>,
+        input: &'a ConnectionInput,
+        current: Option<&'a Value>,
         metadata: &Value,
-    ) -> Result<(String, String)> {
+    ) -> Result<(Cow<'a, str>, Cow<'a, str>)> {
         if let (Some(id), Some(secret)) =
             (&input.oidc_client_id, &input.oidc_client_secret)
         {
-            return Ok((id.to_owned(), secret.to_owned()));
+            return Ok((Cow::Borrowed(id), Cow::Borrowed(secret)));
         }
         if let Some(provider) =
             current.and_then(|value| value.get("oidcProvider"))
         {
-            return Ok((
-                provider
-                    .get("clientId")
-                    .and_then(Value::as_str)
-                    .context("Missing saved client ID")?
-                    .to_owned(),
-                provider
-                    .get("clientSecret")
-                    .and_then(Value::as_str)
-                    .context("Missing saved credential")?
-                    .to_owned(),
-            ));
+            let id = provider
+                .get("clientId")
+                .and_then(Value::as_str)
+                .context("Missing saved client ID")?;
+            let secret = provider
+                .get("clientSecret")
+                .and_then(Value::as_str)
+                .context("Missing saved credential")?;
+            return Ok((Cow::Borrowed(id), Cow::Borrowed(secret)));
         }
         let endpoint = metadata.get("registration_endpoint").and_then(Value::as_str)
             .context("Provider does not support automatic registration; supply client credentials")?;
@@ -468,7 +526,7 @@ impl PolisBroker {
                 secret.len() <= 4096,
             "Invalid registered credentials"
         );
-        Ok((id.to_owned(), secret.to_owned()))
+        Ok((Cow::Owned(id.to_owned()), Cow::Owned(secret.to_owned())))
     }
 }
 
@@ -479,8 +537,6 @@ fn public_address(address: std::net::IpAddr) -> bool {
             !ip.is_private() &&
                 !ip.is_loopback() &&
                 !ip.is_link_local() &&
-                !ip.is_unspecified() &&
-                !ip.is_broadcast() &&
                 !ip.is_documentation() &&
                 !ip.is_multicast() &&
                 !matches!(
@@ -492,12 +548,17 @@ fn public_address(address: std::net::IpAddr) -> bool {
                 )
         },
         std::net::IpAddr::V6(ip) => {
-            !ip.is_loopback() &&
-                !ip.is_unspecified() &&
-                !ip.is_multicast() &&
-                (ip.segments().first().copied().unwrap_or(0) & 0xe000) ==
-                    0x2000 &&
-                ip.to_ipv4_mapped().is_none()
+            let [first, second, ..] = ip.segments();
+
+            // Global unicast contains the Teredo, 6to4 and documentation
+            // ranges.
+            (first & 0xe000) == 0x2000 &&
+                !matches!(
+                    [first, second],
+                    [0x2001, 0x0000 | 0x0db8] |
+                        [0x2002, _] |
+                        [0x3fff, 0x0000..=0x0fff]
+                )
         },
     }
 }
@@ -561,17 +622,15 @@ impl SsoBroker for PolisBroker {
         existing_id: Option<&str>,
     ) -> Result<String> {
         let protocol = input.protocol()?;
-        let mut url = self.private.join("/api/v1/sso")?;
+        let authorization = self.authorization_header()?;
+        let mut url = self.connections.clone();
         url.query_pairs_mut()
             .append_pair("tenant", tenant)
             .append_pair("product", "galadril");
         let existing = Self::response_json(
             self.http
                 .get(url)
-                .header(
-                    "authorization",
-                    format!("Api-Key {}", self.key.expose_secret()),
-                )
+                .header(AUTHORIZATION, authorization.clone())
                 .send()
                 .await?,
         )
@@ -590,14 +649,7 @@ impl SsoBroker for PolisBroker {
             );
         }
         let callback = self.origin.join("/auth/polis/callback")?.to_string();
-        let mut body = serde_json::Map::from_iter([
-            ("tenant".to_owned(), json!(tenant)),
-            ("product".to_owned(), json!("galadril")),
-            ("name".to_owned(), json!(input.domain)),
-            ("defaultRedirectUrl".to_owned(), json!(callback)),
-            ("redirectUrl".to_owned(), json!([callback])),
-        ]);
-        if let Some(issuer) = &input.oidc_issuer {
+        let provider = if let Some(issuer) = &input.oidc_issuer {
             if let Some(provider) =
                 current.and_then(|value| value.get("oidcProvider"))
             {
@@ -622,24 +674,39 @@ impl SsoBroker for PolisBroker {
             let metadata = self.metadata(issuer).await?;
             let (id, secret) =
                 self.credentials(input, current, &metadata).await?;
-            body.insert("oidcClientId".into(), json!(id));
-            body.insert("oidcClientSecret".into(), json!(secret));
-            body.insert("oidcMetadata".into(), metadata);
+            ProviderConfiguration::Oidc {
+                oidc_client_id: id,
+                oidc_client_secret: secret,
+                oidc_metadata: metadata,
+            }
         } else {
-            body.insert("rawMetadata".into(), json!(input.saml_metadata));
-        }
-        let updated_id = if let Some(current) = current {
-            let client_id = connection_reference(current, None)?;
+            ProviderConfiguration::Saml {
+                raw_metadata: input
+                    .saml_metadata
+                    .as_deref()
+                    .context("Missing SAML metadata")?,
+            }
+        };
+        let connection = if let Some(current) = current {
+            let id = connection_reference(current, None)?;
             let secret = current
                 .get("clientSecret")
                 .and_then(Value::as_str)
                 .filter(|value| !value.is_empty())
                 .context("Missing connection credential")?;
-            body.insert("clientID".into(), json!(client_id));
-            body.insert("clientSecret".into(), json!(secret));
-            Some(client_id)
+            Some(ManagementConnection { id, secret })
         } else {
             None
+        };
+        let updated_id = connection.as_ref().map(|connection| connection.id);
+        let body = ManagementConfiguration {
+            tenant,
+            product: "galadril",
+            name: &input.domain,
+            default_redirect_url: &callback,
+            redirect_url: [&callback],
+            provider,
+            connection,
         };
         let method = if updated_id.is_some() {
             Method::PATCH
@@ -648,11 +715,8 @@ impl SsoBroker for PolisBroker {
         };
         let response = self
             .http
-            .request(method, self.private.join("/api/v1/sso")?)
-            .header(
-                "authorization",
-                format!("Api-Key {}", self.key.expose_secret()),
-            )
+            .request(method, self.connections.clone())
+            .header(AUTHORIZATION, authorization)
             .header("x-polis-return-connection", "true")
             .json(&body)
             .send()
@@ -851,7 +915,7 @@ mod tests {
             broker
                 .credentials(&input, Some(&current), &json!({}))
                 .await?,
-            ("saved-id".into(), "saved-secret".into())
+            (Cow::Borrowed("saved-id"), Cow::Borrowed("saved-secret"))
         );
         assert!(broker.credentials(&input, None, &json!({})).await.is_err());
         assert!(
@@ -877,11 +941,20 @@ mod tests {
             "::1",
             "::ffff:127.0.0.1",
             "64:ff9b::a00:1",
+            "2001::1",
+            "2001:db8::1",
+            "2002::1",
+            "3fff:fff::1",
             "fc00::1",
         ] {
-            assert!(!public_address(value.parse()?));
+            assert!(!public_address(value.parse()?), "accepted {value}");
         }
         assert!(public_address("1.1.1.1".parse()?));
+        assert!(public_address("2606:4700:4700::1111".parse()?));
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "polis_tests.rs"]
+mod transport_tests;

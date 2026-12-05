@@ -317,25 +317,34 @@ class TelemetryManager:
                         )
 
     def shutdown(self) -> None:
-        """Shuts down all telemetry providers."""
+        """Releases system metrics and every configured telemetry provider.
+
+        Each ordinary SDK cleanup failure is logged by exception type. The
+        remaining resources are released and the manager becomes terminal.
+        """
         with self._lock:
-            if self._system_metrics:
-                self._system_metrics.uninstrument()
-            if self._tracer_provider:
+            if self._system_metrics is not None:
                 try:
-                    self._tracer_provider.shutdown()
-                except Exception:
-                    logger.exception("tracer_provider_shutdown_failed")
-            if self._meter_provider:
+                    self._system_metrics.uninstrument()
+                except Exception as error:
+                    logger.warning(
+                        "system_metrics_shutdown_failed",
+                        error_type=type(error).__name__,
+                    )
+
+            for provider, failure_event in (
+                (self._tracer_provider, "tracer_provider_shutdown_failed"),
+                (self._meter_provider, "meter_provider_shutdown_failed"),
+                (self._logger_provider, "logger_provider_shutdown_failed"),
+            ):
+                if provider is None:
+                    continue
                 try:
-                    self._meter_provider.shutdown()
-                except Exception:
-                    logger.exception("meter_provider_shutdown_failed")
-            if self._logger_provider:
-                try:
-                    self._logger_provider.shutdown()
-                except Exception:
-                    logger.exception("logger_provider_shutdown_failed")
+                    provider.shutdown()
+                except Exception as error:
+                    logger.warning(
+                        failure_event, error_type=type(error).__name__
+                    )
 
             self._tracer_provider = None
             self._meter_provider = None

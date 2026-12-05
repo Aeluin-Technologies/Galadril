@@ -1,12 +1,14 @@
 //! Durable orchestration never treats workload identity as tenant authority.
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use galadril_document_compiler::delegation::{
     Action, AuthorizationRequest, Grant, TemplatePolicy,
 };
 use galadril_document_compiler::domain::{
-    Document, MAX_PDF_BYTES, MAX_PROJECT_BYTES, Template, validate_id,
+    Document, MAX_PDF_BYTES, MAX_PROJECT_BYTES, Rendered, Template,
+    validate_id,
 };
 use galadril_document_compiler::proto;
 use serde::{Deserialize, Serialize};
@@ -22,6 +24,12 @@ struct Submission {
     template_id: String,
     version: String,
     document: Document,
+}
+
+struct PreparedCompilation {
+    grant: Grant,
+    policy: TemplatePolicy,
+    project: Rendered,
 }
 
 pub struct Compiler {
@@ -71,6 +79,11 @@ impl Compiler {
         }
     }
 
+    /// Resolves the current principal and generation from the Gateway grant.
+    ///
+    /// # Errors
+    ///
+    /// Propagates denied, invalid, or unavailable delegation decisions.
     pub async fn resolve(&self, capability: &str) -> Result<Grant> {
         self.auth
             .authorize(
@@ -146,6 +159,12 @@ impl Compiler {
         Ok(template)
     }
 
+    /// Loads the exact immutable revision after checking current view access.
+    ///
+    /// # Errors
+    ///
+    /// Reports invalid references, denied access, unavailable or deleted
+    /// revisions, storage failures, and revision integrity mismatches.
     pub async fn read_template(
         &self,
         capability: &str,
@@ -162,6 +181,12 @@ impl Compiler {
         .await
     }
 
+    /// Returns visible catalog metadata and the cursor for the next page.
+    ///
+    /// # Errors
+    ///
+    /// Reports delegation, cursor validation, and catalog listing failures.
+    /// Unavailable or unreadable individual revisions are omitted.
     pub async fn list_templates(
         &self,
         capability: &str,
@@ -217,6 +242,11 @@ impl Compiler {
     }
 
     /// New revisions cannot change a template's existing ownership or scope.
+    ///
+    /// # Errors
+    ///
+    /// Reports denied delegation, invalid or deleted templates, ownership
+    /// conflicts, and storage or serialization failures.
     pub async fn put_template(
         &self,
         capability: &str,
@@ -311,6 +341,12 @@ impl Compiler {
         })
     }
 
+    /// Records a publication or deletion marker after a fresh access check.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unsupported actions, unauthorized or unavailable revisions,
+    /// and unsuccessful marker writes.
     pub async fn mutate_template(
         &self,
         capability: &str,
@@ -342,6 +378,12 @@ impl Compiler {
         self.objects.put_new(&key, Vec::new()).await
     }
 
+    /// Admits a validated document under its current actor and template pin.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid submissions, denied use or publication, and conflicting
+    /// retries. Propagates immutable storage and queue admission failures.
     pub async fn submit(
         &self,
         capability: &str,
@@ -434,6 +476,12 @@ impl Compiler {
         Ok((grant, job))
     }
 
+    /// Reads or cancels a job belonging to the current actor and generation.
+    ///
+    /// # Errors
+    ///
+    /// Reports invalid IDs, failed delegation, unavailable jobs, and queue
+    /// failures during lookup or cancellation.
     pub async fn get_job(
         &self,
         capability: &str,
@@ -449,6 +497,12 @@ impl Compiler {
         Ok(projection(job))
     }
 
+    /// Retrieves a completed result after rechecking disclosure authority.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unavailable, incomplete, or expired jobs and denied template
+    /// use or PDF disclosure. Propagates bounded artifact read failures.
     pub async fn pdf(&self, capability: &str, id: &str) -> Result<Vec<u8>> {
         let (grant, job) = self.job(capability, id).await?;
         ensure!(
@@ -480,8 +534,55 @@ impl Compiler {
             .await
     }
 
+    /// Compiles a leased submission with independent lease and authority
+    /// checks.
+    ///
+    /// Admission releases the queued document and template before starting
+    /// the sandbox. During rendering, each monitor can stop the worker even
+    /// while the other monitor waits on its port.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid or changed inputs, delegation, templates, and leases.
+    /// Rechecks the lease after final authorization and before storing the
+    /// PDF. Propagates rendering, worker execution, and artifact failures.
     #[tracing::instrument(skip_all, name = "document_compiler.execute")]
     pub async fn execute(&self, job: &Job) -> Result<()> {
+        let PreparedCompilation {
+            grant,
+            policy,
+            project,
+        } = self.prepare_compilation(job).await?;
+        self.require_active_lease(job).await?;
+        let pdf = tokio::select! {
+            biased;
+            error = self.await_lease_loss(job) => Err(error),
+            error = self.await_authority_loss(job, &grant, &policy) => Err(error),
+            result = self.sandbox.compile(project) => result,
+        }?;
+        ensure!(
+            pdf.starts_with(b"%PDF-") && pdf.len() <= MAX_PDF_BYTES,
+            "Invalid compiler output"
+        );
+
+        self.template(
+            &job.capability,
+            &grant,
+            &job.template_id,
+            &job.template_version,
+            Action::Use,
+        )
+        .await?;
+        self.require_active_lease(job).await?;
+        self.objects
+            .put_new(&job_key(&job.tenant, &job.id, "pdf"), pdf)
+            .await
+    }
+
+    async fn prepare_compilation(
+        &self,
+        job: &Job,
+    ) -> Result<PreparedCompilation> {
         let authorized = self.resolve(&job.capability).await?;
         ensure!(
             authorized.tenant == job.tenant &&
@@ -498,18 +599,7 @@ impl Compiler {
                 Action::Use,
             )
             .await?;
-        let bytes = self
-            .objects
-            .get(
-                &job_key(&job.tenant, &job.id, "json"),
-                MAX_PROJECT_BYTES * 5,
-            )
-            .await?;
-        ensure!(
-            format!("{:x}", Sha256::digest(&bytes)) == job.fingerprint,
-            "Queued input changed"
-        );
-        let submission: Submission = serde_json::from_slice(&bytes)?;
+        let submission = self.load_submission(job).await?;
         let grant = self.resolve(&job.capability).await?;
         ensure!(
             grant == submission.grant &&
@@ -540,44 +630,63 @@ impl Compiler {
         } else {
             Default::default()
         };
-        let rendered =
+        let project =
             template.render_with_bindings(&submission.document, &bindings)?;
-        drop(bindings);
-        let compile = self.sandbox.compile(rendered);
-        tokio::pin!(compile);
-        let mut interval =
-            tokio::time::interval(std::time::Duration::from_millis(500));
-        let mut last_authorized = std::time::Instant::now();
-        let pdf = loop {
-            tokio::select! {
-                result = &mut compile => break result?,
-                _ = interval.tick() => {
-                    let id = job.id.clone(); let tenant = job.tenant.clone();
-                    let current = self.queue.get(&tenant, &id).await?;
-                    ensure!(current.status == "running" && current.lease == job.lease, "Compilation cancelled");
-                    if last_authorized.elapsed() >= std::time::Duration::from_secs(2) {
-                        self.authorize(&job.capability, &grant, Action::Use, (&template).into()).await?;
-                        last_authorized = std::time::Instant::now();
-                    }
-                },
-            }
-        };
-        ensure!(
-            pdf.starts_with(b"%PDF-") && pdf.len() <= MAX_PDF_BYTES,
-            "Invalid compiler output"
-        );
-        self.template(
-            &job.capability,
-            &grant,
-            &submission.template_id,
-            &submission.version,
-            Action::Use,
-        )
-        .await?;
-        self.objects
-            .put_new(&job_key(&job.tenant, &job.id, "pdf"), pdf)
+        Ok(PreparedCompilation {
+            grant,
+            policy: (&template).into(),
+            project,
+        })
+    }
+
+    async fn load_submission(&self, job: &Job) -> Result<Submission> {
+        let bytes = self
+            .objects
+            .get(
+                &job_key(&job.tenant, &job.id, "json"),
+                MAX_PROJECT_BYTES * 5,
+            )
             .await?;
+        ensure!(
+            format!("{:x}", Sha256::digest(&bytes)) == job.fingerprint,
+            "Queued input changed"
+        );
+        serde_json::from_slice(&bytes).map_err(Into::into)
+    }
+
+    async fn require_active_lease(&self, job: &Job) -> Result<()> {
+        let current = self.queue.get(&job.tenant, &job.id).await?;
+        ensure!(
+            current.status == "running" && current.lease == job.lease,
+            "Compilation cancelled"
+        );
         Ok(())
+    }
+
+    async fn await_lease_loss(&self, job: &Job) -> anyhow::Error {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if let Err(error) = self.require_active_lease(job).await {
+                return error;
+            }
+        }
+    }
+
+    async fn await_authority_loss(
+        &self,
+        job: &Job,
+        grant: &Grant,
+        policy: &TemplatePolicy,
+    ) -> anyhow::Error {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if let Err(error) = self
+                .authorize(&job.capability, grant, Action::Use, policy.clone())
+                .await
+            {
+                return error;
+            }
+        }
     }
 
     async fn cleanup(&self) -> Result<()> {
@@ -593,6 +702,11 @@ impl Compiler {
     }
 
     /// Fixed concurrency bounds apply equally to fresh and recovered work.
+    ///
+    /// # Errors
+    ///
+    /// Stops polling when the shutdown channel closes or a lease claim fails.
+    /// Individual job and retention failures are recorded independently.
     pub async fn run(
         self: Arc<Self>,
         mut shutdown: tokio::sync::watch::Receiver<bool>,

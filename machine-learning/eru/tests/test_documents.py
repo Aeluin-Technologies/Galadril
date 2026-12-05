@@ -1,9 +1,11 @@
 """Document extraction reuses Eru while keeping hypotheses source-grounded."""
 
 import sys
+from typing import Never
 
 import pytest
 from eru.documents import DocumentPipeline
+from eru.extractor.structured import StructuredExtractionResult
 from pydantic import BaseModel
 
 
@@ -115,11 +117,10 @@ def test_unambiguous_copied_mentions_can_repair_model_offsets() -> None:
             max_new_tokens: int = 1024,
         ) -> object:
             result = super().__call__(prompt, schema, max_new_tokens)
-            if (
-                isinstance(result, dict)
-                and schema.__name__ == "StructuredExtractionResult"
-            ):
-                result["entities"][1]["start_char"] = 12
+            if schema is StructuredExtractionResult:
+                extraction = StructuredExtractionResult.model_validate(result)
+                extraction.entities[1].start_char = 12
+                return extraction
             return result
 
     assert (
@@ -308,6 +309,19 @@ def test_pipeline_consumes_bound_gol_projection_without_semantic_resolution() ->
                 sourceRevision="source",
                 generationId="generation",
                 contextId="context",
+            )
+
+        async def resume(self, *_args: object, **_kwargs: object) -> Never:
+            pytest.fail(
+                "Binding the test projection must not resume a calculation"
+            )
+
+        def protected(self, *_args: object, **_kwargs: object) -> Never:
+            pytest.fail("Document extraction must not authorize write effects")
+
+        def authorized_reads(self, *_args: object, **_kwargs: object) -> Never:
+            pytest.fail(
+                "The bound projection must not perform an authorized read"
             )
 
     backend = Backend()

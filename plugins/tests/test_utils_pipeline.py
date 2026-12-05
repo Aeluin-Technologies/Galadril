@@ -4,16 +4,45 @@ import asyncio
 import os
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Protocol
 from unittest.mock import patch
 from uuid import uuid4
 
-from galadril_pipeline.config import PipelineStep, Source
+import httpx
+from galadril_pipeline.config import PipelineStep, Source, StepParams, StepType
 from galadril_pipeline.events import PipelineCommand
+from galadril_pipeline.telemetry_contract import VisionResourceClass
 from galadril_plugins import PluginRegistry, PluginScope
-from galadril_plugins.utils.pipeline import email_participants, email_reply
+from galadril_plugins.utils.pipeline import (
+    compose_email_reply,
+    decide_email_reply,
+    email_context,
+    email_participants,
+    email_reply,
+)
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from plugins.tests.json_assertions import json_at
+
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+
+
+class _BoundSocket(Protocol):
+    """Expose the socket address without assuming an address family."""
+
+    def getsockname(self) -> object: ...
+
+
+def bound_port(listeners: Sequence[_BoundSocket]) -> int:
+    """Read the port of a single IPv4 fixture listener."""
+    (listener,) = listeners
+    match listener.getsockname():
+        case (str(), int(port)):
+            return port
+        case _:
+            raise AssertionError("Expected an IPv4 listener address")
 
 
 class EmailReplyTransport(unittest.IsolatedAsyncioTestCase):
@@ -56,8 +85,8 @@ class EmailReplyTransport(unittest.IsolatedAsyncioTestCase):
             await asyncio.start_server(proxy, "127.0.0.1", 0) as relay,
             asyncio.timeout(5),
         ):
-            target_port = target.sockets[0].getsockname()[1]
-            proxy_port = relay.sockets[0].getsockname()[1]
+            target_port = bound_port(target.sockets)
+            proxy_port = bound_port(relay.sockets)
             with tempfile.TemporaryDirectory() as directory:
                 key_file = Path(directory) / "service-key"
                 key_file.write_text("k" * 48)
@@ -76,7 +105,7 @@ class EmailReplyTransport(unittest.IsolatedAsyncioTestCase):
                 ):
                     step = PipelineStep(
                         step="reply",
-                        type="algorithm",
+                        type=StepType.ALGORITHM,
                         capability_id="utils.algorithm.email",
                         capability_version="1.0.0",
                     )
@@ -86,8 +115,8 @@ class EmailReplyTransport(unittest.IsolatedAsyncioTestCase):
                         pipeline="mail",
                         tenant_id="tenant_a",
                         step="reply",
-                        step_type="algorithm",
-                        resource_class="cpu",
+                        step_type=StepType.ALGORITHM,
+                        resource_class=VisionResourceClass.CPU,
                         payload={
                             "record": {
                                 "raw_payload": {
@@ -114,22 +143,17 @@ class EmailReplyTransport(unittest.IsolatedAsyncioTestCase):
             )
             self.assertIn(b"x-utils-key: " + b"k" * 48, destination_requests[0])
 
-
-class EmailPipeline(unittest.TestCase):
-    def test_mail_requests_preserve_scope_and_only_forward_supported_operation_fields(
+    async def test_mail_requests_preserve_scope_and_only_forward_supported_operation_fields(
         self,
     ) -> None:
-        from galadril_plugins.utils.pipeline import _mail_request
-        from pydantic import ValidationError
-
         scope = PluginScope("tenant_a", "mail", "a" * 32)
         command = PipelineCommand(
             correlation_id=uuid4(),
             pipeline="mail",
             tenant_id="tenant_a",
             step="read",
-            step_type="algorithm",
-            resource_class="cpu",
+            step_type=StepType.ALGORITHM,
+            resource_class=VisionResourceClass.CPU,
             payload={
                 "record": {
                     "raw_payload": {
@@ -150,80 +174,124 @@ class EmailPipeline(unittest.TestCase):
                 "email_reply": {"id": "d" * 32, "sender": "forged@example.org"},
             },
         )
-        for operation, params in (
-            ("decide", {"instructions": "Reply to questions only."}),
-            ("context", {"include_attachments": False}),
+        cases = (
+            (
+                "decide",
+                decide_email_reply,
+                StepParams.model_validate(
+                    {"instructions": "Reply to questions only."}
+                ),
+            ),
+            (
+                "context",
+                email_context,
+                StepParams.model_validate({"include_attachments": False}),
+            ),
             (
                 "compose",
-                {
-                    "generation": "template",
-                    "template": "Hello {{ sender }}",
-                    "source_attachment_indices": [1, 2],
-                },
+                compose_email_reply,
+                StepParams.model_validate(
+                    {
+                        "generation": "template",
+                        "template": "Hello {{ sender }}",
+                        "source_attachment_indices": [1, 2],
+                    }
+                ),
             ),
-            ("reply", {}),
-        ):
-            with self.subTest(operation=operation):
-                step = PipelineStep(
-                    step="read",
-                    type="algorithm",
-                    capability_id="utils.algorithm.email_context",
-                    capability_version="1.0.0",
-                    params=params,
-                )
-                request = _mail_request(scope, command, step, operation)
-                self.assertEqual(request["tenant"], "tenant_a")
-                self.assertEqual(request["pipeline_id"], "mail")
-                self.assertEqual(request["revision_id"], "a" * 32)
-                self.assertNotIn("sender", request)
-                if operation == "compose":
-                    self.assertEqual(
-                        json_at(
-                            request["composition"], "source_attachment_indices"
-                        ),
-                        [1, 2],
-                    )
-                if operation == "reply":
-                    self.assertEqual(request["decision_id"], "c" * 64)
-                    self.assertEqual(request["draft_id"], "d" * 32)
-        with self.assertRaises(ValidationError):
-            _mail_request(
-                scope,
-                command,
-                PipelineStep(
-                    step="read",
-                    type="algorithm",
-                    capability_id="utils.algorithm.email_context",
-                    capability_version="1.0.0",
-                    params={"tenant": "foreign"},
-                ),
-                "decide",
-            )
-        with self.assertRaises(ValueError):
-            _mail_request(
-                scope,
-                command.model_copy(update={"tenant_id": "foreign"}),
-                PipelineStep(
-                    step="read",
-                    type="algorithm",
-                    capability_id="utils.algorithm.email_context",
-                    capability_version="1.0.0",
-                ),
-                "context",
-            )
+            ("reply", email_reply, StepParams()),
+        )
+        step = PipelineStep(
+            step="read",
+            type=StepType.ALGORITHM,
+            capability_id="utils.algorithm.email_context",
+            capability_version="1.0.0",
+        )
+        requests: list[httpx.Request] = []
+        client = httpx.AsyncClient
 
+        def capture(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(200, json={})
+
+        def local_client(**_options: object) -> httpx.AsyncClient:
+            return client(transport=httpx.MockTransport(capture))
+
+        with tempfile.TemporaryDirectory() as directory:
+            key_file = Path(directory) / "service-key"
+            key_file.write_text("k" * 48, encoding="utf-8")
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "UTILS_SERVICE_URL": "http://utils.test",
+                        "UTILS_SERVICE_KEY_FILE": str(key_file),
+                    },
+                ),
+                patch(
+                    "galadril_plugins.utils.pipeline.httpx.AsyncClient",
+                    new=local_client,
+                ),
+            ):
+                for index, (operation, factory, params) in enumerate(cases, 1):
+                    with self.subTest(operation=operation):
+                        configured = step.model_copy(update={"params": params})
+                        await factory(scope, configured).execute(
+                            command, configured
+                        )
+                        self.assertEqual(len(requests), index)
+                        request = requests[-1]
+                        self.assertEqual(
+                            request.url.path, "/pipeline/" + operation
+                        )
+                        payload = _JSON_OBJECT.validate_json(request.content)
+                        self.assertEqual(payload["tenant"], "tenant_a")
+                        self.assertEqual(payload["pipeline_id"], "mail")
+                        self.assertEqual(payload["revision_id"], "a" * 32)
+                        self.assertNotIn("sender", payload)
+                        if operation == "compose":
+                            self.assertEqual(
+                                json_at(
+                                    payload["composition"],
+                                    "source_attachment_indices",
+                                ),
+                                [1, 2],
+                            )
+                        if operation == "reply":
+                            self.assertEqual(payload["decision_id"], "c" * 64)
+                            self.assertEqual(payload["draft_id"], "d" * 32)
+
+                invalid_step = step.model_copy(
+                    update={
+                        "params": StepParams.model_validate(
+                            {"tenant": "foreign"}
+                        )
+                    }
+                )
+                with self.assertRaises(ValidationError):
+                    await decide_email_reply(scope, invalid_step).execute(
+                        command, invalid_step
+                    )
+                with self.assertRaisesRegex(ValueError, "tenant mismatch"):
+                    await email_context(scope, step).execute(
+                        command.model_copy(update={"tenant_id": "foreign"}),
+                        step,
+                    )
+                self.assertEqual(len(requests), len(cases))
+
+
+class EmailPipeline(unittest.TestCase):
     def test_participants_are_stable_per_tenant_and_share_the_message_event(
         self,
     ) -> None:
         scope = PluginScope("tenant_a", "mail", "a" * 32)
         step = PipelineStep(
             step="participants",
-            type="algorithm",
+            type=StepType.ALGORITHM,
             input_from=["mail"],
             capability_id="utils.algorithm.email",
             capability_version="1.0.0",
         )
-        metadata = {
+        metadata: dict[str, JsonValue] = {
             "source_kind": "email",
             "account_id": "a" * 32,
             "email_id": "b" * 32,
@@ -240,8 +308,8 @@ class EmailPipeline(unittest.TestCase):
             pipeline="mail",
             tenant_id="tenant_a",
             step="participants",
-            step_type="algorithm",
-            resource_class="cpu",
+            step_type=StepType.ALGORITHM,
+            resource_class=VisionResourceClass.CPU,
             payload={
                 "record": {
                     "record_id": "record",
@@ -257,7 +325,9 @@ class EmailPipeline(unittest.TestCase):
         self.assertEqual(
             json_at(first["record"], "timestamp"), "2026-10-26T09:30:00+00:00"
         )
-        self.assertEqual(len(first["data"]), 2)
+        participants = first["data"]
+        assert isinstance(participants, list)
+        self.assertEqual(len(participants), 2)
         self.assertEqual(
             json_at(first["record"], "raw_payload", "metadata", "message_id"),
             "<one@example.org>",
@@ -308,7 +378,6 @@ class EmailPipeline(unittest.TestCase):
             )
         )
         from galadril_plugins.utils.pipeline import EmailMetadata
-        from pydantic import ValidationError
 
         with self.assertRaises(ValidationError):
             EmailMetadata(
@@ -316,7 +385,7 @@ class EmailPipeline(unittest.TestCase):
                 account_id="a" * 32,
                 email_id="b" * 32,
                 sender="alice@example.org\nBcc:other@example.org",
-                recipients=["bob@example.org"],
+                recipients=("bob@example.org",),
                 message_id="<one@example.org>",
             )
 

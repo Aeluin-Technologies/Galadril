@@ -104,6 +104,7 @@ py_test(
     srcs = ["test_main.py"],
     legacy_create_init = False,
     deps = [
+        "//platform/registry/python/galadril_registry_api",
         "//platform/vision/src/galadril_vision",
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/streaming",
@@ -138,6 +139,7 @@ py_test(
     srcs = ["test_telemetry.py"],
     legacy_create_init = False,
     deps = [
+        "//platform/pipeline/src/galadril_pipeline",
         "//platform/vision/src/galadril_vision/telemetry",
         "@pip//anyio",  # keep: pytest plugin loaded at runtime
         "@pip//opentelemetry_api",
@@ -165,8 +167,9 @@ py_test(
         "//platform/registry/python/galadril_registry_api",
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/streaming",
+        "//platform/vision/src/galadril_vision/streaming:core",
+        "@pip//faststream",
         "@pip//grpcio",
-        "@pip//orjson",
         "@pip//pytest",
     ],
 )

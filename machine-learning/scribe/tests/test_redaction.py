@@ -2,16 +2,28 @@
 
 import asyncio
 import base64
+import ctypes
 from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import closing
 
 import httpx
 import pypdfium2 as pdfium
 import pytest
 from fastapi import FastAPI
 from galadril_scribe.redaction import RedactionFailure, RedactionRuntime
-from galadril_scribe.redaction_contracts import RedactionInput, RedactionRule
+from galadril_scribe.redaction_contracts import (
+    RedactionInput,
+    RedactionResult,
+    RedactionRule,
+)
 from galadril_scribe.redaction_engine import project_document
-from pdf_oxide import Pdf, PdfDocument
+from galadril_scribe.redaction_names import initials
+from galadril_scribe.redaction_pdf import (
+    GlyphKey,
+    character_text,
+    remove_pdf_glyphs,
+)
+from pdf_oxide import DocumentBuilder, Pdf, PdfDocument
 
 
 @pytest.fixture
@@ -166,6 +178,198 @@ async def test_malformed_pdf_returns_no_original_or_partial_document(
     assert "PRIVATE_SENTINEL" not in capsys.readouterr().err
 
 
+def test_invalid_utf8_has_a_private_source_independent_error() -> None:
+    payload = request(b"fixture byte \xff", "text/plain", [{"kind": "email"}])
+
+    with pytest.raises(ValueError, match=r"^Invalid UTF-8 document$"):
+        project_document(payload)
+
+
+def test_invalid_regex_has_a_private_source_independent_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    marker = "ORDINARY_FIXTURE_RULE"
+    payload = request(
+        b"Ordinary source document",
+        "text/plain",
+        [{"kind": "regex", "pattern": "(" + marker}],
+    )
+
+    with pytest.raises(ValueError, match=r"^Invalid redaction pattern$"):
+        project_document(payload)
+    assert marker not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Mme\t  Éléonore D’Orsay", "Mme É. D."),
+        ("M.\tÉléonore Ève", "M. É. È."),
+        ("Monsieur\u00a0Jean Évrard", "M. J. É."),
+        ("Élodie Évrard", "É. É."),
+    ],
+)
+def test_initials_preserve_only_titles_with_an_admitted_separator(
+    name: str, expected: str
+) -> None:
+    assert initials(name) == expected
+
+
+def test_pdf_page_budget_is_checked_before_editing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from galadril_scribe import redaction_engine
+
+    document = DocumentBuilder()
+    for _ in range(129):
+        document.a4_page().done()
+    source = document.build()
+
+    def unexpected_edit(
+        _source: bytes, _labels: object, _remove_annotations: bool
+    ) -> tuple[bytes, bool]:
+        pytest.fail("The native editor must not open out-of-budget pages")
+
+    monkeypatch.setattr(redaction_engine, "_edit_pdf", unexpected_edit)
+    with pytest.raises(ValueError, match=r"^PDF page limit$"):
+        project_document(
+            request(source, "application/pdf", [{"kind": "email"}])
+        )
+
+
+def test_pdf_page_counts_must_agree_before_extracting_glyphs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from galadril_scribe import redaction_engine
+
+    class DifferingDocument:
+        page_count = 2
+
+        @classmethod
+        def from_bytes(cls, _source: bytes) -> "DifferingDocument":
+            return cls()
+
+        def get_layers(self) -> list[str]:
+            return []
+
+    def unexpected_glyphs(
+        _document: pdfium.PdfDocument, _page: int
+    ) -> list[object]:
+        pytest.fail("Disagreeing page counts must prevent glyph extraction")
+
+    monkeypatch.setattr(redaction_engine, "PdfDocument", DifferingDocument)
+    monkeypatch.setattr(redaction_engine, "_glyphs", unexpected_glyphs)
+    with pytest.raises(ValueError, match=r"^PDF page count changed$"):
+        project_document(
+            request(
+                Pdf.from_text("Ordinary source document").to_bytes(),
+                "application/pdf",
+                [{"kind": "email"}],
+            )
+        )
+
+
+def test_pdf_verifies_public_labels_on_each_intended_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = DocumentBuilder()
+    for line in ("Durand writes", "Durand reads"):
+        document.a4_page().font("Helvetica", 12.0).at(72.0, 705.0).text(
+            line
+        ).done()
+    source = document.build()
+    payload = request(
+        source,
+        "application/pdf",
+        [{"kind": "literal", "pattern": "Durand", "replacement": "D."}],
+    )
+    result = project_document(payload)
+    assert result.match_count == 2
+    transformed = PdfDocument.from_bytes(
+        base64.b64decode(result.content_base64)
+    )
+    assert "D." in transformed.extract_text(0)
+    assert "D." in transformed.extract_text(1)
+
+    extract_text = PdfDocument.extract_text
+
+    def incomplete_second_page(
+        pdf: PdfDocument, page: int, *, extract_tables: bool
+    ) -> str:
+        text = extract_text(pdf, page, extract_tables=extract_tables)
+        return text.replace("D.", "") if page == 1 else text
+
+    monkeypatch.setattr(PdfDocument, "extract_text", incomplete_second_page)
+    with pytest.raises(
+        ValueError, match="Public initials could not be preserved"
+    ):
+        project_document(payload)
+
+
+def test_pdf_verification_refuses_metadata_left_by_sanitizer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = Pdf.from_text("Durand reads.").to_bytes()
+
+    def retain_metadata(
+        document: PdfDocument, **_options: bool
+    ) -> dict[str, int]:
+        """Return synthetic metadata to the final verifier."""
+        document.set_author("Synthetic author")
+        return {"bytes_removed": 0}
+
+    monkeypatch.setattr(PdfDocument, "sanitize_document", retain_metadata)
+    with pytest.raises(ValueError, match="Private PDF metadata remains"):
+        project_document(
+            request(
+                source,
+                "application/pdf",
+                [{"kind": "literal", "pattern": "Durand"}],
+            )
+        )
+
+
+def test_pdf_verification_refuses_an_invalid_sanitization_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def invalid_report(_document: PdfDocument, **_options: bool) -> object:
+        return {"bytes_removed": False}
+
+    monkeypatch.setattr(PdfDocument, "sanitize_document", invalid_report)
+    with pytest.raises(ValueError, match="Invalid PDF sanitization report"):
+        project_document(
+            request(
+                Pdf.from_text("Durand reads.").to_bytes(),
+                "application/pdf",
+                [{"kind": "literal", "pattern": "Durand"}],
+            )
+        )
+
+
+def test_pdfium_descendants_close_with_their_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = Pdf.from_text("Ordinary source document").to_bytes()
+    with pdfium.PdfDocument(source) as document:
+        page = document[0]
+        text = page.get_textpage()
+        assert document.raw and page.raw and text.raw
+        assert character_text(text, 0) == "O"
+
+    assert document.raw is None and page.raw is None and text.raw is None
+
+    def unexpected_native_read(
+        _page: pdfium.raw.FPDF_TEXTPAGE, _index: int
+    ) -> int:
+        pytest.fail("A closed text handle must not reach PDFium")
+
+    monkeypatch.setattr(
+        pdfium.raw, "FPDFText_GetUnicode", unexpected_native_read
+    )
+    with pytest.raises(ValueError, match=r"^PDF native handle is unavailable$"):
+        character_text(text, 0)
+
+
 def test_rules_reject_code_callbacks_and_empty_patterns() -> None:
     for value in [
         {"kind": "python", "pattern": "print('unsafe')"},
@@ -198,10 +402,9 @@ async def test_native_api_does_not_invoke_models_or_echo_private_errors(
             },
         )
         assert response.status_code == 200
-        assert (
-            base64.b64decode(response.json()["content_base64"]) == b"[REDACTED]"
-        )
-        assert response.json()["requires_review"]
+        result = RedactionResult.model_validate_json(response.content)
+        assert base64.b64decode(result.content_base64) == b"[REDACTED]"
+        assert result.requires_review
         rejected = await client.post(
             "/documents/redact",
             json={
@@ -422,8 +625,12 @@ def test_pdf_redaction_refuses_unhandled_page_thumbnails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = pdf_fixture(b"BT /F1 12 Tf 72 705 Td (Durand public text) Tj ET")
+
+    def thumbnail_size(_page: object, _buffer: object, _length: int) -> int:
+        return 32
+
     monkeypatch.setattr(
-        pdfium.raw, "FPDFPage_GetRawThumbnailData", lambda *_: 32
+        pdfium.raw, "FPDFPage_GetRawThumbnailData", thumbnail_size
     )
     with pytest.raises(
         ValueError, match="PDF thumbnail sanitization unavailable"
@@ -550,32 +757,43 @@ async def test_native_api_limits_inflight_bodies_before_parsing_private_data() -
             await asyncio.gather(*pending)
 
 
+def glyph_positions(source: bytes) -> list[GlyphKey]:
+    """Observe character origins through PDFium without redaction internals."""
+    positions: list[GlyphKey] = []
+    with (
+        pdfium.PdfDocument(source) as document,
+        closing(document[0]) as page,
+        closing(page.get_textpage()) as text,
+    ):
+        handle = text.raw
+        assert handle
+        for index in range(text.count_chars()):
+            char = character_text(text, index)
+            if char.isspace():
+                continue
+            x, y = ctypes.c_double(), ctypes.c_double()
+            assert pdfium.raw.FPDFText_GetCharOrigin(handle, index, x, y)
+            positions.append((char, round(x.value * 10), round(y.value * 10)))
+    return positions
+
+
 def test_character_surgery_keeps_unselected_glyph_origins_and_removes_originals() -> (
     None
 ):
     from collections import Counter
 
-    from galadril_scribe.redaction_engine import _glyphs, _key
-    from galadril_scribe.redaction_pdf import remove_pdf_glyphs
-
     source = pdf_fixture(
         b"BT /F1 12 Tf 72 705 Td 1.25 Tc 83 Tz [(Monsieur Du) -20 (rand) -40 ( soutient sa demande.)] TJ ET"
     )
-    with pdfium.PdfDocument(source) as document:
-        glyphs = _glyphs(document, 0)
-    text = "".join(glyph.char for glyph in glyphs)
+    glyphs = glyph_positions(source)
+    text = "".join(char for char, _, _ in glyphs)
     start = text.index("Durand")
-    selected = {_key(glyph) for glyph in glyphs[start : start + 6]}
+    selected = set(glyphs[start : start + 6])
     output = remove_pdf_glyphs(source, [selected], [])
-    with pdfium.PdfDocument(output) as document:
-        remaining = _glyphs(document, 0)
-    assert not any(_key(glyph) in selected for glyph in remaining)
-    assert Counter(
-        _key(glyph) for glyph in remaining if glyph.char.strip()
-    ) == Counter(
-        _key(glyph)
-        for glyph in glyphs
-        if glyph.char.strip() and _key(glyph) not in selected
+    remaining = glyph_positions(output)
+    assert selected.isdisjoint(remaining)
+    assert Counter(remaining) == Counter(
+        glyph for glyph in glyphs if glyph not in selected
     )
 
 
@@ -609,15 +827,14 @@ def test_subset_font_hyphens_survive_missing_reverse_unicode_mapping(
     monkeypatch: pytest.MonkeyPatch,
     discretionary: bool,
 ) -> None:
-    import ctypes
-
     original = pdfium.raw.FPDFText_SetText
 
-    def missing_hyphen_mapping(*arguments: object) -> int:
-        text = ctypes.cast(arguments[1], ctypes.POINTER(ctypes.c_ushort))
-        if text[0] == 45:
+    def missing_hyphen_mapping(
+        obj: pdfium.raw.FPDF_PAGEOBJECT, text: ctypes.Array[ctypes.c_ushort]
+    ) -> int:
+        if bytes(text).startswith(b"-\0"):
             return 1
-        return original(*arguments)
+        return original(obj, text)
 
     monkeypatch.setattr(pdfium.raw, "FPDFText_SetText", missing_hyphen_mapping)
     content = (
@@ -645,23 +862,20 @@ def test_subset_font_hyphens_survive_missing_reverse_unicode_mapping(
 def test_pdfium_failed_insert_does_not_destroy_an_already_transferred_object(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from galadril_scribe.redaction_engine import _glyphs, _key
-    from galadril_scribe.redaction_pdf import remove_pdf_glyphs
-
     source = pdf_fixture(
         b"BT /F1 12 Tf 72 705 Td (Durand keeps this text.) Tj ET"
     )
-    with pdfium.PdfDocument(source) as native:
-        glyphs = _glyphs(native, 0)
-    selected = {_key(glyph) for glyph in glyphs[:6]}
-    destroyed: list[object] = []
+    selected = set(glyph_positions(source)[:6])
+    destroyed: list[pdfium.raw.FPDF_PAGEOBJECT] = []
     original_destroy = pdfium.raw.FPDFPageObj_Destroy
 
-    def transferred_failure(page: object, obj: object) -> int:
+    def transferred_failure(
+        _page: pdfium.raw.FPDF_PAGE, obj: pdfium.raw.FPDF_PAGEOBJECT
+    ) -> int:
         original_destroy(obj)
         return 0
 
-    def track_double_destroy(obj: object) -> None:
+    def track_double_destroy(obj: pdfium.raw.FPDF_PAGEOBJECT) -> None:
         destroyed.append(obj)
 
     monkeypatch.setattr(

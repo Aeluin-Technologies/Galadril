@@ -6,6 +6,7 @@ const development = process.env.GALADRIL_UI_TEST_DEV === "1";
 export default defineConfig({
   testDir: ".",
   testMatch: [
+    "command-bar.spec.ts",
     "pipeline-ui.spec.ts",
     "ontology-ui.spec.ts",
     "email-ui.spec.ts",

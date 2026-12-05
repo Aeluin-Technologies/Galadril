@@ -73,15 +73,27 @@ const SOURCES: &[(&str, &str)] = &[
     ),
 ];
 
-#[tokio::test]
-async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
-{
+fn registry_with_deployment_approval()
+-> Result<galadril_registry::domain::Registry<memory::MemoryStore>> {
+    let client = aws_sdk_s3::Client::from_conf(
+        aws_sdk_s3::config::Builder::new()
+            .behavior_version_latest()
+            .region(aws_sdk_s3::config::Region::new("us-east-1"))
+            .build(),
+    );
+    registry_with_artifact_client(client)
+}
+
+fn registry_with_artifact_client(
+    client: aws_sdk_s3::Client,
+) -> Result<galadril_registry::domain::Registry<memory::MemoryStore>> {
     use std::sync::Arc;
 
     use galadril_registry::domain::Registry;
     use galadril_registry::gol_service::{
-        GolPublicationConfig, MetadataProvisioner, SaveGolOntology,
+        GolPublicationConfig, MetadataProvisioner,
     };
+
     struct UnusedMetadata;
     #[async_trait::async_trait]
     impl MetadataProvisioner for UnusedMetadata {
@@ -95,12 +107,6 @@ async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
             anyhow::bail!("unexpected metadata provisioning")
         }
     }
-    let client = aws_sdk_s3::Client::from_conf(
-        aws_sdk_s3::config::Builder::new()
-            .behavior_version_latest()
-            .region(aws_sdk_s3::config::Region::new("us-east-1"))
-            .build(),
-    );
     let config = GolPublicationConfig::new(
         client,
         "ontology-artifacts",
@@ -108,8 +114,183 @@ async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
         registered_external_types()?,
         Arc::new(UnusedMetadata),
     )?;
-    let registry =
-        Registry::new(memory::MemoryStore::default()).with_gol(config);
+    Ok(Registry::new(memory::MemoryStore::default()).with_gol(config))
+}
+
+async fn versioning_request(
+    listener: &tokio::net::TcpListener,
+) -> Result<tokio::net::TcpStream> {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+    let (mut connection, _) = listener.accept().await?;
+    let mut line = String::new();
+    BufReader::new(&mut connection).read_line(&mut line).await?;
+    ensure!(
+        line.starts_with("GET ") && line.contains("?versioning"),
+        "expected a bucket versioning check"
+    );
+    Ok(connection)
+}
+
+async fn fail_versioning(listener: &tokio::net::TcpListener) -> Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut connection = versioning_request(listener).await?;
+    let body = "<Error><Code>ServiceUnavailable</Code><Message>try again</Message></Error>";
+    let response = format!(
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    connection.write_all(response.as_bytes()).await?;
+    connection.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancelled_store_initializer_releases_its_key_for_retry()
+-> Result<()> {
+    use std::time::Duration;
+
+    use galadril_registry::gol_service::SaveGolOntology;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let client = aws_sdk_s3::Client::from_conf(
+        aws_sdk_s3::config::Builder::new()
+            .behavior_version_latest()
+            .region(aws_sdk_s3::config::Region::new("us-east-1"))
+            .credentials_provider(aws_sdk_s3::config::Credentials::new(
+                "test", "test", None, None, "test",
+            ))
+            .retry_config(aws_sdk_s3::config::retry::RetryConfig::disabled())
+            .force_path_style(true)
+            .endpoint_url(endpoint)
+            .build(),
+    );
+    let registry = registry_with_artifact_client(client)?;
+    let package = "workspace.fixture";
+    for (tenant, package) in [
+        ("tenant_a", package),
+        ("tenant_b", package),
+        ("tenant_a", "workspace.other"),
+    ] {
+        registry
+            .save_gol_ontology(SaveGolOntology {
+                tenant_id: tenant,
+                ontology_id: package,
+                display_name: "Fixture",
+                files: vec![GolFile {
+                    path: "contract.gol".into(),
+                    text: format!(
+                        r#"ontology {package} version "1.0.0" {{}}"#
+                    ),
+                }],
+                author: "alice",
+                expected_revision: None,
+                origin: None,
+            })
+            .await?;
+    }
+
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let mut leader = Box::pin(registry.gol_workspace("tenant_a", package, None));
+        let leader_connection = tokio::select! {
+            result = versioning_request(&listener) => result?,
+            _ = &mut leader => anyhow::bail!("initializer completed before its versioning response"),
+        };
+
+        for (tenant, package) in [("tenant_b", package), ("tenant_a", "workspace.other")] {
+            let (response, read) = tokio::join!(fail_versioning(&listener), registry.gol_workspace(tenant, package, None));
+            response?;
+            assert!(read.is_err(), "independent initializer ignored its storage error");
+        }
+
+        let mut follower = Box::pin(registry.gol_workspace("tenant_a", package, None));
+        tokio::select! {
+            result = tokio::time::timeout(Duration::from_millis(80), versioning_request(&listener)) => {
+                assert!(result.is_err(), "a same-key follower issued a second versioning request");
+            }
+            _ = &mut follower => anyhow::bail!("follower completed while the initializer waited"),
+        }
+        drop(leader);
+        drop(leader_connection);
+
+        let (response, read) = tokio::join!(fail_versioning(&listener), follower);
+        response?;
+        assert!(read.is_err(), "restarted initializer ignored its storage error");
+
+        let (response, read) = tokio::join!(fail_versioning(&listener), registry.gol_workspace("tenant_a", package, None));
+        response?;
+        assert!(read.is_err(), "failed initialization was accepted");
+        Ok::<_, anyhow::Error>(())
+    }).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missing_companion_cannot_be_admitted_as_an_external_dependency()
+-> Result<()> {
+    use galadril_registry::gol_service::{
+        GolCompileApproval, SaveGolOntology,
+    };
+
+    let registry = registry_with_deployment_approval()?;
+    let workspace = registry
+        .save_gol_ontology(SaveGolOntology {
+            tenant_id: "tenant_a",
+            ontology_id: "communication.mail",
+            display_name: "Mail",
+            files: vec![GolFile {
+                path: "mail.gol".into(),
+                text: r#"ontology communication.mail version "1.0.0" {
+                    import communication.people version "1.0.0";
+                }"#
+                .into(),
+            }],
+            author: "alice",
+            expected_revision: None,
+            origin: None,
+        })
+        .await?;
+    let revision = &workspace.summary.source_revision;
+    let preview = registry
+        .preview_gol_dependencies(
+            "tenant_a",
+            "communication.mail",
+            revision,
+            &[],
+        )
+        .await?;
+
+    assert!(preview.required_owners.is_empty());
+    assert!(preview.dependencies.is_empty());
+    let approval = GolCompileApproval {
+        plan_pin: preview.plan_pin.context("missing diagnostic plan pin")?,
+        approved_owners: Vec::new(),
+    };
+    let result = registry
+        .validate_gol_ontology(
+            "tenant_a",
+            "communication.mail",
+            revision,
+            &approval,
+        )
+        .await?;
+    assert_eq!(result.status, "invalid");
+    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(
+        result.diagnostics.first().map(|issue| issue.code.as_str()),
+        Some("gol::dependency_identity")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
+{
+    use galadril_registry::gol_service::SaveGolOntology;
+
+    let registry = registry_with_deployment_approval()?;
     let workspace=registry.save_gol_ontology(SaveGolOntology {tenant_id:"tenant_a",ontology_id:"workspace.shadow",display_name:"Shadow",files:vec![GolFile {path:"shadow.gol".into(),text:"ontology workspace.shadow version \"1.0.0\" {} ontology law.socle version \"0.4.0\" {}".into()}],author:"alice",expected_revision:None,origin:None}).await?;
     let preview = registry
         .preview_gol_dependencies(
@@ -138,7 +319,33 @@ async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
             ),
         "companion module shadowing was admitted"
     );
-    let consumer=registry.save_gol_ontology(SaveGolOntology {tenant_id:"tenant_a",ontology_id:"workspace.consumer",display_name:"Consumer",files:vec![GolFile {path:"consumer.gol".into(),text:"ontology workspace.consumer version \"1.0.0\" { import communication.people version \"1.0.0\"; }".into()}],author:"alice",expected_revision:None,origin:None}).await?;
+    let mut source =
+        String::from(r#"ontology workspace.consumer version "1.0.0" {"#);
+    for index in 0..30 {
+        use std::fmt::Write as _;
+        write!(
+            source,
+            r#"import budget.dependency{index} version "1.0.0";"#
+        )?;
+    }
+    source.push_str(
+        r#"import communication.mail version "1.0.0";
+           import communication.people version "1.0.0"; }"#,
+    );
+    let consumer = registry
+        .save_gol_ontology(SaveGolOntology {
+            tenant_id: "tenant_a",
+            ontology_id: "workspace.consumer",
+            display_name: "Consumer",
+            files: vec![GolFile {
+                path: "consumer.gol".into(),
+                text: source,
+            }],
+            author: "alice",
+            expected_revision: None,
+            origin: None,
+        })
+        .await?;
     let preview = registry
         .preview_gol_dependencies(
             "tenant_a",
@@ -148,9 +355,92 @@ async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
         )
         .await?;
     ensure!(
-        preview.required_owners == vec!["communication.mail"],
-        "a companion module did not require its approved source-package owner"
+        preview.required_owners.len() == 31 &&
+            preview
+                .required_owners
+                .iter()
+                .any(|owner| owner == "communication.mail") &&
+            preview
+                .required_owners
+                .iter()
+                .all(|owner| owner != "communication.people"),
+        "two modules of the same owner must consume one approval slot"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn registry_validation_applies_the_approved_authoring_floor()
+-> Result<()> {
+    use galadril_registry::gol_service::{
+        GolCompileApproval, SaveGolOntology,
+    };
+
+    let registry = registry_with_deployment_approval()?;
+    for (tenant, compartment) in [("tenant_a", "Legal"), ("tenant_b", "Audit")]
+    {
+        let text = format!(
+            r#"ontology workspace.authoring version "1.0.0" {{
+                security label Example {{ classification: Restricted; compartments: [{compartment}]; }}
+                entity Item {{ field title: String; }}
+                access Item {{
+                    resource: "gol_resource";
+                    permission read_access {{ relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }}
+                    permission write_access {{ relation: "write"; cedar: "Gol::Action::\"write\""; }}
+                    permission describe {{ relation: "describe"; cedar: "Gol::Action::\"describe\""; }}
+                    permission transfer {{ relation: "mailbox_owner_transfer"; cedar: "Gol::Action::\"transfer\""; }}
+                    permission execute {{ relation: "execute"; cedar: "Gol::Action::\"execute\""; }}
+                }}
+            }}"#
+        );
+        let saved = registry
+            .save_gol_ontology(SaveGolOntology {
+                tenant_id: tenant,
+                ontology_id: "workspace.authoring",
+                display_name: "Authoring",
+                files: vec![GolFile {
+                    path: "authoring.gol".into(),
+                    text,
+                }],
+                author: "alice",
+                expected_revision: None,
+                origin: None,
+            })
+            .await?;
+        let revision = &saved.summary.source_revision;
+        let approval = GolCompileApproval {
+            plan_pin: registry
+                .preview_gol_dependencies(
+                    tenant,
+                    "workspace.authoring",
+                    revision,
+                    &[],
+                )
+                .await?
+                .plan_pin
+                .context("missing plan pin")?,
+            approved_owners: Vec::new(),
+        };
+        let result = registry
+            .validate_gol_ontology(
+                tenant,
+                "workspace.authoring",
+                revision,
+                &approval,
+            )
+            .await?;
+        if compartment == "Legal" {
+            assert_eq!(result.status, "valid", "{:?}", result.diagnostics);
+        } else {
+            assert_eq!(result.status, "invalid");
+            assert!(
+                result
+                    .diagnostics
+                    .iter()
+                    .any(|issue| issue.code == "gol::authoring_floor")
+            );
+        }
+    }
     Ok(())
 }
 

@@ -21,10 +21,21 @@
   meaningful operation. Consolidate actual duplicate rules and keep unrelated
   responsibilities independent.
 - Document public contracts in English, including ownership, errors, observable
-  side effects and invariants. Use Rustdoc sections and executable examples,
-  Google-style Python docstrings, and TSDoc for parameters and results that
-  need explanation. Explain ordering and failure-handling decisions where code
-  alone does not convey why they are necessary.
+  side effects and invariants. Explain ordering and failure handling when
+  callers rely on those guarantees.
+- Use Rustdoc headings from RFC 1574. Explain when callers receive each relevant
+  error under `# Errors`, the conditions for a panic under `# Panics`, and the
+  obligations of callers of an unsafe API under `# Safety`. Provide runnable
+  `# Examples` where an example clarifies the contract.
+- Put non-overridable Rustdoc lints on the crate root where possible. In crates
+  that contain generated declarations, use the widest authored module boundary
+  supported by the generator. Descendants inherit the policy.
+- Use Google-style Python docstrings with `Args`, `Returns` and `Raises` when
+  those sections add information about the contract. Document cancellation and
+  resource cleanup where callers depend on them.
+- Use TSDoc for TypeScript declarations. Describe applicable guarantees with
+  `@param`, `@returns`, `@throws` and `@remarks`, and link to authoritative
+  contracts with `{@link ...}`.
 - Rust APIs should borrow where ownership does not transfer, use concrete
   domain types at semantic boundaries, and use generics when multiple
   representations are actually supported. Handle risk-prone operations with
@@ -47,8 +58,10 @@
 ## Source guides
 
 - [Google Rust style](https://google.github.io/styleguide/rustguide.html)
+- [Rust API documentation conventions, RFC 1574](https://rust-lang.github.io/rfcs/1574-more-api-documentation-conventions.html)
 - [Microsoft Pragmatic Rust Guidelines](https://microsoft.github.io/rust-guidelines/)
 - [Google Python style](https://google.github.io/styleguide/pyguide.html)
 - [Google TypeScript style](https://google.github.io/styleguide/tsguide.html)
+- [TSDoc specification](https://tsdoc.org/pages/spec/overview/)
 - [Microsoft TypeScript compiler coding guidelines](https://github.com/microsoft/TypeScript/wiki/Coding-guidelines)
 - [Google engineering practices](https://google.github.io/eng-practices/)

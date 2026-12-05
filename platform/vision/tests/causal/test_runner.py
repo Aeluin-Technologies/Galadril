@@ -4,47 +4,60 @@ import asyncio
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
+from threading import Event
 from types import SimpleNamespace
+from typing import Never
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from galadril_ontology import GolDenied, GolEffect
+from amarth.observations import CausalLink, ObservationWindow
+from galadril_ontology import GolDenied, GolEffect, GolLease
 from galadril_vision.causal.runner import (
     AmarthCausalRunner,
     CausalJobError,
     CausalSliceSpec,
-    _build_observation_window,
-    _cache_get,
-    _cache_put,
-    _causal_run_value,
-    _load_embedding_rows,
-    _load_event_rows,
-    _load_state_rows,
-    _numeric_properties,
     build_slice_spec_from_step_params,
 )
 from galadril_vision.connectors.postgres.client import PostgresClient
 from galadril_vision.connectors.postgres.graph import GraphStore
+from pydantic import JsonValue, TypeAdapter
+
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+_LEASE = GolLease(
+    tenantId="tenant-a",
+    ontologyId="test",
+    ontologyVersion="1.0.0",
+    sourceRevision="revision",
+    generationId="generation",
+    contextId="context",
+)
 
 
 class _Cursor:
-    async def fetchone(self) -> None:
+    def __init__(self, rows: list[tuple[object, ...]] | None = None) -> None:
+        self.rows = rows or []
+
+    async def fetchone(self) -> tuple[object, ...] | None:
         return None
 
     async def fetchall(self) -> list[tuple[object, ...]]:
-        return []
+        return self.rows
 
 
 class _Connection:
     def __init__(self) -> None:
-        self.statements = 0
+        self.calls: list[tuple[str, tuple[object, ...]]] = []
+
+    @property
+    def statements(self) -> int:
+        return len(self.calls)
 
     async def execute(
         self, query: str, parameters: tuple[object, ...]
     ) -> _Cursor:
         assert query.count("%s") == len(parameters)
         assert "$1" not in query
-        self.statements += 1
+        self.calls.append((query, parameters))
         return _Cursor()
 
 
@@ -63,136 +76,212 @@ class _Client:
         yield self.connection
 
 
+def _causal_runner(
+    client: _Client, *, graph: GraphStore | None = None, k_max: int = 0
+) -> AmarthCausalRunner:
+    """Exercises the public coordinator with typed SQL and graph ports."""
+    return AmarthCausalRunner(
+        pg=client.pg,
+        graph=graph if graph is not None else Mock(spec=GraphStore),
+        tenant_id="tenant-a",
+        spec=build_slice_spec_from_step_params(
+            {
+                "target": "entity:one",
+                "bucket": "1s",
+                "k_min": 0,
+                "k_max": k_max,
+            }
+        ),
+        target_outcome="confidence",
+    )
+
+
+def _graph_scope(
+    relationships: tuple[tuple[str, str, str, dict[str, JsonValue]], ...] = (),
+) -> GraphStore:
+    """Supplies the same bounded neighborhood for the real SQL readers."""
+    return Mock(
+        spec=GraphStore,
+        get_entity_k_hop_neighbors=AsyncMock(return_value=("two",)),
+        get_event_ids_for_entities=AsyncMock(return_value=("event-one",)),
+        get_relationship_observations=AsyncMock(return_value=relationships),
+        upsert_causal_link=AsyncMock(),
+    )
+
+
+class _ObservationCapture:
+    """Records the admitted input passed to Amarth without running a model."""
+
+    def __init__(self) -> None:
+        self.windows: list[ObservationWindow] = []
+
+    def analyze_observation_window(
+        self, window: ObservationWindow, outcome: str, **_kwargs: object
+    ) -> dict[str, object]:
+        assert outcome == "confidence"
+        self.windows.append(window)
+        return {
+            "causal_links": [],
+            "causal_effects": [],
+            "metadata": {"samples_processed": 1, "counterfactual_ready": False},
+        }
+
+
+@pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
-def test_causal_queries_use_psycopg_placeholders() -> None:
+async def test_causal_queries_use_psycopg_placeholders() -> None:
     """Keeps every causal SQL path compatible with the live psycopg pool."""
     client = _Client()
-    pg = client.pg
-    now = datetime(2026, 9, 30, tzinfo=UTC)
+    result = await _causal_runner(client, graph=_graph_scope(), k_max=2).run()
 
-    async def exercise() -> None:
-        assert await _cache_get(pg, "tenant-a", "key", "entity:one") is None
-        await _cache_put(
-            pg,
-            tenant_id="tenant-a",
-            cache_key="key",
-            target="entity:one",
-            window_start=now,
-            window_end=now,
-            status="success",
-            result_summary={"causal_links": 1},
-        )
-        assert (
-            await _load_state_rows(
-                pg,
-                tenant_id="tenant-a",
-                entity_ids=("one",),
-                window_start=now,
-                window_end=now,
-                max_rows=30,
-            )
-            == ()
-        )
-        assert (
-            await _load_embedding_rows(
-                pg,
-                tenant_id="tenant-a",
-                entity_ids=("one",),
-                window_start=now,
-                window_end=now,
-                max_rows=30,
-            )
-            == ()
-        )
-        assert (
-            await _load_event_rows(
-                pg,
-                tenant_id="tenant-a",
-                event_ids=("event-one",),
-                window_start=now,
-                window_end=now,
-                max_rows=30,
-            )
-            == ()
-        )
-
-    asyncio.run(exercise())
+    assert result["reason"] == "empty_slice"
     assert client.connection.statements == 5
+    queries = [query for query, _ in client.connection.calls]
+    assert sum("FROM causal_runs" in query for query in queries) == 1
+    assert sum("FROM entity_states" in query for query in queries) == 1
+    assert sum("FROM entity_embeddings" in query for query in queries) == 1
+    assert sum("FROM eskg_events" in query for query in queries) == 1
+    assert sum("INSERT INTO causal_runs" in query for query in queries) == 1
 
 
-def test_build_observation_window_keeps_states_embeddings_and_edges() -> None:
-    """Builds one typed window without discarding multimodal graph evidence."""
-    start = datetime(2026, 8, 24, tzinfo=UTC)
-    window = _build_observation_window(
-        window_start=start,
-        window_end=start + timedelta(seconds=5),
-        bucket_seconds=1.0,
-        state_rows=(
-            (
-                start,
-                "FacialExpressionShift",
-                {"confidence": 0.91},
-                "face-node",
-                "face-event",
-            ),
-        ),
-        embedding_rows=(
-            (
-                start,
-                "face",
-                [0.1, 0.2, 0.3],
-                "face-node",
-                {
-                    "state_type": "FacialExpressionShift",
-                    "event_id": "face-event",
-                },
-                "embedding-1",
-            ),
-        ),
-        relationship_rows=(
-            (
-                "face-node",
-                "text-node",
-                "TRIGGERS",
-                {"timestamp": (start + timedelta(seconds=2)).isoformat()},
-            ),
-        ),
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_analysis_receives_states_embeddings_scalar_values_and_edges() -> (
+    None
+):
+    """Passes admitted scalar evidence and graph and embedding features to Amarth."""
+    observed = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
+    signed = {
+        "tenant_id": "tenant-a",
+        "entity_id": "one",
+        "event_id": "event-one",
+        "state_type": "Trial",
+        "event_time": observed.isoformat(),
+        "confidence": 0.99,
+        "scalar_names": ["treatment", "outcome"],
+        "scalar_values": [1.0, 6.5],
+    }
+
+    class Connection(_Connection):
+        async def execute(
+            self, query: str, parameters: tuple[object, ...]
+        ) -> _Cursor:
+            await super().execute(query, parameters)
+            if "FROM entity_states" in query:
+                return _Cursor(
+                    [
+                        (
+                            observed,
+                            "Trial",
+                            {
+                                "gol_state_symbol_key": "test::ObservationState",
+                                "gol_state_id": "state-one",
+                                "gol_state_value": signed,
+                                "gol_state_receipt": "signed-provenance",
+                            },
+                            "one",
+                            "event-one",
+                        )
+                    ]
+                )
+            if "FROM entity_embeddings" in query:
+                return _Cursor(
+                    [
+                        (
+                            observed,
+                            "face",
+                            [0.1, 0.2, 0.3],
+                            "one",
+                            {"state_type": "Trial"},
+                            "embedding-1",
+                        )
+                    ]
+                )
+            return _Cursor()
+
+    client = _Client()
+    client.connection = Connection()
+    relationships: tuple[tuple[str, str, str, dict[str, JsonValue]], ...] = (
+        ("one", "two", "TRIGGERS", {"timestamp": observed.isoformat()}),
     )
+    analysis = _ObservationCapture()
 
-    assert len(window.observations) == 2
-    assert window.observations[1].embeddings["face_embedding"] == (
-        0.1,
-        0.2,
-        0.3,
-    )
+    with patch(
+        "galadril_vision.causal.runner.AmarthRouter",
+        return_value=analysis,
+    ):
+        result = await _causal_runner(
+            client, graph=_graph_scope(relationships), k_max=2
+        ).run()
+
+    assert result["status"] == "success"
+    (window,) = analysis.windows
+    state, embedding = window.observations
+    assert state.scalar_values == {
+        "confidence": 0.99,
+        "treatment": 1.0,
+        "outcome": 6.5,
+    }
+    assert embedding.embeddings["face_embedding"] == (0.1, 0.2, 0.3)
     assert window.relationships[0].relationship_type == "TRIGGERS"
 
 
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
 @pytest.mark.parametrize(
-    ("properties", "expected_second"),
+    ("format_name", "expected_second"),
     [
-        ({"timestamp": datetime(2026, 8, 24, 0, 0, 2, tzinfo=UTC)}, 2),
-        ({"observed_at": "2026-08-24T00:00:03"}, 3),
-        ({"timestamp": "2026-08-24T00:00:04Z"}, 4),
-        ({"timestamp": "2026-08-24T00:00:06Z"}, 0),
-        ({"timestamp": "invalid"}, 0),
-        ({}, 0),
+        ("aware", 2),
+        ("naive", 3),
+        ("zulu", 4),
+        ("outside", 0),
+        ("bad", 0),
+        ("missing", 0),
     ],
 )
-def test_relationship_observation_uses_the_bounded_window(
-    properties: dict[str, object], expected_second: int
+async def test_relationship_observation_uses_the_bounded_window(
+    format_name: str, expected_second: int
 ) -> None:
-    start = datetime(2026, 8, 24, tzinfo=UTC)
-    window = _build_observation_window(
-        window_start=start,
-        window_end=start + timedelta(seconds=5),
-        bucket_seconds=1.0,
-        state_rows=(),
-        embedding_rows=(),
-        relationship_rows=(("face-node", "text-node", "TRIGGERS", properties),),
-    )
+    runner = _causal_runner(_Client(), k_max=2)
+    analysis = _ObservationCapture()
 
-    assert window.relationships[0].observed_at == start + timedelta(
+    async def graph_window(
+        _spec: CausalSliceSpec, entity_id: str, start: datetime, end: datetime
+    ) -> tuple[object, ...]:
+        properties: dict[str, dict[str, object]] = {
+            "aware": {"timestamp": start + timedelta(seconds=2)},
+            "naive": {
+                "observed_at": (start + timedelta(seconds=3))
+                .replace(tzinfo=None)
+                .isoformat()
+            },
+            "zulu": {
+                "timestamp": (start + timedelta(seconds=4))
+                .isoformat()
+                .replace("+00:00", "Z")
+            },
+            "outside": {"timestamp": (end + timedelta(seconds=1)).isoformat()},
+            "bad": {"timestamp": "invalid"},
+            "missing": {},
+        }
+        states = ((start, "Trial", {"confidence": 0.9}, entity_id, "event"),)
+        relationships = (
+            (entity_id, "two", "TRIGGERS", properties[format_name]),
+        )
+        return (entity_id,), ("event",), states, (), (), relationships
+
+    with (
+        patch.object(runner, "_graph_window", side_effect=graph_window),
+        patch(
+            "galadril_vision.causal.runner.AmarthRouter",
+            return_value=analysis,
+        ),
+    ):
+        assert (await runner.run())["status"] == "success"
+
+    (window,) = analysis.windows
+    (relationship,) = window.relationships
+    assert relationship.observed_at == window.start + timedelta(
         seconds=expected_second
     )
 
@@ -245,22 +334,15 @@ def test_causal_slice_rejects_malformed_limits(
         build_slice_spec_from_step_params(parameters)
 
 
-def test_randomized_scalar_evidence_is_available_to_amarth() -> None:
-    """Persists treatment and outcome as independent numerical features."""
-    assert _numeric_properties(
-        {
-            "confidence": 0.99,
-            "scalar_evidence": {"treatment": 1.0, "outcome": 6.5},
-        }
-    ) == {"confidence": 0.99, "treatment": 1.0, "outcome": 6.5}
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("event", "signed_update", "expected_error"),
     [
         ("event-one", {}, None),
         ("wrong-event", {}, "scope changed"),
+        ("event-one", {"tenant_id": "tenant-b"}, "scope changed"),
+        ("event-one", {"entity_id": "other"}, "scope changed"),
+        ("event-one", {"state_type": "Other"}, "scope changed"),
         ("event-one", {"event_time": "invalid"}, "time unavailable"),
         ("event-one", {"event_time": "2026-09-29T00:00:00Z"}, "time changed"),
         ("event-one", {"event_time": 1}, "time changed"),
@@ -275,7 +357,7 @@ async def test_causal_observation_uses_signed_values_only(
     signed_update: dict[str, object],
     expected_error: str | None,
 ) -> None:
-    now = datetime(2026, 9, 30, tzinfo=UTC)
+    now = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
     signed: dict[str, object] = {
         "tenant_id": "tenant-a",
         "entity_id": "one",
@@ -330,109 +412,82 @@ async def test_causal_observation_uses_signed_values_only(
     client = _Client()
     client.connection = Connection()
 
-    async def read() -> tuple[tuple[datetime, str, object, str, str], ...]:
-        return await _load_state_rows(
-            client.pg,
-            tenant_id="tenant-a",
-            entity_ids=("one",),
-            window_start=now,
-            window_end=now,
-            max_rows=30,
-        )
+    analysis = _ObservationCapture()
 
-    with patch(
-        "galadril_vision.causal.runner.protected_gol_effects",
-        authorize,
-        create=True,
+    @asynccontextmanager
+    async def authorize_or_write(
+        effects: Sequence[GolEffect], *, tenant_id: str
+    ) -> AsyncGenerator[tuple[str | None]]:
+        (effect,) = effects
+        if effect.operation == "write":
+            assert tenant_id == "tenant-a"
+            yield ("unit-receipt",)
+        else:
+            async with authorize(effects, tenant_id=tenant_id) as receipts:
+                yield receipts
+
+    runner = _causal_runner(client)
+    with (
+        patch(
+            "galadril_vision.causal.runner.protected_gol_effects",
+            authorize_or_write,
+        ),
+        patch(
+            "galadril_vision.causal.runner.AmarthRouter",
+            return_value=analysis,
+        ),
     ):
         if expected_error is not None:
             with pytest.raises(GolDenied, match=expected_error):
-                await read()
+                await runner.run()
+            assert not analysis.windows
         else:
-            assert await read() == (
-                (
-                    now,
-                    "Trial",
-                    {
-                        "confidence": 0.95,
-                        "scalar_evidence": {"signal": 1.5},
-                    },
-                    "one",
-                    event,
-                ),
-            )
+            assert (await runner.run())["status"] == "success"
+            (window,) = analysis.windows
+            (observation,) = window.observations
+            assert observation.graph_node_id == "one"
+            assert observation.observation_type == "Trial"
+            assert observation.observed_at == now
+            assert observation.scalar_values == {
+                "confidence": 0.95,
+                "signal": 1.5,
+            }
 
 
-def test_root_estimates_do_not_publish_the_source_chain() -> None:
-    from amarth.observations import CausalLink
-    from galadril_vision.causal.runner import _root_estimates
-
-    link = CausalLink(
-        source_feature="private-source::signal",
-        target_feature="root::outcome",
-        confidence_score=0.9,
-        time_lag_seconds=1.0,
-        lag_steps=1,
-        effect_size=2.0,
-        stability=0.95,
-        method="granger",
-        source_node_ids=("private-source",),
-        target_node_ids=("root",),
-    )
-    estimates = _root_estimates("root", (link,))
-    assert len(estimates) == 1
-    assert estimates[0]["effect_size"] == 2.0
-    assert "private-source" not in str(estimates)
-    assert _root_estimates("other", (link,)) == []
-
-
-def test_causal_receipt_covers_statistics_without_opaque_nested_records() -> (
-    None
-):
-    value = _causal_run_value(
-        {
-            "causal_links": 1,
-            "root_estimates": [
-                {
-                    "effect_size": 2.0,
-                    "confidence_score": 0.9,
-                    "time_lag_seconds": 1.0,
-                    "p_value": None,
-                    "q_value": 0.05,
-                    "stability": 0.95,
-                    "supports_counterfactual": True,
-                }
-            ],
-        }
-    )
-    assert value["causal_links"] == "1"
-    assert value["effect_sizes"] == [2.0]
-    assert value["p_values"] == [None]
-    assert value["counterfactual_flags"] == [True]
-    assert "root_estimates" not in value
-
-
-def test_causal_cache_denial_performs_no_database_read_or_write() -> None:
+@pytest.mark.anyio
+@pytest.mark.parametrize("authorized_read", [False, True])
+async def test_causal_cache_denial_performs_no_unauthorized_database_io(
+    authorized_read: bool,
+) -> None:
+    """Checks that denial precedes the respective cache read or write."""
     client = _Client()
-    now = datetime(2026, 9, 30, tzinfo=UTC)
-
-    async def denied() -> None:
-        with pytest.raises(GolDenied):
-            await _cache_get(client.pg, "tenant-a", "cache", "entity:one")
-        with pytest.raises(GolDenied):
-            await _cache_put(
-                client.pg,
-                tenant_id="tenant-a",
-                cache_key="cache",
-                target="entity:one",
-                window_start=now,
-                window_end=now,
-                status="success",
-                result_summary={},
+    runner = _causal_runner(client)
+    if authorized_read:
+        with (
+            patch(
+                "galadril_vision.causal.runner.active_gol_lease",
+                return_value=_LEASE,
+            ),
+            pytest.raises(GolDenied),
+        ):
+            await runner.run(
+                spec=build_slice_spec_from_step_params({"target": "other"})
             )
+    else:
+        with (
+            pytest.raises(GolDenied),
+            patch(
+                "galadril_vision.causal.runner.active_gol_lease",
+                return_value=None,
+            ),
+        ):
+            await runner.run()
 
-    asyncio.run(denied())
-    assert client.connection.statements == 0
+    assert client.connection.statements == int(authorized_read)
+    assert all(
+        "INSERT INTO causal_runs" not in query
+        for query, _ in client.connection.calls
+    )
 
 
 @asynccontextmanager
@@ -462,7 +517,10 @@ def admitted_sql_transport() -> Iterator[None]:
             "galadril_vision.causal.runner.protected_gol_state_effect",
             new=_unit_scope,
         ),
-        patch("galadril_vision.causal.runner.active_gol_lease"),
+        patch(
+            "galadril_vision.causal.runner.active_gol_lease",
+            return_value=_LEASE,
+        ),
         patch(
             "galadril_vision.causal.runner.scoped_instance_id", side_effect=str
         ),
@@ -487,7 +545,7 @@ async def test_unsigned_causal_cache_hit_is_never_returned() -> None:
         _Cursor, "fetchone", return_value=({"status": "success"},)
     ):
         with pytest.raises(GolDenied, match="Causal evidence unavailable"):
-            await _cache_get(client.pg, "tenant-a", "cache", "entity:one")
+            await _causal_runner(client).run()
 
 
 @pytest.mark.anyio
@@ -513,7 +571,7 @@ async def test_causal_runner_records_skips_without_starting_analysis(
     with (
         patch(
             "galadril_vision.causal.runner.active_gol_lease",
-            return_value=SimpleNamespace(generation_id="generation"),
+            return_value=_LEASE,
         ),
         patch("galadril_vision.causal.runner.AmarthRouter") as router,
     ):
@@ -526,15 +584,19 @@ async def test_causal_runner_records_skips_without_starting_analysis(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize(
+    ("fails", "target_node"), [(False, "one"), (False, "other"), (True, "one")]
+)
 @pytest.mark.usefixtures("admitted_sql_transport")
-async def test_causal_runner_records_native_outcome(fails: bool) -> None:
-    from amarth.observations import CausalLink
+async def test_causal_runner_records_native_outcome(
+    fails: bool, target_node: str
+) -> None:
 
     upsert_link = AsyncMock()
     graph: GraphStore = Mock(spec=GraphStore, upsert_causal_link=upsert_link)
+    client = _Client()
     runner = AmarthCausalRunner(
-        pg=_Client().pg,
+        pg=client.pg,
         graph=graph,
         tenant_id="tenant-a",
         spec=build_slice_spec_from_step_params({"target": "entity:one"}),
@@ -550,7 +612,7 @@ async def test_causal_runner_records_native_outcome(fails: bool) -> None:
         return (entity_id,), ("event",), states, (), (), ()
 
     link = CausalLink(
-        source_feature="source",
+        source_feature="private-source::signal",
         target_feature="target",
         confidence_score=0.9,
         time_lag_seconds=1.0,
@@ -559,10 +621,15 @@ async def test_causal_runner_records_native_outcome(fails: bool) -> None:
         stability=0.95,
         method="granger",
         source_node_ids=("one",),
-        target_node_ids=("two",),
+        target_node_ids=(target_node,),
+        q_value=0.05,
+        supports_counterfactual=True,
     )
     effect = SimpleNamespace(
-        treatment="source", outcome="target", ate=2.5, refutation_passed=True
+        treatment="private-source::signal",
+        outcome="target",
+        ate=2.5,
+        refutation_passed=True,
     )
     analyze = Mock(
         return_value={
@@ -572,18 +639,16 @@ async def test_causal_runner_records_native_outcome(fails: bool) -> None:
         },
         side_effect=ValueError("private native detail") if fails else None,
     )
-    cache_put = AsyncMock()
     with (
         patch.object(runner, "_graph_window", side_effect=graph_window),
         patch(
             "galadril_vision.causal.runner.active_gol_lease",
-            return_value=SimpleNamespace(generation_id="generation"),
+            return_value=_LEASE,
         ),
         patch(
             "galadril_vision.causal.runner.AmarthRouter",
             return_value=SimpleNamespace(analyze_observation_window=analyze),
         ),
-        patch("galadril_vision.causal.runner._cache_put", new=cache_put),
     ):
         if fails:
             with pytest.raises(
@@ -594,21 +659,35 @@ async def test_causal_runner_records_native_outcome(fails: bool) -> None:
             assert (await runner.run())["status"] == "success"
 
     analyze.assert_called_once()
-    cache_put.assert_awaited_once()
-    assert cache_put.await_args is not None
-    assert cache_put.await_args.kwargs["tenant_id"] == "tenant-a"
-    expected_status = "failed" if fails else "success"
-    assert cache_put.await_args.kwargs["status"] == expected_status
+    (write,) = (
+        parameters
+        for query, parameters in client.connection.calls
+        if "INSERT INTO causal_runs" in query
+    )
+    tenant, _, target, _, _, status, stored = write
+    assert tenant == "tenant-a"
+    assert target == "entity:one"
+    assert isinstance(stored, str)
+    recorded = _JSON_OBJECT.validate_json(stored)
+    assert recorded["gol_receipt"] == "unit-receipt"
+    value = recorded["gol_value"]
+    assert isinstance(value, dict)
+    assert "private-source" not in str(value)
+    assert "root_estimates" not in value
+
     if fails:
         upsert_link.assert_not_awaited()
-        assert cache_put.await_args.kwargs["result_summary"] == {
-            "error": "causal_analysis_failed"
-        }
+        assert status == "failed"
+        assert value["error"] == "causal_analysis_failed"
+        assert "private native detail" not in str(value)
     else:
         upsert_link.assert_awaited_once()
         assert upsert_link.await_args is not None
         assert upsert_link.await_args.kwargs["tenant_id"] == "tenant-a"
-        assert upsert_link.await_args.kwargs["source_feature"] == "source"
+        assert (
+            upsert_link.await_args.kwargs["source_feature"]
+            == "private-source::signal"
+        )
         assert upsert_link.await_args.kwargs["target_feature"] == "target"
         assert (
             upsert_link.await_args.kwargs["properties"][
@@ -616,17 +695,368 @@ async def test_causal_runner_records_native_outcome(fails: bool) -> None:
             ]
             == 2.5
         )
-        assert cache_put.await_args.kwargs["result_summary"] == {
-            "root_estimates": [],
-            "persisted_edges": 1,
-            "causal_links": 1,
-            "validated_effects": 1,
-            "entity_scope_size": 1,
-            "event_scope_size": 1,
-            "observation_count": 1,
-            "relationship_count": 0,
-            "counterfactual_ready": False,
+        assert status == "success"
+        assert value["effect_sizes"] == ([2.0] if target_node == "one" else [])
+        assert value["p_values"] == ([None] if target_node == "one" else [])
+        assert value["q_values"] == ([0.05] if target_node == "one" else [])
+        assert value["counterfactual_flags"] == (
+            [True] if target_node == "one" else []
+        )
+        assert value["causal_links"] == "1"
+        assert value["persisted_edges"] == "1"
+
+
+@pytest.mark.anyio
+async def test_causal_runner_rejects_another_tenants_admission_before_io() -> (
+    None
+):
+    client = _Client()
+    foreign_lease = _LEASE.model_copy(update={"tenant_id": "tenant-b"})
+    with (
+        patch(
+            "galadril_vision.causal.runner.active_gol_lease",
+            return_value=foreign_lease,
+        ),
+        patch("galadril_vision.causal.runner.AmarthRouter") as analyze,
+        pytest.raises(GolDenied, match="admission tenant"),
+    ):
+        await _causal_runner(client).run()
+
+    assert client.connection.statements == 0
+    analyze.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_causal_runner_rejects_incomplete_configuration_without_io() -> (
+    None
+):
+    client = _Client()
+    runner = AmarthCausalRunner(client.pg, _graph_scope(), "tenant-a")
+    with pytest.raises(CausalJobError, match="configuration"):
+        await runner.run()
+
+    assert client.connection.statements == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize(
+    "signed_scope", ["exact", "failed", "other_key", "other_target"]
+)
+async def test_causal_replay_uses_only_admitted_cache_scope(
+    signed_scope: str,
+) -> None:
+    class CacheConnection(_Connection):
+        async def execute(
+            self, query: str, parameters: tuple[object, ...]
+        ) -> _Cursor:
+            await super().execute(query, parameters)
+            if "FROM causal_runs" not in query:
+                return _Cursor()
+            tenant, key, target = parameters
+            assert tenant == "tenant-a"
+            assert isinstance(key, str)
+            assert target == "entity:one"
+
+            class Cursor(_Cursor):
+                async def fetchone(self) -> tuple[dict[str, object]]:
+                    return (
+                        {
+                            "gol_id": "cache-entry",
+                            "gol_symbol_key": "test::CausalRun",
+                            "gol_receipt": "signed-cache",
+                            "gol_value": {
+                                "cache_key": "other"
+                                if signed_scope == "other_key"
+                                else key,
+                                "target": "entity:other"
+                                if signed_scope == "other_target"
+                                else target,
+                                "status": "failed"
+                                if signed_scope == "failed"
+                                else "success",
+                            },
+                        },
+                    )
+
+            return Cursor()
+
+    client = _Client()
+    client.connection = CacheConnection()
+    with patch("galadril_vision.causal.runner.AmarthRouter") as analysis:
+        if signed_scope == "exact":
+            result = await _causal_runner(client).run()
+            assert result["status"] == "skipped"
+            assert result["reason"] == "cache_hit"
+            assert result["cache_key"] == client.connection.calls[0][1][1]
+        elif signed_scope == "failed":
+            result = await _causal_runner(client).run()
+            assert result["status"] == "skipped"
+            assert result["reason"] == "empty_slice"
+        else:
+            with pytest.raises(GolDenied, match="cache scope changed"):
+                await _causal_runner(client).run()
+
+    assert client.connection.statements == (
+        3 if signed_scope == "failed" else 1
+    )
+    analysis.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize("budget", ["state", "event"])
+async def test_causal_root_evidence_enforces_the_requested_budget(
+    budget: str,
+) -> None:
+    observed = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
+    rows: list[tuple[object, ...]] = [
+        (
+            observed,
+            "Trial",
+            {
+                "gol_state_symbol_key": "test::ObservationState",
+                "gol_state_id": event,
+                "gol_state_receipt": "signed-provenance",
+                "gol_state_value": {
+                    "tenant_id": "tenant-a",
+                    "entity_id": "one",
+                    "event_id": event,
+                    "state_type": "Trial",
+                    "event_time": observed.isoformat(),
+                },
+            },
+            "one",
+            event,
+        )
+        for event in ("event-one", "event-two")
+    ]
+
+    class Connection(_Connection):
+        async def execute(
+            self, query: str, parameters: tuple[object, ...]
+        ) -> _Cursor:
+            await super().execute(query, parameters)
+            if "FROM entity_states" in query:
+                assert parameters[-1] == (2 if budget == "state" else 3)
+                return _Cursor(rows)
+            return _Cursor()
+
+    client = _Client()
+    client.connection = Connection()
+    spec = build_slice_spec_from_step_params(
+        {
+            "target": "entity:one",
+            "k_min": 0,
+            "k_max": 0,
+            "max_states": 1 if budget == "state" else 2,
+            "max_events": 1,
         }
+    )
+    message = "evidence exceeds" if budget == "state" else "event scope exceeds"
+    with (
+        patch("galadril_vision.causal.runner.AmarthRouter") as analysis,
+        pytest.raises(GolDenied, match=message),
+    ):
+        await _causal_runner(client).run(spec=spec)
+
+    assert client.connection.statements == 2
+    analysis.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_causal_graph_failure_joins_pending_evidence_reads() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    joined = asyncio.Event()
+
+    class Connection(_Connection):
+        async def execute(
+            self, query: str, parameters: tuple[object, ...]
+        ) -> _Cursor:
+            if "FROM entity_states" in query:
+                started.set()
+                try:
+                    await release.wait()
+                finally:
+                    joined.set()
+            return await super().execute(query, parameters)
+
+    async def deny_relationships(**_kwargs: object) -> Never:
+        await started.wait()
+        raise GolDenied("Relationship evidence denied")
+
+    client = _Client()
+    client.connection = Connection()
+    graph: GraphStore = Mock(
+        spec=GraphStore,
+        get_entity_k_hop_neighbors=AsyncMock(return_value=["two"]),
+        get_event_ids_for_entities=AsyncMock(return_value=["event-one"]),
+        get_relationship_observations=AsyncMock(side_effect=deny_relationships),
+    )
+    runner = _causal_runner(client, graph=graph, k_max=2)
+    try:
+        with (
+            patch("galadril_vision.causal.runner.AmarthRouter") as analyze,
+            pytest.raises(GolDenied, match="Relationship evidence denied"),
+        ):
+            await asyncio.wait_for(runner.run(), timeout=2)
+
+        assert joined.is_set()
+        analyze.assert_not_called()
+        assert all(
+            "INSERT INTO causal_runs" not in query
+            for query, _ in client.connection.calls
+        )
+    finally:
+        release.set()
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize("native_failure", [False, True])
+async def test_cancelled_analysis_drains_native_work_before_releasing_admission(
+    native_failure: bool,
+) -> None:
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    finished = Event()
+    release = Event()
+    client = _Client()
+    runner = _causal_runner(client, k_max=2)
+
+    async def graph_window(
+        _spec: CausalSliceSpec, entity_id: str, start: datetime, _end: datetime
+    ) -> tuple[object, ...]:
+        states = ((start, "Trial", {"confidence": 0.9}, entity_id, "event"),)
+        return (entity_id,), ("event",), states, (), (), ()
+
+    def analyze(
+        _window: ObservationWindow, _outcome: str, **_kwargs: object
+    ) -> dict[str, object]:
+        loop.call_soon_threadsafe(started.set)
+        try:
+            assert release.wait(timeout=5)
+            if native_failure:
+                raise RuntimeError("private native detail")
+            return {
+                "causal_links": [],
+                "causal_effects": [],
+                "metadata": {
+                    "samples_processed": 1,
+                    "counterfactual_ready": False,
+                },
+            }
+        finally:
+            finished.set()
+
+    with (
+        patch.object(runner, "_graph_window", side_effect=graph_window),
+        patch(
+            "galadril_vision.causal.runner.AmarthRouter",
+            return_value=SimpleNamespace(analyze_observation_window=analyze),
+        ),
+    ):
+        task = asyncio.create_task(runner.run())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2)
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert not finished.is_set()
+        finally:
+            release.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+
+    assert finished.is_set()
+    assert client.connection.statements == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_repeated_cancellation_does_not_interrupt_evidence_cleanup() -> (
+    None
+):
+    reading = asyncio.Event()
+    cleaning = asyncio.Event()
+    release = asyncio.Event()
+    completed = asyncio.Event()
+
+    class Connection(_Connection):
+        async def execute(
+            self, query: str, parameters: tuple[object, ...]
+        ) -> _Cursor:
+            if "FROM entity_states" in query:
+                reading.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cleaning.set()
+                    await release.wait()
+                    completed.set()
+            return await super().execute(query, parameters)
+
+    client = _Client()
+    client.connection = Connection()
+    task = asyncio.create_task(
+        _causal_runner(client, graph=_graph_scope(), k_max=2).run()
+    )
+
+    try:
+        await asyncio.wait_for(reading.wait(), timeout=2)
+        task.cancel()
+        await asyncio.wait_for(cleaning.wait(), timeout=2)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2)
+
+    assert completed.is_set()
+    assert all(
+        "INSERT INTO causal_runs" not in query
+        for query, _ in client.connection.calls
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_malformed_relational_state_is_rejected_before_authorization() -> (
+    None
+):
+    class Connection(_Connection):
+        async def execute(
+            self, query: str, parameters: tuple[object, ...]
+        ) -> _Cursor:
+            await super().execute(query, parameters)
+            if "FROM entity_states" in query:
+                return _Cursor(
+                    [("unexpected timestamp", "Trial", {}, "one", "event")]
+                )
+            return _Cursor()
+
+    client = _Client()
+    client.connection = Connection()
+    with (
+        patch(
+            "galadril_vision.causal.runner.protected_gol_effects"
+        ) as authorize,
+        patch("galadril_vision.causal.runner.AmarthRouter") as analyze,
+        pytest.raises(GolDenied, match="state rows unavailable"),
+    ):
+        await _causal_runner(client).run()
+
+    authorize.assert_not_called()
+    analyze.assert_not_called()
+    assert client.connection.statements == 2
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Trusted official Galadril plugin runtime and bundled utilities."
 requires-python = ">=3.13"
 dependencies = [
-    "dnspython>=2.8,<3",
+    "dnspython>=2.9.2,<3",
     "cryptography>=46.0.7",
     "fastapi>=0.115,<1",
     "uvicorn>=0.34,<1",
@@ -14,9 +14,9 @@ dependencies = [
     "jsonschema>=4.26.0",
     "pydantic>=2.13.4",
     "structlog>=25.5.0",
-    "opentelemetry-api>=1.44.0,<2",
-    "opentelemetry-sdk>=1.44.0,<2",
-    "opentelemetry-exporter-otlp-proto-grpc>=1.44.0,<2",
+    "opentelemetry-api>=1.45.2,<2",
+    "opentelemetry-sdk>=1.45.2,<2",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.45.2,<2",
 ]
 
 [build-system]

@@ -373,6 +373,33 @@ class MailStore:
                 if "view" in self._rights(db, actor, row)
             ]
 
+    def require_account_right(
+        self, actor: Principal, identifier: str, right: Right
+    ) -> None:
+        """Check the actor's current mailbox right without decrypting credentials.
+
+        Raises:
+            MailError: The account is absent or the actor lacks the right.
+        """
+        with self.account_database(actor, identifier, right):
+            pass
+
+    @contextmanager
+    def account_database(
+        self, actor: Principal, identifier: str, right: Right
+    ) -> Generator[sqlite3.Connection, None, None]:
+        """Check the current account right and yield its transaction.
+
+        The check and the caller's account-scoped I/O share the same write
+        reservation. The connection is only valid inside this scope.
+
+        Raises:
+            MailError: The account is absent or the actor lacks the right.
+        """
+        with self.database() as db:
+            _ = self._account(db, actor, identifier, right)
+            yield db
+
     def connection(
         self, actor: Principal, identifier: str, right: Right
     ) -> tuple[ConnectionInput, Credentials]:

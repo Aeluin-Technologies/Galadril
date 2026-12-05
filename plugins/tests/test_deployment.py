@@ -1,11 +1,11 @@
 """Service deployment is explicit, declarative, and independent from discovery."""
 
-import json
 import sys
 
 import pytest
 from galadril_plugins import PluginRegistry
 from galadril_plugins.deployment import compose_service, service_deployment
+from pydantic import JsonValue, TypeAdapter
 
 from plugins.tests.json_assertions import json_at
 
@@ -76,7 +76,10 @@ def test_selected_service_produces_a_scoped_hardened_deployment() -> None:
         image="registry/plugins@sha256:" + "a" * 64,
         environment_file="./.local/plugin.env",
     )
-    worker = next(iter(compose["services"].values()))
+    services = compose["services"]
+    assert isinstance(services, dict)
+    assert len(services) == 1
+    worker = next(iter(services.values()))
     assert json_at(worker, "profiles") == ["plugins"]
     assert json_at(worker, "command") == ["fixture", "listener"]
     assert json_at(worker, "read_only") is True
@@ -137,7 +140,8 @@ def test_deployment_cli_writes_only_machine_readable_json(
         ],
     )
     deployment.main()
-    assert json.loads(capsys.readouterr().out)["kind"] == "Deployment"
+    payload = TypeAdapter(JsonValue).validate_json(capsys.readouterr().out)
+    assert json_at(payload, "kind") == "Deployment"
 
 
 def test_native_services_launch_only_the_packaged_binary() -> None:
@@ -172,11 +176,58 @@ def test_native_services_launch_only_the_packaged_binary() -> None:
         image="registry/tracker@sha256:" + "a" * 64,
         environment_file="./tracker.env",
     )
-    worker = next(iter(compose["services"].values()))
+    services = compose["services"]
+    assert isinstance(services, dict)
+    assert len(services) == 1
+    worker = next(iter(services.values()))
     assert json_at(worker, "entrypoint") == ["/tracker"]
     assert json_at(worker, "command") == []
     with pytest.raises(ValueError, match="native"):
         registry.service("fixture", "tracker")
+
+
+def test_disabled_service_cannot_be_rendered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "")
+    registry = PluginRegistry.discover()
+    image = "registry/plugins@sha256:" + "a" * 64
+
+    with pytest.raises(ValueError, match="Unknown packaged plugin service"):
+        service_deployment(
+            registry,
+            "utils",
+            "email",
+            image=image,
+            secret="plugin-fixture",
+            namespace="galadril",
+        )
+    with pytest.raises(ValueError, match="Unknown packaged plugin service"):
+        compose_service(
+            registry,
+            "utils",
+            "email",
+            image=image,
+            environment_file="./.local/plugin.env",
+        )
+
+
+@pytest.mark.parametrize("environment_file", ["", "env\nfile", "e" * 4097])
+def test_compose_respects_environment_file_boundary(
+    monkeypatch: pytest.MonkeyPatch, environment_file: str
+) -> None:
+    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "utils")
+    registry = PluginRegistry.discover()
+    assert ("utils", "email") in registry.services()
+
+    with pytest.raises(ValueError, match="Invalid deployment environment file"):
+        compose_service(
+            registry,
+            "utils",
+            "email",
+            image="registry/plugins@sha256:" + "a" * 64,
+            environment_file=environment_file,
+        )
 
 
 if __name__ == "__main__":

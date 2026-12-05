@@ -1,11 +1,12 @@
 """Plugin tools require explicit run selection and stay within native limits."""
 
+from asyncio import CancelledError
 from collections.abc import AsyncIterator
 
 import httpx
 import pytest
-from galadril_pipeline.capabilities import Capability
-from galadril_scribe.contracts import RunRequest, Settings
+from galadril_pipeline.capabilities import Capability, CapabilityCatalog
+from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
 from galadril_scribe.extensions import ToolExtension
 from galadril_scribe.runtime import Runtime, create_app
 from pydantic import SecretStr, ValidationError
@@ -53,7 +54,9 @@ def _failure_aware_model(names: tuple[str, ...]) -> FunctionModel:
 def settings() -> Settings:
     return Settings(
         gateway_tools_url="http://gateway/internal/chat/tools",
-        models={"local": {"model": "local", "base_url": "http://model/v1"}},
+        models={
+            "local": ModelConfig(model="local", base_url="http://model/v1")
+        },
         default_model="local",
     )
 
@@ -99,7 +102,8 @@ async def test_native_routing_is_discoverable_without_any_plugins() -> None:
         ) as api:
             response = await api.get("/pipeline-capabilities")
         assert response.status_code == 200
-        ids = {item["id"] for item in response.json()["capabilities"]}
+        catalog = CapabilityCatalog.model_validate_json(response.content)
+        ids = {item.id for item in catalog.capabilities}
         assert {"core.route.regex", "core.route.slm"} <= ids
         assert not any(identifier.startswith("routing.") for identifier in ids)
 
@@ -148,11 +152,12 @@ async def test_selected_algorithm_uses_native_tool_loop_and_private_catalog() ->
             transport=httpx.ASGITransport(app=create_app(runtime)),
             base_url="http://scribe",
         ) as api:
-            catalog = await api.get("/capabilities")
-            assert catalog.status_code == 200
+            response = await api.get("/capabilities")
+            assert response.status_code == 200
+            catalog = CapabilityCatalog.model_validate_json(response.content)
             assert any(
-                item["id"] == extension.capability.id
-                for item in catalog.json()["capabilities"]
+                item.id == extension.capability.id
+                for item in catalog.capabilities
             )
             assert not calls
         request = RunRequest(
@@ -447,13 +452,15 @@ async def test_incompatible_user_tools_rejected_before_admission_and_factories()
             base_url="http://scribe",
         ) as api:
             response = await api.get("/capabilities")
+            assert response.status_code == 200
+            catalog = CapabilityCatalog.model_validate_json(response.content)
             item = next(
                 item
-                for item in response.json()["capabilities"]
-                if item["id"] == contribution.id
+                for item in catalog.capabilities
+                if item.id == contribution.id
             )
-            assert item["origin"] == "user"
-            assert item["plugin_id"] is None
+            assert item.origin == "user"
+            assert item.plugin_id is None
             for route, extra in [
                 ("/runs", {}),
                 ("/generations", {"id": "c" * 32}),
@@ -496,13 +503,13 @@ async def test_declared_user_skills_are_listed_but_cannot_execute() -> None:
             transport=httpx.ASGITransport(app=create_app(runtime)),
             base_url="http://scribe",
         ) as api:
-            catalog = (await api.get("/capabilities")).json()
+            listing = await api.get("/capabilities")
+            assert listing.status_code == 200
+            catalog = CapabilityCatalog.model_validate_json(listing.content)
             assert (
                 next(
-                    item
-                    for item in catalog["capabilities"]
-                    if item["id"] == skill.id
-                )["execution"]
+                    item for item in catalog.capabilities if item.id == skill.id
+                ).execution
                 == "declared"
             )
             response = await api.post(
@@ -642,3 +649,30 @@ def test_nested_extension_failure_diagnostics_never_include_error_messages() -> 
         )
         <= 8
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_extension_exit_cannot_suppress_run_cancellation(
+    cleanup_fails: bool,
+) -> None:
+    from galadril_scribe.dependencies import Dependencies
+    from galadril_scribe.extensions import AvailableToolset
+    from pydantic_ai.exceptions import UserError
+
+    cleaned = False
+
+    class EagerSuppressor(FunctionToolset[Dependencies]):
+        async def __aexit__(self, *args: object) -> bool:
+            nonlocal cleaned
+            cleaned = True
+            if cleanup_fails:
+                raise UserError("Synthetic cleanup failure")
+            return True
+
+    with pytest.raises(CancelledError):
+        async with AvailableToolset(
+            EagerSuppressor(), "fixture.algorithm.timeline"
+        ):
+            raise CancelledError
+    assert cleaned

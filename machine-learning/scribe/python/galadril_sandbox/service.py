@@ -28,6 +28,15 @@ from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    ValidationError,
+)
+from structlog.stdlib import get_logger
 
 from galadril_sandbox.contracts import ExecutionRequest, ExecutionResult
 from galadril_sandbox.controller import (
@@ -37,45 +46,58 @@ from galadril_sandbox.controller import (
     private_listener,
 )
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__)
+_WORKER_LABEL = "galadril.python-sandbox"
+_INVENTORY_LIMIT = 1024 * 1024
+_CONTAINER_INVENTORY = TypeAdapter(list[JsonValue])
+
+
+class _WorkerEntry(BaseModel):
+    model_config = ConfigDict(
+        strict=True, hide_input_in_errors=True, frozen=True
+    )
+
+    identifier: str = Field(alias="Id", pattern=r"^[a-f0-9]{64}$")
+    created: int = Field(alias="Created", ge=0)
+    labels: dict[str, str] = Field(alias="Labels")
+
+
+async def _inventory(engine: httpx.AsyncClient) -> list[JsonValue]:
+    async with engine.stream(
+        "GET",
+        "containers/json",
+        params={
+            "all": "true",
+            "filters": json.dumps({"label": [f"{_WORKER_LABEL}=true"]}),
+        },
+    ) as response:
+        response.raise_for_status()
+        body = bytearray()
+        async for part in response.aiter_bytes():
+            if len(body) + len(part) > _INVENTORY_LIMIT:
+                raise ValueError("Container inventory exceeds limit")
+            body.extend(part)
+    return _CONTAINER_INVENTORY.validate_json(body, strict=True)
 
 
 async def reap(controller: Controller) -> None:
     """Recover controller crashes without ever inspecting unrelated containers."""
     while True:
         try:
-            response = await controller.engine.get(
-                "containers/json",
-                params={
-                    "all": "true",
-                    "filters": json.dumps(
-                        {"label": ["galadril.python-sandbox=true"]}
-                    ),
-                },
-            )
-            response.raise_for_status()
-            items: object = response.json()
-            if not isinstance(items, list):
-                raise ValueError("Invalid container inventory")
+            items = await _inventory(controller.engine)
+            cutoff = time.time() - 120
             for item in items[:128]:
-                if (
-                    not isinstance(item, dict)
-                    or not isinstance(item.get("Created"), int)
-                    or item["Created"] > time.time() - 120
-                ):
+                try:
+                    worker = _WorkerEntry.model_validate(item)
+                except ValidationError:
                     continue
-                identifier = item.get("Id")
                 if (
-                    not isinstance(identifier, str)
-                    or len(identifier) != 64
-                    or any(
-                        character not in "0123456789abcdef"
-                        for character in identifier
-                    )
+                    worker.created > cutoff
+                    or worker.labels.get(_WORKER_LABEL) != "true"
                 ):
                     continue
                 removed = await controller.engine.delete(
-                    f"containers/{identifier}",
+                    f"containers/{worker.identifier}",
                     params={"force": "true", "v": "true"},
                 )
                 if removed.status_code not in {204, 404}:
@@ -128,7 +150,7 @@ def create_app(controller: Controller) -> FastAPI:
 
 
 async def serve() -> None:
-    settings = ControllerSettings()
+    settings = ControllerSettings.model_validate({})
     logging.basicConfig(level=logging.INFO)
     structlog.configure(
         logger_factory=structlog.stdlib.LoggerFactory(),

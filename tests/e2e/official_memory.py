@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from galadril_scribe.official_hipporag import EvidenceLink, OfficialHippoRAG
 from galadril_scribe.retrieval import Fact, Passage, fuse_ranks
@@ -16,6 +16,14 @@ from retrieval_benchmark import (
     load_benchmark,
     recall_at,
 )
+
+type _MemoryMethod = Literal[
+    "dense",
+    "official",
+    "official_eskg",
+    "official_reranked",
+    "official_eskg_reranked",
+]
 
 
 class MemoryQuestion(BaseModel):
@@ -124,7 +132,7 @@ def compare_memory(
             )
         )
         links.append(EvidenceLink(document.id, entity, event))
-    methods = (
+    methods: tuple[_MemoryMethod, ...] = (
         "dense",
         "official",
         "official_eskg",
@@ -157,7 +165,7 @@ def compare_memory(
                         item.id,
                     ),
                 )
-                ranked = {
+                ranked: dict[_MemoryMethod, list[str]] = {
                     "dense": [item.id for item in dense],
                     "official": [
                         identifier
@@ -176,12 +184,18 @@ def compare_memory(
                         )
                     ],
                 }
-                for method in ("official", "official_eskg"):
+                reranked_methods: tuple[
+                    tuple[_MemoryMethod, _MemoryMethod], ...
+                ] = (
+                    ("official", "official_reranked"),
+                    ("official_eskg", "official_eskg_reranked"),
+                )
+                for method, reranked_method in reranked_methods:
                     order = {
                         identifier: index
                         for index, identifier in enumerate(ranked[method][:32])
                     }
-                    ranked[method + "_reranked"] = sorted(
+                    ranked[reranked_method] = sorted(
                         order,
                         key=lambda identifier: (
                             -question.reranking[identifier],
@@ -190,17 +204,17 @@ def compare_memory(
                     )
                     fusion = dict(
                         fuse_ranks(
-                            [ranked[method + "_reranked"], ranked[method][:32]]
+                            [ranked[reranked_method], ranked[method][:32]]
                         )
                     )
-                    ranked[method + "_reranked"].sort(
+                    ranked[reranked_method].sort(
                         key=lambda identifier: (
                             -fusion[identifier],
                             -question.reranking[identifier],
                             identifier,
                         )
                     )
-                recalls = {
+                recalls: dict[_MemoryMethod, float] = {
                     method: recall_at(ranked[method], set(question.relevant), 5)
                     for method in methods
                 }

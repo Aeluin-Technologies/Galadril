@@ -1,9 +1,9 @@
 //! Release only metadata whose declaration, member and named types are
 //! allowed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::model::{Definition, FieldKind};
+use super::model::{self, Definition, FieldKind};
 use super::source::{Source, permission_result};
 use super::{ExportError, Projection, Selection, access_for, is_description};
 use crate::authorization::{
@@ -13,6 +13,8 @@ use crate::{
     Cardinality, FieldRef, Name, Reference, Role, SymbolKind, SymbolRef,
     TypeRef,
 };
+
+const MAX_DESCRIPTION_MEMBERS: usize = 1024;
 
 /// A member released after its own metadata obligations were checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,9 +57,11 @@ pub struct SymbolDescription {
 impl<R: crate::archive::RangeReader + Sync> crate::archive::ArchiveReader<R> {
     /// Describes a permitted definition without exposing raw compiler records.
     ///
-    /// An empty field selection discovers all individually authorized members.
-    /// Named value and role types require explicit `projection.definitions`
-    /// approvals bound to real instances; the reader never invents them.
+    /// A declaration admits its own metadata. A field projection returns only
+    /// that field and its type when authorized. An empty field selection on
+    /// a declaration discovers all individually authorized fields. Roles and
+    /// named value types use explicit `projection.definitions` approvals bound
+    /// to real instances.
     pub async fn describe(
         &self,
         projection: &Projection,
@@ -74,6 +78,13 @@ impl<R: crate::archive::RangeReader + Sync> crate::archive::ArchiveReader<R> {
     }
 
     /// Preserves backend failures for hosts that can retry a read.
+    ///
+    /// # Errors
+    ///
+    /// Denied members are omitted. An unavailable authority or archive read
+    /// fails the entire projection so an outage cannot appear as a complete
+    /// description. Returns an error when the root is denied, the definition
+    /// is unsupported, or a member or type-depth bound is exceeded.
     pub async fn describe_checked(
         &self,
         projection: &Projection,
@@ -90,8 +101,8 @@ async fn describe(
     runtime: &(impl TrustedRuntime + Sync),
     provider: &(impl PermissionProvider + Sync),
 ) -> Result<SymbolDescription, ExportError> {
-    if projection.definitions.len() > 1024 ||
-        projection.root.fields.len() > 1024
+    if projection.definitions.len() > MAX_DESCRIPTION_MEMBERS ||
+        projection.root.fields.len() > MAX_DESCRIPTION_MEMBERS
     {
         return Err(ExportError::Unavailable);
     }
@@ -107,118 +118,151 @@ async fn describe(
         },
     }
     let target = &projection.root.access.route.target;
-    let owner = match target {
-        Reference::Symbol(symbol) => symbol,
-        Reference::Field(field) => &field.owner,
-    };
-    let definition = source.definition(owner).await?;
-    let (kind, fields, roles, variants, value_type, parameters) =
-        match definition {
-            Definition::Entity { fields } => (
+    match source.definition(owner_of(target)).await? {
+        Definition::Entity { fields } => {
+            describe_record(
+                source,
+                projection,
                 SymbolKind::Entity,
                 fields,
-                Default::default(),
-                Default::default(),
-                None,
-                false,
-            ),
-            Definition::Struct { fields } => (
+                runtime,
+                provider,
+            )
+            .await
+        },
+        Definition::Struct { fields } => {
+            describe_record(
+                source,
+                projection,
                 SymbolKind::Struct,
                 fields,
-                Default::default(),
-                Default::default(),
-                None,
-                false,
-            ),
-            Definition::Relation { fields, roles } => (
+                runtime,
+                provider,
+            )
+            .await
+        },
+        Definition::Relation { fields, roles } => {
+            check_member_count(roles.len())?;
+            let mut description = describe_record(
+                source,
+                projection,
                 SymbolKind::Relation,
                 fields,
-                roles,
-                Default::default(),
-                None,
-                false,
-            ),
-            Definition::Enum { variants } => (
-                SymbolKind::Enum,
-                Default::default(),
-                Default::default(),
+                runtime,
+                provider,
+            )
+            .await?;
+            if matches!(target, Reference::Symbol(_)) {
+                description.roles = describe_roles(
+                    source, projection, roles, runtime, provider,
+                )
+                .await?;
+            }
+            Ok(description)
+        },
+        Definition::Enum { variants } => {
+            check_member_count(variants.len())?;
+            Ok(SymbolDescription {
                 variants,
-                None,
-                false,
-            ),
-            Definition::TypeAlias { target } => (
+                ..empty_description(target, SymbolKind::Enum)
+            })
+        },
+        Definition::TypeAlias { target: ty } => {
+            describe_value(
+                source,
+                projection,
                 SymbolKind::TypeAlias,
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Some(target),
-                false,
-            ),
-            Definition::Attribute { value_type } => (
+                ty,
+                runtime,
+                provider,
+            )
+            .await
+        },
+        Definition::Attribute { value_type } => {
+            describe_value(
+                source,
+                projection,
                 SymbolKind::Attribute,
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Some(value_type),
-                false,
-            ),
-            Definition::Action { parameters, result } => (
-                SymbolKind::Action,
-                parameters
-                    .into_iter()
-                    .map(|(name, ty)| {
-                        (
-                            name,
-                            super::model::Field {
-                                kind: FieldKind::Value(ty),
-                            },
-                        )
-                    })
-                    .collect(),
-                Default::default(),
-                Default::default(),
-                Some(result),
-                true,
-            ),
-            Definition::Unsupported => return Err(ExportError::Unsupported),
-        };
-    if fields.len() > 1024 || roles.len() > 1024 || variants.len() > 1024 {
-        return Err(ExportError::Limit);
+                value_type,
+                runtime,
+                provider,
+            )
+            .await
+        },
+        Definition::Action { parameters, result } => {
+            describe_action(
+                source, projection, parameters, result, runtime, provider,
+            )
+            .await
+        },
+        Definition::Unsupported => Err(ExportError::Unsupported),
     }
-    let mut description = SymbolDescription {
+}
+
+fn owner_of(reference: &Reference) -> &SymbolRef {
+    match reference {
+        Reference::Symbol(symbol) => symbol,
+        Reference::Field(field) => &field.owner,
+    }
+}
+
+fn empty_description(
+    target: &Reference,
+    kind: SymbolKind,
+) -> SymbolDescription {
+    SymbolDescription {
         target: target.clone(),
         kind,
         value_type: None,
         properties: Vec::new(),
         roles: Vec::new(),
-        variants,
-    };
-    if let Some(ty) = value_type &&
-        type_allowed(source, projection, &ty, runtime, provider).await?
-    {
-        description.value_type = Some(ty);
+        variants: BTreeSet::new(),
     }
+}
+
+fn check_member_count(count: usize) -> Result<(), ExportError> {
+    if count > MAX_DESCRIPTION_MEMBERS {
+        return Err(ExportError::Limit);
+    }
+    Ok(())
+}
+
+fn selected_property(root: &Selection, name: &Name) -> bool {
+    match &root.access.route.target {
+        Reference::Field(field) => &field.name == name,
+        Reference::Symbol(_) => {
+            root.fields.is_empty() || root.fields.contains(name)
+        },
+    }
+}
+
+async fn describe_record(
+    source: &impl Source,
+    projection: &Projection,
+    kind: SymbolKind,
+    fields: BTreeMap<Name, model::Field>,
+    runtime: &(impl TrustedRuntime + Sync),
+    provider: &(impl PermissionProvider + Sync),
+) -> Result<SymbolDescription, ExportError> {
+    check_member_count(fields.len())?;
+    let root = &projection.root;
+    let target = &root.access.route.target;
+    let owner = owner_of(target);
+    let mut description = empty_description(target, kind);
+
     for (name, field) in fields {
-        let selected = match target {
-            Reference::Field(field) => field.name == name,
-            Reference::Symbol(_) => {
-                projection.root.fields.is_empty() ||
-                    projection.root.fields.contains(&name)
-            },
-        };
-        if !selected {
+        if !selected_property(root, &name) {
             continue;
         }
-        if !parameters {
-            let access = access_for(
-                &projection.root.access,
-                FieldRef::new(owner.clone(), name.clone()).into(),
-                projection.root.access.route.operation,
-            );
-            if !source.permitted(&access, runtime, provider).await? {
-                continue;
-            }
+        let access = access_for(
+            &root.access,
+            FieldRef::new(owner.clone(), name.clone()).into(),
+            root.access.route.operation,
+        );
+        if !source.permitted(&access, runtime, provider).await? {
+            continue;
         }
+
         let ty = match &field.kind {
             FieldKind::Key(ty) | FieldKind::Value(ty) => ty.clone(),
             FieldKind::OwnedAttribute { attribute, .. } => {
@@ -250,30 +294,95 @@ async fn describe(
             .properties
             .push(PropertyDescription { name, kind });
     }
-    if matches!(target, Reference::Symbol(_)) {
-        for (name, role) in roles {
-            if type_allowed(
-                source,
-                projection,
-                &TypeRef::Entity(role.entity.clone()),
-                runtime,
-                provider,
-            )
-            .await?
-            {
-                description.roles.push(RoleDescription {
-                    name,
-                    role: Role::new(
-                        role.entity,
-                        Cardinality::new(
-                            role.cardinality.min,
-                            role.cardinality.max,
-                        )
-                        .map_err(|_| ExportError::Unavailable)?,
-                    ),
-                });
-            }
+    Ok(description)
+}
+
+async fn describe_roles(
+    source: &impl Source,
+    projection: &Projection,
+    roles: BTreeMap<Name, model::Role>,
+    runtime: &(impl TrustedRuntime + Sync),
+    provider: &(impl PermissionProvider + Sync),
+) -> Result<Vec<RoleDescription>, ExportError> {
+    let mut released = Vec::new();
+    for (name, role) in roles {
+        if type_allowed(
+            source,
+            projection,
+            &TypeRef::Entity(role.entity.clone()),
+            runtime,
+            provider,
+        )
+        .await?
+        {
+            released.push(RoleDescription {
+                name,
+                role: Role::new(
+                    role.entity,
+                    Cardinality::new(
+                        role.cardinality.min,
+                        role.cardinality.max,
+                    )
+                    .map_err(|_| ExportError::Unavailable)?,
+                ),
+            });
         }
+    }
+    Ok(released)
+}
+
+async fn describe_value(
+    source: &impl Source,
+    projection: &Projection,
+    kind: SymbolKind,
+    value: TypeRef,
+    runtime: &(impl TrustedRuntime + Sync),
+    provider: &(impl PermissionProvider + Sync),
+) -> Result<SymbolDescription, ExportError> {
+    let mut description =
+        empty_description(&projection.root.access.route.target, kind);
+    if type_allowed(source, projection, &value, runtime, provider).await? {
+        description.value_type = Some(value);
+    }
+    Ok(description)
+}
+
+async fn describe_action(
+    source: &impl Source,
+    projection: &Projection,
+    parameters: BTreeMap<Name, TypeRef>,
+    result: TypeRef,
+    runtime: &(impl TrustedRuntime + Sync),
+    provider: &(impl PermissionProvider + Sync),
+) -> Result<SymbolDescription, ExportError> {
+    check_member_count(parameters.len())?;
+    let mut description = describe_value(
+        source,
+        projection,
+        SymbolKind::Action,
+        result,
+        runtime,
+        provider,
+    )
+    .await?;
+    let root = &projection.root;
+
+    // Parameter names belong to the action signature. Named parameter types
+    // are still governed by the independently authorized type projections.
+    for (name, ty) in parameters {
+        if !selected_property(root, &name) ||
+            !type_allowed(source, projection, &ty, runtime, provider)
+                .await?
+        {
+            continue;
+        }
+        if matches!(&root.access.route.target, Reference::Field(_)) {
+            description.value_type = Some(ty.clone());
+        }
+        description.properties.push(PropertyDescription {
+            name,
+            kind: crate::FieldKind::Value(ty),
+        });
     }
     Ok(description)
 }
@@ -322,10 +431,7 @@ async fn decision(
 ) -> Result<Decision, ExportError> {
     let root = &projection.root.access;
     let access = &selection.access;
-    let owner: &SymbolRef = match &access.route.target {
-        Reference::Symbol(symbol) => symbol,
-        Reference::Field(field) => &field.owner,
-    };
+    let owner = owner_of(&access.route.target);
     if !is_description(access.route.operation) ||
         root.route.operation != access.route.operation ||
         root.instance.tenant != access.instance.tenant ||

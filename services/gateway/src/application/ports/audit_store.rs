@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Durable terminal state for one sensitive operation observation.
+/// Durable attempted or terminal outcome of a sensitive operation.
 pub enum AuditOutcome {
     Attempted,
     Succeeded,
@@ -23,7 +23,12 @@ impl AuditOutcome {
         }
     }
 
-    /// Parses a trusted PostgreSQL value while failing closed on drift.
+    /// Parses the canonical value stored by the audit adapter.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `value` does not match an exact spelling emitted
+    /// by [`Self::as_str`].
     pub fn parse(value: &str) -> Result<Self> {
         match value {
             "attempted" => Ok(Self::Attempted),

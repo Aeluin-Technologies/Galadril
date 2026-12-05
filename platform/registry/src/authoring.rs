@@ -167,6 +167,10 @@ pub struct MergePreview {
 }
 
 /// Hashes canonical JSON so approvals cannot survive content changes.
+///
+/// # Errors
+///
+/// Returns an error if the definition cannot be serialized as JSON.
 pub fn definition_hash(definition: &Value) -> Result<String> {
     Ok(format!(
         "{:x}",
@@ -175,6 +179,12 @@ pub fn definition_hash(definition: &Value) -> Result<String> {
 }
 
 /// Rejects service settings while accepting incomplete graph configuration.
+///
+/// # Errors
+///
+/// Returns an error for an invalid draft envelope or name, missing block
+/// collections, reserved compiler fields, invalid or duplicate block
+/// identifiers, or a draft that exceeds the block or byte budget.
 pub fn validate_draft(definition: &Value) -> Result<()> {
     let object = definition
         .as_object()
@@ -329,6 +339,13 @@ fn merge_value(
 
 /// Merges blocks by stable identity instead of treating an entire graph as one
 /// array.
+///
+/// # Errors
+///
+/// Returns an error if an input or the merged document cannot be represented
+/// as a definition with identity-keyed blocks, or if the resolution count
+/// or merge depth exceeds its bound. Unresolved edits are returned in the
+/// preview's conflict list.
 pub fn merge_definitions(
     base: &Value,
     target: &Value,
@@ -381,6 +398,12 @@ fn scheduled(step: &Value) -> bool {
 
 /// Validates configuration fields that structural graph checks alone cannot
 /// guarantee.
+///
+/// # Errors
+///
+/// Returns an error if draft or graph validation fails, or if the graph has
+/// invalid source settings, no source or scheduled step, invalid step inputs,
+/// or incomplete or unsupported routing conditions.
 pub fn validate_executable(definition: &Value) -> Result<()> {
     validate_draft(definition)?;
     crate::semantics::validate_pipeline_structure(definition)?;
@@ -537,6 +560,12 @@ fn collect_changes(
 
 /// Compares immutable authored revisions without expanding linked
 /// dependencies.
+///
+/// # Errors
+///
+/// Returns an error if either definition has invalid block collections or
+/// missing or duplicate block identities, or if comparison exceeds the
+/// supported nesting depth.
 pub fn compare_definitions(
     before: &Value,
     after: &Value,
@@ -562,6 +591,11 @@ pub struct PipelineDiagnostic {
 
 /// Collects independent configuration issues before attempting authoritative
 /// composition.
+///
+/// # Errors
+///
+/// Returns an error if the input fails draft validation. Incomplete block
+/// settings and connections in a valid draft are reported as diagnostics.
 pub fn diagnose_definition(
     definition: &Value,
 ) -> Result<Vec<PipelineDiagnostic>> {

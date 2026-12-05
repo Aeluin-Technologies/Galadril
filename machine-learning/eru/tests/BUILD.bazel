@@ -7,6 +7,7 @@ py_test(
     srcs = ["test_documents.py"],
     deps = [
         "//machine-learning/eru/src/eru:documents",
+        "//machine-learning/eru/src/eru/extractor:structured",
         "//platform/ontology/src/galadril_ontology",
         "@pip//pydantic",
         "@pip//pytest",

@@ -1,0 +1,328 @@
+"""Deployment registry discovery and host-owned command admission."""
+
+import asyncio
+from collections.abc import Mapping
+from io import BytesIO
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from galadril_pipeline.config import PipelineStep, StepType
+from galadril_pipeline.events import PipelineCommand
+from galadril_plugins import PluginRegistry, PluginScope
+from galadril_plugins import registry as module
+from galadril_plugins.registry import (
+    HandlerFactory,
+    PluginExecutionError,
+    StepHandler,
+    UnavailablePlugin,
+)
+from pydantic import JsonValue
+
+
+def _manifest(
+    identifier: str, *, requires: Mapping[str, JsonValue] | None = None
+) -> dict[str, JsonValue]:
+    return {
+        "id": identifier,
+        "version": "1.0.0",
+        "requires": dict(requires or {}),
+        "capabilities": [
+            {
+                "id": f"{identifier}.algorithm.count",
+                "plugin_id": identifier,
+                "plugin_version": "1.0.0",
+                "kind": "algorithm",
+                "targets": ["pipeline"],
+                "step_type": "algorithm",
+                "name": "Count",
+                "description": "Count matching records",
+                "parameters_schema": {"type": "object"},
+            }
+        ],
+        "bindings": {
+            f"{identifier}.algorithm.count": {
+                "pipeline": f"galadril_plugins.{identifier}.pipeline.Factory",
+            }
+        },
+    }
+
+
+def _write_manifest(
+    root: Path,
+    directory: str,
+    *,
+    identifier: str | None = None,
+    requires: Mapping[str, JsonValue] | None = None,
+) -> Path:
+    manifest = module.PluginManifest.model_validate(
+        _manifest(identifier or directory, requires=requires)
+    )
+    package = root / directory
+    package.mkdir()
+    resource = package / "plugin.json"
+    resource.write_text(manifest.model_dump_json(), encoding="utf-8")
+    return resource
+
+
+@pytest.fixture
+def packaged_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    def files(package: str) -> Path:
+        assert package == "galadril_plugins"
+        return tmp_path
+
+    monkeypatch.setattr(module, "files", files)
+    return tmp_path
+
+
+def test_discovery_reads_at_most_the_manifest_limit_plus_one(
+    monkeypatch: pytest.MonkeyPatch, packaged_root: Path
+) -> None:
+    resource = _write_manifest(packaged_root, "complete")
+    contents = resource.read_bytes().ljust(262_144, b" ")
+    oversized = _write_manifest(packaged_root, "oversized")
+    reads: list[tuple[str, int | None]] = []
+
+    class ManifestStream(BytesIO):
+        def __init__(self, path: Path, data: bytes) -> None:
+            super().__init__(data)
+            self.plugin = path.parent.name
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            reads.append((self.plugin, size))
+            return super().read(size)
+
+    def open_manifest(path: Path, mode: str) -> BytesIO:
+        assert mode == "rb"
+        return ManifestStream(
+            path, contents + b" " if path == oversized else contents
+        )
+
+    monkeypatch.setattr(Path, "open", open_manifest)
+    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "*")
+    registry = PluginRegistry.discover()
+    assert [item.plugin_id for item in registry.catalog.capabilities] == [
+        "complete"
+    ]
+    assert registry.unavailable == {
+        "oversized": UnavailablePlugin("manifest", "ValueError")
+    }
+    assert reads == [("complete", 262_145), ("oversized", 262_145)]
+
+
+@pytest.mark.parametrize("dependency_first", [False, True])
+def test_dependency_quarantine_is_transitive_across_package_order(
+    monkeypatch: pytest.MonkeyPatch,
+    packaged_root: Path,
+    dependency_first: bool,
+) -> None:
+    healthy, healthy_dependent = "m_dependency", "h_dependent"
+    broken, victim = (
+        ("a_broken", "z_victim")
+        if dependency_first
+        else ("z_broken", "a_victim")
+    )
+    _write_manifest(packaged_root, healthy)
+    _write_manifest(
+        packaged_root, healthy_dependent, requires={healthy: "1.0.0"}
+    )
+    _write_manifest(packaged_root, broken, requires={healthy: "2.0.0"})
+    _write_manifest(packaged_root, victim, requires={broken: "1.0.0"})
+    _write_manifest(packaged_root, "x_cycle", requires={"y_cycle": "1.0.0"})
+    _write_manifest(packaged_root, "y_cycle", requires={"x_cycle": "1.0.0"})
+    _write_manifest(packaged_root, "mismatched", identifier="other")
+    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "*")
+
+    registry = PluginRegistry.discover()
+    assert [item.plugin_id for item in registry.catalog.capabilities] == [
+        healthy,
+        healthy_dependent,
+    ]
+    assert registry.unavailable == {
+        broken: UnavailablePlugin("dependency", "DependencyUnavailable"),
+        victim: UnavailablePlugin("dependency", "DependencyUnavailable"),
+        "x_cycle": UnavailablePlugin("dependency", "DependencyCycle"),
+        "y_cycle": UnavailablePlugin("dependency", "DependencyCycle"),
+        "mismatched": UnavailablePlugin("manifest", "ValueError"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("selection", "reason"),
+    [
+        ("catalog,catalog", "Invalid plugin deployment allowlist"),
+        (
+            ",".join(f"plugin{index}" for index in range(33)),
+            "Invalid plugin deployment allowlist",
+        ),
+        ("x" * 2_081, "Plugin deployment allowlist exceeds limit"),
+        (
+            "uninstalled",
+            "Plugin deployment allowlist names unavailable packages",
+        ),
+    ],
+)
+def test_invalid_operator_selection_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    packaged_root: Path,
+    selection: str,
+    reason: str,
+) -> None:
+    _write_manifest(packaged_root, "catalog")
+    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", selection)
+    with pytest.raises(ValueError, match=reason):
+        PluginRegistry.discover()
+
+
+def test_wildcard_inventory_rejects_more_than_32_manifests(
+    monkeypatch: pytest.MonkeyPatch, packaged_root: Path
+) -> None:
+    for index in range(33):
+        _write_manifest(packaged_root, f"plugin{index}")
+    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "*")
+    with pytest.raises(ValueError, match="Plugin inventory exceeds limit"):
+        PluginRegistry.discover()
+
+
+def test_explicit_selection_quarantines_missing_dependencies_without_importing(
+    monkeypatch: pytest.MonkeyPatch, packaged_root: Path
+) -> None:
+    _write_manifest(packaged_root, "library")
+    _write_manifest(packaged_root, "consumer", requires={"library": "1.0.0"})
+    _write_manifest(packaged_root, "independent")
+    (packaged_root / "not_packaged").mkdir()
+
+    def forbid_load(path: str) -> object:
+        pytest.fail(f"Discovery attempted to load {path}")
+
+    monkeypatch.setattr(module, "_load", forbid_load)
+    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "consumer,independent")
+    registry = PluginRegistry.discover()
+
+    assert tuple(item.plugin_id for item in registry.catalog.capabilities) == (
+        "independent",
+    )
+    assert registry.unavailable == {
+        "consumer": UnavailablePlugin("dependency", "DependencyUnavailable")
+    }
+
+
+def _step() -> PipelineStep:
+    return PipelineStep(
+        step="count",
+        type=StepType.ALGORITHM,
+        input_from=["input"],
+        capability_id="catalog.algorithm.count",
+        capability_version="1.0.0",
+    )
+
+
+def _command() -> PipelineCommand:
+    return PipelineCommand.model_validate(
+        {
+            "correlation_id": uuid4(),
+            "tenant_id": "tenant_a",
+            "pipeline": "execution_a",
+            "step": "count",
+            "step_type": "algorithm",
+            "resource_class": "cpu",
+            "payload": {"count": 3},
+        }
+    )
+
+
+def _bind(
+    monkeypatch: pytest.MonkeyPatch,
+    delegate: StepHandler,
+    step: PipelineStep,
+    execution_id: str | None,
+) -> StepHandler:
+    def factory(scope: PluginScope, snapshot: PipelineStep) -> StepHandler:
+        return delegate
+
+    def load(path: str) -> HandlerFactory:
+        assert path == "galadril_plugins.catalog.pipeline.Factory"
+        return factory
+
+    monkeypatch.setattr(module, "_load", load)
+    registry = PluginRegistry.from_manifests((_manifest("catalog"),))
+    return registry.handler(
+        PluginScope("tenant_a", "pipeline_a", "revision_a", execution_id), step
+    )
+
+
+@pytest.mark.parametrize(
+    ("command_changes", "change_step", "reason"),
+    [
+        ({"tenant_id": "tenant_b"}, False, "tenant does not match"),
+        ({"pipeline": "execution_b"}, False, "published binding"),
+        ({"step": "other"}, False, "published binding"),
+        ({"step_type": StepType.FILTER}, False, "published binding"),
+        ({}, True, "published binding"),
+    ],
+)
+def test_host_rejects_mismatched_command_before_plugin_code_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    command_changes: dict[str, JsonValue],
+    change_step: bool,
+    reason: str,
+) -> None:
+    calls: list[PipelineStep] = []
+
+    class Handler:
+        async def execute(
+            self, command: PipelineCommand, step: PipelineStep
+        ) -> dict[str, JsonValue]:
+            calls.append(step)
+            return command.payload
+
+    step = _step()
+    handler = _bind(monkeypatch, Handler(), step, "execution_a")
+
+    command = _command().model_copy(update=command_changes)
+    if change_step:
+        step.input_from.append("other")
+    with pytest.raises(ValueError, match=reason):
+        asyncio.run(handler.execute(command, step))
+    assert calls == []
+
+
+@pytest.mark.parametrize("execution_id", [None, "execution_a"])
+def test_host_returns_results_and_sanitizes_provider_failures(
+    monkeypatch: pytest.MonkeyPatch, execution_id: str | None
+) -> None:
+    failure = RuntimeError("private provider details")
+
+    class Handler:
+        async def execute(
+            self, command: PipelineCommand, step: PipelineStep
+        ) -> dict[str, JsonValue]:
+            if step.input_from != ["input"]:
+                raise AssertionError("Incorrect step snapshot")
+            if command.attempt == 1:
+                raise failure
+            if command.attempt == 2:
+                raise asyncio.CancelledError
+            return command.payload
+
+    step = _step()
+    handler = _bind(monkeypatch, Handler(), step, execution_id)
+    command = _command()
+
+    assert asyncio.run(handler.execute(command, step)) == {"count": 3}
+    with pytest.raises(
+        PluginExecutionError, match="^Plugin step execution failed$"
+    ) as exc:
+        asyncio.run(
+            handler.execute(command.model_copy(update={"attempt": 1}), step)
+        )
+    assert exc.value.__cause__ is None
+    assert exc.value.__suppress_context__
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            handler.execute(command.model_copy(update={"attempt": 2}), step)
+        )
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))

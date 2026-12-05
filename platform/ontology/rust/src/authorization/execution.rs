@@ -23,6 +23,11 @@ pub struct ExecutionContext {
 impl ExecutionContext {
     /// Admits complete, host-verified input provenance for an authenticated
     /// actor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FlowError::Binding`] for incomplete principal identity and
+    /// [`FlowError::Clearance`] when the inputs exceed its clearance.
     pub fn from_inputs(
         principal: &Principal,
         clearance: Clearance,
@@ -47,6 +52,11 @@ impl ExecutionContext {
     }
 
     /// Copies the protected label for an envelope or durable cache entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FlowError::Busy`] if the state is held by another operation
+    /// or [`FlowError::Poisoned`] if it cannot be observed safely.
     pub fn current_label(&self) -> Result<Flow, FlowError> {
         let state = self.state.try_lock().map_err(|_| FlowError::Busy)?;
         Ok(state.current_label()?.clone())
@@ -54,6 +64,11 @@ impl ExecutionContext {
 
     /// Includes a value received from another context without lowering its
     /// label.
+    ///
+    /// # Errors
+    ///
+    /// Reports contention or an observation failure. An input above
+    /// clearance poisons the calculation.
     pub fn include_input(&self, flow: &Flow) -> Result<(), FlowError> {
         self.state
             .try_lock()
@@ -63,6 +78,12 @@ impl ExecutionContext {
 
     /// Forks dependent work, including captured values and control inputs.
     /// A task boundary cannot discard the parent's restrictions or failures.
+    ///
+    /// # Errors
+    ///
+    /// Reports contention or an observation failure in the parent and
+    /// returns no child. Observing an input above clearance poisons the
+    /// parent.
     pub fn fork(&self, inputs: &Flow) -> Result<Arc<Self>, FlowError> {
         let mut parent = self.state.try_lock().map_err(|_| FlowError::Busy)?;
         parent.observe(inputs)?;
@@ -90,6 +111,11 @@ impl ExecutionContext {
         {
             return Err(FlowError::Binding);
         }
+
+        // The checked effect owns this guard through authorization and its
+        // backend operation. Keep same-calculation waiters in FIFO order.
+        // The host bounds its work and cancels abandoned operations. Nested
+        // admission on this calculation cannot run while the effect is held.
         Ok(Arc::clone(&self.state).lock_owned().await)
     }
 }

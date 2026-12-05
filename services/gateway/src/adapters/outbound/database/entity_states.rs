@@ -36,9 +36,8 @@ impl PgEntityStateStore {
         Ok(s)
     }
 
-    /// Preserves SQL NULL while propagating schema and timestamp decode
-    /// errors.
-    fn decode_state(row: &PgRow) -> Result<EntityStateRow> {
+    /// Preserves SQL NULL and releases the wire buffer after decoding the row.
+    fn decode_state(row: PgRow) -> Result<EntityStateRow> {
         let event_time: Option<OffsetDateTime> = row.try_get("event_time")?;
 
         Ok(EntityStateRow {
@@ -98,7 +97,7 @@ impl EntityStateStore for PgEntityStateStore {
             .await
             .context("Failed to commit tenant search transaction")?;
 
-        rows.iter().map(Self::decode_state).collect()
+        rows.into_iter().map(Self::decode_state).collect()
     }
 
     /// Loads recent state rows for one tenant-local entity.
@@ -145,7 +144,7 @@ impl EntityStateStore for PgEntityStateStore {
             .await
             .context("Failed to commit tenant latest_states transaction")?;
 
-        rows.iter().map(Self::decode_state).collect()
+        rows.into_iter().map(Self::decode_state).collect()
     }
 }
 
@@ -159,17 +158,23 @@ mod tests {
 
     #[tokio::test]
     async fn states_at_the_same_time_page_by_event_id() -> Result<()> {
+        use std::time::Duration;
+
         let server = Postgres::default()
             .with_init_sql(b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app; CREATE EXTENSION pg_trgm;".to_vec())
             .with_tag("18.6-alpine")
             .start()
             .await?;
-        let database = Database::connect(&format!(
-            "postgres://galadril_app:galadril_app@{}:{}/postgres",
-            server.get_host().await?,
-            server.get_host_port_ipv4(5432).await?,
-        ))
+        let database = Database::connect_with_limit(
+            &format!(
+                "postgres://galadril_app:galadril_app@{}:{}/postgres",
+                server.get_host().await?,
+                server.get_host_port_ipv4(5432).await?,
+            ),
+            2,
+        )
         .await?;
+        database.verify_security().await?;
         let mut transaction = database.tenant("tenant_a").await?;
         sqlx::raw_sql(r#"
             CREATE TABLE entity_states (
@@ -180,6 +185,7 @@ mod tests {
             INSERT INTO entity_states VALUES
                 ('tenant_a','entity','event-b','state',to_timestamp(1),'{"name":"alpha","marker":"second"}'),
                 ('tenant_a','entity','event-a','state',to_timestamp(1),'{"name":"alpha","marker":"first"}'),
+                ('tenant_a','entity','event-c','state',to_timestamp(-0.0005),'{"name":"alpha","marker":"older"}'),
                 ('tenant_b','entity','event-0','state',to_timestamp(1),'{"name":"alpha","marker":"hidden"}');
             ALTER TABLE entity_states ENABLE ROW LEVEL SECURITY;
             ALTER TABLE entity_states FORCE ROW LEVEL SECURITY;
@@ -188,8 +194,10 @@ mod tests {
         "#).execute(&mut *transaction).await?;
         transaction.commit().await?;
 
-        let store = PgEntityStateStore::new(database);
-        for (offset, marker) in [(0, "first"), (1, "second")] {
+        let store = PgEntityStateStore::new(database.clone());
+        for (offset, marker, timestamp) in
+            [(0, "first", 1_000), (1, "second", 1_000), (2, "older", -1)]
+        {
             let by_name = store
                 .search_by_name_page("tenant_a", "alpha", 1, offset)
                 .await?;
@@ -198,14 +206,70 @@ mod tests {
                 .await?;
             assert_eq!(by_name, by_entity);
             assert!(matches!(by_name.as_slice(), [row]
-                if row.metadata.get("marker").and_then(serde_json::Value::as_str) == Some(marker)));
+                if row.metadata.get("marker").and_then(serde_json::Value::as_str) == Some(marker)
+                    && row.created_at_ms == Some(timestamp)));
         }
+        assert_eq!(
+            store.search_by_name("tenant_a", "alpha", 1).await?,
+            store
+                .latest_states_for_entity("tenant_a", "entity", 1)
+                .await?,
+        );
         assert!(
             store
-                .latest_states_page("tenant_a", "entity", 1, 2)
+                .latest_states_page("tenant_a", "entity", 1, 3)
                 .await?
                 .is_empty()
         );
+
+        let mut locked = database.tenant("tenant_a").await?;
+        sqlx::query("LOCK TABLE entity_states IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *locked)
+            .await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                read = store.latest_states_for_entity("tenant_b", "entity", 1) => {
+                    bail!("Tenant read did not wait for the fixture lock: {read:?}")
+                }
+                blocked = async {
+                    loop {
+                        sqlx::query("SELECT pg_stat_clear_snapshot()").execute(&mut *locked).await?;
+                        let waiting: bool = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT FROM pg_stat_activity
+                             WHERE usename=current_user AND wait_event_type='Lock'
+                               AND query LIKE '%SELECT entity_id, state_value, state_type, event_time%')",
+                        )
+                        .fetch_one(&mut *locked).await?;
+                        if waiting {
+                            return Result::<()>::Ok(());
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                } => blocked,
+            }
+        })
+        .await
+        .context("Failed to observe the blocked tenant state query")??;
+        // The read future was dropped while PostgreSQL was waiting for the
+        // table lock. Drain its connection before checking both pool slots.
+        locked.rollback().await?;
+        let mut first = database.system().acquire().await?;
+        let mut second = database.system().acquire().await?;
+        for connection in [&mut first, &mut second] {
+            let state: (Option<String>, i64) = sqlx::query_as(
+                "SELECT NULLIF(current_setting('app.tenant_id',true), ''),
+                        (SELECT count(*) FROM entity_states)",
+            )
+            .fetch_one(&mut **connection)
+            .await?;
+            assert_eq!(state, (None, 0));
+        }
+        drop((first, second));
+        let visible = store
+            .latest_states_for_entity("tenant_b", "entity", 1)
+            .await?;
+        assert!(matches!(visible.as_slice(), [row]
+            if row.metadata.get("marker").and_then(serde_json::Value::as_str) == Some("hidden")));
         Ok(())
     }
 
@@ -226,7 +290,7 @@ mod tests {
         )
         .fetch_one(&pool)
         .await?;
-        let state = PgEntityStateStore::decode_state(&nullable)?;
+        let state = PgEntityStateStore::decode_state(nullable)?;
         assert_eq!(state.state_type, None);
         assert_eq!(state.created_at_ms, None);
 
@@ -235,7 +299,7 @@ mod tests {
         )
         .fetch_one(&pool)
         .await?;
-        assert!(PgEntityStateStore::decode_state(&incompatible).is_err());
+        assert!(PgEntityStateStore::decode_state(incompatible).is_err());
         Ok(())
     }
 

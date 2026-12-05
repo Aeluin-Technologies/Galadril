@@ -66,6 +66,8 @@ from galadril_vision.identity.contracts import (
 
 logger = get_logger(__name__)
 _GOL_VALUE = TypeAdapter(dict[str, JsonValue])
+# The Gateway issues at most 64 effects per retained transaction permit.
+_MAX_SINK_EFFECTS = 64
 
 
 class PostgresStores(NamedTuple):
@@ -368,22 +370,37 @@ async def resolve_entities_batch(
     *,
     state: PostgresRuntimeState,
     postgres_config: PostgresConnectorConfig,
-    inference_results: list[dict[str, object]],
-    tenant_ids: list[str],
+    inference_results: Sequence[Mapping[str, object]],
+    tenant_ids: Sequence[str],
     modality: str,
     threshold: float,
     resolver: IdentityResolver | None = None,
-    records: list[dict[str, object]] | None = None,
+    records: Sequence[Mapping[str, object]] | None = None,
     candidate_top_k: int = 8,
 ) -> list[list[dict[str, object]]]:
     """Resolve inference results against their admitted tenant and evidence.
 
+    Args:
+        state: Worker-owned cache for the database connection and stores.
+        postgres_config: Store settings and available candidate search slots.
+        inference_results: Read-only model results in observation order.
+        tenant_ids: Tenant owning each model result.
+        modality: Fallback modality when the model does not name one.
+        threshold: Similarity midpoint for the requested modality.
+        resolver: Native identity resolver when enabled for the pipeline.
+        records: Optional read-only source evidence aligned with the results.
+        candidate_top_k: Maximum candidates retained per model result.
+
     Returns:
-        Resolved items in input order, including empty results.
+        Resolved items in input order, including empty results. Resolution
+        fields are appended to output envelopes owned by the batch workers.
 
     Raises:
         TenantIsolationError: Input rows lack aligned tenant or source evidence.
         IdentityResolutionError: Candidate lookup or native inference failed.
+        ValueError: The similarity threshold or candidate limit is invalid.
+        asyncio.CancelledError: The batch was cancelled. Started workers are
+            joined before cancellation propagates.
     """
     if not -1.0 <= threshold <= 1.0:
         raise ValueError(
@@ -392,60 +409,9 @@ async def resolve_entities_batch(
     if not 1 <= candidate_top_k <= 256:
         raise ValueError("candidate_top_k must be within [1, 256]")
 
-    record_count = len(inference_results)
-    if record_count != len(tenant_ids) or (
-        records is not None and len(records) != record_count
-    ):
-        raise TenantIsolationError("identity batch evidence is misaligned")
-    try:
-        tenants = tuple(normalize_tenant_id(tenant) for tenant in tenant_ids)
-    except ValueError:
-        raise TenantIsolationError("identity batch tenant is invalid") from None
-
-    resolved_batch: list[list[dict[str, object]]] = []
-    pending_resolutions: list[_PendingResolution] = []
-
-    aligned_records: Iterable[dict[str, object]] = (
-        records if records is not None else repeat({}, record_count)
+    resolved_batch, pending_resolutions = _prepare_resolution_inputs(
+        inference_results, tenant_ids, records, modality
     )
-    for inference_data, tenant_id, record in zip(
-        inference_results, tenants, aligned_records, strict=True
-    ):
-        if not inference_data or inference_data.get("error"):
-            resolved_batch.append([])
-            continue
-
-        prediction = inference_data.get("prediction")
-        raw_model_name = inference_data.get("model_name")
-        model_name = (
-            raw_model_name if isinstance(raw_model_name, str) else modality
-        )
-        items = extract_embedding_items(prediction, model_name)
-        raw_modality = inference_data.get("raw_modality")
-        model_version = inference_data.get("model_version")
-        confidence = inference_data.get("confidence")
-
-        for ordinal, item in enumerate(items):
-            if raw_modality is not None:
-                item.setdefault("raw_modality", raw_modality)
-            if model_version is not None:
-                item.setdefault("model_version", model_version)
-            if confidence is not None:
-                item.setdefault("confidence", confidence)
-
-            item_modality = normalize_embedding_modality(
-                item.get("model_name") or item.get("modality") or modality
-            )
-            item["model_name"] = item_modality
-            item.setdefault("modality", item_modality)
-            pending_resolutions.append(
-                _PendingResolution(
-                    item, tenant_id, item_modality, record, ordinal
-                )
-            )
-
-        resolved_batch.append(items)
-
     if pending_resolutions:
         _, vector_store, _ = await get_pg_stores(postgres_config, state)
         worker_limit = _vector_concurrency_limit(
@@ -488,6 +454,79 @@ async def resolve_entities_batch(
         logger.info("identity.batch.completed", items=len(pending_resolutions))
 
     return resolved_batch
+
+
+def _prepare_resolution_inputs(
+    inference_results: Sequence[Mapping[str, object]],
+    tenant_ids: Sequence[str],
+    records: Sequence[Mapping[str, object]] | None,
+    modality: str,
+) -> tuple[list[list[dict[str, object]]], list[_PendingResolution]]:
+    """Validate aligned evidence and prepare owned inputs before lookup."""
+    record_count = len(inference_results)
+    if record_count != len(tenant_ids) or (
+        records is not None and len(records) != record_count
+    ):
+        raise TenantIsolationError("identity batch evidence is misaligned")
+    try:
+        tenants = tuple(normalize_tenant_id(tenant) for tenant in tenant_ids)
+    except ValueError:
+        raise TenantIsolationError("identity batch tenant is invalid") from None
+
+    resolved_batch: list[list[dict[str, object]]] = []
+    pending_resolutions: list[_PendingResolution] = []
+
+    aligned_records: Iterable[Mapping[str, object]] = (
+        records if records is not None else repeat({}, record_count)
+    )
+    for inference_data, tenant_id, record in zip(
+        inference_results, tenants, aligned_records, strict=True
+    ):
+        if "tenant_id" in record:
+            try:
+                declared_tenant = normalize_tenant_id(record["tenant_id"])
+            except ValueError:
+                raise TenantIsolationError(
+                    "identity record tenant is invalid"
+                ) from None
+            if declared_tenant != tenant_id:
+                raise TenantIsolationError(
+                    "identity record tenant conflicts with its batch tenant"
+                )
+
+        if not inference_data or inference_data.get("error"):
+            resolved_batch.append([])
+            continue
+
+        prediction = inference_data.get("prediction")
+        raw_model_name = inference_data.get("model_name")
+        model_name = (
+            raw_model_name if isinstance(raw_model_name, str) else modality
+        )
+        items = extract_embedding_items(prediction, model_name)
+        defaults = tuple(
+            (key, inference_data.get(key))
+            for key in ("raw_modality", "model_version", "confidence")
+        )
+
+        for ordinal, item in enumerate(items):
+            for key, value in defaults:
+                if value is not None:
+                    item.setdefault(key, value)
+
+            item_modality = normalize_embedding_modality(
+                item.get("model_name") or item.get("modality") or modality
+            )
+            item["model_name"] = item_modality
+            item.setdefault("modality", item_modality)
+            pending_resolutions.append(
+                _PendingResolution(
+                    item, tenant_id, item_modality, record, ordinal
+                )
+            )
+
+        resolved_batch.append(items)
+    return resolved_batch, pending_resolutions
 
 
 def _pipeline_probability(item: dict[str, object]) -> float:
@@ -644,9 +683,13 @@ class _ObservationRelationships:
 
 
 def _prepare_observation_relationships(
-    payload: dict[str, object] | None, tenant: str
+    payload: dict[str, object] | None, tenant: str, admitted_source: str | None
 ) -> _ObservationRelationships | None:
-    """Resolve Intake relationships before holding a GOL permit or a pool."""
+    """Bind Intake relationships to the observation's requested source.
+
+    Validate the tenant and exact resource before acquiring a GOL permit or
+    opening a PostgreSQL connection.
+    """
     raw_authz = payload.get("authz") if payload is not None else None
     if raw_authz is None:
         return None
@@ -667,23 +710,29 @@ def _prepare_observation_relationships(
             "derived relationship source is not tenant scoped"
         )
 
+    if admitted_source is None:
+        raise GolDenied("ESKG processing requires GOL admission")
+    if source != admitted_source:
+        raise TenantIsolationError(
+            "derived relationship source does not match GOL admission"
+        )
+
     return _ObservationRelationships(
         source,
         [
-            _bind_intake_relationship(item, tenant, prefix)
+            _bind_intake_relationship(item, tenant, source)
             for item in authz.tuples
         ],
     )
 
 
 def _bind_intake_relationship(
-    relationship: _IntakeRelationship, tenant: str, prefix: str
+    relationship: _IntakeRelationship, tenant: str, source_resource: str
 ) -> _OutboxRelationship:
-    """Keep every raw grant within Vision's delegated resource boundary."""
-    resource = relationship.resource
-    if not resource.startswith(prefix) or resource == prefix:
+    """Keep every raw grant on the exact tenant-validated source."""
+    if relationship.resource != source_resource:
         raise TenantIsolationError(
-            "authorization resource crosses tenant boundary"
+            "authorization relationship does not match the observation source"
         )
 
     subject = relationship.subject
@@ -705,7 +754,7 @@ def _bind_intake_relationship(
 
     result: _OutboxRelationship = {
         "tenant_id": tenant,
-        "resource": resource,
+        "resource": source_resource,
         "relation": relation,
         "subject": subject,
     }
@@ -797,6 +846,43 @@ class _SinkEntityProjection:
     embedding_target: str | None
 
 
+def _parse_identity_link(
+    identity: object, version: object
+) -> tuple[int | None, int]:
+    """Validate LI-ESKG link values against PostgreSQL's bigint range.
+
+    An absent identity produces no link. Text versions are accepted for older
+    observation payloads, and an absent version defaults to zero.
+
+    Raises:
+        ValueError: The identity or its version cannot represent a stored link.
+    """
+    if identity is None:
+        return None, 0
+    if (
+        isinstance(identity, bool)
+        or not isinstance(identity, int)
+        or not 0 <= identity < 1 << 63
+    ):
+        raise ValueError("Invalid LI-ESKG identity identifier")
+
+    if version is None:
+        return identity, 0
+    if isinstance(version, str):
+        try:
+            version = int(version)
+        except ValueError:
+            raise ValueError("Invalid LI-ESKG identity version") from None
+    if (
+        isinstance(version, bool)
+        or not isinstance(version, int)
+        or not 0 <= version < 1 << 63
+    ):
+        raise ValueError("Invalid LI-ESKG identity version")
+
+    return identity, version
+
+
 def _prepare_sink_entity(
     item: dict[str, object],
     event: EventRecord,
@@ -811,11 +897,15 @@ def _prepare_sink_entity(
 
     Raises:
         GolDenied: A mandatory GOL selector or entity proposal is unavailable.
-        ValueError: The native identity reports an invalid version.
+        ValueError: The native identity or its version cannot be persisted.
     """
     entity_id = item.get("resolved_entity_id")
     if not isinstance(entity_id, str) or not entity_id:
         return None
+    raw_embedding = item.get("embedding")
+    effect_count = 3 + int(raw_embedding is not None)
+    if len(effects) + effect_count > _MAX_SINK_EFFECTS:
+        raise GolDenied("ESKG effect budget exceeded")
     if not projection.edge_target or not projection.state_target:
         raise GolDenied("ESKG writes require edge and state GOL targets")
     target = item.get("gol_symbol_key") or projection.entity_target
@@ -828,10 +918,13 @@ def _prepare_sink_entity(
     tenant = event.tenant_id
     event_id = event.event_id
     observed_modality = item.get("modality")
+    graph_modality = observed_modality or projection.modality
     raw_modality = item.get("raw_modality")
     resolution_probability = item.get("resolution_probability")
-    identity = item.get("licorne_identity_id")
     raw_version = item.get("licorne_version")
+    identity, identity_version = _parse_identity_link(
+        item.get("licorne_identity_id"), raw_version
+    )
 
     vertex = GraphVertex(
         vertex_id=entity_id,
@@ -847,7 +940,7 @@ def _prepare_sink_entity(
                 or item.get("label_type")
                 or projection.entity_type,
                 "is_unknown": item.get("is_unknown", True),
-                "modality": observed_modality or projection.modality,
+                "modality": graph_modality,
                 "raw_modality": raw_modality,
                 "label": item.get("label"),
                 "licorne_identity_id": identity,
@@ -862,7 +955,7 @@ def _prepare_sink_entity(
         tenant,
         _GOL_VALUE.validate_python(
             {
-                "modality": observed_modality or projection.modality,
+                "modality": graph_modality,
                 "raw_modality": raw_modality,
                 "confidence": item.get("confidence"),
                 "resolution_probability": resolution_probability,
@@ -887,14 +980,8 @@ def _prepare_sink_entity(
         event.timestamp,
         tenant,
     )
-    raw_embedding = item.get("embedding")
-    vector = (
-        pad_embedding_if_needed(
-            raw_embedding,
-            expected_dim=projection.vector_dimensions,
-        )
-        if raw_embedding is not None
-        else None
+    vector = pad_embedding_if_needed(
+        raw_embedding, expected_dim=projection.vector_dimensions
     )
     embedding = None
     effect_index = len(effects)
@@ -942,21 +1029,104 @@ def _prepare_sink_entity(
                 embedding, entity_id, projection.embedding_target
             )
         )
-    identity_version = 0
-    if isinstance(identity, int):
-        version = raw_version or 0
-        if not isinstance(version, (str, int, float)):
-            raise ValueError("Invalid LI-ESKG identity version")
-        identity_version = int(version)
     return _SinkEntity(
         vertex,
         effect_index,
         edge,
         state_record,
         embedding,
-        identity if isinstance(identity, int) else None,
+        identity,
         identity_version,
     )
+
+
+class _SinkObservationInput(NamedTuple):
+    """Align the public batch arrays before projecting storage effects."""
+
+    batch: list[dict[str, object]]
+    record_id: str
+    source: str
+    event_type: str
+    raw_payload: dict[str, object] | None
+    event_time: datetime | str | int | float | None
+    spatial: dict[str, object] | None
+    event_value: dict[str, JsonValue]
+
+
+def _prepare_sink_observation(
+    row: _SinkObservationInput,
+    *,
+    tenant: str,
+    admitted_source: str | None,
+    event_target: str,
+    entity_projection: _SinkEntityProjection,
+    effects: list[GolEffect],
+) -> _SinkObservation:
+    """Project one source observation and reserve its ordered effect receipts."""
+    from galadril_ontology import scoped_instance_id
+
+    if len(effects) == _MAX_SINK_EFFECTS:
+        raise GolDenied("ESKG effect budget exceeded")
+    relationships = _prepare_observation_relationships(
+        row.raw_payload, tenant, admitted_source
+    )
+    parsed_spatial = _spatial_evidence(row.spatial)
+    event_id = scoped_instance_id(f"evt_{row.record_id}")
+    event = EventRecord(
+        event_id=event_id,
+        tenant_id=tenant,
+        event_type=EventType.from_str(row.event_type)
+        if row.event_type
+        else EventType.OBSERVATION,
+        properties=_GOL_VALUE.validate_python(
+            {
+                "document_evidence": document_evidence(row.raw_payload),
+                "source_metadata": source_metadata(row.raw_payload),
+                "gol_symbol_key": event_target,
+                "gol_value": row.event_value,
+                "source": row.source or "unknown",
+                "record_id": row.record_id,
+                "modality": entity_projection.modality,
+                "h3_cell": next(
+                    (
+                        item["h3_cell"]
+                        for item in row.batch
+                        if item.get("h3_cell") is not None
+                    ),
+                    None,
+                ),
+            }
+        ),
+        timestamp=_event_datetime(row.event_time),
+        location_coords=[parsed_spatial.latitude, parsed_spatial.longitude]
+        if parsed_spatial
+        else None,
+        ontology_ref=resolve_gol_reference(
+            event_target, tenant, GraphNodeKind.EVENT
+        ),
+    )
+    if event.ontology_ref is not None:
+        event.properties["ontology_id"] = event.ontology_ref.ontology_id
+    observation = _SinkObservation(
+        event, len(effects), row.record_id, relationships, []
+    )
+    effects.append(
+        GolEffect(
+            operation="write",
+            target=event_target,
+            destination="eskg",
+            purpose="persistence",
+            instanceId=event_id,
+            proposal=row.event_value,
+        )
+    )
+    for ordinal, item in enumerate(row.batch):
+        entry = _prepare_sink_entity(
+            item, event, ordinal, entity_projection, effects
+        )
+        if entry is not None:
+            observation.entities.append(entry)
+    return observation
 
 
 async def _write_authorized_observations(
@@ -1084,8 +1254,10 @@ async def sink_to_db_batch(
         Success flags in source record order.
 
     Raises:
-        TenantIsolationError: The observations are misaligned or span tenants.
+        TenantIsolationError: The observations are misaligned, span tenants,
+            or carry an Intake relationship for another source.
         GolDenied: An admission, selector, proposal, or write receipt is missing.
+        ValueError: An observation carries an invalid LI-ESKG identity link.
     """
     aligned_lengths = {
         len(resolved_items),
@@ -1112,8 +1284,8 @@ async def sink_to_db_batch(
 
     from galadril_ontology import (
         active_gol_lease,
+        active_gol_source_object_id,
         protected_gol_effects,
-        scoped_instance_id,
     )
 
     if not gol_symbol_key or not gol_event_symbol_key:
@@ -1150,86 +1322,35 @@ async def sink_to_db_batch(
     aligned_spatials = (
         spatials if spatials is not None else repeat(None, len(resolved_items))
     )
-    for (batch, record_id, source, event_type), (
-        raw_payload,
-        event_time,
-        spatial,
-        event_value,
-    ) in zip(
-        zip(resolved_items, record_ids, sources, event_types, strict=True),
-        zip(
-            raw_payloads,
-            aligned_event_times,
-            aligned_spatials,
-            event_values,
-            strict=True,
-        ),
+    admitted_source = active_gol_source_object_id()
+    for fields in zip(
+        resolved_items,
+        record_ids,
+        sources,
+        event_types,
+        raw_payloads,
+        aligned_event_times,
+        aligned_spatials,
+        event_values,
         strict=True,
     ):
-        if not batch:
+        observation = _SinkObservationInput(*fields)
+        if not observation.batch:
             continue
-        tenant = batch_tenant_id
-        relationships = _prepare_observation_relationships(raw_payload, tenant)
-        parsed_spatial = _spatial_evidence(spatial)
-        event_id = scoped_instance_id(f"evt_{record_id}")
-        event = EventRecord(
-            event_id=event_id,
-            tenant_id=tenant,
-            event_type=EventType.from_str(event_type)
-            if event_type
-            else EventType.OBSERVATION,
-            properties=_GOL_VALUE.validate_python(
-                {
-                    "document_evidence": document_evidence(raw_payload),
-                    "source_metadata": source_metadata(raw_payload),
-                    "gol_symbol_key": gol_event_symbol_key,
-                    "gol_value": event_value,
-                    "source": source or "unknown",
-                    "record_id": record_id,
-                    "modality": modality,
-                    "h3_cell": next(
-                        (
-                            item["h3_cell"]
-                            for item in batch
-                            if item.get("h3_cell") is not None
-                        ),
-                        None,
-                    ),
-                }
-            ),
-            timestamp=_event_datetime(event_time),
-            location_coords=[parsed_spatial.latitude, parsed_spatial.longitude]
-            if parsed_spatial
-            else None,
-            ontology_ref=resolve_gol_reference(
-                gol_event_symbol_key, tenant, GraphNodeKind.EVENT
-            ),
-        )
-        if event.ontology_ref is not None:
-            event.properties["ontology_id"] = event.ontology_ref.ontology_id
-        observation = _SinkObservation(
-            event, len(effects), record_id, relationships, []
-        )
-        observations.append(observation)
-        effects.append(
-            GolEffect(
-                operation="write",
-                target=gol_event_symbol_key,
-                destination="eskg",
-                purpose="persistence",
-                instanceId=event_id,
-                proposal=event_value,
+        observations.append(
+            _prepare_sink_observation(
+                observation,
+                tenant=batch_tenant_id,
+                admitted_source=admitted_source,
+                event_target=gol_event_symbol_key,
+                entity_projection=entity_projection,
+                effects=effects,
             )
         )
-        for ordinal, item in enumerate(batch):
-            entry = _prepare_sink_entity(
-                item, event, ordinal, entity_projection, effects
-            )
-            if entry is not None:
-                observation.entities.append(entry)
 
     if not effects:
-        if active_gol_lease() is None:
+        lease = active_gol_lease()
+        if lease is None or lease.tenant_id != batch_tenant_id:
             raise GolDenied("ESKG processing requires GOL admission")
         return [True] * len(resolved_items)
     async with protected_gol_effects(

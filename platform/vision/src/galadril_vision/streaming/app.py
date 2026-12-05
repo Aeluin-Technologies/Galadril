@@ -56,6 +56,7 @@ logger = get_logger(__name__)
 faststream_logger = logging.getLogger("galadril_vision.faststream")
 _LOCAL_RAY_AGENT_REGISTER_TIMEOUT_MS = 120_000
 _BACKGROUND_START_TIMEOUT_SECONDS = 30.0
+_BACKGROUND_DRAIN_TIMEOUT_SECONDS = 10.0
 
 
 class ServiceRole(StrEnum):
@@ -169,7 +170,19 @@ class _Runtime:
         }
 
     async def start_background(self, publisher: Publisher) -> None:
-        """Starts the CPU-owned authorization outbox after Kafka is connected."""
+        """Starts the CPU outbox after Kafka connects and waits for database readiness.
+
+        Args:
+            publisher: Connected publisher used for dead-letter records.
+
+        Raises:
+            TimeoutError: If the outbox cannot open its maintenance connection
+                before the startup deadline.
+            asyncio.CancelledError: If startup is cancelled. The owned worker
+                is cancelled and joined before the exception propagates.
+            Exception: If opening the maintenance connection fails. The worker
+                is joined and the original startup exception propagates.
+        """
         if ResourceClass.CPU not in self.resources or self.postgres is None:
             return
         normalization = (
@@ -231,12 +244,22 @@ class _Runtime:
         logger.info("authz_outbox_worker_started")
 
     async def stop_background(self) -> None:
-        """Drains the authorization outbox task while Kafka is still available."""
+        """Requests cooperative outbox shutdown and joins its task.
+
+        The normal shutdown hook runs while Kafka can still publish. Exceeding
+        the drain deadline cancels the worker and waits for its cleanup.
+
+        Raises:
+            asyncio.CancelledError: If the caller cancels shutdown.
+            Exception: If the outbox worker fails during shutdown.
+        """
         self.authz_stop.set()
         if self.authz_task is None:
             return
         try:
-            await asyncio.wait_for(self.authz_task, timeout=10.0)
+            await asyncio.wait_for(
+                self.authz_task, timeout=_BACKGROUND_DRAIN_TIMEOUT_SECONDS
+            )
         except TimeoutError:
             self.authz_task.cancel()
             try:
@@ -247,7 +270,11 @@ class _Runtime:
             self.authz_task = None
 
     async def close(self) -> None:
-        """Stop owned Ray work and release the database even if Ray fails."""
+        """Stops owned Ray work and attempts PostgreSQL release on every exit.
+
+        Raises:
+            Exception: If either resource fails to close.
+        """
         try:
             if self.ray_started:
                 await asyncio.to_thread(_shutdown_ray)
@@ -256,6 +283,72 @@ class _Runtime:
             if self.postgres is not None:
                 await self.postgres.close()
                 self.postgres = None
+
+
+class _CronPublishers:
+    """Owns scheduled publisher tasks within one FastStream lifespan."""
+
+    __slots__ = ("_publishers", "_stop", "_tasks")
+
+    def __init__(self, publishers: tuple[CronCommandPublisher, ...]) -> None:
+        self._publishers = publishers
+        self._stop = asyncio.Event()
+        self._tasks: tuple[asyncio.Task[None], ...] = ()
+
+    async def start(self) -> None:
+        """Starts each publisher after the broker accepts traffic."""
+        if self._tasks:
+            return
+        self._stop.clear()
+        self._tasks = tuple(
+            asyncio.create_task(
+                publisher.run(self._stop),
+                name=f"pipeline-cron-publisher-{index}",
+            )
+            for index, publisher in enumerate(self._publishers)
+        )
+
+    async def stop(self) -> tuple[Exception, ...]:
+        """Joins publishers and returns failures for reporting after shutdown.
+
+        A publisher still active at the drain deadline is cancelled and joined.
+
+        Raises:
+            asyncio.CancelledError: If the shutdown caller is cancelled,
+                after cancelling and joining the workers.
+        """
+        if not self._tasks:
+            return ()
+
+        self._stop.set()
+        completed = asyncio.gather(*self._tasks, return_exceptions=True)
+        try:
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(completed),
+                    timeout=_BACKGROUND_DRAIN_TIMEOUT_SECONDS,
+                )
+            except (TimeoutError, asyncio.CancelledError) as error:
+                for task in self._tasks:
+                    task.cancel()
+                if isinstance(error, asyncio.CancelledError):
+                    await completed
+                    raise
+                logger.warning("cron_publisher_drain_timed_out")
+
+            failures = tuple(
+                result
+                for result in await completed
+                if isinstance(result, Exception)
+            )
+        finally:
+            self._tasks = ()
+
+        for failure in failures:
+            logger.error(
+                "cron_publisher_stopped", error_type=type(failure).__name__
+            )
+        return failures
 
 
 class _MultiPipelineIngress:
@@ -343,7 +436,22 @@ def build_stream_app(
     topics: TopicLayout | None = None,
     pipelines: Sequence[VisionConfig] | None = None,
 ) -> FastStream:
-    """Builds the fully instrumented FastStream Kafka/Redpanda application."""
+    """Builds an instrumented FastStream app with an owned broker lifecycle.
+
+    Args:
+        config: Trusted connector settings and default pipeline configuration.
+        role: Deployment role that selects ingress or command consumers.
+        topics: Optional override for the durable pipeline topic layout.
+        pipelines: Published configurations served by this process.
+
+    Returns:
+        A FastStream app whose CPU outbox and cron publishers start after
+        Kafka connects and drain before Kafka disconnects. An outbox startup
+        failure attempts broker shutdown and propagates the original failure.
+        When FastStream skips its normal shutdown hooks, the lifespan drains
+        background publishers, closes Kafka, then releases the decoder and
+        runtime.
+    """
     topic_layout = topics or TopicLayout()
     registry = PipelineRuntimeRegistry(pipelines or (config,))
     pipeline_metrics = PipelineMetrics()
@@ -404,25 +512,8 @@ def build_stream_app(
     for resource in resources:
         _register_command_worker(broker, config, runtime, resource)
 
-    @asynccontextmanager
-    async def lifespan() -> AsyncGenerator[None]:
-        async with AsyncExitStack() as cleanup:
-            # Drain the outbox first while its database connection is usable.
-            cleanup.push_async_callback(runtime.close)
-            if decoder is not None:
-                cleanup.push_async_callback(decoder.close)
-            cleanup.push_async_callback(runtime.stop_background)
-
-            await runtime.start(publisher)
-            await runtime.start_background(publisher)
-            yield
-
-    app = FastStream(
-        broker,
-        logger=faststream_logger,
-        lifespan=lifespan,
-    )
-
+    shutdown_errors: list[Exception] = []
+    broker_requires_stop = False
     timers = tuple(
         CronCommandPublisher(
             factory=ScheduledCommandFactory(
@@ -437,26 +528,85 @@ def build_stream_app(
         for pipeline in registry.configs
         if registry.routes_for(pipeline.name).scheduled_steps
     )
-    if role in {ServiceRole.ALL, ServiceRole.INGRESS} and timers:
-        timer_stop = asyncio.Event()
-        timer_tasks: tuple[asyncio.Task[None], ...] = ()
+    cron_publishers = _CronPublishers(timers)
 
-        @app.after_startup
-        async def start_timer() -> None:
-            nonlocal timer_tasks
-            timer_tasks = tuple(
-                asyncio.create_task(
-                    timer.run(timer_stop),
-                    name=f"pipeline-cron-publisher-{index}",
-                )
-                for index, timer in enumerate(timers)
+    async def stop_timers() -> None:
+        shutdown_errors.extend(await cron_publishers.stop())
+
+    async def stop_outbox() -> None:
+        try:
+            await runtime.stop_background()
+        except Exception as error:
+            shutdown_errors.append(error)
+
+    async def mark_broker_start_requested() -> None:
+        nonlocal broker_requires_stop
+        # Kafka startup can fail after opening only some of its resources.
+        broker_requires_stop = True
+
+    async def mark_broker_stopped() -> None:
+        nonlocal broker_requires_stop
+        broker_requires_stop = False
+
+    async def stop_owned_broker() -> None:
+        nonlocal broker_requires_stop
+        if not broker_requires_stop:
+            return
+        broker_requires_stop = False
+        try:
+            await broker.stop()
+        except Exception as error:
+            shutdown_errors.append(error)
+            logger.warning(
+                "streaming_broker_cleanup_failed",
+                error_type=type(error).__name__,
             )
 
-        @app.on_shutdown
-        async def stop_timer() -> None:
-            timer_stop.set()
-            if timer_tasks:
-                await asyncio.gather(*timer_tasks)
+    @asynccontextmanager
+    async def lifespan() -> AsyncGenerator[None]:
+        shutdown_errors.clear()
+        async with AsyncExitStack() as cleanup:
+            # Exceptional exits may bypass the broker's shutdown hooks.
+            cleanup.push_async_callback(runtime.close)
+            if decoder is not None:
+                cleanup.push_async_callback(decoder.close)
+            cleanup.push_async_callback(stop_owned_broker)
+            cleanup.push_async_callback(stop_outbox)
+            cleanup.push_async_callback(stop_timers)
+
+            await runtime.start(publisher)
+            yield
+        if len(shutdown_errors) == 1:
+            raise shutdown_errors[0]
+        if shutdown_errors:
+            raise ExceptionGroup(
+                "Streaming background shutdown failed", shutdown_errors
+            )
+
+    app = FastStream(
+        broker,
+        logger=faststream_logger,
+        lifespan=lifespan,
+        on_startup=(mark_broker_start_requested,),
+        after_shutdown=(mark_broker_stopped,),
+    )
+
+    if ResourceClass.CPU in resources:
+
+        @app.after_startup
+        async def start_outbox() -> None:
+            try:
+                await runtime.start_background(publisher)
+            except BaseException:
+                # FastStream leaves the broker open when a startup hook fails.
+                await stop_owned_broker()
+                raise
+
+        app.on_shutdown(stop_outbox)
+
+    if role in {ServiceRole.ALL, ServiceRole.INGRESS} and timers:
+        app.after_startup(cron_publishers.start)
+        app.on_shutdown(stop_timers)
 
     return app
 

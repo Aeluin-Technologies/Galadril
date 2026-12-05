@@ -1,3 +1,100 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
 # gazelle:exclude *.py
 
-exports_files(["images/gazelle.png", "images/military_camp.png"])
+exports_files([
+    "images/gazelle.png",
+    "images/military_camp.png",
+])
+
+# keep: the example scripts are invoked directly outside of tests
+py_library(
+    name = "example_renderers",
+    srcs = [
+        "relation_extraction.py",
+        "segmentation.py",
+    ],
+    imports = ["."],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/core",
+        "//machine-learning/galadril-inference/src/galadril_inference/loading",
+        "@pip//huggingface_hub",
+        "@pip//numpy",
+        "@pip//opencv_python_headless",
+        "@pip//pydantic",
+        "@pip//structlog",
+    ],
+)
+
+# keep: tests intentionally use the directly runnable example modules
+py_test(
+    name = "test_example_contracts",
+    srcs = ["test_example_contracts.py"],
+    deps = [
+        ":example_renderers",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "@pip//numpy",
+        "@pip//pytest",
+    ],
+)
+
+# keep: the weather module is also directly runnable as an example
+py_library(
+    name = "weather_example",
+    srcs = ["weather.py"],
+    imports = ["."],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/storage",
+        "@pip//pydantic",
+    ],
+)
+
+# keep: exercises the directly runnable example without native artifacts
+py_test(
+    name = "test_weather",
+    srcs = ["test_weather.py"],
+    deps = [
+        ":weather_example",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "@pip//pytest",
+    ],
+)
+
+# keep: the media modules are also directly runnable examples
+py_library(
+    name = "media_examples",
+    srcs = [
+        "geolocalization.py",
+        "inference_lifecycle.py",
+        "transcribe.py",
+    ],
+    imports = ["."],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/core",
+        "//machine-learning/galadril-inference/src/galadril_inference/loading",
+        "//machine-learning/galadril-inference/src/galadril_inference/models",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/osint",
+        "@pip//numpy",
+        "@pip//pydantic",
+        "@pip//soundfile",  # keep: optional native audio decoder
+    ],
+)
+
+# keep: validates bounded local inputs and model ownership without checkpoints
+py_test(
+    name = "test_media_examples",
+    srcs = ["test_media_examples.py"],
+    deps = [
+        ":media_examples",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models",
+        "@pip//numpy",
+        "@pip//pytest",
+    ],
+)

@@ -22,9 +22,9 @@ class MailWorkflows(unittest.TestCase):
         self,
     ) -> None:
         self.store.sending_status(
-            self.actor, self.account, "authentication_failed"
+            self.actor, self.account_id, "authentication_failed"
         )
-        self.store.sync_status(self.actor, self.account, "ok")
+        self.store.sync_status(self.actor, self.account_id, "ok")
         account = self.store.accounts(self.actor)[0]
         self.assertEqual(account["sync_status"], "ok")
         self.assertEqual(account["sending_status"], "authentication_failed")
@@ -41,11 +41,11 @@ class MailWorkflows(unittest.TestCase):
             b"From: alice@example.org\r\nTo: me@example.org\r\nMessage-ID: <one@example.org>\r\n\r\nHello"
         )
         key = self.store.record_message(
-            self.actor, self.account, "INBOX", 1, 1, message
+            self.actor, self.account_id, "INBOX", 1, 1, message
         )
         self.store.save_profile(
             self.actor,
-            self.account,
+            self.account_id,
             ResponseProfile(
                 model="local",
                 pipeline=PipelineBinding(
@@ -55,12 +55,12 @@ class MailWorkflows(unittest.TestCase):
         )
         with self.assertRaises(MailError):
             self.store.pipeline_actor(
-                self.actor.tenant, self.account, key, "mail", "a" * 32
+                self.actor.tenant, self.account_id, key, "mail", "a" * 32
             )
-        self.store.mark_ingested(self.actor, self.account, key)
+        self.store.mark_ingested(self.actor, self.account_id, key)
         self.assertEqual(
             self.store.pipeline_actor(
-                self.actor.tenant, self.account, key, "mail", "a" * 32
+                self.actor.tenant, self.account_id, key, "mail", "a" * 32
             ),
             self.actor,
         )
@@ -70,7 +70,7 @@ class MailWorkflows(unittest.TestCase):
         ]:
             with self.assertRaises(MailError):
                 self.store.pipeline_actor(
-                    tenant, self.account, key, "mail", revision
+                    tenant, self.account_id, key, "mail", revision
                 )
 
     def test_sending_only_accounts_are_not_polled_and_can_send_approved_drafts(
@@ -86,44 +86,45 @@ class MailWorkflows(unittest.TestCase):
             ),
             Credentials(username="smtp-user", password=SecretStr("private")),
         )
+        account_id = json_at(account, "id", expected=str)
         self.assertNotIn(
-            account["id"],
+            account_id,
             [identifier for _, identifier, _ in self.store.workers()],
         )
         draft = self.store.save_draft(
             self.actor,
-            account["id"],
+            account_id,
             None,
             None,
             DraftInput(to=("to@example.org",), subject="Test", body="Body"),
         )
-        self.store.approve(self.actor, account["id"], draft["id"], 1)
-        claimed = self.store.claim_send(
-            self.actor, account["id"], draft["id"], 1
-        )
+        draft_id = json_at(draft, "id", expected=str)
+        self.store.approve(self.actor, account_id, draft_id, 1)
+        claimed = self.store.claim_send(self.actor, account_id, draft_id, 1)
         self.assertEqual(claimed.to, ("to@example.org",))
 
     def test_disabled_connection_cannot_claim_an_approved_delivery(
         self,
     ) -> None:
-        config, _ = self.store.connection(self.actor, self.account, "edit")
+        config, _ = self.store.connection(self.actor, self.account_id, "edit")
         self.store.update(
             self.actor,
-            self.account,
+            self.account_id,
             1,
             config.model_copy(update={"enabled": False}),
             None,
         )
         draft = self.store.save_draft(
             self.actor,
-            self.account,
+            self.account_id,
             None,
             None,
             DraftInput(to=("alice@example.org",), subject="Hello", body="Body"),
         )
-        self.store.approve(self.actor, self.account, draft["id"], 1)
+        draft_id = json_at(draft, "id", expected=str)
+        self.store.approve(self.actor, self.account_id, draft_id, 1)
         with self.assertRaises(MailError):
-            self.store.claim_send(self.actor, self.account, draft["id"], 1)
+            self.store.claim_send(self.actor, self.account_id, draft_id, 1)
 
     def test_multipart_alternative_prefers_plain_text_and_html_is_inert(
         self,
@@ -153,9 +154,9 @@ class MailWorkflows(unittest.TestCase):
             }
         )
         identifier = self.store.record_message(
-            self.actor, self.account, "INBOX", 7, 1, message
+            self.actor, self.account_id, "INBOX", 7, 1, message
         )
-        listing = self.store.messages(self.actor, self.account)
+        listing = self.store.messages(self.actor, self.account_id)
         self.assertLessEqual(
             len(json_at(listing[0]["message"], "body", expected=str)), 4096
         )
@@ -163,7 +164,7 @@ class MailWorkflows(unittest.TestCase):
             json_at(listing[0]["message"], "attachments", 0, "content"), ""
         )
         self.assertEqual(
-            self.store.message(self.actor, self.account, identifier)
+            self.store.message(self.actor, self.account_id, identifier)
             .attachments[0]
             .content,
             "eHl6",
@@ -175,11 +176,12 @@ class MailWorkflows(unittest.TestCase):
             attachments=message.attachments,
         )
         draft = self.store.save_draft(
-            self.actor, self.account, None, None, value
+            self.actor, self.account_id, None, None, value
         )
+        draft_id = json_at(draft, "id", expected=str)
         self.assertEqual(
             json_at(
-                self.store.drafts(self.actor, self.account)[0]["content"],
+                self.store.drafts(self.actor, self.account_id)[0]["content"],
                 "attachments",
                 0,
                 "content",
@@ -188,7 +190,7 @@ class MailWorkflows(unittest.TestCase):
         )
         self.assertEqual(
             json_at(
-                self.store.draft(self.actor, self.account, draft["id"])[
+                self.store.draft(self.actor, self.account_id, draft_id)[
                     "content"
                 ],
                 "body",
@@ -202,10 +204,9 @@ class MailWorkflows(unittest.TestCase):
     ) -> None:
         from galadril_plugins.utils.models import ResponseProfile
 
-        config, _ = self.store.connection(self.actor, self.account, "use")
         self.store.save_profile(
             self.actor,
-            self.account,
+            self.account_id,
             ResponseProfile(
                 model="local",
                 mode="automatic",
@@ -218,7 +219,7 @@ class MailWorkflows(unittest.TestCase):
         )
         first = self.store.save_draft(
             self.actor,
-            self.account,
+            self.account_id,
             None,
             None,
             DraftInput(
@@ -230,13 +231,14 @@ class MailWorkflows(unittest.TestCase):
             source_id="source-one",
             automatic=True,
         )
+        first_draft_id = json_at(first, "id", expected=str)
         self.store.approve_automatic(
-            self.actor, self.account, first["id"], message
+            self.actor, self.account_id, first_draft_id, message
         )
         other = message.model_copy(update={"message_id": "<two@example.org>"})
         second = self.store.save_draft(
             self.actor,
-            self.account,
+            self.account_id,
             None,
             None,
             DraftInput(
@@ -248,9 +250,10 @@ class MailWorkflows(unittest.TestCase):
             source_id="source-two",
             automatic=True,
         )
+        second_draft_id = json_at(second, "id", expected=str)
         with self.assertRaises(MailError):
             self.store.approve_automatic(
-                self.actor, self.account, second["id"], other
+                self.actor, self.account_id, second_draft_id, other
             )
 
     def test_distinct_messages_from_same_sender_are_allowed_without_a_sender_limit(
@@ -260,7 +263,7 @@ class MailWorkflows(unittest.TestCase):
 
         self.store.save_profile(
             self.actor,
-            self.account,
+            self.account_id,
             ResponseProfile(
                 model="local",
                 mode="automatic",
@@ -275,7 +278,7 @@ class MailWorkflows(unittest.TestCase):
             )
             draft = self.store.save_draft(
                 self.actor,
-                self.account,
+                self.account_id,
                 None,
                 None,
                 DraftInput(
@@ -287,8 +290,9 @@ class MailWorkflows(unittest.TestCase):
                 source_id=str(index),
                 automatic=True,
             )
+            draft_id = json_at(draft, "id", expected=str)
             self.store.approve_automatic(
-                self.actor, self.account, draft["id"], message
+                self.actor, self.account_id, draft_id, message
             )
 
     def test_one_acknowledgment_per_thread_uses_rfc_thread_identity(
@@ -298,7 +302,7 @@ class MailWorkflows(unittest.TestCase):
 
         self.store.save_profile(
             self.actor,
-            self.account,
+            self.account_id,
             ResponseProfile(
                 model="local",
                 mode="automatic",
@@ -314,7 +318,7 @@ class MailWorkflows(unittest.TestCase):
             self.assertEqual(message.thread_id, "<root@example.org>")
             draft = self.store.save_draft(
                 self.actor,
-                self.account,
+                self.account_id,
                 None,
                 None,
                 DraftInput(
@@ -326,14 +330,15 @@ class MailWorkflows(unittest.TestCase):
                 source_id=str(index),
                 automatic=True,
             )
+            draft_id = json_at(draft, "id", expected=str)
             if index == 0:
                 self.store.approve_automatic(
-                    self.actor, self.account, draft["id"], message
+                    self.actor, self.account_id, draft_id, message
                 )
             else:
                 with self.assertRaises(MailError):
                     self.store.approve_automatic(
-                        self.actor, self.account, draft["id"], message
+                        self.actor, self.account_id, draft_id, message
                     )
 
     def setUp(self) -> None:
@@ -342,7 +347,7 @@ class MailWorkflows(unittest.TestCase):
             Path(self.directory.name) / "mail.db", {"v1": b"x" * 32}, "v1"
         )
         self.actor = Principal(tenant="t", user="owner")
-        self.account = self.store.create(
+        account = self.store.create(
             self.actor,
             ConnectionInput(
                 name="Mailbox",
@@ -351,7 +356,8 @@ class MailWorkflows(unittest.TestCase):
                 smtp_host="smtp.example.org",
             ),
             Credentials(username="me", password=SecretStr("pw")),
-        )["id"]
+        )
+        self.account_id = json_at(account, "id", expected=str)
 
     def tearDown(self) -> None:
         self.directory.cleanup()
@@ -361,43 +367,80 @@ class MailWorkflows(unittest.TestCase):
             to=("alice@example.org",), subject="Response", body="Approved words"
         )
         draft = self.store.save_draft(
-            self.actor, self.account, None, None, value
+            self.actor, self.account_id, None, None, value
         )
-        self.store.approve(self.actor, self.account, draft["id"], 1)
+        draft_id = json_at(draft, "id", expected=str)
+        self.store.approve(self.actor, self.account_id, draft_id, 1)
         changed = self.store.save_draft(
             self.actor,
-            self.account,
-            draft["id"],
+            self.account_id,
+            draft_id,
             1,
             value.model_copy(update={"body": "Different words"}),
         )
         self.assertEqual(changed["revision"], 2)
         with self.assertRaises(MailError):
-            self.store.claim_send(self.actor, self.account, draft["id"], 2)
+            self.store.claim_send(self.actor, self.account_id, draft_id, 2)
 
     def test_send_claim_is_atomic_and_uncertain_outcome_is_never_retried(
         self,
     ) -> None:
         draft = self.store.save_draft(
             self.actor,
-            self.account,
+            self.account_id,
             None,
             None,
             DraftInput(
                 to=("alice@example.org",), subject="Response", body="Once"
             ),
         )
-        self.store.approve(self.actor, self.account, draft["id"], 1)
-        first = self.store.claim_send(self.actor, self.account, draft["id"], 1)
+        draft_id = json_at(draft, "id", expected=str)
+        self.store.approve(self.actor, self.account_id, draft_id, 1)
+        first = self.store.claim_send(self.actor, self.account_id, draft_id, 1)
         self.assertEqual(first.body, "Once")
         with self.assertRaises(MailError):
-            self.store.claim_send(self.actor, self.account, draft["id"], 1)
-        self.store.finish_send(self.actor, self.account, draft["id"], False)
+            self.store.claim_send(self.actor, self.account_id, draft_id, 1)
+        self.store.finish_send(self.actor, self.account_id, draft_id, False)
         with self.assertRaises(MailError):
-            self.store.claim_send(self.actor, self.account, draft["id"], 1)
+            self.store.claim_send(self.actor, self.account_id, draft_id, 1)
         reopened = MailStore(self.store.path, {"v1": b"x" * 32}, "v1")
         self.assertEqual(
-            reopened.drafts(self.actor, self.account)[0]["status"], "uncertain"
+            reopened.drafts(self.actor, self.account_id)[0]["status"],
+            "uncertain",
+        )
+
+    def test_revoking_send_permission_preserves_the_approved_draft(
+        self,
+    ) -> None:
+        """A prior grant cannot authorize a delivery after it is revoked."""
+        sender = Principal(tenant=self.actor.tenant, user="delegate")
+        self.store.grant(
+            self.actor, self.account_id, sender.user, ("view", "send")
+        )
+        self.store.connection(sender, self.account_id, "send")
+        draft = self.store.save_draft(
+            self.actor,
+            self.account_id,
+            None,
+            None,
+            DraftInput(
+                to=("alice@example.org",), subject="Response", body="Approved"
+            ),
+        )
+        draft_id = json_at(draft, "id", expected=str)
+        revision = json_at(draft, "revision", expected=int)
+        self.store.approve(self.actor, self.account_id, draft_id, revision)
+
+        self.store.grant(self.actor, self.account_id, sender.user, ("view",))
+        reopened = MailStore(self.store.path, {"v1": b"x" * 32}, "v1")
+        with self.assertRaisesRegex(MailError, "^FORBIDDEN$"):
+            reopened.claim_send(sender, self.account_id, draft_id, revision)
+
+        self.assertEqual(
+            reopened.claim_send(
+                self.actor, self.account_id, draft_id, revision
+            ).body,
+            "Approved",
         )
 
     def test_checkpoint_message_identity_and_tenant_are_durable(self) -> None:
@@ -405,21 +448,23 @@ class MailWorkflows(unittest.TestCase):
             b"From: Alice <alice@example.org>\r\nTo: me@example.org\r\nMessage-ID: <one@example.org>\r\nSubject: Need help\r\n\r\nHello"
         )
         self.store.record_message(
-            self.actor, self.account, "INBOX", 7, 42, message
+            self.actor, self.account_id, "INBOX", 7, 42, message
         )
         self.store.record_message(
-            self.actor, self.account, "INBOX", 7, 42, message
-        )
-        self.assertEqual(len(self.store.messages(self.actor, self.account)), 1)
-        self.assertEqual(
-            self.store.cursor(self.actor, self.account, "INBOX"), (7, 42)
+            self.actor, self.account_id, "INBOX", 7, 42, message
         )
         self.assertEqual(
-            self.store.cursor(self.actor, self.account, "Archive"), (None, 0)
+            len(self.store.messages(self.actor, self.account_id)), 1
+        )
+        self.assertEqual(
+            self.store.cursor(self.actor, self.account_id, "INBOX"), (7, 42)
+        )
+        self.assertEqual(
+            self.store.cursor(self.actor, self.account_id, "Archive"), (None, 0)
         )
         with self.assertRaises(MailError):
             self.store.messages(
-                Principal(tenant="other", user="owner"), self.account
+                Principal(tenant="other", user="owner"), self.account_id
             )
 
     def test_mime_keeps_threading_attachments_and_auto_response_safety(
@@ -460,26 +505,27 @@ class MailWorkflows(unittest.TestCase):
     ) -> None:
         draft = self.store.save_draft(
             self.actor,
-            self.account,
+            self.account_id,
             None,
             None,
             DraftInput(
                 to=("alice@example.org",), subject="Response", body="Once"
             ),
         )
-        self.store.approve(self.actor, self.account, draft["id"], 1)
+        draft_id = json_at(draft, "id", expected=str)
+        self.store.approve(self.actor, self.account_id, draft_id, 1)
         config, credentials = self.store.connection(
-            self.actor, self.account, "edit"
+            self.actor, self.account_id, "edit"
         )
         self.store.update(
             self.actor,
-            self.account,
+            self.account_id,
             1,
             config.model_copy(update={"address": "other@example.org"}),
             credentials,
         )
         with self.assertRaises(MailError):
-            self.store.claim_send(self.actor, self.account, draft["id"], 1)
+            self.store.claim_send(self.actor, self.account_id, draft_id, 1)
 
 
 if __name__ == "__main__":

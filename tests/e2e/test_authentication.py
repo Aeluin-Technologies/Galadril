@@ -8,16 +8,17 @@ import unittest
 from collections.abc import Mapping
 
 import httpx
-from assertions import require_mapping
+from assertions import require_json_object
 from authentication import (
     authenticated_token,
+    browser_cookie_snapshot,
     expired_token,
     initialize_authentication,
     login_user,
     token_claims,
 )
 
-from infrastructure.auth.tests.test_sso import SsoIntegrationTest
+from infrastructure.auth.tests.test_sso import SsoIntegrationTest, docker_output
 
 
 class AuthenticationTest(SsoIntegrationTest):
@@ -31,7 +32,9 @@ class AuthenticationTest(SsoIntegrationTest):
         )
         if result.exit_code:
             raise AssertionError("Private identity fixture API failed")
-        return require_mapping(json.loads(result.output), "identity response")
+        return require_json_object(
+            docker_output(result.output), "identity response"
+        )
 
     def test_actor_sessions_and_signed_expiration(self) -> None:
         asyncio.run(self.exercise())
@@ -54,9 +57,7 @@ class AuthenticationTest(SsoIntegrationTest):
         with self.assertRaisesRegex(RuntimeError, "has not authenticated"):
             authenticated_token("actor")
         token = await login_user("actor")
-        self.assertEqual(
-            token_claims(token).get("acr"), "urn:galadril:webauthn:uv"
-        )
+        self.assertEqual(token_claims(token).acr, "urn:galadril:webauthn:uv")
         foreign = await login_user("actor", "other_tenant")
         self.assertNotEqual(token, foreign)
         async with httpx.AsyncClient(verify=self.context) as client:
@@ -69,8 +70,24 @@ class AuthenticationTest(SsoIntegrationTest):
                     headers={"Authorization": "Bearer " + credential},
                 )
                 self.assertEqual(response.status_code, 200)
-                self.assertIn("X-Galadril-Tenant: " + tenant, response.text)
+                observed = [
+                    value
+                    for line in response.text.splitlines()
+                    if (value := line.removeprefix("X-Galadril-Tenant: "))
+                    != line
+                ]
+                self.assertTrue(
+                    observed == [tenant],
+                    "Gateway tenant does not match the issued actor",
+                )
+
+            active_cookies = browser_cookie_snapshot("actor", "debug_tenant")
             expired = await expired_token("actor")
+            self.assertTrue(
+                browser_cookie_snapshot("actor", "debug_tenant")
+                == active_cookies,
+                "Expiration probe replaced the active browser session",
+            )
             response = await client.post(
                 self.origin + "/graphql",
                 headers={"Authorization": "Bearer " + expired},

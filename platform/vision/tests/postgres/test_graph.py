@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import pickle
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import orjson
 import pytest
-from galadril_ontology import GolDenied, GolEffect
+from galadril_ontology import GolDenied, GolEffect, protected_gol_state_effect
 from galadril_vision.common.config import PostgresConnectorConfig
 from galadril_vision.common.exceptions import GraphOperationError
 from galadril_vision.common.types import (
@@ -22,14 +21,10 @@ from galadril_vision.common.types import (
     GraphVertex,
 )
 from galadril_vision.connectors.postgres.client import PostgresClient
-from galadril_vision.connectors.postgres.graph import (
-    GraphStore,
-    _cypher_identifier,
-    _cypher_set_clause,
-)
-from psycopg import AsyncConnection
+from galadril_vision.connectors.postgres.graph import GraphStore
+from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow
-from pydantic import JsonValue
+from pydantic import ConfigDict, JsonValue, TypeAdapter
 
 
 @pytest.mark.anyio
@@ -57,12 +52,85 @@ async def test_vertex_identity_is_serialized_across_structural_labels(
         conn.connection, GraphVertex("opaque", "Entity", "tenant-a")
     )
     assert conn.execute.await_count == 3
-    assert "pg_advisory_xact_lock" in conn.execute.await_args_list[0].args[0]
-    assert conn.execute.await_args_list[0].args[1] == (
+    statement, parameters = _executed_args(conn.execute, 0)
+    assert "pg_advisory_xact_lock" in _sql_text(statement)
+    assert parameters == (
         "vision_graph",
         "tenant-a",
         "opaque",
     )
+    lookup, parameters = _executed_args(conn.execute, 1)
+    assert "LIMIT 2" in _sql_text(lookup)
+    assert _cypher_parameters(parameters) == {
+        "tenant_id": "tenant-a",
+        "id": "opaque",
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "existing",
+    [
+        [("Entity", None, None), ("Entity", None, None)],
+        [("Entity", None)],
+        [("Event", None, None)],
+    ],
+)
+async def test_conflicting_vertex_catalogue_prevents_mutation(
+    existing: list[tuple[object, ...]],
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+    conn = _ConnectionMock(rows=existing)
+
+    with pytest.raises(GraphOperationError, match="conflict"):
+        await store.ensure_vertex_on_connection(
+            conn.connection, GraphVertex("opaque", "Entity", "tenant-a")
+        )
+
+    assert conn.execute.await_count == 2
+
+
+@pytest.mark.anyio
+async def test_vertex_without_receipt_never_reaches_age(
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    @asynccontextmanager
+    async def missing_receipt(**kwargs: object) -> AsyncGenerator[None]:
+        yield None
+
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+    conn = _ConnectionMock()
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.graph.protected_gol_state_effect",
+            new=missing_receipt,
+        ),
+        pytest.raises(GraphOperationError, match="receipt unavailable"),
+    ):
+        await store.ensure_vertex_on_connection(
+            conn.connection, GraphVertex("opaque", "Entity", "tenant-a")
+        )
+
+    conn.execute.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_vertex_mutation_requires_age_to_return_a_record(
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+    conn = _ConnectionMock(row=None)
+
+    with pytest.raises(GraphOperationError, match="conflict"):
+        await store.ensure_vertex_on_connection(
+            conn.connection, GraphVertex("opaque", "Entity", "tenant-a")
+        )
+
+    assert conn.execute.await_count == 3
 
 
 @pytest.mark.anyio
@@ -80,9 +148,9 @@ async def test_event_classification_does_not_become_age_label(
             event_type=EventType.TRANSACTION,
         ),
     )
-    graph_call = conn.execute.await_args_list[2]
-    query = graph_call.args[0].as_string(None)
-    params = orjson.loads(graph_call.args[1][0])
+    statement, parameters = _executed_args(conn.execute, 2)
+    query = _sql_text(statement)
+    params = _cypher_parameters(parameters)
     assert "v:Event" in query
     assert "v:Transaction" not in query
     assert "Transaction" in params.values()
@@ -94,14 +162,13 @@ async def test_edges_require_structural_endpoint_pairs(
     postgres_config: PostgresConnectorConfig,
 ) -> None:
     store = GraphStore(mock_postgres_client.client, postgres_config)
-    conn = _ConnectionMock()
-    conn.result.fetchone.return_value = None
+    conn = _ConnectionMock(row=None)
     with pytest.raises(GraphOperationError, match="endpoints"):
         await store.create_edge_on_connection(
             conn.connection,
             GraphEdge("entity", "event", "TRIGGERS", "tenant-a"),
         )
-    query = conn.execute.await_args.args[0].as_string(None)
+    query = _sql_text(_executed_args(conn.execute)[0])
     assert "label(a)" in query and "label(b)" in query
     assert "State" in query and "Event" in query
 
@@ -150,10 +217,15 @@ class _QueryResult:
 class _ConnectionMock:
     """Expose query mocks independently of the connection passed to GraphStore."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        row: tuple[object, ...] | None = ("graph-record",),
+        rows: Sequence[tuple[object, ...]] = (),
+    ) -> None:
         self.result = _QueryResult(
-            fetchone=AsyncMock(return_value=("graph-record",)),
-            fetchall=AsyncMock(return_value=[]),
+            fetchone=AsyncMock(return_value=row),
+            fetchall=AsyncMock(return_value=list(rows)),
         )
         self.execute = AsyncMock(return_value=self.result)
         self.cursor = MagicMock()
@@ -164,6 +236,27 @@ class _ConnectionMock:
             cursor=self.cursor,
             transaction=self.transaction,
         )
+
+
+def _executed_args(execute: AsyncMock, index: int = -1) -> tuple[object, ...]:
+    """Read the recorded arguments without trusting the mock's dynamic fields."""
+    arguments: tuple[object, ...] = execute.await_args_list[index].args
+    return arguments
+
+
+def _sql_text(statement: object) -> str:
+    if isinstance(statement, str):
+        return statement
+    assert isinstance(statement, sql.Composable)
+    return statement.as_string(None)
+
+
+def _cypher_parameters(parameters: object) -> dict[str, JsonValue]:
+    match parameters:
+        case (str() as payload,) | (str() as payload, int()):
+            return TypeAdapter(dict[str, JsonValue]).validate_json(payload)
+        case _:
+            pytest.fail("Expected an encoded Cypher parameter map")
 
 
 @pytest.fixture
@@ -184,15 +277,26 @@ def postgres_config() -> PostgresConnectorConfig:
     )
 
 
-def test_cypher_identifier_validation() -> None:
-    """Validates alphanumeric constraint filters on identifiers."""
-    assert _cypher_identifier("ValidLabel_123") == "ValidLabel_123"
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "invalid_key", ["invalid-label-hyphen", "injection; DROP TABLE;"]
+)
+async def test_vertex_write_rejects_invalid_cypher_properties(
+    invalid_key: str,
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    """Reject dynamic property names before executing an AGE mutation."""
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+    conn = _ConnectionMock()
 
     with pytest.raises(GraphOperationError, match="invalid Cypher identifier"):
-        _cypher_identifier("invalid-label-hyphen")
+        await store.ensure_vertex_on_connection(
+            conn.connection,
+            GraphVertex("record", "Entity", "tenant-a", {invalid_key: 1}),
+        )
 
-    with pytest.raises(GraphOperationError, match="invalid Cypher identifier"):
-        _cypher_identifier("injection; DROP TABLE;")
+    assert conn.execute.await_count == 2
 
 
 def test_graph_operation_error_survives_worker_serialization() -> None:
@@ -201,23 +305,46 @@ def test_graph_operation_error_survives_worker_serialization() -> None:
         "get_entity_k_hop_neighbor", "AGE rejected query"
     )
 
-    restored = pickle.loads(pickle.dumps(error))
-
-    assert isinstance(restored, GraphOperationError)
+    restored = TypeAdapter(
+        GraphOperationError, config=ConfigDict(arbitrary_types_allowed=True)
+    ).validate_python(pickle.loads(pickle.dumps(error)))
     assert restored.operation == error.operation
     assert restored.reason == error.reason
 
 
-def test_cypher_set_clause_generation() -> None:
-    """Ensures accurate string assembly and lexicographical parameter sorting mappings."""
-    clause, params = _cypher_set_clause("v", {"b_prop": 2, "a_prop": "test"})
-    assert "v.a_prop = $p_0" in clause.as_string(None)
-    assert "v.b_prop = $p_1" in clause.as_string(None)
-    assert params == {"p_0": "test", "p_1": 2}
+@pytest.mark.anyio
+async def test_vertex_write_binds_sorted_cypher_properties(
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    """Pass business properties through parameters and keep mandatory metadata."""
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+    conn = _ConnectionMock()
 
-    empty_clause, empty_params = _cypher_set_clause("v", {})
-    assert empty_clause.as_string(None) == ""
-    assert empty_params == {}
+    await store.ensure_vertex_on_connection(
+        conn.connection,
+        GraphVertex(
+            "record", "Entity", "tenant-a", {"b_prop": 2, "a_prop": "test"}
+        ),
+    )
+
+    statement, parameters = _executed_args(conn.execute)
+    query = _sql_text(statement)
+    assert "v.a_prop = $p_0" in query
+    assert "v.b_prop = $p_1" in query
+    props = _cypher_parameters(parameters)
+    assert props["p_0"] == "test"
+    assert props["p_1"] == 2
+
+    await store.ensure_vertex_on_connection(
+        conn.connection,
+        GraphVertex("record", "Entity", "tenant-a"),
+    )
+
+    statement, parameters = _executed_args(conn.execute)
+    assert "v.a_prop" not in _sql_text(statement)
+    assert "v.b_prop" not in _sql_text(statement)
+    assert _cypher_parameters(parameters)["tenant_id"] == "tenant-a"
 
 
 def test_state_write_preserves_numeric_evidence() -> None:
@@ -475,7 +602,7 @@ async def test_upsert_causal_link_versions_causes_relationship(
         )
 
     assert mock_conn.execute.await_count == 2
-    edge_query = mock_conn.execute.await_args_list[1].args[0].as_string(None)
+    edge_query = _sql_text(_executed_args(mock_conn.execute, 1)[0])
     assert "MERGE (a:CausalVariable" in edge_query
     assert "CAUSES" in edge_query
     assert "inference_id: $inference_id" in edge_query
@@ -509,12 +636,15 @@ async def test_get_entity_k_hop_neighbors_routing(
     postgres_config: PostgresConnectorConfig,
 ) -> None:
     """Verifies recursive hop queries filter structures and accurately evaluate depth limits."""
-    mock_cursor = AsyncMock()
-    mock_cursor.fetchall.side_effect = [
-        [("neighbor-1",), ("neighbor-2",)],
-        [("neighbor-3",)],
-        [],
-    ]
+    execute = AsyncMock()
+    fetchall = AsyncMock(
+        side_effect=[
+            [("neighbor-1",), ("neighbor-2",)],
+            [("neighbor-3",)],
+            [],
+        ]
+    )
+    mock_cursor = MagicMock(execute=execute, fetchall=fetchall)
 
     mock_conn = _ConnectionMock()
     mock_conn.cursor.return_value = nullcontext(mock_cursor)
@@ -533,28 +663,23 @@ async def test_get_entity_k_hop_neighbors_routing(
         "ent-1", 1, 3, 10, ["DERIVED_FROM", "LEADS_TO"], "tenant-1"
     )
     assert res == ["neighbor-1", "neighbor-2", "neighbor-3"]
-    assert mock_cursor.execute.await_count == 3
-    first_params = orjson.loads(
-        mock_cursor.execute.await_args_list[0].args[1][0]
-    )
-    second_params = orjson.loads(
-        mock_cursor.execute.await_args_list[1].args[1][0]
-    )
+    assert execute.await_count == 3
+    first_params = _cypher_parameters(_executed_args(execute, 0)[1])
+    second_params = _cypher_parameters(_executed_args(execute, 1)[1])
     assert first_params["frontier_ids"] == ["ent-1"]
     assert second_params["frontier_ids"] == ["neighbor-1", "neighbor-2"]
-    assert set(second_params["seen_ids"]) == {
-        "ent-1",
-        "neighbor-1",
-        "neighbor-2",
-    }
+    assert second_params["seen_ids"] == ["ent-1", "neighbor-1", "neighbor-2"]
     assert first_params["relationship_types"] == ["DERIVED_FROM", "LEADS_TO"]
-    query = mock_cursor.execute.await_args.args[0].as_string(None)
+    query = _sql_text(_executed_args(execute)[0])
     assert "-[r]->(n)" in query
     assert "label(r) IN $relationship_types" in query
-    assert "e.tenant_id = $tenant_id" in query
-    assert "n.tenant_id = $tenant_id" in query
+    assert query.count("e.tenant_id = $tenant_id") == 2
+    assert query.count("n.tenant_id = $tenant_id") == 2
+    assert query.count("r.tenant_id = $tenant_id") == 2
     assert "|" not in query
-    assert "LIMIT 10" in query
+    assert 'COLLATE "C" AS vertex_id' in query
+    assert "ORDER BY vertex_id" in query
+    assert "LIMIT %s" in query
     assert "$max_vertices" not in query
 
 
@@ -583,11 +708,14 @@ async def test_get_entity_k_hop_neighbors_keeps_deeper_candidates(
     postgres_config: PostgresConnectorConfig,
 ) -> None:
     """Retains intermediate vertices when the minimum depth exceeds one."""
-    mock_cursor = AsyncMock()
-    mock_cursor.fetchall.side_effect = [
-        [("neighbor-1",), ("neighbor-2",)],
-        [("neighbor-3",)],
-    ]
+    execute = AsyncMock()
+    fetchall = AsyncMock(
+        side_effect=[
+            [("neighbor-1",), ("neighbor-2",)],
+            [("neighbor-3",)],
+        ]
+    )
+    mock_cursor = MagicMock(execute=execute, fetchall=fetchall)
     mock_conn = _ConnectionMock()
     mock_conn.cursor.return_value = nullcontext(mock_cursor)
     mock_postgres_client.tenant_connection.return_value = nullcontext(
@@ -600,7 +728,47 @@ async def test_get_entity_k_hop_neighbors_keeps_deeper_candidates(
     )
 
     assert result == ["neighbor-3"]
-    assert mock_cursor.execute.await_count == 2
+    assert execute.await_count == 2
+
+
+@pytest.mark.anyio
+async def test_get_entity_k_hop_neighbors_caps_results_across_depths(
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    """The final hop may only fill the result slots left by earlier hops."""
+    candidates = iter(
+        (
+            [("neighbor-a",), ("neighbor-b",)],
+            [("neighbor-c",), ("neighbor-d",), ("neighbor-e",)],
+        )
+    )
+    fetchall = AsyncMock()
+
+    async def execute_with_limit(
+        _query: object, parameters: tuple[str] | tuple[str, int]
+    ) -> None:
+        rows = next(candidates)
+        fetchall.return_value = (
+            rows[: parameters[1]] if len(parameters) == 2 else rows
+        )
+
+    execute = AsyncMock(side_effect=execute_with_limit)
+    mock_conn = _ConnectionMock()
+    mock_conn.cursor.return_value = nullcontext(
+        MagicMock(execute=execute, fetchall=fetchall)
+    )
+    mock_postgres_client.tenant_connection.return_value = nullcontext(
+        mock_conn.connection
+    )
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+
+    result = await store.get_entity_k_hop_neighbors(
+        "ent-1", 1, 3, 3, ["TRIGGERS", "LEADS_TO"], "tenant-1"
+    )
+
+    assert result == ["neighbor-a", "neighbor-b", "neighbor-c"]
+    assert execute.await_count == 2
 
 
 @pytest.mark.anyio
@@ -633,8 +801,9 @@ async def test_get_event_ids_for_entities_routing(
     postgres_config: PostgresConnectorConfig,
 ) -> None:
     """Verifies that multi-entity contextual query loops aggregate values accurately."""
-    mock_cursor = AsyncMock()
-    mock_cursor.fetchall.return_value = [('"ev-123"',), ('"ev-456"',), (None,)]
+    execute = AsyncMock()
+    fetchall = AsyncMock(return_value=[('"ev-123"',), ('"ev-456"',), (None,)])
+    mock_cursor = MagicMock(execute=execute, fetchall=fetchall)
 
     mock_conn = _ConnectionMock()
     mock_conn.cursor.return_value = nullcontext(mock_cursor)
@@ -658,7 +827,7 @@ async def test_get_event_ids_for_entities_routing(
         "tenant-1",
     )
     assert res == ["ev-123", "ev-456"]
-    query = mock_cursor.execute.await_args.args[0].as_string(None)
+    query = _sql_text(_executed_args(execute)[0])
     assert "(ev:Event)" in query
     assert "label(r) IN $relationship_types" in query
     assert "|" not in query
@@ -824,17 +993,29 @@ async def test_insert_entity_state_geometry_resolution(
     )
 
     await store.insert_entity_state(state)
-    call_args = mock_conn.execute.call_args[0]
-    assert "SRID=4326;POINT(2.35 48.85)" in call_args[1]
+    _, parameters = _executed_args(mock_conn.execute)
+    assert isinstance(parameters, tuple)
+    assert "SRID=4326;POINT(2.35 48.85)" in parameters
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("explicit_state_target", [False, True])
 async def test_insert_entity_states_batch_execution(
     mock_postgres_client: _PostgresClientMock,
     postgres_config: PostgresConnectorConfig,
+    explicit_state_target: bool,
 ) -> None:
-    """Confirms empty sequence short-circuit logic and batch processing performance behaviors."""
-    mock_cursor = AsyncMock()
+    """Preserves each state's live receipt alongside its admitted proposal."""
+    rows: list[tuple[str, str, str, str, str | None, datetime, str]] = []
+
+    async def write_states(
+        _query: object,
+        params: list[tuple[str, str, str, str, str | None, datetime, str]],
+    ) -> None:
+        rows.extend(params)
+
+    executemany = AsyncMock(side_effect=write_states)
+    mock_cursor = MagicMock(executemany=executemany)
     mock_conn = _ConnectionMock()
     mock_conn.cursor.return_value = nullcontext(mock_cursor)
     mock_conn.transaction.return_value = nullcontext()
@@ -845,7 +1026,7 @@ async def test_insert_entity_states_batch_execution(
     store = GraphStore(mock_postgres_client.client, postgres_config)
 
     await store.insert_entity_states_batch([])
-    mock_cursor.executemany.assert_not_called()
+    executemany.assert_not_awaited()
 
     state = DummyEntityStateRecord(
         entity_id="ent-1",
@@ -855,8 +1036,124 @@ async def test_insert_entity_states_batch_execution(
         event_time=datetime.now(),
         tenant_id="t-1",
     )
-    await store.insert_entity_states_batch([state])
-    mock_cursor.executemany.assert_called_once()
+    if explicit_state_target:
+        with patch(
+            "galadril_vision.common.eskg.scoped_instance_id",
+            return_value="state-a",
+        ) as scope_instance:
+            await store.insert_entity_states_batch_on_connection(
+                mock_conn.connection,
+                [state],
+                expected_tenant_id="t-1",
+                gol_target="example::SpatialState",
+                business_values=[({"name": "Entity"}, "business-receipt")],
+            )
+        scope_instance.assert_called_once_with(
+            f"state:ent-1:ev-1:loc:{state.event_time.isoformat()}"
+        )
+    else:
+        await store.insert_entity_states_batch([state])
+
+    executemany.assert_awaited_once()
+    (row,) = rows
+    assert row[:3] == ("ent-1", "ev-1", "loc")
+    assert row[4:] == ("SRID=4326;POINT(20 10)", state.event_time, "t-1")
+    payload = TypeAdapter(dict[str, JsonValue]).validate_json(row[3])
+    if explicit_state_target:
+        assert payload == {
+            "lat": 10,
+            "lon": 20,
+            "gol_value": {"name": "Entity"},
+            "gol_receipt": "business-receipt",
+            "gol_state_symbol_key": "example::SpatialState",
+            "gol_state_id": "state-a",
+            "gol_state_value": {
+                "lat": "10",
+                "lon": "20",
+                "entity_id": "ent-1",
+                "event_id": "ev-1",
+                "state_type": "loc",
+                "event_time": state.event_time.isoformat(),
+                "tenant_id": "t-1",
+            },
+            "gol_state_receipt": "unit-receipt",
+        }
+    else:
+        assert payload == {
+            "lat": 10,
+            "lon": 20,
+            "gol_value": {"lat": 10, "lon": 20},
+            "gol_receipt": "unit-receipt",
+        }
+
+
+@pytest.mark.anyio
+async def test_batch_without_derived_receipt_cannot_write_state(
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    """Refuses a derived row if the live write scope supplies no receipt."""
+
+    @asynccontextmanager
+    async def without_receipt(
+        effects: list[GolEffect], **_kwargs: object
+    ) -> AsyncGenerator[tuple[None, ...]]:
+        yield tuple(None for _ in effects)
+
+    conn = _ConnectionMock()
+    conn.cursor.return_value = nullcontext(MagicMock(executemany=AsyncMock()))
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+    state = EntityStateRecord("ent", "evt", "loc", {}, datetime.now(UTC), "t-1")
+
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.graph.protected_gol_effects",
+            new=without_receipt,
+        ),
+        pytest.raises(
+            GraphOperationError, match="GOL state receipt unavailable"
+        ),
+    ):
+        await store.insert_entity_states_batch_on_connection(
+            conn.connection, [state], expected_tenant_id="t-1"
+        )
+
+    conn.cursor.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("owns_connection", [False, True])
+async def test_state_batch_rejects_mixed_tenants_before_admission(
+    mock_postgres_client: _PostgresClientMock,
+    postgres_config: PostgresConnectorConfig,
+    owns_connection: bool,
+) -> None:
+    """Keeps foreign state evidence out of the selected tenant's GOL scope."""
+    store = GraphStore(mock_postgres_client.client, postgres_config)
+    conn = _ConnectionMock()
+    observed_at = datetime.now(UTC)
+    states = [
+        EntityStateRecord("ent", "evt", "loc", {}, observed_at, "t-1"),
+        EntityStateRecord("ent", "evt", "loc", {}, observed_at, "t-2"),
+    ]
+
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.graph.protected_gol_effects",
+            side_effect=AssertionError("mixed tenant batch reached admission"),
+        ) as admit,
+        pytest.raises(ValueError, match="tenant mismatch"),
+    ):
+        if owns_connection:
+            await store.insert_entity_states_batch(states)
+        else:
+            await store.insert_entity_states_batch_on_connection(
+                conn.connection, states, expected_tenant_id="t-1"
+            )
+
+    admit.assert_not_called()
+    mock_postgres_client.tenant_connection.assert_not_called()
+    conn.cursor.assert_not_called()
 
 
 @pytest.fixture
@@ -871,7 +1168,13 @@ async def test_causal_edge_denial_does_not_open_a_transaction(
     postgres_config: PostgresConnectorConfig,
 ) -> None:
     store = GraphStore(mock_postgres_client.client, postgres_config)
-    with pytest.raises(GolDenied):
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.graph.protected_gol_state_effect",
+            new=protected_gol_state_effect,
+        ),
+        pytest.raises(GolDenied),
+    ):
         await store.upsert_causal_link(
             "a", "b", {"inference_id": "one"}, "tenant-a"
         )
@@ -903,14 +1206,8 @@ def _unit_state_effect(**kwargs: object) -> GolEffect:
 
 
 @pytest.fixture(autouse=True)
-def _admitted_sql_transport(request: pytest.FixtureRequest) -> Iterator[None]:
+def _admitted_sql_transport() -> Iterator[None]:
     """Keeps SQL-shape assertions separate from the real denial boundary tests."""
-    if (
-        request.node.name
-        == "test_causal_edge_denial_does_not_open_a_transaction"
-    ):
-        yield
-        return
     with (
         patch(
             "galadril_vision.connectors.postgres.graph.protected_gol_state_effect",
@@ -949,8 +1246,7 @@ async def test_vertex_sql_is_inside_the_live_effect_scope(
         finally:
             held = False
 
-    conn = _ConnectionMock()
-    conn.result.fetchone.return_value = ("record",)
+    conn = _ConnectionMock(row=("record",))
 
     async def execute(*_args: object) -> _QueryResult:
         assert held, "AGE SQL escaped its live permit"

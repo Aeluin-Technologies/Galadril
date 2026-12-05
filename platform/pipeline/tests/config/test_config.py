@@ -88,3 +88,7 @@ def test_pipeline_config_graph_integrity() -> None:
     step_b = PipelineStep(step="B", type=StepType.SINK, input_from=["A"])
     with pytest.raises(ValidationError, match="Cyclic dependency detected"):
         PipelineConfig(name="cyclic", sources=[], pipeline=[step_a, step_b])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

@@ -64,8 +64,10 @@ def receive(connection: socket.socket, count: int) -> bytes:
 class WorkerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        # Stage the native runtime on Bazel's test volume, with a short
+        # directory name for the supervisor's Unix socket.
         cls.directory = tempfile.TemporaryDirectory(
-            prefix="document-native-", dir="/tmp"
+            prefix="doc-", dir=os.environ.get("TEST_TMPDIR", "/tmp")
         )
         cls.root = Path(cls.directory.name)
         cls.runtime = cls.root / "runtime"
@@ -202,6 +204,22 @@ class WorkerTest(unittest.TestCase):
             outputs = tuple(executor.map(compile_one, range(2)))
         self.assertEqual(outputs[0], outputs[1])
 
+    def test_latex_failure_does_not_emit_a_partial_pdf(self) -> None:
+        with tempfile.TemporaryDirectory(dir=self.root) as workspace:
+            result = subprocess.run(
+                [str(self.runtime / "compiler-worker")],
+                env=self.environment(self.runtime, Path(workspace)),
+                input=rendered(
+                    rb"\documentclass{article}\begin{document}Hello\UndefinedFixtureCommand\end{document}"
+                ),
+                capture_output=True,
+                timeout=70,
+                check=False,
+                **worker_credentials(),
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+
     def test_landlock_denies_other_jobs_and_runtime_writes(self) -> None:
         with tempfile.TemporaryDirectory(dir=self.root) as workspace:
             result = subprocess.run(
@@ -311,10 +329,11 @@ class WorkerTest(unittest.TestCase):
                 try:
                     os.kill(pid, 0)
                 except ProcessLookupError:
-                    break
+                    if not any(state.glob("job-*")):
+                        break
                 time.sleep(0.02)
             else:
-                self.fail("Cancelled worker remained alive")
+                self.fail("Cancelled worker or its workspace remained")
         finally:
             self.stop(process)
 

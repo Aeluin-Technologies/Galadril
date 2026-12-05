@@ -2,11 +2,11 @@
 # gazelle:exclude tests
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 load("@rules_oci//oci:defs.bzl", "oci_load")
-load("@rules_python//python:defs.bzl", "py_test", "py_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test", "py_library")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
 load(":images.bzl", "document_compiler_images")
-load(":isolated_artifacts.bzl", "isolated_artifacts")
+load(":isolated_artifacts.bzl", "isolated_artifacts", "worker_test_runtime_env")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_deps")
 load(
     "@rules_rust//rust:defs.bzl",
@@ -15,6 +15,12 @@ load(
     "rust_test",
     "rust_clippy",
 )
+
+# These tests exercise the worker's Landlock policy against a real kernel.
+_KERNEL_TEST_EXEC_PROPERTIES = {
+    "test.network": "off",
+    "test.workload-isolation-type": "firecracker",
+}
 
 rust_library(
     name = "document_compiler_lib",
@@ -75,6 +81,11 @@ rust_binary(
 )
 
 rust_test(
+    name = "main_lifecycle_test",
+    crate = ":document-compiler",
+)
+
+rust_test(
     name = "queue_test",
     srcs = [
         "tests/queue.rs",
@@ -129,6 +140,7 @@ rust_library(
             "seccompiler",
             "nix",
             "serde_json",
+            "tempfile",
             "tectonic",
             "tectonic_bundles",
             "tectonic_io_base",
@@ -187,10 +199,36 @@ rust_test(
 )
 
 rust_test(
+    name = "objects_test",
+    size = "large",
+    srcs = ["tests/objects.rs"],
+    crate_root = "tests/objects.rs",
+    compile_data = ["//platform/ontology/rust:tests/support/rustfs.rs"],
+    deps = [":document_compiler_lib", "//platform/document-compiler"]
+    + all_crate_deps(normal = True, normal_dev = True),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    tags = ["integration", "no-sandbox", "requires-docker"],
+)
+
+rust_test(
     name = "supervisor_test",
     crate = ":supervisor_lib",
     deps = all_crate_deps(normal = True),
     proc_macro_deps = all_crate_deps(proc_macro = True),
+)
+
+rust_test(
+    name = "worker_logic_test",
+    crate = ":worker_lib",
+    data = [
+        ":worker_logic_bundle",
+        "//build/document_compiler:runtime_files",
+    ],
+    # Bazel starts the test in the main repository's runfiles directory.
+    # The worker process instead receives these libraries in its sandbox rootfs.
+    env = worker_test_runtime_env("$(rootpath :worker_logic_bundle)"),
+    deps = crate_deps(["tempfile"]),
 )
 
 oci_load(
@@ -229,6 +267,7 @@ rust_test(
     srcs = ["tests/kernel_available.rs"],
     crate_root = "tests/kernel_available.rs",
     deps = crate_deps(["anyhow", "landlock"]),
+    exec_properties = _KERNEL_TEST_EXEC_PROPERTIES,
 )
 
 rust_binary(
@@ -263,6 +302,11 @@ py_test(
         "//build/document_compiler:marker",
         "//build/document_compiler:runtime_files",
     ],
+    # The isolation test compiles two jobs concurrently under their per-job limits.
+    exec_properties = _KERNEL_TEST_EXEC_PROPERTIES | {
+        "test.EstimatedCPU": "2",
+        "test.EstimatedMemory": "3GB",
+    },
 )
 
 py_test(
@@ -291,6 +335,34 @@ py_library(
     testonly = True,
     srcs = ["tests/worker_fixture.py"],
     imports = ["tests"],
+    deps = ["@pip//pydantic"],
+)
+
+py_binary(
+    name = "pack_worker_fixture",
+    testonly = True,
+    srcs = ["tests/worker_fixture.py"],
+    main = "tests/worker_fixture.py",
+    deps = ["@pip//pydantic"],
+)
+
+genrule(
+    name = "worker_logic_bundle",
+    testonly = True,
+    srcs = [
+        "@document_latex_fixture//:files",
+        "@document_latex_fixture//:manifest.json",
+    ],
+    outs = ["worker-logic-bundle.ttb"],
+    cmd = "$(execpath :pack_worker_fixture) $(execpath @document_latex_fixture//:manifest.json) $@",
+    tools = [":pack_worker_fixture"],
+)
+
+py_test(
+    name = "worker_fixture_test",
+    srcs = ["tests/test_worker_fixture.py"],
+    main = "tests/test_worker_fixture.py",
+    deps = [":worker_fixture"],
 )
 
 rust_binary(

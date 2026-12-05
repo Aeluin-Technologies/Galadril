@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import ssl
 import time
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Protocol, cast
+from decimal import Decimal
+from threading import Event
+from typing import Protocol, cast, runtime_checkable
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4, uuid5
 
-import boto3
+import aioboto3
 import grpc
 import httpx
 import psycopg
@@ -57,7 +58,7 @@ from galadril_pipeline.events import (
 )
 from galadril_registry_api import registry_pb2
 from google.protobuf.message import Message
-from grpcutil import insecure_bearer_token_credentials
+from pydantic import ConfigDict, JsonValue, TypeAdapter
 
 from infrastructure.envoy.testing import identity_files
 
@@ -80,6 +81,9 @@ _VISION_CONSUMER_GROUPS = (
     "galadril-e2e-gpu",
     "galadril-e2e-causal",
 )
+_JSON = TypeAdapter(JsonValue, config=ConfigDict(hide_input_in_errors=True))
+_CAUSAL_COMMAND_LABEL = "e2e:causal"
+_KAFKA_POLL_SECONDS = 0.5
 
 
 def gateway_tls_context() -> ssl.SSLContext:
@@ -89,19 +93,21 @@ def gateway_tls_context() -> ssl.SSLContext:
     )
 
 
-class _RuntimePipeline(Protocol):
-    pipeline_id: str
-    head_revision_id: str
-    definition_json: bytes
-
-
-class _ConsumerGroupDescription(Protocol):
-    members: Sequence[object]
-
-
 class _ConsumerGroupFuture(Protocol):
     def result(self, timeout: float | None = None) -> object:
         """Returns one broker description or raises its Kafka error."""
+
+
+@runtime_checkable
+class _ConsumerGroupDescription(Protocol):
+    @property
+    def members(self) -> object: ...
+
+
+class _ConsumerGroupAdmin(Protocol):
+    def describe_consumer_groups(
+        self, group_ids: list[str], *, request_timeout: float
+    ) -> Mapping[str, _ConsumerGroupFuture]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,7 +207,7 @@ class GatewayClient:
             trace_id=trace_id,
         )
         try:
-            decoded = response.json()
+            decoded = _JSON.validate_json(response.content)
         except ValueError:
             response.raise_for_status()
             raise AssertionError("GraphQL response is not JSON") from None
@@ -274,10 +280,12 @@ class GatewayClient:
 
 def _serialize(message: object) -> bytes:
     """Serializes generated protobufs behind a stable grpcio callback."""
-    return cast(bytes, cast(Message, message).SerializeToString())
+    if not isinstance(message, Message):
+        raise TypeError("Registry request must be a protobuf message")
+    return message.SerializeToString()
 
 
-def _pipeline(data: bytes) -> object:
+def _pipeline(data: bytes) -> registry_pb2.Pipeline:
     """Deserializes one Registry runtime pipeline."""
     return registry_pb2.Pipeline.FromString(data)
 
@@ -302,19 +310,16 @@ class RegistryFixtures:
 
     async def get_runtime_pipeline(self, revision_id: str) -> bytes:
         """Verifies the exact revision Vision will resolve at startup."""
-        response = cast(
-            _RuntimePipeline,
-            await self._channel.unary_unary(
-                "/galadril.registry.v1.Registry/GetRuntimePipeline",
-                request_serializer=_serialize,
-                response_deserializer=_pipeline,
-            )(
-                registry_pb2.GetRuntimePipelineRequest(
-                    tenant_id=TENANT_ID,
-                    pipeline_id=PIPELINE_ID,
-                    revision_id=revision_id,
-                )
-            ),
+        response = await self._channel.unary_unary(
+            "/galadril.registry.v1.Registry/GetRuntimePipeline",
+            request_serializer=_serialize,
+            response_deserializer=_pipeline,
+        )(
+            registry_pb2.GetRuntimePipelineRequest(
+                tenant_id=TENANT_ID,
+                pipeline_id=PIPELINE_ID,
+                revision_id=revision_id,
+            )
         )
         if response.pipeline_id != PIPELINE_ID:
             raise AssertionError("Registry returned the wrong runtime pipeline")
@@ -362,7 +367,10 @@ class SpiceDBProbe:
     __slots__ = ("_client",)
 
     def __init__(self) -> None:
-        credentials = insecure_bearer_token_credentials(SPICEDB_TOKEN)
+        credentials = grpc.composite_channel_credentials(
+            grpc.local_channel_credentials(grpc.LocalConnectionType.LOCAL_TCP),
+            grpc.access_token_call_credentials(SPICEDB_TOKEN),
+        )
         self._client = AsyncClient(SPICEDB_TARGET, credentials)
 
     async def touch(self, *specs: RelationshipSpec) -> None:
@@ -551,6 +559,20 @@ def require_pipeline_execution_not_failed(
             )
 
 
+def _database_count(value: object) -> int:
+    """Checks the integer produced by a PostgreSQL COUNT expression."""
+    if type(value) is not int:
+        raise AssertionError("PostgreSQL count must be an integer")
+    return value
+
+
+async def _fetch_probe_rows(
+    cursor: psycopg.AsyncCursor[tuple[object, ...]],
+) -> Sequence[tuple[object, ...]]:
+    """Treat driver values as opaque until the query's result is checked."""
+    return await cursor.fetchall()
+
+
 async def read_pipeline_state() -> DerivedPipelineState | None:
     """Returns terminal DB state only when all steps and authz outbox completed."""
     async with await psycopg.AsyncConnection.connect(
@@ -566,7 +588,7 @@ async def read_pipeline_state() -> DerivedPipelineState | None:
             """,
             (TENANT_ID,),
         )
-        entity_row = await cursor.fetchone()
+        entity_row: tuple[object, ...] | None = await cursor.fetchone()
         executions_cursor = await connection.execute(
             """
             SELECT step, status, correlation_id, error
@@ -575,16 +597,20 @@ async def read_pipeline_state() -> DerivedPipelineState | None:
             """,
             (TENANT_ID, f"%/{PIPELINE_ID}/%"),
         )
-        execution_rows = await executions_cursor.fetchall()
+        execution_rows = await _fetch_probe_rows(executions_cursor)
         outbox_cursor = await connection.execute(
             "SELECT COUNT(*) FROM authz_outbox WHERE tenant_id = %s",
             (TENANT_ID,),
         )
-        outbox_row = await outbox_cursor.fetchone()
+        outbox_row: tuple[object, ...] | None = await outbox_cursor.fetchone()
     require_pipeline_execution_not_failed(
         [(row[0], row[1], row[3]) for row in execution_rows]
     )
-    if entity_row is None or outbox_row is None or int(outbox_row[0]) != 0:
+    if (
+        entity_row is None
+        or outbox_row is None
+        or _database_count(outbox_row[0]) != 0
+    ):
         return None
     completed_steps = frozenset(
         str(row[0]) for row in execution_rows if str(row[1]) == "completed"
@@ -620,12 +646,12 @@ async def read_trial_states(
             """,
             (TENANT_ID,),
         )
-        rows = await cursor.fetchall()
+        rows = await _fetch_probe_rows(cursor)
         outbox = await connection.execute(
             "SELECT COUNT(*) FROM authz_outbox WHERE tenant_id = %s",
             (TENANT_ID,),
         )
-        outbox_row = await outbox.fetchone()
+        outbox_row: tuple[object, ...] | None = await outbox.fetchone()
         failures = await connection.execute(
             """
             SELECT step, status, error
@@ -637,13 +663,14 @@ async def read_trial_states(
             """,
             (TENANT_ID, f"%/{PIPELINE_ID}/%"),
         )
-        failure = await failures.fetchone()
+        failure: tuple[object, ...] | None = await failures.fetchone()
     if failure is not None:
-        require_pipeline_execution_not_failed((failure,))
+        step, status, error = failure
+        require_pipeline_execution_not_failed(((step, status, error),))
     if len(rows) > expected:
         raise PipelineExecutionError("Vision duplicated randomized-trial rows")
-    if len(rows) < expected or outbox_row is None or int(outbox_row[0]) != 0:
-        pending = int(outbox_row[0]) if outbox_row is not None else -1
+    pending = _database_count(outbox_row[0]) if outbox_row is not None else -1
+    if len(rows) < expected or pending != 0:
         raise RuntimeError(
             f"Trial progress: states={len(rows)}/{expected}, authz_outbox={pending}"
         )
@@ -674,7 +701,7 @@ async def read_causal_cohort() -> str | None:
             """,
             (TENANT_ID,),
         )
-        rows = await cursor.fetchall()
+        rows = await _fetch_probe_rows(cursor)
         failure_cursor = await connection.execute(
             """
             SELECT step, status, error FROM pipeline_executions
@@ -685,9 +712,10 @@ async def read_causal_cohort() -> str | None:
             """,
             (TENANT_ID, f"%/{PIPELINE_ID}/%"),
         )
-        failure = await failure_cursor.fetchone()
+        failure: tuple[object, ...] | None = await failure_cursor.fetchone()
         if failure is not None:
-            require_pipeline_execution_not_failed((failure,))
+            step, status, error = failure
+            require_pipeline_execution_not_failed(((step, status, error),))
         completed_cursor = await connection.execute(
             """
             SELECT COUNT(*) FROM pipeline_executions
@@ -698,12 +726,14 @@ async def read_causal_cohort() -> str | None:
             """,
             (TENANT_ID, "%/e2e-record-%.txt"),
         )
-        completed_row = await completed_cursor.fetchone()
+        completed_row: (
+            tuple[object, ...] | None
+        ) = await completed_cursor.fetchone()
         outbox_cursor = await connection.execute(
             "SELECT COUNT(*) FROM authz_outbox WHERE tenant_id = %s",
             (TENANT_ID,),
         )
-        outbox_row = await outbox_cursor.fetchone()
+        outbox_row: tuple[object, ...] | None = await outbox_cursor.fetchone()
         alignment_cursor = await connection.execute(
             """
             SELECT COUNT(DISTINCT state.event_id),
@@ -720,38 +750,41 @@ async def read_causal_cohort() -> str | None:
             """,
             (TENANT_ID,),
         )
-        alignment = await alignment_cursor.fetchone()
+        alignment: tuple[object, ...] | None = await alignment_cursor.fetchone()
     observed: dict[str, set[tuple[str, str | None]]] = {
         "alpha": set(),
         "decoy": set(),
     }
     counts = {"alpha": 0, "decoy": 0}
     for cohort, entity_id, identity_id, count in rows:
-        if cohort in observed:
+        if isinstance(cohort, str) and cohort in observed:
+            if identity_id is not None and not isinstance(identity_id, str):
+                raise AssertionError("Causal fixture identity must be text")
             observed[cohort].add((str(entity_id), identity_id))
-            counts[cohort] += int(count)
+            counts[cohort] += _database_count(count)
     if counts != {"alpha": 30, "decoy": 6}:
         raise AssertionError(
             f"Causal fixture needs 30 alpha and 6 decoy states: {counts}"
         )
-    if completed_row is None or int(completed_row[0]) != 36:
+    if completed_row is None or _database_count(completed_row[0]) != 36:
         raise AssertionError(
             f"Causal fixture has incomplete sink results: {completed_row}"
         )
-    if outbox_row is None or int(outbox_row[0]) != 0:
+    if outbox_row is None or _database_count(outbox_row[0]) != 0:
         raise AssertionError(
             f"Causal fixture authz outbox is pending: {outbox_row}"
         )
-    if (
-        alignment is None
-        or int(alignment[0]) != 30
-        or alignment[1] is None
-        or float(alignment[1]) > 0.001
+    if alignment is None:
+        raise AssertionError("Causal fixture has no embedding alignment")
+    event_count, time_delta, latest_bucket_closed = alignment
+    if _database_count(event_count) != 30 or (
+        not isinstance(time_delta, (int, float, Decimal))
+        or float(time_delta) > 0.001
     ):
         raise AssertionError(
             f"Causal fixture embeddings are not event-time aligned: {alignment}"
         )
-    if alignment[2] is not True:
+    if latest_bucket_closed is not True:
         return None
     alpha = observed["alpha"]
     decoy = observed["decoy"]
@@ -819,7 +852,7 @@ async def publish_causal_command(
             """,
             (TENANT_ID, f"%{source_key}"),
         )
-        rows = await cursor.fetchall()
+        rows = await _fetch_probe_rows(cursor)
     if len(rows) != 1:
         raise AssertionError("Completed sink lineage is missing or ambiguous")
     (row,) = rows
@@ -844,7 +877,7 @@ async def publish_causal_command(
         )
     correlation_id = sink_result.correlation_id
     command = PipelineCommand(
-        event_id=uuid5(correlation_id, "e2e:causal"),
+        event_id=uuid5(correlation_id, _CAUSAL_COMMAND_LABEL),
         correlation_id=correlation_id,
         causation_id=sink_result.event_id,
         tenant_id=TENANT_ID,
@@ -860,39 +893,100 @@ async def publish_causal_command(
     return str(correlation_id)
 
 
-async def read_causal_state(entity_id: str) -> dict[str, object] | None:
-    """Requires both a real Amarth result and a completed Vision command."""
+async def read_causal_state(
+    entity_id: str, *, correlation_id: str | None = None
+) -> dict[str, object] | None:
+    """Read the Amarth analysis referenced by the entity's Vision command.
+
+    With a correlation ID, wait for the exact command published by the fixture.
+    Otherwise, use the latest recorded execution result for the entity. In
+    either case the command and analysis belong to the same tenant and entity.
+    """
+    correlation = UUID(correlation_id) if correlation_id is not None else None
+    command = (
+        uuid5(correlation, _CAUSAL_COMMAND_LABEL)
+        if correlation is not None
+        else None
+    )
+    exact_command = command is not None
     async with await psycopg.AsyncConnection.connect(
         POSTGRES_DSN
     ) as connection:
+        step_cursor = await connection.execute(
+            """
+            SELECT step, status, error, result FROM pipeline_executions
+            WHERE tenant_id = %s AND step = 'causal'
+              AND ((%s AND correlation_id = %s AND command_id = %s)
+                   OR (NOT %s AND result->>'entity_id' = %s))
+            ORDER BY created_at DESC, command_id DESC LIMIT 1
+            """,
+            (
+                TENANT_ID,
+                exact_command,
+                str(correlation) if correlation is not None else None,
+                str(command) if command is not None else None,
+                exact_command,
+                entity_id,
+            ),
+        )
+        step_row: tuple[object, ...] | None = await step_cursor.fetchone()
+        if step_row is None:
+            return None
+        step, status, error, stored_result = step_row
+        require_pipeline_execution_not_failed(((step, status, error),))
+        if status != "completed":
+            return None
+
+        result = StepResult.model_validate(stored_result)
+        if (
+            result.tenant_id != TENANT_ID
+            or result.entity_id != entity_id
+            or result.step != "causal"
+            or result.step_type is not StepType.CAUSAL
+            or result.status is not EventStatus.COMPLETED
+            or (
+                exact_command
+                and (
+                    result.command_id != command
+                    or result.correlation_id != correlation
+                )
+            )
+        ):
+            raise AssertionError(
+                "Vision causal result does not match the command scope"
+            )
+        analysis = require_mapping(
+            result.output.get("data"), "Vision causal output"
+        )
+        cache_key = analysis.get("cache_key")
+        if not isinstance(cache_key, str) or not cache_key:
+            raise AssertionError(
+                "Vision causal result does not identify an analysis"
+            )
+
         run_cursor = await connection.execute(
             """
             SELECT status, result_summary FROM causal_runs
-            WHERE tenant_id = %s AND target = %s
-            ORDER BY created_at DESC LIMIT 1
+            WHERE tenant_id = %s AND target = %s AND cache_key = %s
             """,
-            (TENANT_ID, f"entity:{entity_id}"),
+            (TENANT_ID, f"entity:{entity_id}", cache_key),
         )
-        run = await run_cursor.fetchone()
-        step_cursor = await connection.execute(
-            """
-            SELECT step, status, error FROM pipeline_executions
-            WHERE tenant_id = %s AND step = 'causal'
-            ORDER BY created_at DESC LIMIT 1
-            """,
-            (TENANT_ID,),
-        )
-        step = await step_cursor.fetchone()
-    if step is not None:
-        require_pipeline_execution_not_failed((step,))
-    if run is not None and run[0] != "success":
-        raise AssertionError(f"Amarth causal run did not succeed: {run[0]}")
-    if run is None or step is None or step[1] != "completed":
+        run: tuple[object, ...] | None = await run_cursor.fetchone()
+    if run is None:
         return None
+    if run[0] != "success":
+        raise AssertionError(f"Amarth causal run did not succeed: {run[0]}")
     envelope = require_mapping(run[1], "Amarth causal result envelope")
     signed = require_mapping(
         envelope.get("gol_value"), "signed Amarth causal result"
     )
+    if (
+        signed.get("cache_key") != cache_key
+        or signed.get("target") != f"entity:{entity_id}"
+    ):
+        raise AssertionError(
+            "Amarth evidence does not match the Vision causal result"
+        )
     estimate_columns = {
         "effect_size": "effect_sizes",
         "confidence_score": "confidence_scores",
@@ -955,7 +1049,7 @@ async def vision_database_ready() -> bool | None:
             """,
             (POSTGRES_GRAPH_NAME,),
         )
-        row = await cursor.fetchone()
+        row: tuple[object, ...] | None = await cursor.fetchone()
     if (
         row is None
         or any(value is None for value in row[:3])
@@ -976,31 +1070,37 @@ def _vision_consumer_groups_have_members(
     )
 
 
-def _vision_consumers_ready() -> bool | None:
-    """Queries Redpanda for the live Vision consumer group membership."""
-    admin = AdminClient(
-        {
-            "bootstrap.servers": "127.0.0.1:19092",
-            "request.timeout.ms": 3000,
-            "socket.timeout.ms": 3000,
-        }
-    )
-    futures = cast(
-        Mapping[str, _ConsumerGroupFuture],
-        admin.describe_consumer_groups(
-            list(_VISION_CONSUMER_GROUPS), request_timeout=3.0
-        ),
+def _query_vision_members(admin: _ConsumerGroupAdmin) -> bool | None:
+    """Read live membership through the typed subset of the Kafka admin API."""
+    futures = admin.describe_consumer_groups(
+        list(_VISION_CONSUMER_GROUPS), request_timeout=3.0
     )
     member_counts: dict[str, int] = {}
     try:
         for group_id, future in futures.items():
-            description = cast(
-                _ConsumerGroupDescription, future.result(timeout=3.0)
-            )
-            member_counts[group_id] = len(description.members)
+            description = future.result(timeout=3.0)
+            if not isinstance(description, _ConsumerGroupDescription):
+                raise AssertionError("Kafka did not return a group description")
+            members = description.members
+            if not isinstance(members, list):
+                raise AssertionError("Kafka group members must be a list")
+            member_counts[group_id] = len(cast(list[object], members))
     except KafkaException:
         return None
     return True if _vision_consumer_groups_have_members(member_counts) else None
+
+
+def _vision_consumers_ready() -> bool | None:
+    """Query Redpanda for the live Vision consumer group membership."""
+    return _query_vision_members(
+        AdminClient(
+            {
+                "bootstrap.servers": "127.0.0.1:19092",
+                "request.timeout.ms": 3000,
+                "socket.timeout.ms": 3000,
+            }
+        )
+    )
 
 
 async def vision_runtime_ready() -> bool:
@@ -1039,18 +1139,19 @@ async def upload_presigned(
         response.raise_for_status()
 
 
-def _read_s3_object(key: str) -> S3ObjectEvidence | None:
-    """Reads object metadata synchronously for an asyncio executor."""
-    client = boto3.client(
-        "s3",
-        endpoint_url="http://127.0.0.1:19000",
-        aws_access_key_id="minioadmin",
-        aws_secret_access_key="minioadmin",
-        region_name="us-east-1",
-    )
+async def read_s3_object(key: str) -> S3ObjectEvidence | None:
+    """Reads final metadata and tags from the test bucket, if present."""
+    session = aioboto3.Session()
     try:
-        head = client.head_object(Bucket="lake", Key=key)
-        tagging = client.get_object_tagging(Bucket="lake", Key=key)
+        async with session.client(
+            "s3",
+            endpoint_url="http://127.0.0.1:19000",
+            aws_access_key_id="minioadmin",
+            aws_secret_access_key="minioadmin",
+            region_name="us-east-1",
+        ) as client:
+            head = await client.head_object(Bucket="lake", Key=key)
+            tagging = await client.get_object_tagging(Bucket="lake", Key=key)
     except ClientError as error:
         status = error.response.get("ResponseMetadata", {}).get(
             "HTTPStatusCode"
@@ -1058,31 +1159,30 @@ def _read_s3_object(key: str) -> S3ObjectEvidence | None:
         if status == 404:
             return None
         raise
-    metadata_value = head.get("Metadata")
-    metadata = (
-        {str(key): str(value) for key, value in metadata_value.items()}
-        if isinstance(metadata_value, dict)
-        else {}
+    return S3ObjectEvidence(
+        metadata=head.get("Metadata", {}),
+        tags={item["Key"]: item["Value"] for item in tagging.get("TagSet", [])},
     )
-    tag_set = tagging.get("TagSet")
-    tags: dict[str, str] = {}
-    if isinstance(tag_set, list):
-        for item in tag_set:
-            if not isinstance(item, dict):
+
+
+async def _run_kafka_consumer[T](consume: Callable[[Event], T]) -> T:
+    """Keep the worker's consumer alive until it has closed on its own thread."""
+    stopped = Event()
+    worker = asyncio.create_task(asyncio.to_thread(consume, stopped))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        stopped.set()
+        completion = asyncio.gather(worker, return_exceptions=True)
+        while not completion.done():
+            try:
+                await asyncio.shield(completion)
+            except asyncio.CancelledError:
                 continue
-            key_value = item.get("Key")
-            tag_value = item.get("Value")
-            if isinstance(key_value, str) and isinstance(tag_value, str):
-                tags[key_value] = tag_value
-    return S3ObjectEvidence(metadata=metadata, tags=tags)
+        raise
 
 
-async def read_s3_object(key: str) -> S3ObjectEvidence | None:
-    """Reads final S3 evidence without blocking the test event loop."""
-    return await asyncio.to_thread(_read_s3_object, key)
-
-
-def _consume_dead_letter() -> StepResult:
+def _consume_dead_letter(stopped: Event) -> StepResult:
     """Reads one real terminal event for the isolated lifecycle's failed upload."""
     consumer = Consumer(
         {
@@ -1095,8 +1195,11 @@ def _consume_dead_letter() -> StepResult:
     deadline = time.monotonic() + 60.0
     try:
         consumer.subscribe(["pipeline.dead-letter.v1"])
-        while time.monotonic() < deadline:
-            message = consumer.poll(0.5)
+        while (
+            not stopped.is_set()
+            and (remaining := deadline - time.monotonic()) > 0
+        ):
+            message = consumer.poll(min(_KAFKA_POLL_SECONDS, remaining))
             if message is None or message.error() is not None:
                 continue
             payload = message.value()
@@ -1113,14 +1216,15 @@ def _consume_dead_letter() -> StepResult:
 
 
 async def consume_dead_letter() -> StepResult:
-    """Consumes the record without blocking the application event loop."""
-    return await asyncio.to_thread(_consume_dead_letter)
+    """Read the isolated tenant's terminal event and close on cancellation."""
+    return await _run_kafka_consumer(_consume_dead_letter)
 
 
 def _consume_lineage(
     expected_statuses: Mapping[str, frozenset[str]],
     correlation_id: str,
     timeout_seconds: float,
+    stopped: Event,
 ) -> list[dict[str, object]]:
     """Consumes one correlated lineage chain from its production Kafka topic."""
     consumer = Consumer(
@@ -1136,29 +1240,31 @@ def _consume_lineage(
     deadline = time.monotonic() + timeout_seconds
     try:
         consumer.subscribe(["pipeline.lineage.v1"])
-        while time.monotonic() < deadline and not lineage_statuses_complete(
-            observed, expected_statuses
+        while (
+            not stopped.is_set()
+            and (remaining := deadline - time.monotonic()) > 0
+            and not lineage_statuses_complete(observed, expected_statuses)
         ):
-            message = consumer.poll(0.5)
+            message = consumer.poll(min(_KAFKA_POLL_SECONDS, remaining))
             if message is None or message.error() is not None:
                 continue
             value = message.value()
             if not isinstance(value, bytes):
                 continue
-            decoded = json.loads(value)
+            decoded = _JSON.validate_json(value)
             if not isinstance(decoded, dict):
                 continue
-            if decoded.get("tenant_id") != TENANT_ID:
+            event = require_mapping(decoded, "lineage event")
+            if event.get("tenant_id") != TENANT_ID:
                 continue
-            if decoded.get("correlation_id") != correlation_id:
+            if event.get("correlation_id") != correlation_id:
                 continue
-            pipeline = decoded.get("pipeline")
+            pipeline = event.get("pipeline")
             if (
                 not isinstance(pipeline, str)
                 or f"/{PIPELINE_ID}/" not in pipeline
             ):
                 continue
-            event = require_mapping(decoded, "lineage event")
             events.append(event)
             step = event.get("step")
             status = event.get("status")
@@ -1183,9 +1289,11 @@ async def consume_lineage(
     correlation_id: str,
     timeout_seconds: float,
 ) -> list[dict[str, object]]:
-    """Consumes lineage without blocking Gateway or database polling."""
-    return await asyncio.to_thread(
-        _consume_lineage, expected_statuses, correlation_id, timeout_seconds
+    """Consume only the scoped lineage and close the consumer on cancellation."""
+    return await _run_kafka_consumer(
+        lambda stopped: _consume_lineage(
+            expected_statuses, correlation_id, timeout_seconds, stopped
+        )
     )
 
 
@@ -1209,7 +1317,8 @@ async def read_tempo_trace(trace_id: str) -> dict[str, object] | None:
     if response.status_code == 404:
         return None
     response.raise_for_status()
-    return require_mapping(response.json(), "Tempo trace")
+    body = _JSON.validate_json(response.content)
+    return require_mapping(body, "Tempo trace")
 
 
 @asynccontextmanager

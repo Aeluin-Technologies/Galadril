@@ -7,7 +7,7 @@ import ipaddress
 import smtplib
 import socket
 import ssl
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from galadril_plugins.utils.mime import MAX_MESSAGE_BYTES, parse_message
 from galadril_plugins.utils.models import (
@@ -126,14 +126,48 @@ def _smtp_login(client: SafeSMTP, credentials: Credentials) -> None:
             )
         else:
             token = f"user={credentials.username}\x01auth=Bearer {credentials.password.get_secret_value()}\x01\x01"
-            client.auth(
-                "XOAUTH2",
-                lambda challenge=None: token if challenge is None else "",
-            )
+
+            def answer(challenge: bytes | None = None) -> str:
+                return token if challenge is None else ""
+
+            client.auth("XOAUTH2", answer)
     except smtplib.SMTPAuthenticationError:
         raise SmtpAuthenticationError("AUTHENTICATION_FAILED") from None
     except smtplib.SMTPException:
         raise MailError("CONNECTION_UNAVAILABLE") from None
+
+
+def _response_bytes(values: Sequence[object], failure: str) -> bytes:
+    """Require the first IMAP response payload without exposing its contents."""
+    if values and isinstance(payload := values[0], bytes):
+        return payload
+    raise MailError(failure)
+
+
+def _uid_state(values: Sequence[object]) -> int:
+    """Read UIDVALIDITY or UIDNEXT before using it as a durable cursor."""
+    failure = "IMAP server did not provide durable UID identity"
+    try:
+        return int(_response_bytes(values, failure))
+    except ValueError:
+        raise MailError(failure) from None
+
+
+def _message_literal(parts: Sequence[object]) -> bytes:
+    """Require one FETCH literal and leave the response trailer unread by MIME."""
+    raw: bytes | None = None
+    for part in parts:
+        match part:
+            case tuple((object(), bytes() as literal)):
+                if raw is not None:
+                    raise MailError("Ambiguous IMAP message")
+                raw = literal
+            case _:
+                continue
+
+    if raw is None:
+        raise MailError("IMAP message unavailable")
+    return raw
 
 
 class MailTransport:
@@ -211,19 +245,9 @@ class MailTransport:
                     raise MailError("Selected mail folder unavailable")
                 validity_values = client.response("UIDVALIDITY")[1]
                 next_values = client.response("UIDNEXT")[1]
-                if (
-                    not validity_values
-                    or not validity_values[0]
-                    or not next_values
-                    or not next_values[0]
-                ):
-                    raise MailError(
-                        "IMAP server did not provide durable UID identity"
-                    )
-                validity, next_uid = (
-                    int(validity_values[0]),
-                    int(next_values[0]),
-                )
+                validity = _uid_state(validity_values)
+                next_uid = _uid_state(next_values)
+
                 old_validity, old_uid = cursor(folder)
                 cutoff = (
                     history_boundary(folder, validity, next_uid)
@@ -237,13 +261,17 @@ class MailTransport:
                 end = min(start + 4095, next_uid - 1)
                 if start > end:
                     continue
+
                 status, results = client.uid("search", "UID", f"{start}:{end}")
-                if status != "OK" or not results or results[0] is None:
+                if status != "OK":
                     raise MailError("IMAP search failed")
-                uids = results[0].split()
+                uids = _response_bytes(results, "IMAP search failed").split()
                 if len(uids) > 4096:
                     raise MailError("IMAP response exceeds batch limit")
-                numbers = sorted({int(uid) for uid in uids})
+                try:
+                    numbers = sorted({int(uid) for uid in uids})
+                except ValueError:
+                    raise MailError("IMAP search failed") from None
                 if len(numbers) != len(uids) or any(
                     not start <= number <= end for number in numbers
                 ):
@@ -255,19 +283,7 @@ class MailTransport:
                     )
                     if status != "OK":
                         raise MailError("IMAP message fetch failed")
-                    raw: bytes | None = None
-                    for part in parts:
-                        if (
-                            isinstance(part, tuple)
-                            and len(part) == 2
-                            and isinstance(part[1], bytes)
-                        ):
-                            if raw is not None:
-                                raise MailError("Ambiguous IMAP message")
-                            raw = part[1]
-                    if raw is None:
-                        raise MailError("IMAP message unavailable")
-                    message = parse_message(raw)
+                    message = parse_message(_message_literal(parts))
                     consume(
                         folder,
                         validity,

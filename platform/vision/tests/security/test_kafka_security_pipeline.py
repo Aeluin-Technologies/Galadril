@@ -3,15 +3,37 @@
 from __future__ import annotations
 
 import json
+from importlib import import_module
+from typing import Protocol, Self, runtime_checkable
 
 import pytest
 from confluent_kafka import Consumer, Producer
 from galadril_vision.connectors.kafka.schemas import EventNormalizer
+from pydantic import TypeAdapter
 
-KafkaContainer = pytest.importorskip("testcontainers.kafka").KafkaContainer
+
+class _KafkaContainer(Protocol):
+    """Owns the isolated Kafka broker and provides its mapped endpoint."""
+
+    def with_kraft(self) -> Self: ...
+
+    def get_bootstrap_server(self) -> str: ...
+
+    def __enter__(self) -> Self: ...
+
+    def __exit__(self, *error: object) -> None: ...
+
+
+@runtime_checkable
+class _KafkaFixtures(Protocol):
+    """The constructor provided by the optional Testcontainers Kafka package."""
+
+    def KafkaContainer(self, image: str) -> _KafkaContainer: ...
+
 
 KAFKA_IMAGE = "confluentinc/cp-kafka:8.3.2"
 TOPIC = "security-ingestion"
+_PAYLOAD = TypeAdapter(dict[str, object])
 
 
 def _payload(tenant_id: str, authz_tenant: str) -> dict[str, object]:
@@ -62,10 +84,7 @@ def _consume(bootstrap: str, expected: int) -> list[dict[str, object]]:
             value = message.value()
             if not isinstance(value, bytes):
                 raise AssertionError("Kafka fixture is not bytes")
-            parsed = json.loads(value)
-            if not isinstance(parsed, dict):
-                raise AssertionError("Kafka fixture is not an object")
-            records.append(parsed)
+            records.append(_PAYLOAD.validate_json(value))
     finally:
         consumer.close()
     return records
@@ -73,7 +92,12 @@ def _consume(bootstrap: str, expected: int) -> list[dict[str, object]]:
 
 def test_kafka_preserves_valid_context_and_rejects_forged_tenant() -> None:
     """Publishes deterministic envelopes and applies Vision's real validator."""
-    with KafkaContainer(KAFKA_IMAGE).with_kraft() as kafka:
+    try:
+        fixtures = import_module("testcontainers.kafka")
+    except ModuleNotFoundError as error:
+        pytest.skip(str(error))
+    assert isinstance(fixtures, _KafkaFixtures)
+    with fixtures.KafkaContainer(KAFKA_IMAGE).with_kraft() as kafka:
         bootstrap = kafka.get_bootstrap_server()
         producer = Producer({"bootstrap.servers": bootstrap})
         producer.produce(

@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import BaseModel, Field
 from structlog.stdlib import get_logger
 
 from eru.common.exceptions import ExtractionError
 from eru.common.types import EntityMention, ExtractedCandidate
-from eru.llm.outlines_base import OutlinesGenerator
+from eru.llm.outlines_base import OutlinesGenerator, StructuredBackend
 
 logger = get_logger(__name__)
 
@@ -35,7 +33,7 @@ class StructuredCandidateExtractor(OutlinesGenerator):
 
     def __init__(
         self,
-        model: Any,
+        model: StructuredBackend,
         labels: list[str],
         max_new_tokens: int = 1024,
         repair_unique_offsets: bool = False,

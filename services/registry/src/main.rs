@@ -1,5 +1,11 @@
 //! Registry gRPC service backed exclusively by lakeFS-managed S3 storage.
 
+#![forbid(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::missing_safety_doc
+)]
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 

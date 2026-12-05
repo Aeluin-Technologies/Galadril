@@ -10,7 +10,7 @@ use sqlx::postgres::{
     PgAdvisoryLock, PgAdvisoryLockGuard, PgAdvisoryLockKey, PgConnectOptions,
     PgListener, PgPoolOptions,
 };
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Connection as _, PgPool, Postgres, Transaction};
 
 use crate::application::ports::pengolo_store::{LibraryChange, LibraryScope};
 use crate::domain::validate_tenant_id;
@@ -23,6 +23,45 @@ static GATEWAY_MIGRATOR: Migrator =
 pub struct Database {
     pool: PgPool,
     notifications: Arc<LibraryNotifications>,
+}
+
+/// Tenant lifecycle guarded on a single PostgreSQL session.
+pub(super) struct TenantLifecycle<'tenant> {
+    tenant_id: &'tenant str,
+    guard: PgAdvisoryLockGuard<PoolConnection<Postgres>>,
+}
+
+impl TenantLifecycle<'_> {
+    /// Begin a transaction scoped to the tenant whose lifecycle is locked.
+    pub(super) async fn transaction(
+        &mut self,
+    ) -> Result<Transaction<'_, Postgres>> {
+        let mut transaction = self
+            .guard
+            .begin()
+            .await
+            .context("Failed to begin lifecycle transaction")?;
+        install_tenant_context(&mut transaction, self.tenant_id).await?;
+        Ok(transaction)
+    }
+
+    /// Release the lifecycle lock after the final projection completes.
+    pub(super) async fn release_now(self) -> Result<()> {
+        self.guard.release_now().await?;
+        Ok(())
+    }
+}
+
+async fn install_tenant_context(
+    transaction: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+) -> Result<()> {
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id)
+        .execute(&mut **transaction)
+        .await
+        .context("Failed to set tenant context")?;
+    Ok(())
 }
 
 struct LibraryNotifications {
@@ -156,13 +195,13 @@ impl Database {
         Ok(tenants)
     }
 
-    /// Keeps lifecycle serialization across durable commits and native grants
-    /// without reserving a second pooled connection or leaking locks on
-    /// cancel.
-    pub(super) async fn tenant_lifecycle(
+    /// Keeps lifecycle serialization across durable commits and native grants.
+    ///
+    /// The guard owns its pooled session and queues unlock when dropped.
+    pub(super) async fn tenant_lifecycle<'tenant>(
         &self,
-        tenant_id: &str,
-    ) -> Result<PgAdvisoryLockGuard<PoolConnection<Postgres>>> {
+        tenant_id: &'tenant str,
+    ) -> Result<TenantLifecycle<'tenant>> {
         let tenant_id = validate_tenant_id(tenant_id)?;
         let mut connection = self.pool.acquire().await?;
         let key: i64 =
@@ -170,10 +209,27 @@ impl Database {
                 .bind(tenant_id)
                 .fetch_one(&mut *connection)
                 .await?;
-        PgAdvisoryLock::with_key(PgAdvisoryLockKey::BigInt(key))
+        let guard = PgAdvisoryLock::with_key(PgAdvisoryLockKey::BigInt(key))
             .acquire(connection)
             .await
-            .context("Failed to acquire tenant lifecycle lock")
+            .context("Failed to acquire tenant lifecycle lock")?;
+        Ok(TenantLifecycle { tenant_id, guard })
+    }
+
+    /// Serializes a tenant lifecycle mutation entirely inside one transaction.
+    pub(super) async fn tenant_lifecycle_transaction(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Transaction<'static, Postgres>> {
+        let mut transaction = self.tenant(tenant_id).await?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1,713059))",
+        )
+        .bind(tenant_id)
+        .execute(&mut *transaction)
+        .await
+        .context("Failed to acquire tenant lifecycle transaction lock")?;
+        Ok(transaction)
     }
 
     /// Connects the application pool.
@@ -222,11 +278,7 @@ impl Database {
             .begin()
             .await
             .context("Failed to begin tenant transaction")?;
-        sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-            .bind(tenant_id)
-            .execute(&mut *transaction)
-            .await
-            .context("Failed to set tenant context")?;
+        install_tenant_context(&mut transaction, tenant_id).await?;
         Ok(transaction)
     }
 

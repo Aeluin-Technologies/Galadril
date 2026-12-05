@@ -95,6 +95,7 @@ def read_lcov(
     """Read combined Bazel points without last-record wins or suffix matching."""
 
     records: dict[str, Coverage] = {}
+    python_numeric_branches: dict[str, bool] = {}
     in_record = False
     name = None
     declarations: dict[str, set[int]] = {}
@@ -144,9 +145,15 @@ def read_lcov(
             )
         elif row.startswith("BRDA:"):
             number, block, branch, count = row[5:].split(",")
-            # coverage.py exports module-entry arcs at line zero, outside Python source.
-            if number == "0" and name.endswith(".py"):
-                continue
+            if name.endswith(".py"):
+                numeric = branch.isdecimal()
+                if python_numeric_branches.setdefault(name, numeric) != numeric:
+                    raise ValueError(
+                        f"{name}: Conflicting Python branch identity formats"
+                    )
+                # Legacy coverage.py projects function exits onto line zero.
+                if number == "0":
+                    continue
             line = _line_number(number, maximum, name)
             covered = count != "-" and _hit(count)
             branches = records.setdefault(name, Coverage()).branches

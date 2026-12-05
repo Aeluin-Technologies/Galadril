@@ -14,7 +14,14 @@ from galadril_vision.connectors.postgres.models import (
     IdentityPrototype,
     PipelineExecution,
 )
-from sqlalchemy import CheckConstraint, Index
+from sqlalchemy import CheckConstraint, Index, Table
+
+
+def _mapped_name(model: type[Base]) -> str:
+    """Reads the physical table name from an actual SQLAlchemy table mapping."""
+    table = model.__table__
+    assert isinstance(table, Table)
+    return table.name
 
 
 def test_entity_state_schema_attributes() -> None:
@@ -31,7 +38,7 @@ def test_entity_state_schema_attributes() -> None:
     assert instance.tenant_id == "tenant-1"
     assert instance.entity_id == "entity-abc"
     assert instance.state_value["celsius"] == 42.5
-    assert EntityState.__tablename__ == "entity_states"
+    assert _mapped_name(EntityState) == "entity_states"
     assert tuple(
         column.name for column in EntityState.__table__.primary_key
     ) == (
@@ -60,7 +67,7 @@ def test_eskg_event_schema_attributes() -> None:
 
     assert instance.event_type == "CRITICAL_SHUTDOWN"
     assert instance.properties["node"] == "compute-01"
-    assert EskgEvent.__tablename__ == "eskg_events"
+    assert _mapped_name(EskgEvent) == "eskg_events"
 
     table_args = EskgEvent.__table_args__
     index_names = [arg.name for arg in table_args if isinstance(arg, Index)]
@@ -80,7 +87,7 @@ def test_causal_run_schema_attributes() -> None:
 
     assert instance.cache_key == "hash_sig_99"
     assert instance.result_summary["p_value"] == 0.001
-    assert CausalRun.__tablename__ == "causal_runs"
+    assert _mapped_name(CausalRun) == "causal_runs"
 
     table_args = CausalRun.__table_args__
     index_names = [arg.name for arg in table_args if isinstance(arg, Index)]
@@ -97,7 +104,7 @@ def test_authz_outbox_schema_constraints() -> None:
     )
 
     assert instance.tenant_id == "t-1"
-    assert AuthzOutbox.__tablename__ == "authz_outbox"
+    assert _mapped_name(AuthzOutbox) == "authz_outbox"
 
     table_args = AuthzOutbox.__table_args__
 
@@ -130,7 +137,7 @@ def test_pipeline_execution_schema_constraints() -> None:
 
     assert instance.idempotency_key == "command:vision:infer"
     assert instance.lease_expires_at is now
-    assert PipelineExecution.__tablename__ == "pipeline_executions"
+    assert _mapped_name(PipelineExecution) == "pipeline_executions"
 
     table_args = PipelineExecution.__table_args__
     index_names = [arg.name for arg in table_args if isinstance(arg, Index)]
@@ -156,7 +163,7 @@ def test_entity_embedding_schema_attributes() -> None:
     assert instance.modality == "TEXT"
     assert len(instance.embedding) == 1024
     assert instance.metadata_["source"] == "transformer_v4"
-    assert EntityEmbedding.__tablename__ == "entity_embeddings"
+    assert _mapped_name(EntityEmbedding) == "entity_embeddings"
 
     table_args = EntityEmbedding.__table_args__
     index_names = [arg.name for arg in table_args if isinstance(arg, Index)]
@@ -197,7 +204,7 @@ def test_identity_prototype_retains_a_tenant_scoped_vector() -> None:
 
     assert len(prototype.embedding) == 1024
     assert prototype.licorne_identity_id == 42
-    assert IdentityPrototype.__tablename__ == "identity_prototypes"
+    assert _mapped_name(IdentityPrototype) == "identity_prototypes"
     assert "identity_prototypes" in Base.metadata.tables
 
 

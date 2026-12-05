@@ -26,6 +26,7 @@ use tokio::sync::Semaphore;
 use tracing::Instrument as _;
 
 const PIXEL: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+const MAX_ACTIVE_CAPTURES: u16 = 32;
 
 struct Collector {
     http: Client,
@@ -34,6 +35,21 @@ struct Collector {
     cloudflare: bool,
     capacity: Arc<Semaphore>,
     outcomes: Counter<u64>,
+}
+
+impl Collector {
+    /// Waits for every admitted capture after the HTTP server stops admitting
+    /// work.
+    async fn drain(&self) -> bool {
+        matches!(
+            tokio::time::timeout(
+                Duration::from_secs(4),
+                self.capacity.acquire_many(u32::from(MAX_ACTIVE_CAPTURES)),
+            )
+            .await,
+            Ok(Ok(_))
+        )
+    }
 }
 
 #[derive(Serialize)]
@@ -184,7 +200,7 @@ async fn main() -> Result<()> {
         sink,
         key,
         cloudflare,
-        capacity: Arc::new(Semaphore::new(32)),
+        capacity: Arc::new(Semaphore::new(usize::from(MAX_ACTIVE_CAPTURES))),
         outcomes: telemetry
             .meter()
             .u64_counter("utils.email.opening_capture")
@@ -201,16 +217,10 @@ async fn main() -> Result<()> {
     )
     .with_graceful_shutdown(shutdown())
     .await;
-    match tokio::time::timeout(
-        Duration::from_secs(4),
-        collector.capacity.acquire_many(32),
-    )
-    .await
-    {
-        Ok(Ok(permit)) => drop(permit),
-        _ => tracing::warn!(event = "utils.tracker.capture_drain_incomplete"),
+    if !collector.drain().await {
+        tracing::warn!(event = "utils.tracker.capture_drain_incomplete");
     }
-    telemetry.shutdown()?;
+    telemetry.shutdown_async().await?;
     result.context("Tracker server stopped")
 }
 
@@ -234,6 +244,8 @@ async fn shutdown() {
 
 #[cfg(test)]
 mod tests {
+    use std::task::Poll;
+
     use tower::ServiceExt as _;
 
     use super::*;
@@ -345,6 +357,109 @@ mod tests {
         )
         .await??;
         drop(permit);
+        server.abort();
+        match server.await {
+            Err(error) if error.is_cancelled() => Ok(()),
+            result => {
+                result??;
+                Ok(())
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn saturated_captures_preserve_pixels_and_drain_admitted_work()
+    -> Result<()> {
+        async fn assert_pixel(app: &Router, ordinal: u16) -> Result<()> {
+            let mut request = Request::builder()
+                .uri(format!("/email/open/{ordinal:064x}.gif"))
+                .body(Body::empty())?;
+            request
+                .extensions_mut()
+                .insert(ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>()?));
+            let response = app.clone().oneshot(request).await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 1024)
+                    .await?
+                    .as_ref(),
+                PIXEL
+            );
+            Ok(())
+        }
+
+        let releases = Arc::new(Semaphore::new(0));
+        let (reported, mut received) = tokio::sync::mpsc::channel(33);
+        let sink = Router::new().route(
+            "/tracking/open",
+            axum::routing::post({
+                let releases = Arc::clone(&releases);
+                move || {
+                    let reported = reported.clone();
+                    let releases = Arc::clone(&releases);
+                    async move {
+                        if reported.send(()).await.is_err() {
+                            return StatusCode::SERVICE_UNAVAILABLE;
+                        }
+                        match releases.acquire_owned().await {
+                            Ok(permit) => {
+                                permit.forget();
+                                StatusCode::OK
+                            },
+                            Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let server =
+            tokio::spawn(async move { axum::serve(listener, sink).await });
+        let collector = Arc::new(Collector {
+            http: Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(8))
+                .build()?,
+            sink: Url::parse(&format!("http://{address}/tracking/open"))?,
+            key: SecretString::from("capture-only".repeat(4)),
+            cloudflare: false,
+            capacity: Arc::new(Semaphore::new(usize::from(
+                MAX_ACTIVE_CAPTURES,
+            ))),
+            outcomes: opentelemetry::global::meter("test")
+                .u64_counter("capture")
+                .build(),
+        });
+        let app = router(Arc::clone(&collector));
+
+        for ordinal in 0..32 {
+            assert_pixel(&app, ordinal).await?;
+        }
+        tokio::time::timeout(Duration::from_secs(4), async {
+            for _ in 0..32 {
+                received.recv().await.context("Missing admitted capture")?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        assert_eq!(collector.capacity.available_permits(), 0);
+        assert_pixel(&app, 32).await?;
+
+        let drain = collector.drain();
+        tokio::pin!(drain);
+        std::future::poll_fn(|context| {
+            assert!(drain.as_mut().poll(context).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        releases.add_permits(32);
+        assert!(drain.await);
+        assert!(matches!(
+            received.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+
         server.abort();
         match server.await {
             Err(error) if error.is_cancelled() => Ok(()),

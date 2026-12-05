@@ -23,8 +23,7 @@ py_test(
     legacy_create_init = False,
     deps = [
         "//platform/ontology/src/galadril_ontology",
-        "//platform/vision/src/galadril_vision/connectors/version",
-        "@pip//cloudpickle",
+        "@pip//cloudpickle",  # keep: Ray serializer imported by name at runtime
         "@pip//pytest",
     ],
 )

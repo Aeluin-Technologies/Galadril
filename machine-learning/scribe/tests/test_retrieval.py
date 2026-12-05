@@ -3,11 +3,14 @@
 import base64
 import hashlib
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
+from typing import Literal
 
 import pytest
-from eru.documents import ExtractionPolicy, Projection
+from eru.documents import Entity, ExtractionPolicy, Projection
 from galadril_scribe.retrieval import (
     Fact,
     Passage,
@@ -17,14 +20,33 @@ from galadril_scribe.retrieval import (
 from galadril_scribe.retrieval_contracts import (
     EmbeddedTexts,
     EmbedTexts,
+    FactCandidate,
     ParseDocument,
     RankPassages,
+    Recognition,
     RecognizedFacts,
     RecognizeFacts,
 )
 from galadril_scribe.retrieval_runtime import DocumentRuntime
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.profiles import ModelProfile
+
+
+class _KnowledgeFixture:
+    """Fail if a test invokes a knowledge operation it did not provide."""
+
+    async def entities(
+        self, text: str, policy: ExtractionPolicy | None = None
+    ) -> tuple[Entity, ...]:
+        raise AssertionError("Entity proposals were not requested")
+
+    async def extract(
+        self, text: str, policy: ExtractionPolicy | None = None
+    ) -> Projection:
+        raise AssertionError("Extraction was not requested")
+
+    async def recognize(self, request: RecognizeFacts) -> RecognizedFacts:
+        raise AssertionError("Recognition was not requested")
 
 
 @pytest.mark.anyio
@@ -89,26 +111,22 @@ def test_recognition_anchors_distinctive_names_without_matching_substrings() -> 
     request = RecognizeFacts(
         query="Where does Alice work?",
         facts=(
-            {
-                "passage_id": "a" * 64,
-                "ordinal": 0,
-                "fact": {
-                    "subject": "Alice",
-                    "predicate": "works at",
-                    "object": "Laboratory",
-                },
-                "similarity": 0.8,
-            },
-            {
-                "passage_id": "b" * 64,
-                "ordinal": 0,
-                "fact": {
-                    "subject": "Malice",
-                    "predicate": "works at",
-                    "object": "Laboratory",
-                },
-                "similarity": 0.8,
-            },
+            FactCandidate(
+                passage_id="a" * 64,
+                ordinal=0,
+                fact=Fact(
+                    subject="Alice", predicate="works at", object="Laboratory"
+                ),
+                similarity=0.8,
+            ),
+            FactCandidate(
+                passage_id="b" * 64,
+                ordinal=0,
+                fact=Fact(
+                    subject="Malice", predicate="works at", object="Laboratory"
+                ),
+                similarity=0.8,
+            ),
         ),
     )
     assert anchored_indices(request) == (0,)
@@ -122,7 +140,7 @@ async def test_local_extraction_precedes_chat_and_rejected_relations_are_visible
     from eru.documents import Fact as EruFact
     from galadril_scribe.retrieval_contracts import ExtractFacts, ExtractPassage
 
-    class Knowledge:
+    class Knowledge(_KnowledgeFixture):
         async def extract(
             self, text: str, policy: ExtractionPolicy | None = None
         ) -> Projection:
@@ -157,7 +175,7 @@ async def test_local_extraction_failure_returns_partial_evidence_without_failing
 ):
     from galadril_scribe.retrieval_contracts import ExtractFacts, ExtractPassage
 
-    class Knowledge:
+    class Knowledge(_KnowledgeFixture):
         async def extract(
             self, text: str, policy: ExtractionPolicy | None = None
         ) -> Projection:
@@ -251,8 +269,9 @@ def test_remote_relation_extraction_is_enabled_by_default_and_can_be_disabled(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("fails_while_draining", [False, True])
 async def test_cancelled_native_extraction_retains_admission_until_worker_stops(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fails_while_draining: bool
 ) -> None:
     import asyncio
     import threading
@@ -271,6 +290,10 @@ async def test_cancelled_native_extraction_retains_admission_until_worker_stops(
         loop.call_soon_threadsafe(started.set)
         if not release.wait(timeout=5):
             raise RuntimeError("Native test worker was not released")
+        if fails_while_draining and text == "first":
+            raise RuntimeError(
+                "Synthetic native extraction failure after cancellation"
+            )
         return Projection(facts=(), candidates=0, rejected=0)
 
     monkeypatch.setattr(LocalEru, "_extract", blocking)
@@ -421,12 +444,12 @@ async def test_hipporag_recognition_and_local_reranking_keep_source_identifiers(
             passages=passages,
             strategy="hipporag2",
             facts=(
-                {
-                    "passage_id": first,
-                    "ordinal": 0,
-                    "fact": passages[0].facts[0],
-                    "similarity": 0.9,
-                },
+                FactCandidate(
+                    passage_id=first,
+                    ordinal=0,
+                    fact=passages[0].facts[0],
+                    similarity=0.9,
+                ),
             ),
         )
     )
@@ -617,6 +640,33 @@ async def test_pdf_parser_preserves_native_text_and_uses_local_ocr_for_visual_pa
 
 
 @pytest.mark.anyio
+async def test_pdf_scan_encodes_a_bounded_rgb_image_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    from galadril_scribe.retrieval_models import PdfParser
+    from PIL import Image
+
+    decode = Image.open
+
+    class Ocr:
+        def read(self, image: bytes) -> str:
+            with decode(io.BytesIO(image), formats=("PNG",)) as normalized:
+                assert normalized.size == (400, 400)
+                assert normalized.mode == "RGB"
+                assert normalized.getpixel((0, 0)) == (255, 255, 255)
+            return "Visual evidence"
+
+    def unexpected_decode(*_args: object, **_kwargs: object) -> Image.Image:
+        pytest.fail("The native rendering must go directly to the OCR adapter")
+
+    monkeypatch.setattr(Image, "open", unexpected_decode)
+    units = await PdfParser(ocr=Ocr()).parse(_text_pdf(""), "application/pdf")
+    assert units[0].text == "Visual evidence"
+
+
+@pytest.mark.anyio
 async def test_index_parser_accepts_the_library_upload_size_without_unbounded_text() -> (
     None
 ):
@@ -693,40 +743,149 @@ def test_rank_fusion_is_deterministic_without_comparing_incompatible_scores() ->
 
 
 @pytest.mark.anyio
-async def test_cancelled_ocr_retains_admission_until_native_work_finishes() -> (
-    None
-):
+@pytest.mark.parametrize(
+    ("cancel_count", "native_error"), [(2, False), (1, True)]
+)
+async def test_cancelled_ocr_retains_admission_until_native_work_finishes(
+    cancel_count: int, native_error: bool
+) -> None:
     import asyncio
     import io
     import threading
 
+    import httpx
+    from fastapi import FastAPI
+    from galadril_scribe.retrieval_api import install_documents
     from galadril_scribe.retrieval_models import PdfParser
     from PIL import Image
 
-    started = threading.Event()
+    started = threading.Semaphore(0)
     finish = threading.Event()
 
     class Ocr:
         def read(self, image: bytes) -> str:
-            started.set()
+            started.release()
             if not finish.wait(timeout=5):
                 raise RuntimeError("Native OCR was not released")
+            if native_error:
+                raise ValueError("Synthetic OCR failure")
             return "Evidence"
 
     content = io.BytesIO()
     Image.new("RGB", (20, 20), "white").save(content, format="PNG")
-    worker = asyncio.create_task(
-        PdfParser(ocr=Ocr()).parse(content.getvalue(), "image/png")
-    )
-    try:
-        assert await asyncio.to_thread(started.wait, 2)
-        worker.cancel()
-        await asyncio.sleep(0.01)
-        assert not worker.done()
-    finally:
-        finish.set()
+    payload = {
+        "mime": "image/png",
+        "content": base64.b64encode(content.getvalue()).decode(),
+        "checksum": hashlib.sha256(content.getvalue()).hexdigest(),
+    }
+
+    app = FastAPI()
+    install_documents(app, DocumentRuntime(parser=PdfParser(ocr=Ocr())))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://scribe"
+    ) as client:
+        cancelled = asyncio.create_task(
+            client.post("/documents/parse", json=payload)
+        )
+        active = asyncio.create_task(
+            client.post("/documents/parse", json=payload)
+        )
+        try:
+            for _ in range(2):
+                assert await asyncio.to_thread(started.acquire, True, 2)
+            for _ in range(cancel_count):
+                cancelled.cancel()
+                await asyncio.sleep(0)
+            done, _ = await asyncio.wait((cancelled,), timeout=0.01)
+            assert not done
+            response = await client.post("/documents/parse", json=payload)
+            assert response.status_code == 429
+        finally:
+            finish.set()
+            admitted = await active
         with pytest.raises(asyncio.CancelledError):
-            await worker
+            await cancelled
+        assert admitted.status_code == (503 if native_error else 200)
+
+
+@pytest.mark.anyio
+async def test_ocr_rejects_an_image_under_the_wrong_declared_mime() -> None:
+    import io
+
+    from galadril_scribe.retrieval_models import PdfParser
+    from PIL import Image
+
+    class Ocr:
+        def read(self, image: bytes) -> str:
+            pytest.fail("A mismatched image format must never reach OCR")
+
+    with io.BytesIO() as content:
+        Image.new("RGB", (20, 20), "white").save(content, format="JPEG")
+        with pytest.raises(ValueError, match="Image decoding rejected"):
+            await PdfParser(ocr=Ocr()).parse(content.getvalue(), "image/png")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("invalid", ["invalid!", "à"])
+async def test_invalid_visual_embedding_encoding_never_loads_weights(
+    monkeypatch: pytest.MonkeyPatch, invalid: str
+) -> None:
+    from galadril_inference.models.embedding.qwen_vl import (
+        Qwen3VLEmbeddingModel,
+    )
+    from galadril_scribe.retrieval_models import LocalEmbeddings
+
+    def unexpected_load(_model: Qwen3VLEmbeddingModel, _path: str) -> None:
+        pytest.fail("Invalid visual input must never load embedding weights")
+
+    monkeypatch.setattr(Qwen3VLEmbeddingModel, "load", unexpected_load)
+    with pytest.raises(ValueError, match="Invalid visual embedding encoding"):
+        await LocalEmbeddings("unused").embed(
+            EmbedTexts(texts=("document", "image"), images=(None, invalid))
+        )
+
+
+@pytest.mark.anyio
+async def test_local_embeddings_preserve_sparse_image_alignment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    from galadril_inference.models.embedding.qwen_vl import (
+        Qwen3VLEmbeddingModel,
+    )
+    from galadril_scribe.retrieval_models import LocalEmbeddings
+    from PIL import Image
+
+    seen: list[tuple[str, bytes | None]] = []
+
+    def use_fixture_weights(_model: Qwen3VLEmbeddingModel, _path: str) -> None:
+        """Keep the test independent of downloaded weights."""
+
+    def record(
+        _model: Qwen3VLEmbeddingModel,
+        text: str,
+        *,
+        query: bool,
+        image: bytes | None,
+    ) -> tuple[float, ...]:
+        assert not query
+        seen.append((text, image))
+        return (1.0, 0.0)
+
+    monkeypatch.setattr(Qwen3VLEmbeddingModel, "load", use_fixture_weights)
+    monkeypatch.setattr(Qwen3VLEmbeddingModel, "embed", record)
+    with io.BytesIO() as content:
+        Image.new("RGB", (20, 20), "white").save(content, format="PNG")
+        image = content.getvalue()
+    result = await LocalEmbeddings("unused").embed(
+        EmbedTexts(
+            texts=("before", "image", "after"),
+            images=(None, base64.b64encode(image).decode(), None),
+        )
+    )
+    assert seen == [("before", None), ("image", image), ("after", None)]
+    assert result.vectors == ((1.0, 0.0),) * 3
 
 
 @pytest.mark.anyio
@@ -761,6 +920,24 @@ async def test_bundled_cpu_ocr_extracts_text_from_visual_documents(
     assert {unit.page for unit in units} == {1}
 
 
+def test_native_ocr_accepts_detection_without_recognized_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from galadril_scribe.retrieval_ocr import LocalOcr
+    from rapidocr.ch_ppocr_det import TextDetOutput
+
+    class DetectionOnly:
+        def __init__(self, *, params: dict[str, int]) -> None:
+            assert params["EngineConfig.onnxruntime.inter_op_num_threads"] == 1
+
+        def __call__(self, image: bytes, **_options: bool) -> TextDetOutput:
+            assert image == b"synthetic-image"
+            return TextDetOutput()
+
+    monkeypatch.setattr("rapidocr.RapidOCR", DetectionOnly)
+    assert LocalOcr().read(b"synthetic-image") == ""
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))
 
@@ -772,7 +949,7 @@ async def test_remote_relations_survive_failed_local_entity_proposals() -> None:
     from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
     from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-    class Knowledge:
+    class Knowledge(_KnowledgeFixture):
         async def entities(
             self, text: str, policy: ExtractionPolicy | None = None
         ) -> tuple[Entity, ...]:
@@ -844,7 +1021,7 @@ async def test_slow_entity_proposals_do_not_block_remote_relations_or_queue_work
     release = asyncio.Event()
     calls: list[str] = []
 
-    class Knowledge:
+    class Knowledge(_KnowledgeFixture):
         async def entities(
             self, text: str, policy: ExtractionPolicy | None = None
         ) -> tuple[Entity, ...]:
@@ -916,15 +1093,35 @@ def test_visual_embedding_batches_reject_misaligned_and_query_images() -> None:
 
 @pytest.mark.anyio
 async def test_visual_vectors_are_not_reused_as_text_only_memory() -> None:
+    document_inputs: list[tuple[str, ...]] = []
+
     class Embedder:
         async def embed(self, request: EmbedTexts) -> EmbeddedTexts:
-            return EmbeddedTexts(profile_id="a" * 64, vectors=((1.0, 0.0),))
+            if not request.query and not request.images:
+                document_inputs.append(request.texts)
+            return EmbeddedTexts(
+                profile_id="a" * 64, vectors=((1.0, 0.0),) * len(request.texts)
+            )
 
     runtime = DocumentRuntime(embedder=Embedder())
-    await runtime.embed(EmbedTexts(texts=("P",), images=("aGVsbG8=",)))
-    assert not runtime._memory_vectors
-    await runtime.embed(EmbedTexts(texts=("P",)))
-    assert ("a" * 64, "P") in runtime._memory_vectors
+    evidence = "Synthetic evidence"
+    ranking = RankPassages(
+        query="What evidence was presented?",
+        passages=(Passage(id="a" * 64, text=evidence),),
+        strategy="hipporag2",
+        recognized=Recognition(),
+    )
+    try:
+        await runtime.embed(EmbedTexts(texts=(evidence,), images=("aGVsbG8=",)))
+        first = await runtime.rank(ranking)
+        assert first.engine == "hipporag2-official"
+        assert document_inputs == [(evidence,)]
+
+        second = await runtime.rank(ranking)
+        assert second.engine == "hipporag2-official"
+        assert document_inputs == [(evidence,)]
+    finally:
+        await runtime.close()
 
 
 @pytest.mark.anyio
@@ -980,7 +1177,9 @@ async def test_embedding_api_accepts_bounded_visual_payloads_larger_than_text_bu
 @pytest.mark.anyio
 @pytest.mark.parametrize("mime", ["text/plain", "application/pdf"])
 async def test_private_parse_indexes_only_projected_text(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mime: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    mime: Literal["text/plain", "application/pdf"],
 ) -> None:
     from galadril_scribe.private_context import PrivateContextProcessor
     from galadril_scribe.redaction import RedactionRuntime
@@ -1030,6 +1229,142 @@ async def test_private_parse_indexes_only_projected_text(
         if pdf
         else [("M. T. conteste le refus.", None)]
     )
+
+
+_PRIVATE_WORKER_HARNESS = """
+import contextlib
+import resource
+import sys
+from types import ModuleType
+
+from galadril_scribe.private_worker import main
+
+def one_thread(count):
+    assert count == 1
+
+class FixtureModel:
+    @classmethod
+    def from_pretrained(cls, directory, **options):
+        assert options == {
+            "local_files_only": True, "map_location": "cpu",
+            "strict": True, "low_cpu_mem_usage": True,
+        }
+        assert resource.getrlimit(resource.RLIMIT_CORE) == (0, 0)
+        assert resource.getrlimit(resource.RLIMIT_CPU)[0] <= 100
+        assert resource.getrlimit(resource.RLIMIT_AS)[0] <= 5 * 1024**3
+        print("fixture model loaded")
+        return cls()
+
+    def eval(self):
+        return self
+
+    def predict_entities(self, text, labels, *, threshold):
+        assert resource.getrlimit(resource.RLIMIT_FSIZE) == (0, 0)
+        assert labels == ["person"] and threshold == 0.7
+        assert text.startswith("Marie Testot")
+        prediction = {"start": 0, "end": 12, "text": "Marie Testot",
+                      "label": "person", "score": 0.9}
+        if sys.argv[1] == "wrong-label":
+            prediction["label"] = "location"
+        elif sys.argv[1] == "stale-span":
+            prediction["text"] = "Anne Dupont"
+        elif sys.argv[1] == "boolean-offset":
+            prediction["start"] = False
+        return [prediction]
+
+gliner = ModuleType("gliner")
+gliner.GLiNER = FixtureModel
+sys.modules["gliner"] = gliner
+torch = ModuleType("torch")
+torch.set_num_threads = one_thread
+torch.set_num_interop_threads = one_thread
+torch.inference_mode = contextlib.nullcontext
+sys.modules["torch"] = torch
+
+if sys.argv[1] == "exhausted":
+    def unexpected_pdf(_data):
+        print("PDF parser entered after exhausting the text budget")
+        raise AssertionError
+
+    pdfium = ModuleType("pypdfium2")
+    pdfium.PdfDocument = unexpected_pdf
+    sys.modules["pypdfium2"] = pdfium
+
+main()
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="Uses real Linux resource limits"
+)
+@pytest.mark.parametrize(
+    "detector",
+    ["valid", "wrong-label", "stale-span", "boolean-offset", "exhausted"],
+)
+def test_private_worker_projects_only_provenanced_spans(
+    tmp_path: Path, detector: str
+) -> None:
+    original = "Marie Testot lit le dossier."
+    batch = [("text", original)]
+    if detector == "exhausted":
+        batch = [("text", "a" * 65536)] * 3 + [
+            ("pdf", base64.b64encode(_text_pdf()).decode())
+        ]
+    completed = subprocess.run(
+        [sys.executable, "-c", _PRIVATE_WORKER_HARNESS, detector],
+        cwd=tmp_path,
+        input=json.dumps(batch).encode(),
+        capture_output=True,
+        check=False,
+        timeout=10,
+        env={
+            "PATH": os.defpath,
+            "PYTHONPATH": os.pathsep.join(
+                path for path in sys.path if os.path.isabs(path)
+            ),
+            "PYTHONSAFEPATH": "1",
+        },
+    )
+    assert original.encode() not in completed.stdout + completed.stderr
+    assert completed.stderr.strip() == b"fixture model loaded"
+    if detector == "valid":
+        assert completed.returncode == 0
+        assert completed.stdout == b'["M. T. lit le dossier."]'
+    else:
+        assert completed.returncode == 1
+        assert not completed.stdout
+
+
+def test_private_worker_reads_admitted_pdf_text_within_the_batch_budget() -> (
+    None
+):
+    from galadril_scribe.private_worker import read_private_sources
+
+    encoded = base64.b64encode(_text_pdf()).decode()
+    assert read_private_sources(
+        (("text", "Cover sheet"), ("pdf", encoded))
+    ) == [
+        "Cover sheet",
+        "Evidence about Lorraine",
+    ]
+
+    with pytest.raises(ValueError, match="Private PDF text limit"):
+        read_private_sources(
+            (
+                ("text", "a" * 65536),
+                ("text", "a" * 65536),
+                ("text", "b" * (65536 - 8)),
+                ("pdf", encoded),
+            )
+        )
+    with pytest.raises(ValueError, match="Private PDF exceeds limits"):
+        read_private_sources(
+            (("pdf", base64.b64encode(b"Not a PDF").decode()),)
+        )
+    with pytest.raises(ValueError, match="requires a readable text layer"):
+        read_private_sources(
+            (("pdf", base64.b64encode(_text_pdf("")).decode()),)
+        )
 
 
 def test_private_projection_masks_contact_and_abbreviated_names() -> None:

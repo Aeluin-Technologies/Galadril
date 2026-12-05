@@ -3,11 +3,16 @@
 import base64
 import json
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import httpx
 import psycopg
-from assertions import eventually, require_mapping, require_sequence
+from assertions import (
+    eventually,
+    require_json_object,
+    require_mapping,
+    require_sequence,
+)
 from clients import (
     OUTSIDER_ID,
     POSTGRES_DSN,
@@ -22,16 +27,26 @@ from clients import (
 )
 from pengolo_browser import exercise_pengolo_browser
 from pengolo_library import (
-    _mutation,
-    _mutation_document,
-    _object,
-    _object_mutation,
-    _text,
-    _upload,
+    execute_pengolo_mutation,
+    execute_pengolo_object_mutation,
+    pengolo_mutation_document,
+    upload_pengolo_file,
 )
+
+PENGOLO_DENIAL_TENANTS = ("isolated_e2e_tenant", "other_tenant")
 
 # Shared requests still need detached Scribe execution after the send acknowledgement.
 _SHARED_GENERATION_TIMEOUT_SECONDS = 180.0
+
+
+def _pengolo_object(value: object) -> dict[str, object]:
+    return require_mapping(value, "Pengolo object")
+
+
+def _text(value: Mapping[str, object], key: str) -> str:
+    result = value.get(key)
+    assert isinstance(result, str) and result, f"Pengolo {key} must be text"
+    return result
 
 
 async def _denied(
@@ -44,12 +59,13 @@ async def _denied(
 ) -> None:
     result = await gateway.request(
         authenticated_token(actor, tenant_id=tenant),
-        _mutation_document(field),
+        pengolo_mutation_document(field),
         {"input": value},
     )
     assert result.status_code == 200
     errors = require_sequence(
-        require_mapping(result.json(), "GraphQL denial").get("errors"), "errors"
+        require_json_object(result.content, "GraphQL denial").get("errors"),
+        "errors",
     )
     assert len(errors) == 1
     error = require_mapping(errors[0], "denied field")
@@ -60,7 +76,7 @@ async def _denied(
     )
 
 
-async def _invalid_input(
+async def require_invalid_pengolo_input(
     gateway: GatewayClient,
     field: str,
     value: Mapping[str, object],
@@ -69,11 +85,13 @@ async def _invalid_input(
     """Requires schema rejection rather than accepting an unrelated denial."""
     response = await gateway.request(
         authenticated_token(UPLOADER_ID),
-        _mutation_document(field),
+        pengolo_mutation_document(field),
         {"input": value},
     )
     assert response.status_code == 400
-    payload = require_mapping(response.json(), "GraphQL validation response")
+    payload = require_json_object(
+        response.content, "GraphQL validation response"
+    )
     assert payload.get("data") is None
     errors = require_sequence(payload.get("errors"), "validation errors")
     assert len(errors) == 1
@@ -82,13 +100,14 @@ async def _invalid_input(
     assert f'In field "{unknown_field}": Unknown field' in message
 
 
-async def _events(
+async def read_pengolo_events(
     gateway: GatewayClient,
     identifier: str,
     *,
     actor: str = UPLOADER_ID,
     temporary: bool = False,
 ) -> dict[str, object]:
+    """Read bounded replay pages using the initiating actor and selected scope."""
     token = authenticated_token(actor)
     events: list[object] = []
     after = 0
@@ -98,16 +117,15 @@ async def _events(
             "query Events($id:String!, $after:Int!, $temporary:Boolean!) { pengoloEvents(generationId:$id, after:$after, temporary:$temporary) { generationId status events { sequence kind content } message { id role text fileIds status } chatRevision chatUpdatedAt } }",
             {"id": identifier, "after": after, "temporary": temporary},
         )
-        page = _object(result.get("pengoloEvents"))
+        page = _pengolo_object(result.get("pengoloEvents"))
         batch = require_sequence(page.get("events"), "Pengolo events")
         events.extend(batch)
-        if len(batch) < 64 or page.get("status") in {
+        if len(batch) < 64 or page.get("status") in (
             "completed",
             "failed",
             "cancelled",
-        }:
-            page["events"] = events
-            return page
+        ):
+            return {**page, "events": events}
         sequence = require_mapping(batch[-1], "last Pengolo event").get(
             "sequence"
         )
@@ -124,30 +142,44 @@ class GenerationFailure(RuntimeError):
     """A terminal generation cannot recover through further polling."""
 
 
-async def _completed(
+async def completed_pengolo_generation(
     gateway: GatewayClient,
     identifier: str,
     *,
     actor: str = UPLOADER_ID,
     temporary: bool = False,
 ) -> dict[str, object]:
-    page = await _events(gateway, identifier, actor=actor, temporary=temporary)
+    """Return completed output and distinguish pending from terminal failure."""
+    page = await read_pengolo_events(
+        gateway, identifier, actor=actor, temporary=temporary
+    )
     status = page.get("status")
     if status == "completed":
         return page
     count = len(require_sequence(page.get("events"), "Pengolo events"))
-    if status in {"failed", "cancelled"}:
+    if status in ("failed", "cancelled"):
         raise GenerationFailure(
             f"Pengolo generation {status} after {count} events"
         )
-    if status in {"pending", "running"}:
+    if status in ("pending", "running"):
         raise RuntimeError(f"Pengolo generation {status}, events={count}")
     raise GenerationFailure("Pengolo returned an unknown generation status")
 
 
-def _graph_unavailable(page: Mapping[str, object]) -> bool | None:
+def _generation_answer(events: Sequence[object]) -> dict[str, object]:
+    fragments: list[str] = []
+    for item in events:
+        event = require_mapping(item, "Pengolo event")
+        if event.get("kind") == "content":
+            content = event.get("content")
+            assert isinstance(content, str), "Pengolo content must be text"
+            fragments.append(content)
+    return require_json_object("".join(fragments), "Pengolo generation answer")
+
+
+def require_graph_unavailable(page: Mapping[str, object]) -> bool | None:
     """Requires graceful recovery without forwarding denied graph evidence."""
-    assert page.get("status") not in {"failed", "cancelled"}, (
+    assert page.get("status") not in ("failed", "cancelled"), (
         "An unavailable graph must not abort the conversation"
     )
     if page.get("status") != "completed":
@@ -158,20 +190,11 @@ def _graph_unavailable(page: Mapping[str, object]) -> bool | None:
     ]
     assert any(
         event.get("kind") == "activity"
-        and json.loads(_text(event, "content"))
+        and require_json_object(_text(event, "content"), "Pengolo activity")
         == {"type": "warning", "source": "graph"}
         for event in events
     ), "An unavailable private graph must produce an explicit warning"
-    answer = require_mapping(
-        json.loads(
-            "".join(
-                _text(event, "content")
-                for event in events
-                if event.get("kind") == "content"
-            )
-        ),
-        "fixture answer",
-    )
+    answer = _generation_answer(events)
     fixture = require_mapping(answer.get("_fixture"), "model evidence receipt")
     assert fixture.get("graph_context_received") is False, (
         "Project membership must not grant private graph access"
@@ -210,7 +233,9 @@ async def _exercise_project_permissions(
         authenticated_token(UPLOADER_ID),
         "query { pengoloIdentity { version } }",
     )
-    project = await _object_mutation(gateway, "savePengoloProject", settings)
+    project = await execute_pengolo_object_mutation(
+        gateway, "savePengoloProject", settings
+    )
     settings.update(id=_text(project, "id"), revision=project.get("revision"))
     identity_after = await gateway.execute(
         authenticated_token(UPLOADER_ID),
@@ -225,18 +250,18 @@ async def _exercise_project_permissions(
         {**settings, "roles": ["pengolo_reader"]},
     )
     await _denied(gateway, "savePengoloProject", settings, actor=OUTSIDER_ID)
-    renamed = await _object_mutation(
+    renamed = await execute_pengolo_object_mutation(
         gateway,
         "savePengoloProject",
         {**settings, "name": "Renamed investigation"},
     )
     await _denied(gateway, "savePengoloProject", settings)
-    promoted = await _object_mutation(
+    promoted = await execute_pengolo_object_mutation(
         gateway,
         "savePengoloProject",
         {**settings, "revision": renamed.get("revision"), "roles": [lead]},
     )
-    assert _object(promoted.get("data")).get("roles") == [lead]
+    assert _pengolo_object(promoted.get("data")).get("roles") == [lead]
     visible = await gateway.execute(
         authenticated_token(OUTSIDER_ID), "query { pengoloProjects { id } }"
     )
@@ -258,7 +283,12 @@ async def _exercise_project_permissions(
         "deletePengoloProject",
         {**deletion, "revision": project.get("revision")},
     )
-    assert await _mutation(gateway, "deletePengoloProject", deletion) is True
+    assert (
+        await execute_pengolo_mutation(
+            gateway, "deletePengoloProject", deletion
+        )
+        is True
+    )
     for actor in (UPLOADER_ID, OUTSIDER_ID):
         remaining = await gateway.execute(
             authenticated_token(actor), "query { pengoloProjects { id } }"
@@ -285,14 +315,15 @@ async def _exercise_private_specialist_send(gateway: GatewayClient) -> None:
     )
     agents = require_sequence(available.get("pengoloAgents"), "specialists")
     specialist = next(
-        _object(item)
+        _pengolo_object(item)
         for item in agents
         if "law.skill.jurisprudence"
         in require_sequence(
-            _object(_object(item).get("data")).get("skillIds"), "skills"
+            _pengolo_object(_pengolo_object(item).get("data")).get("skillIds"),
+            "skills",
         )
     )
-    project = await _object_mutation(
+    project = await execute_pengolo_object_mutation(
         gateway,
         "savePengoloProject",
         {
@@ -305,7 +336,7 @@ async def _exercise_private_specialist_send(gateway: GatewayClient) -> None:
             "executionContext": "law.administratif",
         },
     )
-    result = await _object_mutation(
+    result = await execute_pengolo_object_mutation(
         gateway,
         "sendPengolo",
         {
@@ -324,9 +355,9 @@ async def _exercise_private_specialist_send(gateway: GatewayClient) -> None:
             ),
         },
     )
-    generation = _text(_object(result.get("generation")), "id")
+    generation = _text(_pengolo_object(result.get("generation")), "id")
     await eventually(
-        lambda: _completed(gateway, generation),
+        lambda: completed_pengolo_generation(gateway, generation),
         timeout_seconds=60,
         description="private specialist with a delegated MCP selected",
         abort_on=(GenerationFailure,),
@@ -346,7 +377,7 @@ async def exercise_pengolo(
         ),
         "personal preferences",
     )
-    saved_preferences = await _object_mutation(
+    saved_preferences = await execute_pengolo_object_mutation(
         gateway,
         "updatePengoloPreferences",
         {
@@ -369,7 +400,7 @@ async def exercise_pengolo(
             "instructions": "stale overwrite",
         },
     )
-    await _invalid_input(
+    await require_invalid_pengolo_input(
         gateway,
         "updatePengoloPreferences",
         {
@@ -379,7 +410,7 @@ async def exercise_pengolo(
         },
         "owner",
     )
-    final_preferences = await _object_mutation(
+    final_preferences = await execute_pengolo_object_mutation(
         gateway,
         "updatePengoloPreferences",
         {"revision": saved_preferences["revision"], "instructions": ""},
@@ -394,7 +425,7 @@ async def exercise_pengolo(
     revision = final_preferences["revision"]
     assert isinstance(revision, (int, float))
     assert (
-        await _mutation(
+        await execute_pengolo_mutation(
             gateway,
             "savePengoloDocumentProfile",
             {"revision": revision, **profile_fields},
@@ -429,7 +460,7 @@ async def exercise_pengolo(
         "models",
     )
     assert models == [{"alias": "fixture", "reasoningEfforts": ["medium"]}]
-    project = await _object_mutation(
+    project = await execute_pengolo_object_mutation(
         gateway,
         "savePengoloProject",
         {
@@ -442,7 +473,7 @@ async def exercise_pengolo(
         },
     )
     project_id = _text(project, "id")
-    personal = await _upload(gateway)
+    personal = await upload_pengolo_file(gateway)
     await _denied(
         gateway,
         "pengoloDownload",
@@ -473,7 +504,7 @@ async def exercise_pengolo(
             "contextMode": "personal",
         },
     )
-    for tenant in ("isolated_e2e_tenant", "other_tenant"):
+    for tenant in PENGOLO_DENIAL_TENANTS:
         await _denied(
             gateway,
             "pengoloDownload",
@@ -486,16 +517,18 @@ async def exercise_pengolo(
             {"id": _text(personal, "id")},
             tenant=tenant,
         )
-    duplicate = await _upload(gateway)
+    duplicate = await upload_pengolo_file(gateway)
     assert _text(duplicate, "id") != _text(personal, "id")
-    assert _object(duplicate.get("data")).get("name") == "evidence (1).txt"
     assert (
-        await _object_mutation(
+        _pengolo_object(duplicate.get("data")).get("name") == "evidence (1).txt"
+    )
+    assert (
+        await execute_pengolo_object_mutation(
             gateway, "finishPengoloUpload", {"id": _text(duplicate, "id")}
         )
         == duplicate
     )
-    project_file = await _upload(gateway, project=project_id)
+    project_file = await upload_pengolo_file(gateway, project=project_id)
     operation = (
         'mutation { administration { createRole(roleName:"pengolo_reader") } }'
     )
@@ -507,7 +540,7 @@ async def exercise_pengolo(
         raise AssertionError("Ordinary project owners cannot create roles")
     await gateway.execute(administrator_token, operation)
     await _exercise_project_permissions(gateway, administrator_token)
-    shared = await _object_mutation(
+    shared = await execute_pengolo_object_mutation(
         gateway,
         "savePengoloProject",
         {
@@ -519,7 +552,9 @@ async def exercise_pengolo(
             "contextMode": "project",
         },
     )
-    shared_file = await _upload(gateway, project=_text(shared, "id"))
+    shared_file = await upload_pengolo_file(
+        gateway, project=_text(shared, "id")
+    )
     await _denied(
         gateway,
         "pengoloDownload",
@@ -549,7 +584,7 @@ async def exercise_pengolo(
             "pengolo": True,
         }
     )
-    accessible = await _object_mutation(
+    accessible = await execute_pengolo_object_mutation(
         gateway,
         "sendPengolo",
         {
@@ -560,14 +595,16 @@ async def exercise_pengolo(
         },
         actor=OUTSIDER_ID,
     )
-    accessible_id = _text(_object(accessible.get("generation")), "id")
+    accessible_id = _text(_pengolo_object(accessible.get("generation")), "id")
     await eventually(
-        lambda: _completed(gateway, accessible_id, actor=OUTSIDER_ID),
+        lambda: completed_pengolo_generation(
+            gateway, accessible_id, actor=OUTSIDER_ID
+        ),
         timeout_seconds=_SHARED_GENERATION_TIMEOUT_SECONDS,
         description="shared project without private graph context",
         abort_on=(GenerationFailure, GraphQLOperationError),
     )
-    restricted = await _object_mutation(
+    restricted = await execute_pengolo_object_mutation(
         gateway,
         "sendPengolo",
         {
@@ -580,11 +617,11 @@ async def exercise_pengolo(
         actor=OUTSIDER_ID,
     )
 
-    restricted_id = _text(_object(restricted.get("generation")), "id")
+    restricted_id = _text(_pengolo_object(restricted.get("generation")), "id")
 
     async def graph_denied() -> bool | None:
-        return _graph_unavailable(
-            await _events(gateway, restricted_id, actor=OUTSIDER_ID)
+        return require_graph_unavailable(
+            await read_pengolo_events(gateway, restricted_id, actor=OUTSIDER_ID)
         )
 
     await eventually(
@@ -593,7 +630,7 @@ async def exercise_pengolo(
         description="independent private graph authorization",
         abort_on=(AssertionError,),
     )
-    download = await _object_mutation(
+    download = await execute_pengolo_object_mutation(
         gateway,
         "pengoloDownload",
         {"id": _text(shared_file, "id")},
@@ -644,7 +681,7 @@ async def exercise_pengolo(
             "checksum": base64.b64encode(bytes(32)).decode(),
         },
     )
-    await _invalid_input(
+    await require_invalid_pengolo_input(
         gateway,
         "beginPengoloUpload",
         {
@@ -668,7 +705,7 @@ async def exercise_pengolo(
         "modelAlias": "fixture",
         "graphContext": {"kind": "entity", "id": state.entity_id},
     }
-    await _invalid_input(
+    await require_invalid_pengolo_input(
         gateway,
         "sendPengolo",
         {**base, "reasoningEffort": "high"},
@@ -692,14 +729,14 @@ async def exercise_pengolo(
                 }
             },
         )
-        return bool(_object(result.get("documentSearch")).get("hits"))
+        return bool(_pengolo_object(result.get("documentSearch")).get("hits"))
 
     await eventually(
         searchable_library_file,
         timeout_seconds=60,
         description="personal file is discoverable through document_search",
     )
-    documents = await _object_mutation(
+    documents = await execute_pengolo_object_mutation(
         gateway,
         "sendPengolo",
         {
@@ -717,38 +754,29 @@ async def exercise_pengolo(
         },
     )
     document_page = await eventually(
-        lambda: _completed(
-            gateway, _text(_object(documents.get("generation")), "id")
+        lambda: completed_pengolo_generation(
+            gateway, _text(_pengolo_object(documents.get("generation")), "id")
         ),
         timeout_seconds=90,
         description="selected library file and direct attachment",
         abort_on=(GenerationFailure,),
     )
-    document_answer = _object(
-        json.loads(
-            "".join(
-                str(require_mapping(event, "document event").get("content"))
-                for event in require_sequence(
-                    document_page.get("events"), "document output"
-                )
-                if require_mapping(event, "document event").get("kind")
-                == "content"
-            )
-        )
+    document_answer = _generation_answer(
+        require_sequence(document_page.get("events"), "document output")
     )
     metadata = require_sequence(
-        _object(document_answer.get("document_search")).get("hits"),
+        _pengolo_object(document_answer.get("document_search")).get("hits"),
         "document search hits",
     )
     assert metadata, {
-        key: _object(document_answer.get("document_search")).get(key)
+        key: _pengolo_object(document_answer.get("document_search")).get(key)
         for key in ("status", "warnings", "engine")
     }
     assert metadata and all(
         "attachment" not in require_mapping(file, "library file")
         for file in metadata
     )
-    chosen = _text(_object(document_answer.get("read_file")), "id")
+    chosen = _text(_pengolo_object(document_answer.get("read_file")), "id")
     assert chosen == _text(
         require_mapping(metadata[0], "selected library file"), "sourceId"
     )
@@ -764,19 +792,23 @@ async def exercise_pengolo(
         **base,
         "prompt": json.dumps({**plan, "calculator_only": True}),
     }
-    first = await _object_mutation(gateway, "sendPengolo", replay_request)
-    retry = await _object_mutation(gateway, "sendPengolo", replay_request)
-    assert _text(_object(first.get("chat")), "id") == _text(
-        _object(retry.get("chat")), "id"
+    first = await execute_pengolo_object_mutation(
+        gateway, "sendPengolo", replay_request
+    )
+    retry = await execute_pengolo_object_mutation(
+        gateway, "sendPengolo", replay_request
+    )
+    assert _text(_pengolo_object(first.get("chat")), "id") == _text(
+        _pengolo_object(retry.get("chat")), "id"
     )
     await _denied(
         gateway, "sendPengolo", {**replay_request, "prompt": "Changed payload"}
     )
     await _denied(gateway, "sendPengolo", replay_request, actor=OUTSIDER_ID)
-    generation_id = _text(_object(first.get("generation")), "id")
+    generation_id = _text(_pengolo_object(first.get("generation")), "id")
     # There is deliberately no subscription while the model continues running.
     page = await eventually(
-        lambda: _completed(gateway, generation_id),
+        lambda: completed_pengolo_generation(gateway, generation_id),
         timeout_seconds=90,
         description="detached Pengolo generation",
         abort_on=(GenerationFailure,),
@@ -790,21 +822,13 @@ async def exercise_pengolo(
         and require_mapping(event, "event").get("content") == "context"
         for event in events
     )
-    answer = json.loads(
-        "".join(
-            str(require_mapping(event, "event").get("content"))
-            for event in events
-            if require_mapping(event, "event").get("kind") == "content"
-        )
-    )
-    metadata = require_mapping(
-        require_mapping(answer, "answer").get("_fixture"), "provider settings"
-    )
+    answer = _generation_answer(events)
+    metadata = require_mapping(answer.get("_fixture"), "provider settings")
     assert metadata.get("reasoning_effort") == "medium"
     assert metadata.get("graph_context_received") is True
-    assert _object(answer).get("run_python") == 2
-    chat_id = _text(_object(first.get("chat")), "id")
-    chat = _object(
+    assert answer.get("run_python") == 2
+    chat_id = _text(_pengolo_object(first.get("chat")), "id")
+    chat = _pengolo_object(
         (
             await gateway.execute(
                 token,
@@ -813,7 +837,7 @@ async def exercise_pengolo(
             )
         ).get("pengoloChat")
     )
-    await _object_mutation(
+    await execute_pengolo_object_mutation(
         gateway,
         "updatePengoloChat",
         {
@@ -823,8 +847,10 @@ async def exercise_pengolo(
             "moveProject": True,
         },
     )
-    assert (await _events(gateway, generation_id)).get("status") == "completed"
-    chat = _object(
+    assert (await read_pengolo_events(gateway, generation_id)).get(
+        "status"
+    ) == "completed"
+    chat = _pengolo_object(
         (
             await gateway.execute(
                 token,
@@ -834,7 +860,7 @@ async def exercise_pengolo(
         ).get("pengoloChat")
     )
     assert (
-        await _mutation(
+        await execute_pengolo_mutation(
             gateway,
             "deletePengoloChat",
             {
@@ -845,7 +871,7 @@ async def exercise_pengolo(
         is True
     )
     assert _text(
-        await _object_mutation(
+        await execute_pengolo_object_mutation(
             gateway, "pengoloDownload", {"id": _text(personal, "id")}
         ),
         "url",
@@ -860,7 +886,7 @@ async def exercise_pengolo(
             "fileIds": [_text(duplicate, "id")],
         },
     )
-    with_library = await _object_mutation(
+    with_library = await execute_pengolo_object_mutation(
         gateway,
         "sendPengolo",
         {
@@ -872,16 +898,16 @@ async def exercise_pengolo(
         },
     )
     await eventually(
-        lambda: _completed(
+        lambda: completed_pengolo_generation(
             gateway,
-            _text(_object(with_library.get("generation")), "id"),
+            _text(_pengolo_object(with_library.get("generation")), "id"),
             temporary=True,
         ),
         timeout_seconds=90,
         description="temporary generation with personal library",
         abort_on=(GenerationFailure,),
     )
-    transient = await _object_mutation(
+    transient = await execute_pengolo_object_mutation(
         gateway,
         "sendPengolo",
         {
@@ -890,10 +916,12 @@ async def exercise_pengolo(
             "temporary": True,
         },
     )
-    temporary_chat = _text(_object(transient.get("chat")), "id")
-    temporary_id = _text(_object(transient.get("generation")), "id")
+    temporary_chat = _text(_pengolo_object(transient.get("chat")), "id")
+    temporary_id = _text(_pengolo_object(transient.get("generation")), "id")
     await eventually(
-        lambda: _completed(gateway, temporary_id, temporary=True),
+        lambda: completed_pengolo_generation(
+            gateway, temporary_id, temporary=True
+        ),
         timeout_seconds=90,
         description="temporary Pengolo generation",
         abort_on=(GenerationFailure,),
@@ -913,13 +941,13 @@ async def exercise_pengolo(
             )
     await _denied(gateway, "pengoloDownload", {"id": _text(personal, "id")})
     assert (
-        await _mutation(
+        await execute_pengolo_mutation(
             gateway, "deletePengoloFile", {"id": _text(project_file, "id")}
         )
         is True
     )
     await _denied(gateway, "pengoloDownload", {"id": _text(project_file, "id")})
-    slow = await _object_mutation(
+    slow = await execute_pengolo_object_mutation(
         gateway,
         "sendPengolo",
         {
@@ -935,9 +963,11 @@ async def exercise_pengolo(
             ),
         },
     )
-    slow_id = _text(_object(slow.get("generation")), "id")
-    await _mutation(gateway, "cancelPengolo", {"id": slow_id})
-    assert (await _events(gateway, slow_id)).get("status") == "cancelled"
+    slow_id = _text(_pengolo_object(slow.get("generation")), "id")
+    await execute_pengolo_mutation(gateway, "cancelPengolo", {"id": slow_id})
+    assert (await read_pengolo_events(gateway, slow_id)).get(
+        "status"
+    ) == "cancelled"
     await exercise_pengolo_browser(
         json.dumps(
             {

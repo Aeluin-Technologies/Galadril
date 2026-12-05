@@ -35,6 +35,7 @@ Triple = tuple[str, str, str]
 
 
 def triple(fact: Fact) -> Triple:
+    """Normalize each grounded fact component using the pinned index rules."""
     return (
         text_processing(fact.subject),
         text_processing(fact.predicate),
@@ -337,13 +338,16 @@ class OfficialHippoRAG:
                 [query], num_to_retrieve=len(self._passages)
             )
         result = results[0]
+        scores = result.doc_scores
+        if scores is None:
+            raise ValueError("HippoRAG returned documents without scores")
         self.used_graph = bool(result.graph_seeds)
         aliases: dict[str, list[str]] = {}
         for passage in self._passages.values():
             aliases.setdefault(passage.text, []).append(passage.id)
         return [
             (identifier, float(score))
-            for text, score in zip(result.docs, result.doc_scores, strict=True)
+            for text, score in zip(result.docs, scores, strict=True)
             for identifier in sorted(aliases[text])
         ]
 

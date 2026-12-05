@@ -66,6 +66,13 @@ impl<S: RevisionStore> Registry<S> {
 
     /// Commits authoring state without allowing incomplete drafts into runtime
     /// discovery.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid authoring input, an unavailable pipeline
+    /// or branch, a stale tenant head or review, or a command whose merge,
+    /// binding, publication, or deployment prerequisites are unmet. A read,
+    /// compilation, or optimistic commit failure also prevents success.
     #[tracing::instrument(skip_all, fields(operation = command.operation_name()))]
     pub async fn author_pipeline(
         &self,

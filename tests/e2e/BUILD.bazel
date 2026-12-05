@@ -20,6 +20,7 @@ py_library(
     srcs = ["official_memory.py"],
     imports = ["."],
     data = ["//tests/e2e/fixtures:retrieval_official.json"],
+    visibility = ["//tests/e2e/fixtures:__pkg__"],
     deps = [":retrieval_benchmark", "//machine-learning/scribe/python/galadril_scribe", "@pip//pydantic"],
 )
 
@@ -62,7 +63,13 @@ py_library(
     testonly = True,
     srcs = ["upstream_retrieval.py"],
     imports = ["."],
-    deps = [":retrieval_benchmark", "//third_party/hipporag:graph_reference", "@pip//numpy", "@pip//igraph"],
+    deps = [
+        ":retrieval_benchmark",
+        "//third_party/hipporag:graph_reference",
+        "@pip//igraph",
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
 )
 
 py_test(
@@ -70,7 +77,7 @@ py_test(
     srcs = ["test_upstream_retrieval.py"],
     main = "test_upstream_retrieval.py",
     data = ["//third_party/hipporag:graph_reference"],
-    deps = [":upstream_retrieval", "@pip//pytest"],
+    deps = [":e2e_assertions", ":upstream_retrieval", "@pip//pytest"],
 )
 
 py_library(
@@ -251,7 +258,22 @@ py_library(
     testonly = True,
     srcs = ["assertions.py"],
     imports = ["."],
-    deps = ["//platform/pipeline/src/galadril_pipeline"],
+    deps = [
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_transport_contracts",
+    srcs = ["test_transport_contracts.py"],
+    main = "test_transport_contracts.py",
+    deps = [
+        ":e2e_assertions",
+        ":e2e_environment",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pytest",
+    ],
 )
 
 py_library(
@@ -265,6 +287,7 @@ py_library(
         "@pip//httpx",
         "@pip//psycopg",
         "@pip//psycopg_binary",
+        "@pip//pydantic",
     ],
 )
 
@@ -296,6 +319,7 @@ py_library(
         ":e2e_assertions",
         "//infrastructure/envoy:testing",
         "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pydantic",
     ],
 )
 
@@ -310,14 +334,15 @@ py_library(
         "//infrastructure/envoy:testing",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/registry/python/galadril_registry_api",
+        "@pip//aioboto3",
         "@pip//authzed",
-        "@pip//boto3",
         "@pip//botocore",
         "@pip//confluent_kafka",
         "@pip//grpcio",
         "@pip//httpx",
         "@pip//protobuf",
         "@pip//psycopg",
+        "@pip//pydantic",
     ],
 )
 
@@ -384,6 +409,22 @@ py_library(
         ":retrieval_benchmark",
         ":upstream_retrieval",
         "@pip//psycopg",
+    ],
+)
+
+py_test(
+    name = "retrieval_contracts_test",
+    srcs = ["test_retrieval_contracts.py"],
+    main = "test_retrieval_contracts.py",
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":retrieval_benchmark",
+        ":retrieval_support",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//tests/e2e/fixtures:retrieval_fixture_builder",
+        "@pip//pydantic",
+        "@pip//pytest",
     ],
 )
 
@@ -474,6 +515,7 @@ py_test(
         ":e2e_environment",
         ":pipeline_ingestion",
         "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )
@@ -488,6 +530,16 @@ py_test(
     tags = ["exclusive-if-local", "integration", "no-cache", "no-sandbox", "requires-docker"],
     legacy_create_init = False,
     deps = [":e2e_assertions", ":e2e_authentication", "//infrastructure/auth/tests:runtime_fixture", "@pip//httpx"],
+)
+
+py_test(
+    name = "pipeline_authorization_contracts_test",
+    srcs = ["test_pipeline_authorization.py"],
+    main = "test_pipeline_authorization.py",
+    args = ["-k", "contract"],
+    # The live Docker target owns the bytecode output for this shared entry point.
+    precompile = "disabled",
+    deps = [":e2e_authentication", ":empirical_scenario_support", ":gateway_scenario", ":pipeline_authorization", "@pip//httpx", "@pip//pytest"],
 )
 
 py_test(
@@ -557,7 +609,12 @@ py_test(
     legacy_create_init = False,
     main = "test_s3_notifications.py",
     tags = ["exclusive-if-local", "integration", "no-cache", "no-sandbox", "requires-docker"],
-    deps = ["@pip//boto3", "@pip//httpx", "@pip//pydantic", "@pip//testcontainers"],
+    deps = [
+        "@pip//boto3",  # keep: optional SDK loaded at the fixture boundary
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//testcontainers",
+    ],
 )
 
 py_library(
@@ -681,7 +738,7 @@ pipeline_e2e_test(
 pipeline_e2e_test(
     name = "pipeline_authorization_test",
     src = "test_pipeline_authorization.py",
-    deps = [":empirical_scenario_support", ":gateway_scenario", ":pipeline_authorization"],
+    deps = [":e2e_authentication", ":empirical_scenario_support", ":gateway_scenario", ":pipeline_authorization", "@pip//httpx"],
 )
 
 pipeline_e2e_test(

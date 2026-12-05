@@ -10,6 +10,8 @@ pub const MAX_PROJECT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_FRAME: usize = MAX_PROJECT_BYTES * 5;
 pub const MAX_PDF_BYTES: usize = 16 * 1024 * 1024;
 
+const PLUGIN_DRAFT_PATH: &str = "draft.tex";
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
@@ -75,6 +77,11 @@ pub struct Rendered {
 }
 
 /// Restricts object identifiers before they become storage key components.
+///
+/// # Errors
+///
+/// Returns an error unless `value` has the requested length and consists of
+/// lowercase hexadecimal digits.
 pub fn validate_id(value: &str, length: usize) -> Result<()> {
     ensure!(
         value.len() == length &&
@@ -88,6 +95,11 @@ pub fn validate_id(value: &str, length: usize) -> Result<()> {
 
 /// Uses the same canonical tenant alphabet as Gateway without normalizing
 /// aliases.
+///
+/// # Errors
+///
+/// Returns an error for an empty tenant, a tenant longer than 64 bytes, or
+/// characters outside ASCII alphanumerics, underscores and hyphens.
 pub fn validate_tenant(value: &str) -> Result<()> {
     ensure!(
         !value.is_empty() &&
@@ -100,7 +112,12 @@ pub fn validate_tenant(value: &str) -> Result<()> {
     Ok(())
 }
 
-/// A virtual project never accepts URLs, platform paths, or executable assets.
+/// Restricts asset paths to relative names inside the virtual project.
+///
+/// # Errors
+///
+/// Rejects paths with invalid components or characters, excessive length,
+/// or missing or unsupported extensions.
 pub fn validate_path(path: &str) -> Result<()> {
     ensure!(
         !path.is_empty() &&
@@ -197,6 +214,11 @@ impl Variable {
 
 impl Template {
     /// Binds every byte and its visibility metadata to an immutable revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if template validation or revision serialization
+    /// fails.
     pub fn seal(&mut self) -> Result<()> {
         self.validate()?;
         self.assets.sort_by(|a, b| a.path.cmp(&b.path));
@@ -206,6 +228,12 @@ impl Template {
         Ok(())
     }
 
+    /// Checks that the template can be stored and rendered within its scope.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid metadata, inconsistent scope, unsafe or excessive
+    /// assets, missing entrypoints, and invalid or incompatible variables.
     pub fn validate(&self) -> Result<()> {
         validate_id(&self.id, 32)?;
         ensure!(
@@ -275,10 +303,10 @@ impl Template {
         );
         ensure!(
             self.bound_variables().next().is_none() ||
-                (self.entrypoint != "draft.tex" &&
+                (self.entrypoint != PLUGIN_DRAFT_PATH &&
                     self.assets
                         .iter()
-                        .any(|asset| asset.path == "draft.tex")),
+                        .any(|asset| asset.path == PLUGIN_DRAFT_PATH)),
             "Bound templates require a separate draft body"
         );
         Ok(())
@@ -299,12 +327,22 @@ impl Template {
     /// bindings.
     pub fn document_source_target(&self) -> &str {
         if self.bound_variables().next().is_some() {
-            "draft.tex"
+            PLUGIN_DRAFT_PATH
         } else {
             &self.entrypoint
         }
     }
 
+    /// Checks a submission before the authenticated renderer resolves
+    /// bindings.
+    ///
+    /// Validates the same file transformations and limits as rendering while
+    /// retaining ownership of the source buffers with the caller.
+    ///
+    /// # Errors
+    ///
+    /// Propagates template or document validation errors from rendering with
+    /// empty placeholders for server-owned fields.
     pub fn validate_submission(&self, document: &Document) -> Result<()> {
         let placeholders = self
             .bound_variables()
@@ -312,21 +350,64 @@ impl Template {
                 (name.clone(), serde_json::Value::String(String::new()))
             })
             .collect();
-        self.render_with_bindings(document, &placeholders)?;
-        Ok(())
+        self.process_project(document, &placeholders, |_, file, values| {
+            file.measure(values)
+        })
     }
 
+    /// Renders a document without resolving server-owned variables.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid templates or submissions, including a
+    /// missing required server-owned variable.
     pub fn render(&self, document: &Document) -> Result<Rendered> {
         self.render_with_bindings(document, &BTreeMap::new())
     }
 
     /// Substitutes only original placeholders, never placeholders inside
     /// values.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid templates, values from the wrong authority, missing
+    /// or invalid variables, and source or output that violates render limits.
     pub fn render_with_bindings(
         &self,
         document: &Document,
         bindings: &BTreeMap<String, serde_json::Value>,
     ) -> Result<Rendered> {
+        let mut rendered = Rendered {
+            entrypoint: Vec::new(),
+            assets: Vec::new(),
+        };
+        self.process_project(document, bindings, |path, file, values| {
+            let data = file.materialize(values)?;
+            let bytes = data.len();
+            if let Some(path) = path {
+                rendered.assets.push(Asset {
+                    path: path.into(),
+                    data,
+                });
+            } else {
+                rendered.entrypoint = data;
+                rendered.assets.reserve_exact(self.assets.len());
+            }
+            Ok(bytes)
+        })?;
+        Ok(rendered)
+    }
+
+    fn process_project(
+        &self,
+        document: &Document,
+        bindings: &BTreeMap<String, serde_json::Value>,
+        mut visit: impl FnMut(
+            Option<&str>,
+            ProjectFile<'_>,
+            &BTreeMap<&str, String>,
+        ) -> Result<usize>,
+    ) -> Result<()> {
         self.validate()?;
         let reserved: BTreeSet<_> =
             self.bound_variables().map(|(name, _)| name).collect();
@@ -379,67 +460,94 @@ impl Template {
                 body.is_none_or(|body| body.len() <= MAX_PROJECT_BYTES),
             "Source exceeds limit"
         );
-        let render = |source: &[u8]| -> Result<Vec<u8>> {
-            let text =
-                std::str::from_utf8(source).context("TeX must be UTF-8")?;
-            let mut result = String::with_capacity(text.len());
-            let mut remainder = text;
-            while let Some((prefix, suffix)) =
-                remainder.split_once("<<galadril:")
-            {
-                result.push_str(prefix);
-                let (name, rest) = suffix
-                    .split_once(">>")
-                    .context("Unclosed variable placeholder")?;
-                result.push_str(
-                    values
-                        .get(name)
-                        .context("Unknown template placeholder")?,
-                );
-                ensure!(
-                    result.len() <= MAX_PROJECT_BYTES,
-                    "Rendered source exceeds limit"
-                );
-                remainder = rest;
-            }
-            result.push_str(remainder);
-            ensure!(
-                result.len() <= MAX_PROJECT_BYTES,
-                "Rendered source exceeds limit"
-            );
-            Ok(result.into_bytes())
-        };
-        let entrypoint = render(source)?;
-        let mut assets = Vec::with_capacity(self.assets.len());
-        let mut total = entrypoint.len();
-        let source_target = self.document_source_target();
+
+        let mut total = visit(None, ProjectFile::tex(source)?, &values)?;
         for asset in self
             .assets
             .iter()
             .filter(|asset| asset.path != self.entrypoint)
         {
-            let data = if let Some(body) =
-                body.filter(|_| asset.path == source_target)
+            let file = if let Some(body) =
+                body.filter(|_| asset.path == PLUGIN_DRAFT_PATH)
             {
-                body.as_bytes().to_vec()
+                ProjectFile::Draft(body)
             } else if matches!(
                 asset.path.rsplit_once('.').map(|(_, e)| e),
                 Some("tex" | "cls" | "sty")
             ) {
-                render(&asset.data)?
+                ProjectFile::tex(&asset.data)?
             } else {
-                asset.data.clone()
+                ProjectFile::Binary(asset)
             };
-            total = total.saturating_add(data.len());
+            let bytes = visit(Some(&asset.path), file, &values)?;
+            total = total.saturating_add(bytes);
             ensure!(
                 total <= MAX_PROJECT_BYTES,
                 "Rendered project exceeds limit"
             );
-            assets.push(Asset {
-                path: asset.path.clone(),
-                data,
-            });
         }
-        Ok(Rendered { entrypoint, assets })
+        Ok(())
     }
+}
+
+enum ProjectFile<'a> {
+    Tex(&'a str),
+    Draft(&'a str),
+    Binary(&'a Asset),
+}
+
+impl<'a> ProjectFile<'a> {
+    fn tex(source: &'a [u8]) -> Result<Self> {
+        Ok(Self::Tex(
+            std::str::from_utf8(source).context("TeX must be UTF-8")?,
+        ))
+    }
+
+    fn measure(&self, values: &BTreeMap<&str, String>) -> Result<usize> {
+        match self {
+            Self::Tex(text) => process_tex(text, values, |_, _| {}),
+            Self::Draft(text) => Ok(text.len()),
+            Self::Binary(asset) => Ok(asset.data.len()),
+        }
+    }
+
+    fn materialize(&self, values: &BTreeMap<&str, String>) -> Result<Vec<u8>> {
+        match self {
+            Self::Tex(text) => {
+                let mut rendered = String::with_capacity(text.len());
+                process_tex(text, values, |prefix, value| {
+                    rendered.push_str(prefix);
+                    rendered.push_str(value);
+                })?;
+                Ok(rendered.into_bytes())
+            },
+            Self::Draft(text) => Ok(text.as_bytes().to_vec()),
+            Self::Binary(asset) => Ok(asset.data.clone()),
+        }
+    }
+}
+
+fn process_tex(
+    mut remainder: &str,
+    values: &BTreeMap<&str, String>,
+    mut emit: impl FnMut(&str, &str),
+) -> Result<usize> {
+    let mut bytes = 0;
+    let mut append = |prefix: &str, value: &str| -> Result<()> {
+        bytes += prefix.len() + value.len();
+        ensure!(bytes <= MAX_PROJECT_BYTES, "Rendered source exceeds limit");
+        emit(prefix, value);
+        Ok(())
+    };
+    while let Some((prefix, suffix)) = remainder.split_once("<<galadril:") {
+        let (name, rest) = suffix
+            .split_once(">>")
+            .context("Unclosed variable placeholder")?;
+        let value =
+            values.get(name).context("Unknown template placeholder")?;
+        append(prefix, value)?;
+        remainder = rest;
+    }
+    append(remainder, "")?;
+    Ok(bytes)
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import math
 import re
 import statistics
@@ -14,6 +15,7 @@ from galadril_scribe.retrieval import Fact, Passage, fuse_ranks
 from galadril_scribe.retrieval_contracts import (
     EmbeddedTexts,
     EmbedTexts,
+    FactCandidate,
     RankPassages,
     Recognition,
 )
@@ -114,21 +116,30 @@ class Benchmark(BaseModel):
         return self.recognition.queries[item.id].facts
 
 
-def load_benchmark() -> Benchmark:
-    root = Path(__file__).parent / "fixtures"
+def load_benchmark(*, root: Path | None = None) -> Benchmark:
+    """Load cached results and verify that their evidence matches the source."""
+    if root is None:
+        root = Path(__file__).parent / "fixtures"
     data = Benchmark.model_validate_json((root / "retrieval.json").read_bytes())
-    if (
-        hashlib.sha256((root / "retail.csv").read_bytes()).hexdigest()
-        != data.source_sha256
-    ):
+    source_bytes = (root / "retail.csv").read_bytes()
+    if hashlib.sha256(source_bytes).hexdigest() != data.source_sha256:
         raise ValueError("Benchmark no longer matches the ESKG source")
-    with (root / "retail.csv").open() as source:
-        rows = {int(row["source_row"]): row for row in csv.DictReader(source)}
+
+    rows: dict[int, dict[str, str]] = {}
+    with io.StringIO(source_bytes.decode("utf-8"), newline="") as source:
+        for row in csv.DictReader(source):
+            row_id = int(row["source_row"])
+            if row_id in rows:
+                raise ValueError("Duplicate ESKG source row")
+            rows[row_id] = row
+
     identities = {document.id for document in data.documents}
     if len(identities) != len(data.documents):
         raise ValueError("Duplicate benchmark evidence")
     for document in data.documents:
-        row = rows[document.source_row]
+        row = rows.get(document.source_row)
+        if row is None:
+            raise ValueError("Benchmark evidence has no ESKG source row")
         allowed = {
             Fact(
                 subject=f"Product {row['stock_code']}",
@@ -164,17 +175,17 @@ def load_benchmark() -> Benchmark:
             math.fsum(value * value for value in vector), 1.0, abs_tol=1e-5
         ):
             raise ValueError("Invalid cached Qwen embedding")
+    known = {
+        fact.model_dump_json()
+        for document in data.documents
+        for fact in document.facts
+    }
     for query in data.queries:
         if not query.relevant or not set(query.relevant) <= identities:
             raise ValueError("Invalid benchmark qrels")
         data.vector(query.text, True)
         if set(data.reranking[query.id]) != identities:
             raise ValueError("Incomplete reranking cache")
-        known = {
-            fact.model_dump_json()
-            for document in data.documents
-            for fact in document.facts
-        }
         if any(
             fact.model_dump_json() not in known
             for fact in data.recognition.queries[query.id].facts
@@ -202,17 +213,21 @@ def lexical(data: Benchmark, query: str) -> list[str]:
     )
 
 
+_WORD = re.compile(r"\w+")
+
+
 def bm25_rank(documents: dict[str, str], query: str) -> list[str]:
     """Offline reference only; live lifecycle tests execute PostgreSQL BM25."""
     if not documents:
         return []
     tokens = [
-        re.findall(r"\w+", text.casefold()) for text in documents.values()
+        [match.group() for match in _WORD.finditer(text.casefold())]
+        for text in documents.values()
     ]
-    terms = set(re.findall(r"\w+", query.casefold()))
+    terms = {match.group() for match in _WORD.finditer(query.casefold())}
     average = max(1.0, sum(map(len, tokens)) / len(tokens))
     frequency = Counter(term for words in tokens for term in set(words))
-    ranked = []
+    ranked: list[tuple[str, float]] = []
     for identifier, words in zip(documents, tokens, strict=True):
         counts = Counter(words)
         score = math.fsum(
@@ -231,13 +246,13 @@ def bm25_rank(documents: dict[str, str], query: str) -> list[str]:
             ranked.append((identifier, score))
     return [
         identifier
-        for identifier, score in sorted(
+        for identifier, _ in sorted(
             ranked, key=lambda item: (-item[1], item[0])
         )
     ]
 
 
-class _PhraseVectors(BaseModel):
+class PhraseVectors(BaseModel):
     profile_id: str
     vectors: dict[str, tuple[FiniteFloat, ...]]
 
@@ -249,7 +264,7 @@ class CachedEmbedder:
         self.data = data
         from galadril_scribe.official_hipporag import triple
 
-        phrases = _PhraseVectors.model_validate_json(
+        phrases = PhraseVectors.model_validate_json(
             (
                 Path(__file__).parent / "fixtures" / "retrieval_phrases.json"
             ).read_bytes()
@@ -329,20 +344,20 @@ async def evaluate(data: Benchmark, backend: str = "bge") -> dict[str, float]:
                 dense_score=scores[identifier],
                 facts=documents[identifier].facts,
             )
-            for identifier, score in fused
+            for identifier, _ in fused
         )
         facts = tuple(
-            {
-                "passage_id": hashlib.sha256(document.id.encode()).hexdigest(),
-                "ordinal": ordinal,
-                "fact": fact,
-                "similarity": cosine(
+            FactCandidate(
+                passage_id=hashlib.sha256(document.id.encode()).hexdigest(),
+                ordinal=ordinal,
+                fact=fact,
+                similarity=cosine(
                     query_vector,
                     data.vector(
                         f"{fact.subject} {fact.predicate} {fact.object}"
                     ),
                 ),
-            }
+            )
             for document in data.documents
             for ordinal, fact in enumerate(document.facts)
         )
@@ -363,8 +378,8 @@ async def evaluate(data: Benchmark, backend: str = "bge") -> dict[str, float]:
         indices = tuple(
             index
             for index, item in enumerate(facts)
-            if Fact.model_validate(item["fact"]).model_dump_json() in recognized
-            and float(item["similarity"]) >= 0.3
+            if item.fact.model_dump_json() in recognized
+            and item.similarity >= 0.3
         )
         for mode in ("hybrid", "hipporag2"):
             result = await runtime.rank(

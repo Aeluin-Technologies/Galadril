@@ -6,17 +6,98 @@ import asyncio
 import base64
 import hashlib
 import json
+import re
 import secrets
 import ssl
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Annotated, Literal
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 import psycopg
-from assertions import require_mapping
+from assertions import require_json_object
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from infrastructure.auth.tests.webauthn import VirtualAuthenticator
+
+_COMPACT_SEGMENT = re.compile(r"[A-Za-z0-9_-]+", re.ASCII)
+
+
+class AccessClaims(BaseModel):
+    """The issued fixture claims observed after the real Ory login flow."""
+
+    model_config = ConfigDict(
+        frozen=True, hide_input_in_errors=True, strict=True
+    )
+
+    sub: Annotated[str, Field(min_length=1)]
+    tenant_id: Annotated[str, Field(min_length=1)]
+    token_use: Literal["access"]
+    acr: Literal["urn:galadril:webauthn:uv"]
+    mfa_generation: Annotated[int, Field(ge=0, le=2**53 - 1)]
+    iss: Literal["https://aeluin.gravitalia.com"]
+    aud: Literal["galadril"] | tuple[Literal["galadril"]]
+    exp: Annotated[int, Field(gt=0, le=2**53 - 1)]
+
+
+class _LoginNode(BaseModel):
+    attributes: dict[str, object]
+
+
+class _LoginForm(BaseModel):
+    action: str
+    nodes: list[_LoginNode]
+
+
+def _trusted_target(origin: str, address: str) -> str:
+    target = urljoin(origin, address)
+    configured, resolved = urlsplit(origin), urlsplit(target)
+    if (resolved.scheme, resolved.netloc) != (
+        configured.scheme,
+        configured.netloc,
+    ):
+        raise AssertionError("Login target is outside the trusted origin")
+    return target
+
+
+def password_form(
+    origin: str, flow: str, body: bytes
+) -> tuple[str, dict[str, str]]:
+    """Read hidden fields and bind a password submission to its issued flow."""
+    try:
+        form = _LoginForm.model_validate_json(body, strict=True)
+    except ValidationError:
+        raise AssertionError("Invalid browser login form") from None
+    target = _trusted_target(origin, form.action)
+    action = urlsplit(target)
+    if (
+        action.path != "/identity/self-service/login"
+        or parse_qs(action.query, keep_blank_values=True).get("flow") != [flow]
+        or action.fragment
+    ):
+        raise AssertionError("Login action does not match the browser flow")
+
+    fields: dict[str, str] = {}
+    for node in form.nodes:
+        attributes = node.attributes
+        if attributes.get("type") != "hidden":
+            continue
+        name, value = attributes.get("name"), attributes.get("value")
+        if not isinstance(name, str) or not name or not isinstance(value, str):
+            raise AssertionError("Invalid hidden browser login input")
+        if name in fields:
+            raise AssertionError("Duplicate hidden browser login input")
+        fields[name] = value
+    return target, fields
+
+
+@dataclass(frozen=True, slots=True)
+class _BrowserLogin:
+    token: str
+    cookies: list[dict[str, object]]
+
 
 _browser_cookies: dict[tuple[str, str], list[dict[str, object]]] = {}
 
@@ -55,29 +136,32 @@ async def login_user(user: str, tenant: str = "debug_tenant") -> str:
     """Authenticates an existing canonical IAM user without granting rights."""
     if _sessions is None:
         raise RuntimeError("Authentication environment is not initialized")
-    token = await _sessions.login(user, tenant)
-    _tokens[(tenant, user)] = token
-    return token
+    session = await _sessions.login(user, tenant)
+    actor = (tenant, user)
+    _tokens[actor] = session.token
+    _browser_cookies[actor] = session.cookies
+    return session.token
 
 
 async def expired_token(user: str) -> str:
     """Allows the real callback to finish before testing signed expiration."""
-    if _sessions is None:
+    sessions = _sessions
+    if sessions is None:
         raise RuntimeError("Authentication environment is not initialized")
     url = "http://127.0.0.1:4445/admin/clients/galadril-studio"
-    original = await _sessions.private(url, None, "GET")
-    await _sessions.private(
+    original = await sessions.private(url, None, "GET")
+    await sessions.private(
         url,
         dict(original)
         | {"authorization_code_grant_access_token_lifespan": "15s"},
         "PUT",
     )
     try:
-        token = await _sessions.login(user, "debug_tenant")
+        token = (await sessions.login(user, "debug_tenant")).token
     finally:
-        await _sessions.private(url, original, "PUT")
+        await sessions.private(url, original, "PUT")
     claims = token_claims(token)
-    remaining = max(0.0, float(str(claims["exp"])) - time.time())
+    remaining = max(0.0, claims.exp - time.time())
     if remaining > 17.0:
         raise AssertionError(
             "Hydra did not apply the short client token lifetime"
@@ -86,15 +170,21 @@ async def expired_token(user: str) -> str:
     return token
 
 
-def token_claims(token: str) -> Mapping[str, object]:
-    """Inspects issued claims; Envoy independently verifies the signature."""
-    segment = token.split(".")[1]
-    return require_mapping(
-        json.loads(
-            base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
-        ),
-        "access claims",
-    )
+def token_claims(token: str) -> AccessClaims:
+    """Inspect issued fixture claims, with signature verification left to Envoy."""
+    segments = token.split(".")
+    if len(segments) != 3 or not all(
+        _COMPACT_SEGMENT.fullmatch(segment) for segment in segments
+    ):
+        raise AssertionError("Invalid access claims")
+    payload = segments[1]
+    try:
+        decoded = base64.b64decode(
+            payload + "=" * (-len(payload) % 4), altchars=b"-_", validate=True
+        )
+        return AccessClaims.model_validate_json(decoded)
+    except ValueError:
+        raise AssertionError("Invalid access claims") from None
 
 
 class AuthenticationRateBudget:
@@ -206,6 +296,10 @@ class AuthenticationSessions:
             },
             "POST",
         )
+        external_subject = identity.get("id")
+        assert isinstance(external_subject, str) and external_subject, (
+            "Kratos fixture identity must have an identifier"
+        )
         async with await psycopg.AsyncConnection.connect(
             self.dsn
         ) as connection:
@@ -215,12 +309,13 @@ class AuthenticationSessions:
             )
             await connection.execute(
                 "INSERT INTO iam_external_identities(tenant_id,connection_id,external_subject,user_id) VALUES(%s,'kratos',%s,%s)",
-                (tenant, identity["id"], user),
+                (tenant, external_subject, user),
             )
         self.identities[key] = (email, password)
         return email, password
 
-    async def login(self, user: str, tenant: str) -> str:
+    async def login(self, user: str, tenant: str) -> _BrowserLogin:
+        """Complete a login without publishing the browser credentials."""
         email, password = await self.provision(user, tenant)
         await self.rate_budget.reserve()
         async with httpx.AsyncClient(
@@ -238,42 +333,35 @@ class AuthenticationSessions:
                     raise AssertionError(
                         f"Login step {response.request.url.path} failed with HTTP {response.status_code}"
                     )
-                target = urljoin(self.origin, response.headers["location"])
-                if urlsplit(target).netloc != urlsplit(self.origin).netloc:
-                    raise AssertionError(
-                        "Login redirected outside the trusted origin"
-                    )
+                target = _trusted_target(
+                    self.origin, response.headers["location"]
+                )
                 if target == self.origin + "/login?continue=1":
                     raise AssertionError(
                         "Email discovery requested a second login page"
                     )
-                if urlsplit(target).path == "/login" and "flow" in parse_qs(
-                    urlsplit(target).query
-                ):
-                    flow = parse_qs(urlsplit(target).query)["flow"][0]
+                destination = urlsplit(target)
+                flows = parse_qs(destination.query, keep_blank_values=True).get(
+                    "flow"
+                )
+                if destination.path == "/login" and flows is not None:
+                    if len(flows) != 1 or not flows[0]:
+                        raise AssertionError(
+                            "Login redirect has invalid flow binding"
+                        )
+                    flow = flows[0]
                     ui_response = await client.get(
                         self.origin + "/auth/local/flow", params={"flow": flow}
                     )
                     ui_response.raise_for_status()
-                    ui = require_mapping(ui_response.json(), "login form")
-                    nodes = ui["nodes"]
-                    if not isinstance(nodes, list):
-                        raise TypeError("Expected login inputs")
-                    fields: dict[str, str] = {}
-                    for node in nodes:
-                        attributes = require_mapping(
-                            require_mapping(node, "node")["attributes"],
-                            "attributes",
-                        )
-                        if attributes.get("type") == "hidden":
-                            fields[str(attributes["name"])] = str(
-                                attributes["value"]
-                            )
+                    action, fields = password_form(
+                        self.origin, flow, ui_response.content
+                    )
                     fields.update(
                         identifier=email, password=password, method="password"
                     )
                     response = await client.post(
-                        str(ui["action"]),
+                        action,
                         data=fields,
                         headers={"Origin": self.origin},
                     )
@@ -284,7 +372,7 @@ class AuthenticationSessions:
                         self.origin + "/auth/mfa/options"
                     )
                     options.raise_for_status()
-                    step = require_mapping(options.json(), "passkey step")
+                    step = require_json_object(options.content, "passkey step")
                     authenticator = self.authenticators.setdefault(
                         (tenant, user), VirtualAuthenticator()
                     )
@@ -300,20 +388,12 @@ class AuthenticationSessions:
                             "Login did not set the access cookie"
                         )
                     claims = token_claims(token)
-                    assert (
-                        claims["sub"] == user and claims["tenant_id"] == tenant
-                    )
-                    assert claims["token_use"] == "access"
-                    assert claims["acr"] == "urn:galadril:webauthn:uv"
-                    assert isinstance(claims["mfa_generation"], int)
-                    assert claims["iss"] == "https://aeluin.gravitalia.com"
-                    assert (
-                        claims["aud"] == ["galadril"]
-                        or claims["aud"] == "galadril"
+                    assert claims.sub == user and claims.tenant_id == tenant, (
+                        "Issued access claims belong to a different fixture actor"
                     )
                     session = await client.get(self.origin + "/auth/session")
                     session.raise_for_status()
-                    _browser_cookies[(tenant, user)] = [
+                    cookies: list[dict[str, object]] = [
                         {
                             "name": cookie.name,
                             "value": cookie.value,
@@ -324,7 +404,7 @@ class AuthenticationSessions:
                         }
                         for cookie in client.cookies.jar
                     ]
-                    return token
+                    return _BrowserLogin(token, cookies)
                 else:
                     response = await client.get(target)
         raise AssertionError("Login exceeded its redirect budget")

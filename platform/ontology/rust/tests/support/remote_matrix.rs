@@ -124,6 +124,157 @@ async fn connect(
     .await?)
 }
 
+#[tokio::test]
+#[ignore = "starts pinned RustFS to verify orphan cleanup"]
+async fn docker_cleanup_rechecks_manifest_once_after_listing() -> TestResult {
+    use aws_sdk_s3::primitives::ByteStream;
+
+    let storage = rustfs::start().await?;
+    let store = connect(&storage, RemoteOptions::default()).await?;
+    let orphans = (1..=4)
+        .map(|index| {
+            format!("0ea49abe10c343338af1c8b7b28d{index:04x}").parse()
+        })
+        .collect::<Result<Vec<Generation>, _>>()?;
+    for orphan in &orphans {
+        storage
+            .client
+            .put_object()
+            .bucket(rustfs::BUCKET)
+            .key(artifact_key(*orphan))
+            .if_none_match("*")
+            .body(ByteStream::from_static(b"delayed abandoned upload"))
+            .send()
+            .await?;
+    }
+    let foreign = format!(
+        "gol/v1/tenant_b/{STREAM}/artifacts/1dea49abe10c4433b8f1c8b7b28daaa1.golc"
+    );
+    storage
+        .client
+        .put_object()
+        .bucket(rustfs::BUCKET)
+        .key(&foreign)
+        .if_none_match("*")
+        .body(ByteStream::from_static(b"separate tenant namespace"))
+        .send()
+        .await?;
+
+    let unestablished = store.observe_cleanup().await?;
+    assert_eq!(unestablished.sweep().await?, 0);
+    assert_eq!(rustfs::object_keys(&storage.client).await?.len(), 5);
+
+    let project = project(0, false)?;
+    let archive = compile_archive(&project, &environment(&project)?)?;
+    let active = store.publish(&archive, None).await?;
+    let cleanup = store.observe_cleanup().await?;
+    let before = store.metrics().manifest_requests;
+    assert_eq!(cleanup.sweep().await?, orphans.len());
+    assert_eq!(store.metrics().manifest_requests - before, 1);
+    assert_eq!(store.active().await?, Some(active));
+    let remaining = rustfs::object_keys(&storage.client).await?;
+    assert!(remaining.contains(&artifact_key(active)));
+    assert!(remaining.contains(&foreign));
+    assert_eq!(cleanup.sweep().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "starts pinned RustFS to verify cancellation and retirement"]
+async fn docker_cleanup_resumes_retirement_after_an_interrupted_sweep()
+-> TestResult {
+    use aws_sdk_s3::primitives::ByteStream;
+    use serde_json::Value;
+
+    let storage = rustfs::start().await?;
+    let options = RemoteOptions {
+        reader_window: Duration::from_secs(2),
+        publication_window: Duration::from_secs(5),
+        ..RemoteOptions::default()
+    };
+    let reader_grace = options.reader_window * 2;
+    let publication_grace = options.publication_window * 2;
+    let store = connect(&storage, options).await?;
+    let project = project(0, false)?;
+    let archive = compile_archive(&project, &environment(&project)?)?;
+    let retired = store.publish(&archive, None).await?;
+    let active = store.publish(&archive, Some(retired)).await?;
+    drop(store.stage(&archive, Some(active)).await?);
+
+    let retired_key = artifact_key(retired);
+    let active_key = artifact_key(active);
+    let keys = rustfs::object_keys(&storage.client).await?;
+    let abandoned_key = keys
+        .iter()
+        .find(|key| {
+            key.ends_with(".golc") &&
+                key.as_str() != retired_key &&
+                key.as_str() != active_key
+        })
+        .ok_or("abandoned stage should retain its uploaded artifact")?;
+    let original = store.observe_cleanup().await?;
+    let observed = tokio::time::Instant::now();
+    assert_eq!(original.sweep().await, Err(RemoteError::Retained));
+    assert!(
+        rustfs::object_keys(&storage.client)
+            .await?
+            .contains(&retired_key)
+    );
+
+    tokio::time::sleep_until(observed + reader_grace).await;
+    // Restore the durable checkpoint between the retirement CAS and DELETE.
+    // This is the state a restarted worker observes after cancellation.
+    let manifest_key = format!("gol/v1/{TENANT}/{STREAM}/manifest.json");
+    let stored = storage
+        .client
+        .get_object()
+        .bucket(rustfs::BUCKET)
+        .key(&manifest_key)
+        .send()
+        .await?;
+    let etag = stored.e_tag().ok_or("manifest needs an ETag")?.to_owned();
+    let mut manifest: Value =
+        serde_json::from_slice(&stored.body.collect().await?.into_bytes())?;
+    let retired_id = serde_json::to_value(retired)?;
+    let id = retired_id.as_str().ok_or("generation must be a string")?;
+    let state = manifest
+        .get_mut("pending")
+        .and_then(|pending| pending.get_mut(id))
+        .ok_or("retired generation must still be recorded")?;
+    assert_eq!(state.as_str(), Some("Retired"));
+    *state = Value::String("Deleting".into());
+    let revision: Generation = "1dea49abe10c4433b8f1c8b7b28daaa1".parse()?;
+    *manifest
+        .get_mut("revision")
+        .ok_or("manifest needs a revision")? = serde_json::to_value(revision)?;
+    storage
+        .client
+        .put_object()
+        .bucket(rustfs::BUCKET)
+        .key(manifest_key)
+        .if_match(etag)
+        .body(ByteStream::from(serde_json::to_vec(&manifest)?))
+        .send()
+        .await?;
+
+    let resumed = store.observe_cleanup().await?;
+    let resumed_at = tokio::time::Instant::now();
+    assert_eq!(resumed.sweep().await?, 1);
+    assert_eq!(store.active().await?, Some(active));
+    let after_resume = rustfs::object_keys(&storage.client).await?;
+    assert!(!after_resume.contains(&retired_key));
+    assert!(after_resume.contains(&active_key));
+    assert!(after_resume.contains(abandoned_key));
+
+    tokio::time::sleep_until(resumed_at + publication_grace).await;
+    assert_eq!(resumed.sweep().await?, 1);
+    let after_sweep = rustfs::object_keys(&storage.client).await?;
+    assert!(!after_sweep.contains(abandoned_key));
+    assert!(after_sweep.contains(&active_key));
+    assert_eq!(resumed.sweep().await?, 0);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "starts pinned RustFS and SpiceDB containers"]
 async fn docker_rustfs_spicedb_remote_snapshots_and_retirement() -> TestResult

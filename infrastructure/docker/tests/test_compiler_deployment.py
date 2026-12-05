@@ -4,33 +4,22 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
-from typing import cast
 
-import yaml
+from infrastructure.docker.tests.configuration import (
+    load_yaml,
+    load_yaml_documents,
+    mapping,
+    records,
+    strings,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def mapping(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise TypeError("Expected a configuration mapping")
-    return cast(dict[str, object], value)
-
-
-def records(value: object) -> list[dict[str, object]]:
-    if not isinstance(value, list):
-        raise TypeError("Expected configuration records")
-    return [mapping(item) for item in value]
 
 
 class CompilerDeploymentTest(unittest.TestCase):
     def test_compose_runs_only_one_permanent_compiler_container(self) -> None:
         services = mapping(
-            mapping(
-                yaml.safe_load(
-                    (ROOT / "docker/document-compiler.yaml").read_text()
-                )
-            )["services"]
+            load_yaml(ROOT / "docker/document-compiler.yaml")["services"]
         )
         self.assertNotIn("document-supervisor", services)
         api = mapping(services["document-compiler"])
@@ -40,11 +29,13 @@ class CompilerDeploymentTest(unittest.TestCase):
         self.assertEqual(
             environment["DOCUMENT_COMPILER_WORKER_ROOTFS"], "/worker-root"
         )
-        self.assertIn("document-worker-root:/worker-root:ro", api["volumes"])
+        self.assertIn(
+            "document-worker-root:/worker-root:ro", strings(api["volumes"])
+        )
         self.assertIn("document-worker-rootfs", mapping(api["depends_on"]))
         self.assertEqual(api["mem_limit"], "3072m")
         self.assertEqual(api["cpus"], 3)
-        self.assertTrue(api["read_only"])
+        self.assertIs(api["read_only"], True)
         self.assertEqual(api["cap_drop"], ["ALL"])
         self.assertTrue(api["tmpfs"])
         initializer = mapping(services["document-worker-rootfs"])
@@ -55,15 +46,11 @@ class CompilerDeploymentTest(unittest.TestCase):
         )
 
     def test_kubernetes_keeps_only_initializer_and_combined_api(self) -> None:
-        documents = yaml.safe_load_all(
-            (
-                ROOT / "kubernetes-overlays/document-compiler/sandbox.yaml"
-            ).read_text()
+        documents = load_yaml_documents(
+            ROOT / "kubernetes-overlays/document-compiler/sandbox.yaml"
         )
         deployment = next(
-            mapping(doc)
-            for doc in documents
-            if mapping(doc).get("kind") == "Deployment"
+            doc for doc in documents if doc["kind"] == "Deployment"
         )
         pod = mapping(mapping(mapping(deployment["spec"])["template"])["spec"])
         containers = records(pod["containers"])
@@ -74,7 +61,7 @@ class CompilerDeploymentTest(unittest.TestCase):
         mounts = {
             entry["name"]: entry for entry in records(api["volumeMounts"])
         }
-        self.assertTrue(mounts["worker-root"]["readOnly"])
+        self.assertIs(mounts["worker-root"]["readOnly"], True)
         self.assertEqual(
             mounts["state"]["mountPath"], "/run/document-compiler-state"
         )

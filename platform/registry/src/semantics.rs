@@ -15,6 +15,11 @@ pub struct PipelineBinding<'a> {
 }
 
 /// Builds and validates a pipeline DAG and its ontology dependencies.
+///
+/// # Errors
+///
+/// Returns an error if the graph fails [`validate_pipeline_structure`] or if
+/// a block's required ontology binding is missing or targets another ontology.
 pub fn validate_pipeline(
     definition: &Value,
     bindings: &[PipelineBinding<'_>],
@@ -23,6 +28,12 @@ pub fn validate_pipeline(
 }
 
 /// Validates pipeline graph structure while bindings are authored separately.
+///
+/// # Errors
+///
+/// Returns an error for malformed or duplicate nodes, unsupported steps,
+/// missing inference models or capabilities, invalid dependencies or branch
+/// routes, or cycles in the graph.
 pub fn validate_pipeline_structure(definition: &Value) -> Result<Vec<String>> {
     validate_pipeline_internal(definition, &[], false)
 }

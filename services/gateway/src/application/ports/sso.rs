@@ -90,9 +90,19 @@ pub trait SsoStore: Send + Sync {
 pub trait SsoBroker: Send + Sync {
     /// Inspects public metadata without registering clients or changing
     /// routing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if discovery is unavailable or the provider's metadata
+    /// or endpoints do not meet the supported protocol and transport policies.
     async fn detect(&self, address: &str) -> Result<ProviderDiscovery>;
     /// Creates or updates the tenant/domain connection in encrypted Polis
     /// storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid connection, an identity migration,
+    /// unavailable provider credentials, or an unconfirmed broker response.
     async fn configure(
         &self,
         tenant: &str,

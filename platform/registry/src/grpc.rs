@@ -66,6 +66,11 @@ fn encode_gateway_key(key: &[u8]) -> Result<String> {
 impl RegistryClient {
     /// Discovers initialized tenants without accepting event-supplied
     /// identities.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a discovery RPC fails or any page contains too
+    /// many entries, an invalid tenant ID, or a malformed or repeated cursor.
     pub async fn discover_tenants(&mut self) -> Result<Vec<String>> {
         let mut tenants = BTreeSet::new();
         let mut cursors = BTreeSet::new();
@@ -116,6 +121,15 @@ pub struct RegistryClientConfig {
 
 impl RegistryClientConfig {
     /// Creates a typed Registry client from the validated endpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid endpoint or a configured credential
+    /// that cannot be read from its approved mount or encoded for gRPC.
+    ///
+    /// # Panics
+    ///
+    /// Panics if channel setup runs outside a Tokio runtime.
     pub fn connect_lazy(&self) -> Result<RegistryClient> {
         let mut client = registry_client(&self.endpoint)?;
         let path = self.gateway_key_file.clone().or_else(|| {
@@ -132,6 +146,14 @@ impl RegistryClientConfig {
 }
 
 /// Creates a bounded lazy channel without issuing network I/O at startup.
+///
+/// # Errors
+///
+/// Returns an error if the endpoint cannot be parsed by Tonic.
+///
+/// # Panics
+///
+/// Panics if channel setup runs outside a Tokio runtime.
 pub fn registry_client(endpoint: &str) -> Result<RegistryClient> {
     let endpoint = Endpoint::from_shared(endpoint.to_owned())?
         .connect_timeout(std::time::Duration::from_secs(5))
@@ -144,6 +166,15 @@ pub fn registry_client(endpoint: &str) -> Result<RegistryClient> {
 
 /// Creates a Gateway-authenticated client; pipeline workloads use
 /// `registry_client`.
+///
+/// # Errors
+///
+/// Returns an error for an invalid endpoint or credential. The key must
+/// contain exactly 32 bytes and be encodable as ASCII request metadata.
+///
+/// # Panics
+///
+/// Panics if channel setup runs outside a Tokio runtime.
 pub fn registry_client_with_key(
     endpoint: &str,
     key: &[u8],
@@ -175,6 +206,11 @@ impl<S> RegistryGrpc<S> {
     }
 
     /// Enables source RPCs only for the dedicated Gateway channel credential.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the credential does not contain exactly 32 bytes
+    /// or cannot be encoded for hashing.
     pub fn with_gateway_key(mut self, key: &[u8]) -> Result<Self> {
         self.gateway_key =
             Some(Sha256::digest(encode_gateway_key(key)?.as_bytes()).into());

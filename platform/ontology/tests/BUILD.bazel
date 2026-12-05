@@ -4,5 +4,9 @@ py_test(
     name = "test_gol_runtime",
     srcs = ["test_gol_runtime.py"],
     main = "test_gol_runtime.py",
-    deps = ["//platform/ontology/src/galadril_ontology", "@pip//httpx", "@pip//pydantic"],
+    deps = [
+        "//platform/ontology/src/galadril_ontology",
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
 )

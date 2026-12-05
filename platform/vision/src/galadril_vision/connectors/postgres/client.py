@@ -46,7 +46,30 @@ class PostgresClient:
     async def _configure_pooled_connection(
         conn: AsyncConnection[TupleRow],
     ) -> None:
-        """Initializes the AGE search path on a new application connection."""
+        """Admit an RLS subject and initialize its AGE search path."""
+        async with conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT rolsuper, rolbypassrls,
+                       pg_catalog.set_config(
+                           'search_path', 'public, ag_catalog, "$user"', false
+                       )
+                FROM pg_catalog.pg_roles
+                WHERE rolname = current_user
+                """
+            )
+            role: tuple[object, ...] | None = await cur.fetchone()
+            if role is None or role[:2] != (False, False):
+                raise RuntimeError(
+                    "PostgreSQL application role cannot enforce tenant RLS"
+                )
+        await conn.commit()
+
+    @staticmethod
+    async def _configure_maintenance_connection(
+        conn: AsyncConnection[TupleRow],
+    ) -> None:
+        """Initialize the search path for the separate outbox identity."""
         async with conn.cursor() as cur:
             await cur.execute("SET search_path = public, ag_catalog, '$user';")
         await conn.commit()
@@ -54,7 +77,7 @@ class PostgresClient:
     async def connect(
         self, *, initialize_database_infrastructure: bool = False
     ) -> None:
-        """Publish the pool only after the first connection is ready.
+        """Publish the pool once at least one configured connection is ready.
 
         Concurrent connect callers observe the same fully initialized pool.
         Cancellation before publication releases the provisional pool.
@@ -83,7 +106,10 @@ class PostgresClient:
                 )
             )
             try:
-                await pool.open()
+                await pool.open(wait=True)
+                if self._config.min_connections == 0:
+                    async with pool.connection():
+                        pass
                 if initialize_database_infrastructure:
                     await self._init_database_infrastructure()
             except BaseException:
@@ -174,11 +200,12 @@ class PostgresClient:
         if self._pool is None:
             raise RuntimeError("Pool not initialized. Call connect() first.")
         maintenance_dsn = self._config.maintenance_dsn
-        connection_dsn = (
-            maintenance_dsn
-            if isinstance(maintenance_dsn, str) and maintenance_dsn
-            else str(self._config.dsn)
-        )
+        if maintenance_dsn:
+            connection_dsn = maintenance_dsn
+            configure = self._configure_maintenance_connection
+        else:
+            connection_dsn = str(self._config.dsn)
+            configure = self._configure_pooled_connection
         async with self._maintenance_lock:
             pool: AsyncConnectionPool[AsyncConnection[TupleRow]] | None = (
                 self._maintenance_pool
@@ -189,7 +216,7 @@ class PostgresClient:
                     min_size=1,
                     max_size=2,
                     open=False,
-                    configure=self._configure_pooled_connection,
+                    configure=configure,
                 )
                 await pool.open()
                 self._maintenance_pool = pool

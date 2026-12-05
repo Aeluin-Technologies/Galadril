@@ -3,22 +3,26 @@
 import asyncio
 import json
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import Literal
 
 import httpx
 import pytest
-from galadril_scribe.contracts import RunRequest, Settings
+from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
 from galadril_scribe.runtime import Runtime, create_app
-from pydantic import SecretStr, ValidationError
+from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 from pydantic_ai.models.test import TestModel
 from structlog.testing import capture_logs
+
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
 def settings() -> Settings:
     return Settings(
         gateway_tools_url="http://gateway/internal/chat/tools",
-        models={"local": {"model": "local", "base_url": "http://model/v1"}},
+        models={
+            "local": ModelConfig(model="local", base_url="http://model/v1")
+        },
         default_model="local",
     )
 
@@ -71,6 +75,7 @@ def test_opaque_s3_documents_keep_their_verified_media_type() -> None:
 
 @pytest.mark.anyio
 async def test_stream_finishes_tools_after_a_text_preamble() -> None:
+    from galadril_scribe.activity import PythonActivity
     from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
     from pydantic_ai.models.function import (
         AgentInfo,
@@ -108,23 +113,22 @@ async def test_stream_finishes_tools_after_a_text_preamble() -> None:
         chunk.content for chunk in chunks if chunk.kind == "content"
     ) == ("I will calculate it. \n\nThe result is 42.")
     activity = [
-        json.loads(chunk.content)
+        _JSON_OBJECT.validate_json(chunk.content)
         for chunk in chunks
         if chunk.kind == "activity"
     ]
+    python_activity = [
+        PythonActivity.model_validate(item)
+        for item in activity
+        if item.get("type") == "python"
+    ]
     assert (
-        "".join(
-            item["data"]
-            for item in activity
-            if item.get("type") == "python" and item.get("channel") == "code"
-        )
+        "".join(item.data for item in python_activity if item.channel == "code")
         == "6 * 7"
     )
     assert any(
-        item.get("type") == "python"
-        and item.get("channel") == "status"
-        and item.get("data") == "completed"
-        for item in activity
+        item.channel == "status" and item.data == "completed"
+        for item in python_activity
     )
 
 
@@ -143,9 +147,11 @@ async def test_document_search_exposes_verified_eskg_references_to_the_model() -
     reference = {"entityId": "entity", "eventId": "event", "stateType": "legal"}
 
     def gateway(incoming: httpx.Request) -> httpx.Response:
-        payload = json.loads(incoming.content)
-        operations.append(payload["operation"])
-        if payload["operation"] == "document_search":
+        payload = _JSON_OBJECT.validate_json(incoming.content)
+        operation = payload["operation"]
+        assert isinstance(operation, str)
+        operations.append(operation)
+        if operation == "document_search":
             return httpx.Response(
                 200,
                 json={
@@ -193,11 +199,16 @@ async def test_document_search_exposes_verified_eskg_references_to_the_model() -
                 )
             }
         elif len(returned) == 1:
-            content = json.loads(json.dumps(returned[0].content))
-            assert isinstance(content, dict)
+            content = _JSON_OBJECT.validate_json(
+                returned[0].model_response_str()
+            )
             assert content["engine"] == "hipporag2-official"
-            assert content["hits"][0]["text"] == "Grounded evidence"
-            assert content["hits"][0]["eskgRefs"] == [reference]
+            hits = content["hits"]
+            assert isinstance(hits, list)
+            [hit] = hits
+            assert isinstance(hit, dict)
+            assert hit["text"] == "Grounded evidence"
+            assert hit["eskgRefs"] == [reference]
             assert "private_debug" not in content
             yield {
                 0: DeltaToolCall(
@@ -230,10 +241,10 @@ async def test_agent_can_choose_multiple_public_queries_and_read_selected_files(
         FunctionModel,
     )
 
-    calls: list[dict[str, object]] = []
+    calls: list[dict[str, JsonValue]] = []
 
     def gateway(incoming: httpx.Request) -> httpx.Response:
-        payload = json.loads(incoming.content)
+        payload = _JSON_OBJECT.validate_json(incoming.content)
         calls.append(payload)
         assert incoming.headers["authorization"] == "Bearer " + "a" * 64
         if payload["operation"] == "read_file":
@@ -312,10 +323,10 @@ async def test_agent_can_choose_multiple_public_queries_and_read_selected_files(
 
 @pytest.mark.anyio
 async def test_graph_context_is_resolved_before_inference() -> None:
-    calls: list[dict[str, object]] = []
+    calls: list[dict[str, JsonValue]] = []
 
     async def gateway(incoming: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(incoming.content))
+        calls.append(_JSON_OBJECT.validate_json(incoming.content))
         assert incoming.headers["authorization"] == "Bearer " + "a" * 64
         return httpx.Response(200, json={"evidence": [], "neighborhood": {}})
 
@@ -342,10 +353,10 @@ async def test_unavailable_graph_context_never_reaches_the_model(
     from pydantic_ai.messages import ModelMessage
     from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-    calls: list[dict[str, object]] = []
+    calls: list[dict[str, JsonValue]] = []
 
     async def gateway(incoming: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(incoming.content))
+        calls.append(_JSON_OBJECT.validate_json(incoming.content))
         return httpx.Response(status, text="private-graph-canary")
 
     async def response(
@@ -372,10 +383,10 @@ async def test_unavailable_graph_context_never_reaches_the_model(
     assert "private-graph-canary" not in str(chunks)
     assert any(chunk.kind == "content" for chunk in chunks)
     assert [
-        json.loads(chunk.content)
+        _JSON_OBJECT.validate_json(chunk.content)
         for chunk in chunks
         if chunk.kind == "activity"
-        and json.loads(chunk.content).get("type") == "warning"
+        and _JSON_OBJECT.validate_json(chunk.content).get("type") == "warning"
     ] == [{"type": "warning", "source": "graph"}]
 
 
@@ -417,10 +428,10 @@ async def test_invalid_document_search_logs_contract_failure_without_evidence() 
 
 @pytest.mark.anyio
 async def test_document_search_returns_only_gateway_scoped_documents() -> None:
-    calls: list[dict[str, object]] = []
+    calls: list[dict[str, JsonValue]] = []
 
     async def gateway(incoming: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(incoming.content))
+        calls.append(_JSON_OBJECT.validate_json(incoming.content))
         return httpx.Response(
             200,
             json={"hits": [], "warnings": []},
@@ -449,10 +460,10 @@ async def test_document_search_returns_only_gateway_scoped_documents() -> None:
 async def test_document_search_does_not_download_files_before_the_agent_selects_one() -> (
     None
 ):
-    calls: list[dict[str, object]] = []
+    calls: list[dict[str, JsonValue]] = []
 
     def gateway(incoming: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(incoming.content))
+        calls.append(_JSON_OBJECT.validate_json(incoming.content))
         return httpx.Response(
             200,
             json={"hits": [], "warnings": []},
@@ -496,10 +507,10 @@ async def test_forced_context_transport_failure_warns_and_still_answers() -> (
 
 @pytest.mark.anyio
 async def test_forced_web_search_never_sends_the_prompt_or_history() -> None:
-    calls: list[dict[str, object]] = []
+    calls: list[dict[str, JsonValue]] = []
 
     async def gateway(incoming: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(incoming.content))
+        calls.append(_JSON_OBJECT.validate_json(incoming.content))
         return httpx.Response(200, json={"results": []})
 
     async with httpx.AsyncClient(
@@ -519,31 +530,163 @@ async def test_forced_web_search_never_sends_the_prompt_or_history() -> None:
 
 
 @pytest.mark.anyio
-async def test_background_generation_survives_request_and_cancels_with_capability(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_forced_evidence_native_web_failure_keeps_the_run_available() -> (
+    None
+):
+    from galadril_scribe.contracts import ModelConfig
+    from galadril_scribe.errors import ToolFailure
+
+    attempted: list[tuple[str, str, int]] = []
+
+    class UnavailableSearch(Runtime):
+        async def public_search(
+            self, alias: str, query: str, limit: int
+        ) -> str:
+            attempted.append((alias, query, limit))
+            raise ToolFailure("private provider fixture")
+
+    def unexpected_gateway(_incoming: httpx.Request) -> httpx.Response:
+        pytest.fail(
+            "The optional native lookup must not forward a Gateway capability"
+        )
+
+    configured = Settings(
+        gateway_tools_url="http://gateway/internal/chat/tools",
+        models={
+            "local": ModelConfig(
+                provider="openai",
+                model="gpt-5.1",
+                api_key=SecretStr("fixture-provider-key"),
+            )
+        },
+        default_model="local",
+        web_search_provider="openai",
+    )
+    selected = RunRequest(
+        prompt="private prompt fixture",
+        capability=SecretStr("a" * 64),
+        web_query="public weather",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(unexpected_gateway)
+    ) as client:
+        runtime = UnavailableSearch(
+            configured, client, model=TestModel(call_tools=[])
+        )
+        chunks = [chunk async for chunk in runtime.stream(selected)]
+
+    assert attempted == [("local", "public weather", 4)]
+    assert chunks[-1].kind == "completed"
+    assert [chunk.content for chunk in chunks if chunk.kind == "tool"] == [
+        "web"
+    ]
+    assert [
+        chunk.content
+        for chunk in chunks
+        if chunk.kind == "activity" and '"type":"warning"' in chunk.content
+    ] == ['{"type":"warning","source":"web"}']
+    assert "private provider fixture" not in str(chunks)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("overflow", [False, True])
+async def test_forced_evidence_graph_response_is_bounded(
+    overflow: bool,
 ) -> None:
+    from galadril_scribe.contracts import GraphContext
+    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    marker = b'{"evidence":"bounded graph fixture"}'
+    head = marker + b" " * (262144 - len(marker))
+    content = (head, b"!", b"unread fixture") if overflow else (head,)
+
+    class GatewayBody(httpx.AsyncByteStream):
+        reads = 0
+        closed = False
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for block in content:
+                self.reads += 1
+                yield block
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    body = GatewayBody()
+
+    def gateway(incoming: httpx.Request) -> httpx.Response:
+        assert incoming.headers["authorization"] == "Bearer " + "a" * 64
+        assert incoming.headers["accept-encoding"] == "identity"
+        assert _JSON_OBJECT.validate_json(incoming.content) == {
+            "operation": "context",
+            "kind": "entity",
+            "id": "forced-graph",
+        }
+        return httpx.Response(200, stream=body)
+
+    async def model(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str]:
+        assert ("bounded graph fixture" in str(messages)) is not overflow
+        yield "Answer with the available evidence."
+
+    selected = RunRequest(
+        prompt="Inspect authorized evidence",
+        capability=SecretStr("a" * 64),
+        graph_context=GraphContext(kind="entity", id="forced-graph"),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(gateway)
+    ) as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=model)
+        )
+        chunks = [chunk async for chunk in runtime.stream(selected)]
+
+    assert chunks[-1].kind == "completed"
+    assert [chunk.content for chunk in chunks if chunk.kind == "tool"] == [
+        "context"
+    ]
+    assert (
+        any(
+            chunk.kind == "activity" and '"source":"graph"' in chunk.content
+            for chunk in chunks
+        )
+        is overflow
+    )
+    assert body.closed
+    assert body.reads == (2 if overflow else 1)
+
+
+@pytest.mark.anyio
+async def test_background_generation_survives_request_and_cancels_with_capability() -> (
+    None
+):
+    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
     started = asyncio.Event()
     stopped = asyncio.Event()
 
-    async def stream(
-        self: Runtime, selected: RunRequest
-    ) -> AsyncIterator[object]:
-        from galadril_scribe.contracts import Chunk
-
+    async def model(
+        _messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str]:
         started.set()
         try:
             await asyncio.Event().wait()
-            yield Chunk(kind="completed")
+            yield "Unexpected completion after cancellation."
         finally:
             stopped.set()
 
-    monkeypatch.setattr(Runtime, "stream", stream)
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(
             lambda incoming: httpx.Response(200, json={"active": True})
         )
     ) as upstream:
-        runtime = Runtime(settings(), upstream, model=TestModel(call_tools=[]))
+        runtime = Runtime(
+            settings(), upstream, model=FunctionModel(stream_function=model)
+        )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=create_app(runtime)),
             base_url="http://scribe",
@@ -561,12 +704,13 @@ async def test_background_generation_survives_request_and_cancels_with_capabilit
                 headers={"authorization": "Bearer " + "c" * 64},
             )
             assert denied.status_code == 404
+            assert not stopped.is_set()
             cancelled = await api.post(
                 "/generations/" + "b" * 32 + "/cancel",
                 headers={"authorization": "Bearer " + "a" * 64},
             )
             assert cancelled.status_code == 200
-            await asyncio.wait_for(stopped.wait(), 2)
+            assert stopped.is_set()
             assert runtime.active == 0
 
 
@@ -601,14 +745,19 @@ async def test_provider_errors_cannot_be_exported_as_trace_content(
         InMemorySpanExporter,
     )
 
+    expected_endpoint = (
+        "/v1/responses" if provider == "openai" else "/v1/chat/completions"
+    )
+    requests: list[str] = []
     exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(SimpleSpanProcessor(exporter))
     monkeypatch.setattr(
-        "galadril_scribe.runtime.trace.get_tracer", provider.get_tracer
+        "galadril_scribe.runtime.trace.get_tracer", tracer_provider.get_tracer
     )
 
     async def model(incoming: httpx.Request) -> httpx.Response:
+        requests.append(incoming.url.path)
         return httpx.Response(
             400,
             json={
@@ -640,22 +789,23 @@ async def test_provider_errors_cannot_be_exported_as_trace_content(
         assert runtime.agent.instrument is False
         chunks = [chunk async for chunk in runtime.stream(request())]
     assert chunks[-1].kind == "failed"
+    assert requests == [expected_endpoint]
     spans = exporter.get_finished_spans()
     assert spans
     assert "private-user-evidence" not in str(
         [(span.attributes, span.events) for span in spans]
     )
-    provider.shutdown()
+    tracer_provider.shutdown()
 
 
 @pytest.mark.anyio
 async def test_causal_tool_uses_fixed_gateway_operation_without_identity() -> (
     None
 ):
-    calls: list[dict[str, object]] = []
+    calls: list[dict[str, JsonValue]] = []
 
     async def gateway(incoming: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(incoming.content))
+        calls.append(_JSON_OBJECT.validate_json(incoming.content))
         return httpx.Response(200, json={"analyses": [{"causal_links": 2}]})
 
     async with httpx.AsyncClient(
@@ -691,7 +841,10 @@ async def test_native_agent_calls_gateway_with_capability_outside_arguments() ->
     assert all(
         call.headers["authorization"] == "Bearer " + "a" * 64 for call in calls
     )
-    assert all("tenant_id" not in json.loads(call.content) for call in calls)
+    assert all(
+        "tenant_id" not in _JSON_OBJECT.validate_json(call.content)
+        for call in calls
+    )
     assert chunks[-1].kind == "completed"
     assert "authorized" in "".join(chunk.content for chunk in chunks)
 
@@ -778,7 +931,9 @@ async def test_native_tools_can_run_in_parallel() -> None:
     both = asyncio.Event()
 
     async def gateway(incoming: httpx.Request) -> httpx.Response:
-        entered.add(json.loads(incoming.content)["operation"])
+        operation = _JSON_OBJECT.validate_json(incoming.content)["operation"]
+        assert isinstance(operation, str)
+        entered.add(operation)
         if len(entered) == 2:
             both.set()
         await asyncio.wait_for(both.wait(), timeout=1)
@@ -858,11 +1013,18 @@ async def test_native_mcp_web_tool_never_receives_gateway_authority(
         calls.append((question, incoming.headers.get("authorization")))
         return "public web evidence"
 
+    def bound_port(read_address: Callable[[], object]) -> int:
+        """Verify the bound IPv4 address returned by the socket boundary."""
+        _, port = TypeAdapter(tuple[str, int]).validate_python(
+            read_address(), strict=True
+        )
+        return port
+
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         listener.setblocking(False)
-        port = listener.getsockname()[1]
+        port = bound_port(listener.getsockname)
         http = uvicorn.Server(
             uvicorn.Config(
                 server.streamable_http_app(
@@ -967,7 +1129,9 @@ async def test_gateway_web_search_reports_only_valid_public_site_metadata(
     }
 
     def transport(incoming: httpx.Request) -> httpx.Response:
-        assert json.loads(incoming.content)["operation"] == "web"
+        assert (
+            _JSON_OBJECT.validate_json(incoming.content)["operation"] == "web"
+        )
         return httpx.Response(200, json={"results": [], "research": research})
 
     async with httpx.AsyncClient(
@@ -990,7 +1154,7 @@ async def test_gateway_web_search_reports_only_valid_public_site_metadata(
             )
         ]
     activities = [
-        json.loads(chunk.content)
+        _JSON_OBJECT.validate_json(chunk.content)
         for chunk in chunks
         if chunk.kind == "activity"
     ]
@@ -1027,16 +1191,16 @@ async def test_background_batches_small_deltas_and_flushes_before_terminal() -> 
     from galadril_scribe.background import execute
     from galadril_scribe.contracts import Chunk, GenerationRequest
 
-    received: list[dict[str, object]] = []
+    received: list[dict[str, JsonValue]] = []
 
     async def sink(incoming: httpx.Request) -> httpx.Response:
-        received.append(json.loads(incoming.content))
+        received.append(_JSON_OBJECT.validate_json(incoming.content))
         return httpx.Response(200, json={"active": True})
 
     class FastRuntime(Runtime):
         __slots__ = ()
 
-        async def stream(self, incoming: RunRequest) -> AsyncIterator[Chunk]:
+        async def stream(self, request: RunRequest) -> AsyncGenerator[Chunk]:
             for _ in range(100):
                 yield Chunk(kind="content", content="word ")
             yield Chunk(kind="completed")
@@ -1108,11 +1272,11 @@ async def test_only_gateway_storage_references_can_download_private_media(
             content=b"%PDF-1.7\nfixture",
         )
 
+    def open_client(**_options: object) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(transport=httpx2.MockTransport(transport))
+
     monkeypatch.setattr(
-        "pydantic_ai._ssrf.create_async_httpx2_client",
-        lambda **options: httpx2.AsyncClient(
-            transport=httpx2.MockTransport(transport)
-        ),
+        "pydantic_ai._ssrf.create_async_httpx2_client", open_client
     )
     payload = {
         "kind": "document",
@@ -1238,10 +1402,10 @@ async def test_terminal_callback_retries_only_transient_failures_with_the_same_c
     from galadril_scribe.background import deliver
     from galadril_scribe.contracts import GenerationRequest
 
-    received: list[dict[str, object]] = []
+    received: list[dict[str, JsonValue]] = []
 
     async def sink(incoming: httpx.Request) -> httpx.Response:
-        received.append(json.loads(incoming.content))
+        received.append(_JSON_OBJECT.validate_json(incoming.content))
         return httpx.Response(503 if len(received) == 1 else 200)
 
     selected = GenerationRequest.model_validate(
@@ -1296,6 +1460,171 @@ async def test_text_stream_is_visible_before_provider_response_finishes() -> (
             await stream.aclose()
 
 
+@pytest.mark.anyio
+async def test_generation_output_publishes_tail_blocks_around_tool_only_turns() -> (
+    None
+):
+    from pydantic_ai.messages import ModelMessage, ToolReturnPart
+    from pydantic_ai.models.function import (
+        AgentInfo,
+        DeltaToolCall,
+        FunctionModel,
+    )
+
+    async def response(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        completed = sum(
+            isinstance(part, ToolReturnPart)
+            for message in messages
+            for part in message.parts
+        )
+        if completed == 2:
+            yield "Done"
+            return
+        if completed == 0:
+            yield "Checking"
+        yield {
+            0: DeltaToolCall(
+                name="date_interval",
+                json_args='{"start":"2026-01-01","end":"2026-01-02"}',
+            )
+        }
+
+    async with httpx.AsyncClient() as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=response)
+        )
+        chunks = [chunk async for chunk in runtime.stream(request())]
+
+    assert chunks[-1].kind == "completed"
+    assert [chunk.content for chunk in chunks if chunk.kind == "content"] == [
+        "Checking",
+        "\n\n",
+        "Done",
+    ]
+    writing = [
+        index
+        for index, chunk in enumerate(chunks)
+        if chunk.kind == "activity"
+        and _JSON_OBJECT.validate_json(chunk.content).get("phase") == "writing"
+    ]
+    assert len(writing) == 2
+    assert [chunks[index + 1].content for index in writing] == [
+        "Checking",
+        "Done",
+    ]
+
+
+@pytest.mark.anyio
+async def test_generation_output_drops_buffered_tail_when_provider_fails() -> (
+    None
+):
+    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    async def response(
+        _messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str]:
+        yield "Published "
+        yield "uncommitted"
+        raise RuntimeError("Provider stream interrupted")
+
+    async with httpx.AsyncClient() as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=response)
+        )
+        chunks = [chunk async for chunk in runtime.stream(request())]
+
+    assert chunks[-1].kind == "failed"
+    assert [chunk.content for chunk in chunks if chunk.kind == "content"] == [
+        "Published "
+    ]
+
+
+@pytest.mark.anyio
+async def test_generation_output_closes_backpressured_provider_before_disconnect_returns() -> (
+    None
+):
+    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    saturated = asyncio.Event()
+    provider_closed = asyncio.Event()
+
+    async def response(
+        _messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str]:
+        try:
+            for index in range(64):
+                if index == 16:
+                    saturated.set()
+                yield "Published "
+        finally:
+            provider_closed.set()
+
+    async with httpx.AsyncClient() as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=response)
+        )
+        stream = runtime.stream(request())
+        try:
+            async with asyncio.timeout(3):
+                while (await anext(stream)).kind != "content":
+                    pass
+                await saturated.wait()
+        finally:
+            async with asyncio.timeout(3):
+                await stream.aclose()
+
+    assert provider_closed.is_set()
+
+
+@pytest.mark.anyio
+async def test_stream_closes_generation_in_its_producer_under_backpressure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from galadril_scribe.builtin import ActivitySink, Answerer, SecretPolicy
+    from galadril_scribe.contracts import Chunk
+
+    saturated = asyncio.Event()
+    opened_in: asyncio.Task[object] | None = None
+    closed_in: asyncio.Task[object] | None = None
+
+    async def generation(
+        _runtime: Runtime,
+        _request: RunRequest,
+        _policy: SecretPolicy,
+        _emit: ActivitySink,
+        _answerer: Answerer | None,
+        _progress: Callable[[str], Awaitable[None]],
+    ) -> AsyncGenerator[Chunk]:
+        nonlocal opened_in, closed_in
+        opened_in = asyncio.current_task()
+        try:
+            for index in range(64):
+                if index == 16:
+                    saturated.set()
+                yield Chunk(kind="content", content=str(index))
+        finally:
+            closed_in = asyncio.current_task()
+
+    monkeypatch.setattr(Runtime, "_generate", generation)
+    async with httpx.AsyncClient() as client:
+        runtime = Runtime(settings(), client, model=TestModel(call_tools=[]))
+        stream = runtime.stream(request())
+        try:
+            async with asyncio.timeout(3):
+                first = await anext(stream)
+                assert first.content == "0"
+                await saturated.wait()
+        finally:
+            await stream.aclose()
+
+    assert opened_in is not None
+    assert closed_in is opened_in
+
+
 def test_execution_budgets_distinguish_chat_from_research_without_tool_quotas() -> (
     None
 ):
@@ -1308,40 +1637,42 @@ def test_execution_budgets_distinguish_chat_from_research_without_tool_quotas() 
     assert ordinary.limits.tool_calls_limit is None
     assert research.limits.tool_calls_limit is None
     assert research.timeout_seconds >= 8 * 3600
-    assert research.limits.request_limit > ordinary.limits.request_limit * 10
+    ordinary_requests = ordinary.limits.request_limit
+    research_requests = research.limits.request_limit
+    assert ordinary_requests is not None and research_requests is not None
+    assert research_requests > ordinary_requests * 10
 
 
 def test_memory_compression_preserves_selected_evidence_exactly_and_is_reversible() -> (
     None
 ):
     from galadril_scribe.execution import ResearchMemory
-    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+    from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 
     memory = ResearchMemory()
-    messages = [
-        ModelRequest(
-            parts=[
-                ToolReturnPart(
-                    "web_search",
-                    "CE, source officielle, citation exacte à conserver.",
-                    "important",
-                ),
-                ToolReturnPart(
-                    "web_search",
-                    "Piste secondaire sans rapport. " * 100,
-                    "secondary",
-                ),
-            ]
-        )
-    ]
+    important = ToolReturnPart(
+        "web_search",
+        "CE, source officielle, citation exacte à conserver.",
+        "important",
+    )
+    secondary = ToolReturnPart(
+        "web_search", "Piste secondaire sans rapport. " * 100, "secondary"
+    )
+    messages: list[ModelMessage] = [ModelRequest(parts=[important, secondary])]
     memory.observe(messages)
     memory.compact(
         ("secondary",), ("important",), "Piste sans rapport avec la question."
     )
-    compacted = memory.project(messages)
-    assert compacted[0].parts[0].content == messages[0].parts[0].content
-    assert len(compacted[0].parts[1].content) < 200
-    assert memory.restore("secondary") == messages[0].parts[1].content
+    [compacted] = memory.project(messages)
+    assert isinstance(compacted, ModelRequest)
+    kept, summarized = compacted.parts
+    assert isinstance(kept, ToolReturnPart) and isinstance(
+        summarized, ToolReturnPart
+    )
+    assert kept.content == important.content
+    assert summarized.tool_call_id == secondary.tool_call_id
+    assert isinstance(summarized.content, str) and len(summarized.content) < 200
+    assert memory.restore("secondary") == secondary.content
     with pytest.raises(ValueError):
         memory.compact(("important",), (), "Remove relevant evidence")
 
@@ -1442,14 +1773,14 @@ async def test_durable_run_resumes_after_completed_tools_without_replaying_them(
     calls = 0
 
     def gateway(incoming: httpx.Request) -> httpx.Response:
-        payload = json.loads(incoming.content)
+        payload = _JSON_OBJECT.validate_json(incoming.content)
         assert payload["operation"] == "agent_state"
+        key = payload["key"]
+        assert isinstance(key, str)
         if payload.get("value") is not None:
-            stored[payload["key"]] = payload["value"]
+            stored[key] = payload["value"]
             return httpx.Response(200, json=True)
-        return httpx.Response(
-            200, content=json.dumps(stored.get(payload["key"]))
-        )
+        return httpx.Response(200, content=json.dumps(stored.get(key)))
 
     async def initial(
         messages: list[ModelMessage], info: AgentInfo
@@ -1488,7 +1819,7 @@ async def test_durable_run_resumes_after_completed_tools_without_replaying_them(
         transport=httpx.MockTransport(gateway)
     ) as client:
         selected = GenerationRequest(
-            prompt="Compare dates", capability="a" * 64, id="b" * 32
+            prompt="Compare dates", capability=SecretStr("a" * 64), id="b" * 32
         )
         runtime = Runtime(
             settings(), client, model=FunctionModel(stream_function=initial)
@@ -1558,8 +1889,11 @@ def test_checkpoints_redact_credentials_without_exposing_provider_reasoning() ->
         redact=policy.public_text,
     )
     assert "private-token-for-fixture" not in encoded
-    restored = ModelMessagesTypeAdapter.validate_json(encoded)
-    assert restored[0].parts[0].content == "Result [REDACTED]"
+    [restored] = ModelMessagesTypeAdapter.validate_json(encoded)
+    assert isinstance(restored, ModelResponse)
+    [text] = restored.parts
+    assert isinstance(text, TextPart)
+    assert text.content == "Result [REDACTED]"
 
 
 def test_pending_read_tools_can_be_replayed_but_unknown_effects_cannot() -> (
@@ -1588,10 +1922,129 @@ def test_pending_read_tools_can_be_replayed_but_unknown_effects_cannot() -> (
 
 
 @pytest.mark.anyio
+async def test_resumed_generation_does_not_restore_spent_web_capacity() -> None:
+    from galadril_scribe.contracts import GenerationRequest
+    from galadril_scribe.execution import ExecutionState
+    from pydantic_ai.messages import ModelMessage, ToolReturnPart
+    from pydantic_ai.models.function import (
+        AgentInfo,
+        DeltaToolCall,
+        FunctionModel,
+    )
+
+    stored: dict[str, JsonValue] = {}
+    searches: list[str] = []
+    stopped = asyncio.Event()
+
+    def gateway(incoming: httpx.Request) -> httpx.Response:
+        payload = _JSON_OBJECT.validate_json(incoming.content)
+        if payload["operation"] == "web":
+            query = payload["query"]
+            assert isinstance(query, str)
+            searches.append(query)
+            return httpx.Response(200, json={"results": []})
+
+        assert payload["operation"] == "agent_state"
+        key = payload["key"]
+        assert isinstance(key, str)
+        if payload["value"] is not None:
+            stored[key] = payload["value"]
+        return httpx.Response(200, content=json.dumps(stored.get(key)))
+
+    async def initial(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        if any(
+            isinstance(part, ToolReturnPart)
+            for message in messages
+            for part in message.parts
+        ):
+            stopped.set()
+            await asyncio.Event().wait()
+        yield {
+            0: DeltaToolCall(
+                name="date_interval",
+                json_args='{"start":"2026-01-01","end":"2026-01-02"}',
+            )
+        }
+
+    async def continued(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        for message in messages:
+            for part in message.parts:
+                if (
+                    isinstance(part, ToolReturnPart)
+                    and part.tool_name == "web_search"
+                ):
+                    yield part.model_response_str()
+                    return
+        yield {
+            0: DeltaToolCall(
+                name="web_search",
+                json_args='{"query":"additional public query"}',
+            )
+        }
+
+    configured = settings().model_copy(update={"max_tool_calls": 1})
+    selected = GenerationRequest(
+        id="d" * 32,
+        prompt="Research a public topic",
+        capability=SecretStr("a" * 64),
+        web_query="initial public query",
+        web_search=True,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(gateway)
+    ) as client:
+        runtime = Runtime(
+            configured, client, model=FunctionModel(stream_function=initial)
+        )
+
+        async def consume() -> None:
+            async for _chunk in runtime.stream(selected):
+                pass
+
+        task = asyncio.create_task(consume())
+        try:
+            await asyncio.wait_for(stopped.wait(), 5)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        checkpoint = stored["checkpoint"]
+        assert isinstance(checkpoint, str)
+        assert ExecutionState.model_validate_json(checkpoint).safe
+
+        restart = Runtime(
+            configured, client, model=FunctionModel(stream_function=continued)
+        )
+        recovery = selected.model_copy(
+            update={
+                "id": "e" * 32,
+                "resume_source": selected.id,
+                "resume_state": checkpoint,
+                "web_query": None,
+            }
+        )
+        chunks = [chunk async for chunk in restart.stream(recovery)]
+
+    assert chunks[-1].kind == "completed"
+    assert searches == ["initial public query"]
+    assert "budget exhausted" in "".join(
+        chunk.content for chunk in chunks if chunk.kind == "content"
+    )
+
+
+@pytest.mark.anyio
 async def test_recovery_replays_a_pending_read_tool_before_requesting_the_model() -> (
     None
 ):
-    from galadril_scribe.contracts import GenerationRequest
+    from galadril_scribe.contracts import (
+        Attachment,
+        GenerationRequest,
+        GraphContext,
+        HistoryMessage,
+    )
     from galadril_scribe.execution import ExecutionState, pack_text
     from pydantic_ai.messages import (
         ModelMessage,
@@ -1628,6 +2081,15 @@ async def test_recovery_replays_a_pending_read_tool_before_requesting_the_model(
         safe=True,
         mission="Verify dates",
     )
+    discarded_inputs: list[str] = []
+
+    def attachment(name: str) -> Attachment:
+        return Attachment(
+            kind="document",
+            url=f"http://127.0.0.1/library/{name}",
+            media_type="application/pdf",
+            trusted_storage=True,
+        )
 
     async def resumed(
         messages: list[ModelMessage], info: AgentInfo
@@ -1641,7 +2103,14 @@ async def test_recovery_replays_a_pending_read_tool_before_requesting_the_model(
         yield "Verified two days."
 
     def gateway(incoming: httpx.Request) -> httpx.Response:
-        assert json.loads(incoming.content)["operation"] == "agent_state"
+        if incoming.method == "GET":
+            discarded_inputs.append(incoming.url.path)
+            return httpx.Response(403)
+
+        operation = _JSON_OBJECT.validate_json(incoming.content)["operation"]
+        assert isinstance(operation, str)
+        if operation != "agent_state":
+            discarded_inputs.append(operation)
         return httpx.Response(200, content="null")
 
     async with httpx.AsyncClient(
@@ -1656,16 +2125,203 @@ async def test_recovery_replays_a_pending_read_tool_before_requesting_the_model(
                 GenerationRequest(
                     id="d" * 32,
                     prompt="Continue",
-                    capability="a" * 64,
+                    capability=SecretStr("a" * 64),
                     resume_state=state.model_dump_json(),
                     resume_source="b" * 32,
+                    history=[
+                        HistoryMessage(
+                            role="user",
+                            content="Earlier attachment",
+                            attachments=[attachment("previous.pdf")],
+                        )
+                    ],
+                    attachments=[attachment("current.pdf")],
+                    graph_context=GraphContext(kind="entity", id="entity"),
+                    web_query="public dates",
                 )
             )
         ]
     assert chunks[-1].kind == "completed"
+    assert discarded_inputs == []
     assert "Verified two days." == "".join(
         chunk.content for chunk in chunks if chunk.kind == "content"
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("web_closed", [False, True])
+async def test_resumed_team_only_fetches_evidence_for_open_consultations(
+    web_closed: bool,
+) -> None:
+    from galadril_scribe.contracts import (
+        Attachment,
+        GenerationRequest,
+        GraphContext,
+    )
+    from galadril_scribe.execution import ExecutionState, pack_text
+    from galadril_scribe.teams import AgentDefinition, TeamDefinition
+    from pydantic_ai.messages import (
+        ModelMessagesTypeAdapter,
+        ModelRequest,
+        UserPromptPart,
+    )
+
+    permitted_reads = [f"/library/exhibit-{index}.pdf" for index in range(8)]
+    evidence_reads: list[str] = []
+    state = ExecutionState(
+        messages=pack_text(
+            ModelMessagesTypeAdapter.dump_json(
+                [
+                    ModelRequest(
+                        parts=[UserPromptPart("Continue from the checkpoint")]
+                    )
+                ]
+            ).decode()
+        ),
+        requests=1,
+        tool_calls=0,
+        input_tokens=8,
+        output_tokens=2,
+        elapsed_seconds=1,
+        web_closed=web_closed,
+        safe=True,
+        mission="Complete the synthesis",
+    )
+
+    def gateway(incoming: httpx.Request) -> httpx.Response:
+        if incoming.method == "GET":
+            evidence_reads.append(incoming.url.path)
+            return httpx.Response(200, content=b"%PDF-1.7\nfixture")
+        operation = _JSON_OBJECT.validate_json(incoming.content)["operation"]
+        if operation == "context":
+            evidence_reads.append("context")
+            return httpx.Response(200, json={"evidence": []})
+        assert operation == "agent_state"
+        return httpx.Response(200, content="null")
+
+    selected = GenerationRequest(
+        id="d" * 32,
+        prompt="Continue the research",
+        capability=SecretStr("a" * 64),
+        resume_state=state.model_dump_json(),
+        resume_source="b" * 32,
+        attachments=[
+            Attachment(
+                kind="document",
+                url=f"http://127.0.0.1{path}",
+                media_type="application/pdf",
+                trusted_storage=True,
+            )
+            for path in permitted_reads
+        ],
+        graph_context=GraphContext(kind="entity", id="authorized-entity"),
+        team=TeamDefinition(
+            id="user.team.research",
+            name="Research",
+            agents=(AgentDefinition(id="reviewer", mission="Verify evidence"),),
+        ),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(gateway)
+    ) as client:
+        runtime = Runtime(settings(), client, model=TestModel(call_tools=[]))
+        chunks = [chunk async for chunk in runtime.stream(selected)]
+
+    assert chunks[-1].kind == "completed"
+    assert evidence_reads == (
+        [] if web_closed else [*permitted_reads, "context"]
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("report_agent", ["reviewer", "observer"])
+async def test_resumed_team_checks_archived_report_identity(
+    report_agent: str,
+) -> None:
+    from galadril_scribe.contracts import GenerationRequest
+    from galadril_scribe.execution import ExecutionState, pack_text
+    from galadril_scribe.teams import (
+        AgentDefinition,
+        AgentReport,
+        TeamDefinition,
+    )
+    from pydantic_ai.messages import (
+        ModelMessage,
+        ModelMessagesTypeAdapter,
+        ModelRequest,
+        UserPromptPart,
+    )
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    report = AgentReport(agent_id=report_agent, content="Archived finding")
+    state = ExecutionState(
+        messages=pack_text(
+            ModelMessagesTypeAdapter.dump_json(
+                [
+                    ModelRequest(
+                        parts=[UserPromptPart("Continue from the checkpoint")]
+                    )
+                ]
+            ).decode()
+        ),
+        requests=1,
+        tool_calls=0,
+        input_tokens=8,
+        output_tokens=2,
+        elapsed_seconds=1,
+        web_closed=True,
+        team_report_ids=("reviewer",),
+        safe=True,
+        mission="Complete the synthesis",
+    )
+    published: list[str] = []
+    model_requests = 0
+
+    def gateway(incoming: httpx.Request) -> httpx.Response:
+        payload = _JSON_OBJECT.validate_json(incoming.content)
+        assert payload["operation"] == "agent_state"
+        key = payload["key"]
+        assert isinstance(key, str)
+        if key == "team_report:reviewer" and payload["value"] is None:
+            return httpx.Response(200, json=pack_text(report.model_dump_json()))
+        if key.startswith("public_report:"):
+            published.append(key)
+        return httpx.Response(200, content="null")
+
+    async def synthesize(
+        _messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str]:
+        nonlocal model_requests
+        model_requests += 1
+        yield "Synthesis complete."
+
+    selected = GenerationRequest(
+        id="d" * 32,
+        prompt="Continue the research",
+        capability=SecretStr("a" * 64),
+        resume_state=state.model_dump_json(),
+        resume_source="b" * 32,
+        team=TeamDefinition(
+            id="user.team.research",
+            name="Research",
+            agents=(AgentDefinition(id="reviewer", mission="Verify evidence"),),
+        ),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(gateway)
+    ) as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=synthesize)
+        )
+        chunks = [chunk async for chunk in runtime.stream(selected)]
+
+    if report_agent == "reviewer":
+        assert chunks[-1].kind == "completed"
+        assert model_requests == len(published) == 1
+    else:
+        assert chunks[-1].kind == "failed"
+        assert model_requests == 0
+        assert published == []
 
 
 @pytest.mark.anyio
@@ -1767,12 +2423,14 @@ async def test_private_memory_requires_web_approval_after_recall_or_recovery(
     )
 
     def gateway(incoming: httpx.Request) -> httpx.Response:
-        payload = json.loads(incoming.content)
+        payload = _JSON_OBJECT.validate_json(incoming.content)
         if payload["operation"] == "conversation_memory":
-            recalled.append(payload["id"])
+            identifier = payload["id"]
+            assert identifier is None or isinstance(identifier, str)
+            recalled.append(identifier)
             value = (
                 ["chat-a"]
-                if payload["id"] is None
+                if identifier is None
                 else {
                     "messages": [
                         {"role": "assistant", "content": "Private finding"}
@@ -1781,7 +2439,9 @@ async def test_private_memory_requires_web_approval_after_recall_or_recovery(
             )
             return httpx.Response(200, json=value)
         assert payload["operation"] == "web"
-        outbound.append(payload["query"])
+        query = payload["query"]
+        assert isinstance(query, str)
+        outbound.append(query)
         return httpx.Response(200, json={"answer": "Public result"})
 
     async def model(
@@ -1857,18 +2517,19 @@ async def test_durable_generation_continues_when_graph_context_is_denied(
     operations: list[str] = []
 
     def gateway(incoming: httpx.Request) -> httpx.Response:
-        payload = json.loads(incoming.content)
+        payload = _JSON_OBJECT.validate_json(incoming.content)
         operation = payload["operation"]
+        assert isinstance(operation, str)
         operations.append(operation)
         if operation in {"context", "conversation_memory"}:
             return httpx.Response(status, text="private-context-canary")
         assert operation == "agent_state"
+        key = payload["key"]
+        assert isinstance(key, str)
         if payload.get("value") is not None:
-            persisted[payload["key"]] = payload["value"]
+            persisted[key] = payload["value"]
             return httpx.Response(200, json=True)
-        return httpx.Response(
-            200, content=json.dumps(persisted.get(payload["key"]))
-        )
+        return httpx.Response(200, content=json.dumps(persisted.get(key)))
 
     async def response(messages: object, info: object) -> AsyncIterator[str]:
         assert "private-context-canary" not in str(messages)
@@ -1999,9 +2660,12 @@ async def test_document_generation_remains_discoverable_after_a_previous_refusal
     calls: list[str] = []
 
     def gateway(incoming: httpx.Request) -> httpx.Response:
-        payload = json.loads(incoming.content)
-        calls.append(payload["operation"])
-        assert payload["request"]["action"] == "list"
+        payload = _JSON_OBJECT.validate_json(incoming.content)
+        operation = payload["operation"]
+        assert isinstance(operation, str)
+        calls.append(operation)
+        arguments = payload["request"]
+        assert isinstance(arguments, dict) and arguments["action"] == "list"
         return httpx.Response(200, json={"templates": []})
 
     async def response(

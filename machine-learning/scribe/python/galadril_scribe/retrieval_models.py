@@ -5,9 +5,11 @@ import base64
 import hashlib
 import io
 import threading
-from typing import Literal, Protocol, cast
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from structlog.stdlib import get_logger
 
 from galadril_scribe.model_residency import ModelResidency
 from galadril_scribe.retrieval import structural_chunks
@@ -17,8 +19,40 @@ from galadril_scribe.retrieval_contracts import (
     TextUnit,
 )
 
+if TYPE_CHECKING:
+    from PIL import Image
+
 _pdf_lock = threading.Lock()
+_log = get_logger(__name__)
 _TASK = "Given a question, retrieve passages that contain evidence answering the question."
+_IMAGE_FORMATS = {
+    "image/png": "PNG",
+    "image/jpeg": "JPEG",
+    "image/webp": "WEBP",
+}
+
+
+async def _run_owned_native[Result](operation: Callable[[], Result]) -> Result:
+    """Keep admission until native work finishes, including repeated cancellation."""
+    worker = asyncio.create_task(asyncio.to_thread(operation))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        while not worker.done():
+            try:
+                # Waiting for completion leaves the native outcome untouched.
+                await asyncio.wait((worker,))
+            except asyncio.CancelledError:
+                continue
+
+        if not worker.cancelled() and isinstance(
+            error := worker.exception(), Exception
+        ):
+            _log.warning(
+                "documents.native_work_failed_after_cancellation",
+                error_type=type(error).__name__,
+            )
+        raise
 
 
 class _Embedding(BaseModel):
@@ -51,34 +85,33 @@ class LocalEmbeddings:
         self._residency = residency or ModelResidency()
 
     def _embed(self, request: EmbedTexts) -> EmbeddedTexts:
+        try:
+            images = tuple(
+                base64.b64decode(image, validate=True)
+                if image is not None
+                else None
+                for image in request.images
+            )
+        except ValueError:
+            raise ValueError("Invalid visual embedding encoding") from None
+
         vectors: list[tuple[float, ...]] = []
-        for index, text in enumerate(request.texts):
+        for text, image in zip(
+            request.texts, images or (None,) * len(request.texts), strict=True
+        ):
             with self._residency.use(
                 self, self._model.cleanup, interactive=request.query
             ):
                 self._model.load(self.path)
                 vectors.append(
-                    self._model.embed(
-                        text,
-                        query=request.query,
-                        image=base64.b64decode(
-                            request.images[index], validate=True
-                        )
-                        if request.images and request.images[index] is not None
-                        else None,
-                    )
+                    self._model.embed(text, query=request.query, image=image)
                 )
         return EmbeddedTexts(
             profile_id=self._model.profile_id, vectors=tuple(vectors)
         )
 
     async def embed(self, request: EmbedTexts) -> EmbeddedTexts:
-        worker = asyncio.create_task(asyncio.to_thread(self._embed, request))
-        try:
-            return await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            await worker
-            raise
+        return await _run_owned_native(lambda: self._embed(request))
 
 
 class LegacyTextEmbeddings:
@@ -189,32 +222,16 @@ class LocalReranker:
         return await asyncio.to_thread(self._scores, query, documents)
 
 
-class _TextPage(Protocol):
-    def count_chars(self) -> int: ...
-    def get_text_range(self) -> str: ...
-    def close(self) -> None: ...
-
-
 class Ocr(Protocol):
     def read(self, image: bytes) -> str: ...
 
 
-class _Bitmap(Protocol):
-    def to_pil(self) -> object: ...
-    def close(self) -> None: ...
-
-
-class _Page(Protocol):
-    def get_size(self) -> tuple[float, float]: ...
-    def render(self, *, scale: float) -> _Bitmap: ...
-    def get_textpage(self) -> _TextPage: ...
-    def close(self) -> None: ...
-
-
-class _Document(Protocol):
-    def __len__(self) -> int: ...
-    def get_page(self, index: int) -> _Page: ...
-    def close(self) -> None: ...
+def _ocr_png(image: "Image.Image") -> bytes:
+    """Encode the current frame at the OCR adapter's bounded RGB resolution."""
+    image.thumbnail((1600, 1600))
+    with io.BytesIO() as output, image.convert("RGB") as rgb:
+        rgb.save(output, format="PNG")
+        return output.getvalue()
 
 
 class PdfParser:
@@ -223,27 +240,27 @@ class PdfParser:
     def __init__(self, *, ocr: Ocr | None = None) -> None:
         self._ocr = ocr
 
-    def _image_text(self, content: bytes) -> str:
+    def _image_text(self, content: bytes, image_format: str) -> str:
         from PIL import Image
 
         if self._ocr is None:
             raise ValueError("Local OCR is not configured")
         try:
-            with Image.open(io.BytesIO(content)) as image:
+            with Image.open(
+                io.BytesIO(content), formats=(image_format,)
+            ) as image:
                 if image.width * image.height > 16_000_000:
                     raise ValueError("Image pixel budget exceeded")
-                image.thumbnail((1600, 1600))
-                output = io.BytesIO()
-                image.convert("RGB").save(output, format="PNG")
+                png = _ocr_png(image)
         except (OSError, Image.DecompressionBombError):
             raise ValueError("Image decoding rejected") from None
-        return self._ocr.read(output.getvalue())
+        return self._ocr.read(png)
 
     def _parse(self, content: bytes, mime: str) -> tuple[TextUnit, ...]:
         import pypdfium2
-        from PIL import Image
 
-        if mime in {"image/png", "image/jpeg", "image/webp"}:
+        image_format = _IMAGE_FORMATS.get(mime)
+        if image_format is not None:
             return tuple(
                 TextUnit(
                     ordinal=index,
@@ -253,7 +270,9 @@ class PdfParser:
                     page=1,
                 )
                 for index, chunk in enumerate(
-                    structural_chunks(self._image_text(content) or "[Image]")
+                    structural_chunks(
+                        self._image_text(content, image_format) or "[Image]"
+                    )
                 )
             )
         if mime != "application/pdf" or not content.startswith(b"%PDF-"):
@@ -262,7 +281,7 @@ class PdfParser:
         remaining = 1048576
         # Serialize native PDFium calls; OCR never owns the global PDFium lock.
         with _pdf_lock:
-            document = cast(_Document, pypdfium2.PdfDocument(content))
+            document = pypdfium2.PdfDocument(content)
             page_count = len(document)
         try:
             if page_count > 256:
@@ -287,16 +306,16 @@ class PdfParser:
                                 scale=min(2.0, 1600 / max(width, height))
                             )
                             try:
-                                image = cast(Image.Image, bitmap.to_pil())
-                                output = io.BytesIO()
-                                image.save(output, format="PNG")
-                                image_content = output.getvalue()
+                                with bitmap.to_pil() as image:
+                                    image_content = _ocr_png(image)
                             finally:
                                 bitmap.close()
                     finally:
                         page.close()
                 if image_content is not None:
-                    text = self._image_text(image_content)
+                    if self._ocr is None:
+                        raise ValueError("Local OCR is not configured")
+                    text = self._ocr.read(image_content)
                 remaining -= len(text.encode())
                 if remaining < 0:
                     raise ValueError("PDF text budget exceeded")
@@ -318,12 +337,4 @@ class PdfParser:
         return tuple(units)
 
     async def parse(self, content: bytes, mime: str) -> tuple[TextUnit, ...]:
-        worker = asyncio.create_task(
-            asyncio.to_thread(self._parse, content, mime)
-        )
-        try:
-            return await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            # Native OCR cannot be interrupted; retain API admission until it releases model memory.
-            await worker
-            raise
+        return await _run_owned_native(lambda: self._parse(content, mime))

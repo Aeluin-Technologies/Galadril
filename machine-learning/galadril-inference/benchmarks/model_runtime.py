@@ -10,10 +10,12 @@ import os
 import platform
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Literal, Protocol, TypeIs, runtime_checkable
 
 import numpy as np
 from galadril_inference.benchmarks import (
@@ -23,6 +25,91 @@ from galadril_inference.benchmarks import (
 )
 from galadril_inference.common.types import PredictionRequest
 from galadril_inference.models.base import BaseModel
+from numpy.typing import NDArray
+from pydantic import BaseModel as BoundaryModel
+from pydantic import ConfigDict, Field, FiniteFloat, JsonValue, TypeAdapter
+
+type _Model = Literal["whisper", "siglip2", "owlv2", "grounded_sam", "timesfm"]
+type _Metadata = dict[str, JsonValue]
+type _Audio = NDArray[np.float32]
+type _Image = NDArray[np.uint8]
+type _NonnegativeInt = Annotated[int, Field(ge=0)]
+type _PositiveInt = Annotated[int, Field(ge=1)]
+
+
+class _RunOptions(BoundaryModel):
+    """Typed options produced by argparse before any scenario is loaded."""
+
+    model_config = ConfigDict(strict=True)
+
+    command: Literal["run"]
+    model: _Model
+    artifact_path: Path
+    implementation_file: Path | None
+    input: str | None
+    prompt: str
+    device: str
+    compute_type: str
+    warmup: _NonnegativeInt
+    iterations: _PositiveInt
+    output: Path | None
+    label: str
+    download: bool
+    diarization: bool
+    masks: bool
+    history_length: int
+    horizon: int
+
+
+class _CompareOptions(BoundaryModel):
+    model_config = ConfigDict(strict=True)
+
+    command: Literal["compare"]
+    baseline: Path
+    candidate: Path
+    output: Path | None
+    require_latency_improvement_pct: FiniteFloat | None
+
+
+_COMMAND: TypeAdapter[_RunOptions | _CompareOptions] = TypeAdapter(
+    Annotated[_RunOptions | _CompareOptions, Field(discriminator="command")]
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Scenario:
+    """One prepared request and workload measured outside model setup."""
+
+    model: BaseModel
+    request: PredictionRequest
+    metadata: _Metadata
+    workload_seconds: float | None = None
+
+
+@runtime_checkable
+class _SoundFile(Protocol):
+    def read(
+        self, file: str, /, *, dtype: Literal["float32"]
+    ) -> tuple[object, object]: ...
+
+
+@runtime_checkable
+class _ReportsWhisperRuntime(Protocol):
+    def runtime_status(self) -> object: ...
+
+
+@runtime_checkable
+class _WhisperRuntimeView(Protocol):
+    @property
+    def diarization_enabled(self) -> object: ...
+
+    @property
+    def providers(self) -> object: ...
+
+
+@runtime_checkable
+class _ProviderSession(Protocol):
+    def get_providers(self) -> object: ...
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -82,18 +169,20 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _run(args: argparse.Namespace) -> int:
+def _run(args: _RunOptions) -> int:
     """Prepare a scenario, run it, and emit its JSON report."""
-    model, request, workload_seconds, input_metadata = _prepare_scenario(args)
-    meta = model.meta()
-    started = time.perf_counter_ns()
+    scenario = _prepare_scenario(args)
+    model = scenario.model
+    request = scenario.request
     try:
+        meta = model.meta()
+        started = time.perf_counter_ns()
         if args.download:
             _download(model, args)
         _load(model, args)
-        _validate_runtime(model, args)
         load_time_ms = (time.perf_counter_ns() - started) / 1_000_000.0
-        metadata: dict[str, Any] = {
+        providers: list[JsonValue] = list(_runtime_providers(model, args))
+        metadata: _Metadata = {
             "compute_type": args.compute_type,
             "device_request": args.device,
             "environment_device": os.getenv("GALADRIL_DEVICE"),
@@ -106,9 +195,9 @@ def _run(args: argparse.Namespace) -> int:
             "label": args.label,
             "platform": platform.platform(),
             "python": platform.python_version(),
-            "providers": _providers(model),
+            "providers": providers,
             "runtime_versions": _runtime_versions(),
-            **input_metadata,
+            **scenario.metadata,
         }
         report = run_benchmark(
             lambda: model.predict(request),
@@ -117,11 +206,19 @@ def _run(args: argparse.Namespace) -> int:
             backend=meta.tags.get("backend", "unknown"),
             warmup_iterations=args.warmup,
             measured_iterations=args.iterations,
-            workload_seconds=workload_seconds,
+            workload_seconds=scenario.workload_seconds,
             metadata=metadata,
         )
     finally:
-        model.cleanup()
+        prior_error = sys.exception()
+        try:
+            model.cleanup()
+        except Exception as cleanup_error:
+            if prior_error is None:
+                raise
+            prior_error.add_note(
+                f"Model cleanup also failed: {type(cleanup_error).__name__}."
+            )
 
     rendered = report.to_json()
     if args.output is not None:
@@ -131,12 +228,32 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
-def _compare(args: argparse.Namespace) -> int:
+def _compare(args: _CompareOptions) -> int:
     """Compare two persisted reports and optionally enforce a speedup gate."""
-    comparison = compare_reports(
-        BenchmarkReport.read(args.baseline),
-        BenchmarkReport.read(args.candidate),
-    )
+    baseline = BenchmarkReport.read(args.baseline)
+    candidate = BenchmarkReport.read(args.candidate)
+    for report in (baseline, candidate):
+        used_metrics = (
+            report.summary.p50_ms,
+            report.summary.throughput_per_second,
+        )
+        if any(
+            not math.isfinite(value) or value <= 0.0 for value in used_metrics
+        ):
+            raise ValueError(
+                "Median latency and throughput must be positive finite values."
+            )
+
+    comparison = compare_reports(baseline, candidate)
+    if not all(
+        math.isfinite(metric)
+        for metric in (
+            comparison.latency_improvement_pct,
+            comparison.throughput_improvement_pct,
+            comparison.speedup,
+        )
+    ):
+        raise ValueError("Comparison metrics exceed the finite numeric range.")
     rendered = comparison.to_json()
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -149,17 +266,9 @@ def _compare(args: argparse.Namespace) -> int:
     return 0
 
 
-def _prepare_scenario(
-    args: argparse.Namespace,
-) -> tuple[BaseModel, PredictionRequest, float | None, dict[str, Any]]:
-    """Create a model and immutable request outside the timed region."""
-    preparations: dict[
-        str,
-        Callable[
-            [argparse.Namespace],
-            tuple[BaseModel, PredictionRequest, float | None, dict[str, Any]],
-        ],
-    ] = {
+def _prepare_scenario(args: _RunOptions) -> _Scenario:
+    """Create the model and request outside the timed region."""
+    preparations: dict[_Model, Callable[[_RunOptions], _Scenario]] = {
         "whisper": _prepare_whisper,
         "siglip2": _prepare_siglip,
         "owlv2": _prepare_owl,
@@ -169,18 +278,15 @@ def _prepare_scenario(
     return preparations[args.model](args)
 
 
-def _prepare_whisper(
-    args: argparse.Namespace,
-) -> tuple[BaseModel, PredictionRequest, float, dict[str, Any]]:
+def _prepare_whisper(args: _RunOptions) -> _Scenario:
     """Decode audio once and prepare full Whisper/diarization inference."""
     if args.input is None:
         raise ValueError("Whisper requires --input pointing to an audio file.")
-    import soundfile as sound_file
     from galadril_inference.models.audio.whisper import WhisperModel
 
     path = Path(args.input)
-    waveform, sample_rate = sound_file.read(str(path), dtype="float32")
-    duration = float(waveform.shape[0]) / float(sample_rate)
+    waveform, sample_rate = _read_audio(path)
+    duration = len(waveform) / sample_rate
     request = PredictionRequest(
         model_name="whisper",
         features={
@@ -189,22 +295,20 @@ def _prepare_whisper(
             "enable_diarization": args.diarization,
         },
     )
-    return (
+    return _Scenario(
         _model_instance(args, WhisperModel, "WhisperModel"),
         request,
-        duration,
         {
             "audio_duration_seconds": duration,
             "diarization": args.diarization,
             "input": path.name,
             "sample_rate": sample_rate,
         },
+        workload_seconds=duration,
     )
 
 
-def _prepare_siglip(
-    args: argparse.Namespace,
-) -> tuple[BaseModel, PredictionRequest, None, dict[str, Any]]:
+def _prepare_siglip(args: _RunOptions) -> _Scenario:
     """Prepare text or image embedding based on the input path."""
     from galadril_inference.models.embedding.siglip import SigLIPModel
 
@@ -213,23 +317,20 @@ def _prepare_siglip(
     path = Path(args.input)
     if path.is_file():
         image = _read_image(path)
-        features: dict[str, Any] = {"action": "embed_image", "image": image}
+        features: dict[str, object] = {"action": "embed_image", "image": image}
         input_kind = "image"
     else:
         features = {"action": "embed_text", "text": args.input}
         input_kind = "text"
     request = PredictionRequest(model_name="siglip2", features=features)
-    return (
+    return _Scenario(
         _model_instance(args, SigLIPModel, "SigLIPModel"),
         request,
-        None,
         {"input_kind": input_kind},
     )
 
 
-def _prepare_owl(
-    args: argparse.Namespace,
-) -> tuple[BaseModel, PredictionRequest, None, dict[str, Any]]:
+def _prepare_owl(args: _RunOptions) -> _Scenario:
     """Prepare an OwlV2 detection request."""
     from galadril_inference.models.image.owl import OwlV2Model
 
@@ -238,17 +339,14 @@ def _prepare_owl(
         model_name="owlv2",
         features={"image": image, "text": args.prompt, "threshold": 0.1},
     )
-    return (
+    return _Scenario(
         _model_instance(args, OwlV2Model, "OwlV2Model"),
         request,
-        None,
         {"input": path.name, "prompt": args.prompt},
     )
 
 
-def _prepare_grounded_sam(
-    args: argparse.Namespace,
-) -> tuple[BaseModel, PredictionRequest, None, dict[str, Any]]:
+def _prepare_grounded_sam(args: _RunOptions) -> _Scenario:
     """Prepare detector-only or complete Grounded SAM inference."""
     from galadril_inference.models.image.grounded_sam import GroundedSamModel
 
@@ -262,22 +360,21 @@ def _prepare_grounded_sam(
             "return_masks": args.masks,
         },
     )
-    return (
+    return _Scenario(
         _model_instance(args, GroundedSamModel, "GroundedSamModel"),
         request,
-        None,
         {"input": path.name, "masks": args.masks, "prompt": args.prompt},
     )
 
 
-def _prepare_timesfm(
-    args: argparse.Namespace,
-) -> tuple[BaseModel, PredictionRequest, None, dict[str, Any]]:
+def _prepare_timesfm(args: _RunOptions) -> _Scenario:
     """Build a deterministic synthetic time-series forecast request."""
     from galadril_inference.models.temporal.time_series import TimesFMModel
 
     if args.history_length < 2:
         raise ValueError("--history-length must be at least 2.")
+    if args.horizon < 1:
+        raise ValueError("--horizon must be positive.")
     history = [
         math.sin(index * 0.05) + 0.1 * math.cos(index * 0.013)
         for index in range(args.history_length)
@@ -286,15 +383,14 @@ def _prepare_timesfm(
         model_name="timesfm_forecast",
         features={"history": history, "horizon": args.horizon},
     )
-    return (
+    return _Scenario(
         _model_instance(args, TimesFMModel, "TimesFMModel"),
         request,
-        None,
         {"history_length": args.history_length, "horizon": args.horizon},
     )
 
 
-def _download(model: BaseModel, args: argparse.Namespace) -> None:
+def _download(model: BaseModel, args: _RunOptions) -> None:
     """Download scenario artifacts outside the measured region."""
     args.artifact_path.mkdir(parents=True, exist_ok=True)
     _invoke_supported(
@@ -304,7 +400,7 @@ def _download(model: BaseModel, args: argparse.Namespace) -> None:
     )
 
 
-def _load(model: BaseModel, args: argparse.Namespace) -> None:
+def _load(model: BaseModel, args: _RunOptions) -> None:
     """Load the selected runtime with consistent device/precision controls."""
     _invoke_supported(
         model.load,
@@ -314,15 +410,37 @@ def _load(model: BaseModel, args: argparse.Namespace) -> None:
     )
 
 
-def _validate_runtime(model: BaseModel, args: argparse.Namespace) -> None:
-    """Reject benchmark runs that silently skipped a requested inference stage."""
-    if args.model != "whisper" or not args.diarization:
-        return
-    if getattr(model, "_embedding_inference", None) is None:
+def _runtime_providers(model: BaseModel, args: _RunOptions) -> list[str]:
+    """Record actual providers and reject runs missing requested diarization."""
+    if args.model != "whisper":
+        return _providers(model)
+
+    if isinstance(model, _ReportsWhisperRuntime):
+        state = model.runtime_status()
+        if state is None:
+            raise RuntimeError("Whisper reported no loaded runtime.")
+        if not isinstance(state, _WhisperRuntimeView):
+            raise RuntimeError("Whisper returned an invalid runtime status.")
+        active = state.diarization_enabled
+        if not isinstance(active, bool):
+            raise RuntimeError(
+                "Whisper returned an invalid diarization status."
+            )
+        providers = list(_provider_names(state.providers))
+    elif args.implementation_file is not None:
+        # Files exported before the runtime status API expose only these fields.
+        legacy_speaker: object = getattr(model, "_embedding_inference", None)
+        active = legacy_speaker is not None
+        providers = _providers(model)
+    else:
+        raise RuntimeError("Whisper does not expose its runtime status.")
+
+    if args.diarization and not active:
         raise RuntimeError(
             "Whisper diarization was requested but speaker embedding is inactive. "
             "Install its runtime dependencies or pass --no-diarization."
         )
+    return providers
 
 
 def _invoke_supported(
@@ -330,12 +448,29 @@ def _invoke_supported(
 ) -> object:
     """Call current or historical hooks with only parameters they support."""
     supported = inspect.signature(method).parameters
-    kwargs = {key: value for key, value in options.items() if key in supported}
+    accepts_keywords = any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in supported.values()
+    )
+    kwargs = (
+        options
+        if accepts_keywords
+        else {
+            key: value
+            for key, value in options.items()
+            if key in supported
+            and supported[key].kind
+            in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            )
+        }
+    )
     return method(artifact_path, **kwargs)
 
 
 def _model_instance(
-    args: argparse.Namespace,
+    args: _RunOptions,
     default_class: type[BaseModel],
     class_name: str,
 ) -> BaseModel:
@@ -350,14 +485,22 @@ def _model_instance(
     if spec is None or spec.loader is None:
         raise ValueError(f"Cannot import implementation file: {path}.")
     module = importlib.util.module_from_spec(spec)
+    previous = sys.modules.get(module_name)
     sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    historical_class = getattr(module, class_name, None)
-    if not isinstance(historical_class, type) or not issubclass(
-        historical_class, BaseModel
-    ):
-        raise ValueError(f"{path} does not define a valid {class_name}.")
-    return historical_class()
+    try:
+        spec.loader.exec_module(module)
+        historical_class: object = getattr(module, class_name, None)
+        if not isinstance(historical_class, type) or not issubclass(
+            historical_class, BaseModel
+        ):
+            raise ValueError(f"{path} does not define a valid {class_name}.")
+        return historical_class()
+    except BaseException:
+        if previous is None:
+            sys.modules.pop(module_name, None)
+        else:
+            sys.modules[module_name] = previous
+        raise
 
 
 def _providers(model: BaseModel) -> list[str]:
@@ -372,18 +515,31 @@ def _providers(model: BaseModel) -> list[str]:
         "_prompt_session",
         "_segmentation_session",
     ):
-        session = getattr(model, name, None)
-        if session is None or not hasattr(session, "get_providers"):
+        session: object = getattr(model, name, None)
+        if not isinstance(session, _ProviderSession):
             continue
-        for provider in session.get_providers():
+        for provider in _provider_names(session.get_providers()):
             if provider not in providers:
                 providers.append(provider)
     return providers
 
 
-def _runtime_versions() -> dict[str, str]:
+def _is_iterable(value: object) -> TypeIs[Iterable[object]]:
+    return isinstance(value, Iterable)
+
+
+def _provider_names(value: object) -> Iterable[str]:
+    if isinstance(value, (str, bytes)) or not _is_iterable(value):
+        raise ValueError("Execution providers must be a sequence of names.")
+    for name in value:
+        if not isinstance(name, str) or not name:
+            raise ValueError("Execution providers must be nonempty names.")
+        yield name
+
+
+def _runtime_versions() -> _Metadata:
     """Record installed inference packages needed to reproduce a result."""
-    versions: dict[str, str] = {}
+    versions: _Metadata = {}
     for package in (
         "faster-whisper",
         "onnxruntime",
@@ -398,9 +554,7 @@ def _runtime_versions() -> dict[str, str]:
     return versions
 
 
-def _required_image(
-    value: str | None, model_name: str
-) -> tuple[np.ndarray, Path]:
+def _required_image(value: str | None, model_name: str) -> tuple[_Image, Path]:
     """Validate and decode a required image argument."""
     if value is None:
         raise ValueError(f"{model_name} requires --input pointing to an image.")
@@ -410,7 +564,7 @@ def _required_image(
     return _read_image(path), path
 
 
-def _read_image(path: Path) -> np.ndarray:
+def _read_image(path: Path) -> _Image:
     """Decode an image into one contiguous RGB uint8 buffer."""
     from PIL import Image
 
@@ -420,12 +574,47 @@ def _read_image(path: Path) -> np.ndarray:
         )
 
 
+def _is_array(value: object) -> TypeIs[NDArray[np.generic]]:
+    return isinstance(value, np.ndarray)
+
+
+def _is_audio(value: object) -> TypeIs[_Audio]:
+    return _is_array(value) and value.dtype == np.dtype(np.float32)
+
+
+def _read_audio(path: Path) -> tuple[_Audio, int]:
+    decoder = import_module("soundfile")
+    if not isinstance(decoder, _SoundFile):
+        raise RuntimeError("SoundFile does not provide an audio reader.")
+    waveform, sample_rate = decoder.read(str(path), dtype="float32")
+    if (
+        not _is_audio(waveform)
+        or waveform.ndim not in (1, 2)
+        or not waveform.size
+        or isinstance(sample_rate, bool)
+        or not isinstance(sample_rate, int)
+        or sample_rate < 1
+    ):
+        raise ValueError(
+            "Whisper requires nonempty float32 audio with a positive sample rate."
+        )
+    return waveform, sample_rate
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the requested benchmark command."""
-    args = _parser().parse_args(argv)
+    parsed = _parser().parse_args(argv)
     try:
-        return _run(args) if args.command == "run" else _compare(args)
-    except (OSError, RuntimeError, ValueError) as exc:
+        args = _COMMAND.validate_python(vars(parsed))
+        return _run(args) if isinstance(args, _RunOptions) else _compare(args)
+    except (
+        ImportError,
+        OSError,
+        RuntimeError,
+        SyntaxError,
+        TypeError,
+        ValueError,
+    ) as exc:
         print(f"benchmark failed: {exc}", file=sys.stderr)
         return 1
 

@@ -150,6 +150,7 @@ class SlmRouter:
     async def execute(
         self, command: PipelineCommand, step: PipelineStep
     ) -> dict[str, JsonValue]:
+        """Validate one decision while the command's GOL transfer is admitted."""
         target = (step.params.model_extra or {}).get("gol_transfer_symbol_key")
         if not isinstance(target, str):
             raise GolDenied("GOL external transfer unavailable")
@@ -170,43 +171,62 @@ class SlmRouter:
                         metadata[field] = _value(command.payload, field)
                     except ValueError:
                         metadata[field] = None
-                text = json.dumps(
-                    {"content": text, "metadata": metadata}, ensure_ascii=False
-                )
+                try:
+                    text = json.dumps(
+                        {"content": text, "metadata": metadata},
+                        ensure_ascii=False,
+                        allow_nan=False,
+                    )
+                except ValueError:
+                    raise ValueError(
+                        "Routing metadata must be valid JSON"
+                    ) from None
                 if len(text) > 65536:
                     raise ValueError(
                         "Routing content and metadata exceed limit"
                     )
+
             request = self._request.model_copy(update={"text": text})
-            if self._client is None:
-                self._client = httpx.AsyncClient(
-                    follow_redirects=False, trust_env=False
-                )
-            headers: dict[str, str] = {"content-type": "application/json"}
-            propagate.inject(headers)
-            async with asyncio.timeout(self._params.timeout_seconds + 2):
-                async with self._client.stream(
-                    "POST",
-                    self._endpoint,
-                    content=request.model_dump_json(),
-                    headers=headers,
-                    timeout=self._params.timeout_seconds + 2,
-                ) as response:
-                    response.raise_for_status()
-                    data = bytearray()
-                    async for part in response.aiter_bytes():
-                        if len(data) + len(part) > 4096:
-                            raise ValueError("Routing decision exceeds limit")
-                        data.extend(part)
-            decision = RoutingDecision.model_validate_json(data)
-            if decision.branch not in self._request.labels:
+            decision = await self._request_decision(request)
+            if decision.branch not in request.labels:
                 raise ValueError("Scribe returned an undeclared branch")
+
             return {
                 **command.payload,
                 "branch": decision.branch,
                 "routing_model": decision.model_alias,
                 "routing_fallback": decision.fallback,
             }
+
+    async def _request_decision(
+        self, request: RoutingRequest
+    ) -> RoutingDecision:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                follow_redirects=False, trust_env=False
+            )
+        headers: dict[str, str] = {"content-type": "application/json"}
+        propagate.inject(headers)
+        timeout = request.timeout_seconds + 2
+        data = bytearray()
+
+        async with (
+            asyncio.timeout(timeout),
+            self._client.stream(
+                "POST",
+                self._endpoint,
+                content=request.model_dump_json(),
+                headers=headers,
+                timeout=timeout,
+            ) as response,
+        ):
+            response.raise_for_status()
+            async for part in response.aiter_bytes():
+                if len(data) + len(part) > 4096:
+                    raise ValueError("Routing decision exceeds limit")
+                data.extend(part)
+
+        return RoutingDecision.model_validate_json(data, strict=True)
 
 
 class _DecisionHandler(Protocol):

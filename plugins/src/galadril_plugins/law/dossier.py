@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Annotated, Literal, cast
+from typing import Annotated, Literal
 
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
@@ -17,6 +17,7 @@ from pydantic import (
     Field,
     JsonValue,
     StringConstraints,
+    TypeAdapter,
     model_validator,
 )
 
@@ -29,6 +30,9 @@ type Label = Annotated[
 type Section = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8192)
 ]
+
+
+_WIRE = TypeAdapter(dict[str, JsonValue])
 
 
 class Item(BaseModel):
@@ -135,6 +139,7 @@ class Dossier(Item):
 
     @model_validator(mode="after")
     def linked(self) -> Dossier:
+        """Require unique identifiers and references scoped to this dossier."""
         parties = _ids(self.parties)
         proceedings = _ids(self.proceedings)
         exhibits = _ids(self.exhibits)
@@ -167,6 +172,8 @@ class Dossier(Item):
                 raise ValueError(
                     "Unknown proceeding or exhibit in procedural event"
                 )
+            if len(set(event.exhibit_ids)) != len(event.exhibit_ids):
+                raise ValueError("Duplicate exhibit in procedural event")
         regimes = {
             proceeding.id: proceeding.regime for proceeding in self.proceedings
         }
@@ -203,7 +210,8 @@ class Dossier(Item):
         return self
 
     def wire(self) -> dict[str, JsonValue]:
-        return cast(dict[str, JsonValue], self.model_dump(mode="json"))
+        """Serialize the validated dossier for the pipeline JSON envelope."""
+        return _WIRE.validate_python(self.model_dump(mode="json"), strict=True)
 
 
 @dataclass(frozen=True, slots=True)

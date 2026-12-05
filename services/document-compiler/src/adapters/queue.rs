@@ -14,7 +14,7 @@ diesel::table! {
     }
 }
 use self::compilation_jobs::dsl as jobs;
-use crate::domain::{Job, NewJob};
+use crate::domain::{Job, NewJob, claim_lease_deadline};
 #[derive(Clone, Queryable, Selectable)]
 #[diesel(table_name = compilation_jobs)]
 struct QueueRow {
@@ -62,6 +62,11 @@ pub struct Queue {
 impl Queue {
     /// A local libSQL file is authoritative; replica reads cannot fence
     /// leases.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-UTF-8 paths and propagates database open or migration
+    /// failures.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path =
             path.as_ref().to_str().context("Queue path must be UTF-8")?;
@@ -101,6 +106,11 @@ impl Queue {
         }
     }
 
+    /// Selects up to 32 terminal jobs whose retention window has elapsed.
+    ///
+    /// # Errors
+    ///
+    /// Propagates database read failures.
     pub fn expired(&mut self, now: i64) -> Result<Vec<Job>> {
         let rows = jobs::compilation_jobs
             .filter(jobs::status.eq_any(["completed", "failed", "cancelled"]))
@@ -113,6 +123,11 @@ impl Queue {
         Ok(rows.into_iter().map(Job::from).collect())
     }
 
+    /// Removes a terminal row when its tenant and lease still match.
+    ///
+    /// # Errors
+    ///
+    /// Propagates deletion failures. A stale snapshot leaves the row intact.
     pub fn forget(&mut self, job: &Job) -> Result<()> {
         diesel::delete(
             jobs::compilation_jobs
@@ -129,6 +144,12 @@ impl Queue {
         Ok(())
     }
 
+    /// Admits a new job or returns a matching idempotent submission.
+    ///
+    /// # Errors
+    ///
+    /// Rejects conflicting submission identity or exhausted queue capacity and
+    /// propagates transaction failures.
     pub fn enqueue(&mut self, item: &NewJob, now: i64) -> Result<Job> {
         self.transaction(|connection| {
             let existing = jobs::compilation_jobs
@@ -180,6 +201,12 @@ impl Queue {
         })
     }
 
+    /// Reads a job within its tenant boundary.
+    ///
+    /// # Errors
+    ///
+    /// Reports an absent or foreign job as not found and propagates database
+    /// failures.
     pub fn get(&mut self, tenant: &str, id: &str) -> Result<Job> {
         Ok(jobs::compilation_jobs
             .find(id)
@@ -189,6 +216,11 @@ impl Queue {
     }
 
     /// Compare-and-swap remains the final fence even with another controller.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unrepresentable lease deadlines and propagates failures while
+    /// selecting, fencing, or recording a claim.
     pub fn claim(&mut self, now: i64) -> Result<Option<Job>> {
         self.transaction(|connection| {
             let eligible = jobs::status
@@ -215,6 +247,8 @@ impl Queue {
                 .execute(connection)?;
                 return Ok(None);
             }
+            let lease_until = claim_lease_deadline(now)
+                .context("Compilation lease deadline out of range")?;
             let lease = uuid::Uuid::new_v4().simple().to_string();
             let changed = diesel::update(
                 jobs::compilation_jobs
@@ -225,7 +259,7 @@ impl Queue {
             .set((
                 jobs::status.eq("running"),
                 jobs::lease.eq(&lease),
-                jobs::lease_until.eq(now + 90_000),
+                jobs::lease_until.eq(lease_until),
                 jobs::attempts.eq(candidate.attempts + 1),
             ))
             .execute(connection)?;
@@ -243,6 +277,10 @@ impl Queue {
 
     /// Cancellation and superseded leases cannot be overwritten by late
     /// results.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unsupported terminal states and propagates database failures.
     pub fn finish(
         &mut self,
         job: &Job,
@@ -265,16 +303,27 @@ impl Queue {
             1)
     }
 
+    /// Cancels an active job and returns its current tenant-scoped state.
+    ///
+    /// # Errors
+    ///
+    /// Reports an absent or foreign job as not found and propagates database
+    /// failures.
     pub fn cancel(&mut self, tenant: &str, id: &str) -> Result<Job> {
-        diesel::update(
+        let cancelled = diesel::update(
             jobs::compilation_jobs
                 .find(id)
                 .filter(jobs::tenant.eq(tenant))
                 .filter(jobs::status.eq_any(["queued", "running"])),
         )
         .set(jobs::status.eq("cancelled"))
-        .execute(&mut self.connection)?;
-        self.get(tenant, id)
+        .returning(QueueRow::as_returning())
+        .get_result::<QueueRow>(&mut self.connection)
+        .optional()?;
+        match cancelled {
+            Some(row) => Ok(row.into()),
+            None => self.get(tenant, id),
+        }
     }
 }
 
@@ -338,5 +387,70 @@ impl crate::ports::JobQueue for QueueHandle {
             )
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use diesel::connection::InstrumentationEvent;
+
+    use super::*;
+
+    #[test]
+    fn cancellation_survives_immediate_retention_cleanup() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("queue.db");
+        let mut writer = Queue::open(&path)?;
+        let item = NewJob {
+            id: "a".repeat(64),
+            tenant: "tenant".into(),
+            actor: "actor".into(),
+            generation: "generation".into(),
+            fingerprint: "b".repeat(64),
+            capability: "c".repeat(64),
+            template_id: "d".repeat(32),
+            template_version: "e".repeat(64),
+        };
+        writer.enqueue(&item, 0)?;
+
+        let deadline = 7 * 24 * 60 * 60 * 1_000;
+        let mut retention = Some(Queue::open(&path)?);
+        let (retired, outcome) = std::sync::mpsc::channel();
+        writer.connection.set_instrumentation(
+            move |event: InstrumentationEvent<'_>| {
+                // Model another controller acting immediately after the
+                // cancellation commits, before the first caller can continue.
+                if let InstrumentationEvent::FinishQuery {
+                    query,
+                    error: None,
+                    ..
+                } = event &&
+                    query.to_string().starts_with("UPDATE") &&
+                    let Some(mut retention) = retention.take()
+                {
+                    let result =
+                        retention.expired(deadline).and_then(|jobs| {
+                            let [expired] = jobs.as_slice() else {
+                                anyhow::bail!(
+                                    "Expected one cancelled expired job"
+                                );
+                            };
+                            retention.forget(expired)
+                        });
+                    assert!(
+                        retired.send(result).is_ok(),
+                        "Retirement receiver dropped"
+                    );
+                }
+            },
+        );
+
+        let cancelled = writer.cancel(&item.tenant, &item.id);
+        outcome.try_recv()??;
+        let cancelled = cancelled?;
+        assert_eq!(cancelled.id, item.id);
+        assert_eq!(cancelled.status, "cancelled");
+        assert!(writer.get(&item.tenant, &item.id).is_err());
+        Ok(())
     }
 }
