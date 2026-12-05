@@ -21,11 +21,12 @@ pub const EXECUTION_SCHEMA_SQL: &str = include_str!(
 const CLAIM: &str = r#"
     INSERT INTO public.pipeline_executions AS execution (
         idempotency_key, command_id, correlation_id, tenant_id, pipeline, step,
-        attempt, publication_revision, lease_expires_at, lease_token, status
+        attempt, publication_revision, lease_expires_at, lease_token, status,
+        sink_admission_sha256, sink_payload_sha256
     )
     SELECT $1, $2, $3, $4, $5, $6, $7, $8,
            pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => $9),
-           $10, 'running'
+           $10, 'running', $12, $13
     WHERE NOT EXISTS (
         SELECT FROM public.pipeline_executions AS legacy
         WHERE legacy.tenant_id = $4 AND legacy.idempotency_key = $11
@@ -48,6 +49,8 @@ const CLAIM: &str = r#"
       AND execution.pipeline = EXCLUDED.pipeline
       AND execution.step = EXCLUDED.step
       AND execution.lease_token IS NOT NULL
+      AND execution.sink_admission_sha256 IS NOT DISTINCT FROM EXCLUDED.sink_admission_sha256
+      AND execution.sink_payload_sha256 IS NOT DISTINCT FROM EXCLUDED.sink_payload_sha256
       AND (
           (execution.status = 'running' AND execution.attempt = EXCLUDED.attempt
               AND execution.lease_expires_at <= pg_catalog.clock_timestamp())
@@ -55,7 +58,7 @@ const CLAIM: &str = r#"
           (execution.status = 'failed' AND execution.retry_pending
               AND execution.attempt::BIGINT + 1 = EXCLUDED.attempt)
       )
-    RETURNING lease_token
+    RETURNING lease_token, sink_effect_committed
 "#;
 
 /// Stores fenced work and replay outcomes in Vision's tenant audit table.
@@ -160,7 +163,9 @@ impl PostgresExecutionLedger {
              WHERE idempotency_key = $1 AND tenant_id = $2
                AND publication_revision = $3 AND command_id = $4
                AND correlation_id = $5 AND pipeline = $6 AND step = $7
-               AND lease_token IS NOT NULL",
+               AND lease_token IS NOT NULL
+               AND sink_admission_sha256 IS NOT DISTINCT FROM $8
+               AND sink_payload_sha256 IS NOT DISTINCT FROM $9",
         )
         .bind(command.idempotency_key())
         .bind(publication.tenant_id())
@@ -169,6 +174,8 @@ impl PostgresExecutionLedger {
         .bind(command.correlation_id().to_string())
         .bind(command.execution_identity())
         .bind(command.step())
+        .bind(command.sink_admission_fingerprint())
+        .bind(command.sink_payload_fingerprint())
         .fetch_optional(&mut **transaction)
         .await?;
         let Some(row) = row else {
@@ -237,7 +244,7 @@ impl ExecutionLedger for PostgresExecutionLedger {
             self.tenant_transaction(publication.tenant_id()).await?;
         let token = Uuid::new_v4();
         let legacy_key = command.legacy_key();
-        let acquired: Option<Uuid> = sqlx::query_scalar(CLAIM)
+        let acquired: Option<(Uuid, bool)> = sqlx::query_as(CLAIM)
             .bind(command.idempotency_key())
             .bind(command.command_id().to_string())
             .bind(command.correlation_id().to_string())
@@ -249,13 +256,18 @@ impl ExecutionLedger for PostgresExecutionLedger {
             .bind(f64::from(self.lease_duration.seconds()))
             .bind(token)
             .bind(&legacy_key)
+            .bind(command.sink_admission_fingerprint())
+            .bind(command.sink_payload_fingerprint())
             .fetch_optional(&mut *transaction)
             .await?;
         let claim = match acquired {
-            Some(token) => Claim::Acquired(ExecutionLease {
-                command: command.clone(),
-                token,
-            }),
+            Some((token, sink_effect_committed)) => {
+                Claim::Acquired(ExecutionLease {
+                    command: command.clone(),
+                    token,
+                    sink_effect_committed,
+                })
+            },
             None => {
                 Self::recover(&mut transaction, command, &legacy_key).await?
             },
@@ -283,6 +295,25 @@ impl ExecutionLedger for PostgresExecutionLedger {
         transaction.commit().await?;
 
         Ok(())
+    }
+
+    async fn sink_effect_committed(
+        &self,
+        lease: &ExecutionLease,
+    ) -> Result<bool, LedgerError> {
+        let command = lease.command();
+        let mut transaction = self.effect_transaction(lease).await?;
+        let committed = sqlx::query_scalar(
+            "SELECT sink_effect_committed FROM public.pipeline_executions
+             WHERE idempotency_key = $1 AND tenant_id = $2",
+        )
+        .bind(command.idempotency_key())
+        .bind(command.publication().tenant_id())
+        .fetch_one(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+
+        Ok(committed)
     }
 
     async fn complete(
@@ -321,11 +352,12 @@ impl ExecutionLedger for PostgresExecutionLedger {
             return Err(LedgerError::InvalidAttempt);
         }
         let mut transaction = self.effect_transaction(&lease).await?;
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE public.pipeline_executions
              SET status = 'failed', error = $3, retry_pending = $4,
                  updated_at = pg_catalog.clock_timestamp()
-             WHERE idempotency_key = $1 AND tenant_id = $2",
+             WHERE idempotency_key = $1 AND tenant_id = $2
+               AND NOT sink_effect_committed",
         )
         .bind(command.idempotency_key())
         .bind(command.publication().tenant_id())
@@ -333,6 +365,9 @@ impl ExecutionLedger for PostgresExecutionLedger {
         .bind(retry)
         .execute(&mut *transaction)
         .await?;
+        if updated.rows_affected() != 1 {
+            return Err(LedgerError::SinkEffectCommitted);
+        }
         transaction.commit().await?;
 
         Ok(())
@@ -345,17 +380,21 @@ impl ExecutionLedger for PostgresExecutionLedger {
     ) -> Result<(), LedgerError> {
         let command = lease.command();
         let mut transaction = self.effect_transaction(&lease).await?;
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE public.pipeline_executions
              SET error = $3, lease_expires_at = pg_catalog.clock_timestamp(),
                  updated_at = pg_catalog.clock_timestamp()
-             WHERE idempotency_key = $1 AND tenant_id = $2",
+             WHERE idempotency_key = $1 AND tenant_id = $2
+               AND NOT sink_effect_committed",
         )
         .bind(command.idempotency_key())
         .bind(command.publication().tenant_id())
         .bind(diagnostic.wire_value().to_string())
         .execute(&mut *transaction)
         .await?;
+        if updated.rows_affected() != 1 {
+            return Err(LedgerError::SinkEffectCommitted);
+        }
         transaction.commit().await?;
 
         Ok(())

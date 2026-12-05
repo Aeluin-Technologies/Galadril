@@ -21,7 +21,12 @@ CREATE TABLE IF NOT EXISTS public.pipeline_executions (
 ALTER TABLE public.pipeline_executions
     ADD COLUMN IF NOT EXISTS publication_revision TEXT,
     ADD COLUMN IF NOT EXISTS lease_token UUID,
-    ADD COLUMN IF NOT EXISTS retry_pending BOOLEAN NOT NULL DEFAULT FALSE;
+    ADD COLUMN IF NOT EXISTS retry_pending BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS sink_admission_sha256 BYTEA
+        CHECK (octet_length(sink_admission_sha256) = 32),
+    ADD COLUMN IF NOT EXISTS sink_payload_sha256 BYTEA
+        CHECK (octet_length(sink_payload_sha256) = 32),
+    ADD COLUMN IF NOT EXISTS sink_effect_committed BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE INDEX IF NOT EXISTS idx_pipeline_executions_correlation
     ON public.pipeline_executions (tenant_id, correlation_id);
@@ -76,4 +81,46 @@ REVOKE ALL ON FUNCTION public.vision_lock_execution_fence(
 ) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.vision_lock_execution_fence(
     TEXT, UUID, TEXT, TEXT, INTEGER
+) TO galadril_app;
+
+-- Stage the receipt-independent marker in the graph and outbox transaction.
+-- Only its commit makes the marker durable and visible to the orchestrator.
+CREATE OR REPLACE FUNCTION public.vision_begin_sink_effect(
+    expected_key TEXT,
+    expected_token UUID,
+    expected_tenant_id TEXT,
+    expected_revision TEXT,
+    expected_attempt INTEGER,
+    expected_admission_sha256 BYTEA
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+VOLATILE
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $sink_effect$
+BEGIN
+    IF NOT public.vision_lock_execution_fence(
+        expected_key, expected_token, expected_tenant_id,
+        expected_revision, expected_attempt
+    ) THEN
+        RETURN FALSE;
+    END IF;
+
+    UPDATE public.pipeline_executions
+    SET sink_effect_committed = TRUE, updated_at = pg_catalog.clock_timestamp()
+    WHERE idempotency_key = expected_key
+      AND tenant_id = expected_tenant_id
+      AND sink_admission_sha256 = expected_admission_sha256
+      AND NOT sink_effect_committed;
+
+    RETURN FOUND;
+END
+$sink_effect$;
+
+REVOKE ALL ON FUNCTION public.vision_begin_sink_effect(
+    TEXT, UUID, TEXT, TEXT, INTEGER, BYTEA
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.vision_begin_sink_effect(
+    TEXT, UUID, TEXT, TEXT, INTEGER, BYTEA
 ) TO galadril_app;

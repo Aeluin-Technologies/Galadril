@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
+from hashlib import sha256
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 from uuid import UUID
 
@@ -37,6 +38,7 @@ def _execution_fence(tenant: str) -> ExecutionFence:
         command_id=UUID(int=1),
         attempt=2,
         lease_token=UUID("d50d1519-0266-4f40-8ee8-e76d56eb913d"),
+        admission="fixture-admission",
     )
 
 
@@ -63,7 +65,7 @@ async def test_sink_scope_checks_current_fence_in_the_write_transaction(
             events.append("tenant")
             return MagicMock()
 
-        assert "public.vision_lock_execution_fence" in statement
+        assert "public.vision_begin_sink_effect" in statement
         assert values == (
             "vision/1/tenant-test/pipeline/revision-00000000001/"
             "00000000-0000-0000-0000-000000000001/persist",
@@ -71,6 +73,7 @@ async def test_sink_scope_checks_current_fence_in_the_write_transaction(
             "tenant-test",
             "revision-00000000001",
             2,
+            sha256(b"fixture-admission").digest(),
         )
         events.append("fence")
         return MagicMock(

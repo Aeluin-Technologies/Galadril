@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -35,6 +36,7 @@ class ExecutionFence:
     attempt: int
     _idempotency_key: str = field(repr=False)
     _lease_token: UUID = field(repr=False)
+    _admission_fingerprint: bytes = field(repr=False)
 
     @classmethod
     def for_command(
@@ -47,6 +49,7 @@ class ExecutionFence:
         command_id: UUID,
         attempt: int,
         lease_token: UUID,
+        admission: str,
     ) -> ExecutionFence:
         """Derive the ledger key from the pinned scope and private claim token.
 
@@ -65,6 +68,9 @@ class ExecutionFence:
             or step.strip() != step
             or "\0" in step
             or not (0 <= attempt <= 2**31 - 1)
+            or not admission
+            or admission.strip() != admission
+            or len(admission) > 4096
         ):
             raise ExecutionFenceLost()
 
@@ -74,22 +80,26 @@ class ExecutionFence:
             attempt=attempt,
             _idempotency_key=f"vision/1/{pipeline_identity}/{command_id}/{step}",
             _lease_token=lease_token,
+            _admission_fingerprint=sha256(admission.encode()).digest(),
         )
 
     async def lock(self, connection: AsyncConnection[TupleRow]) -> None:
-        """Lock the claim until the caller's tenant transaction ends.
+        """Lock the claim and stage the effect marker in the same transaction.
+
+        A rollback discards the marker together with graph and outbox writes.
 
         Raises:
-            ExecutionFenceLost: The row is absent, inactive, or scoped elsewhere.
+            ExecutionFenceLost: The effect is stale, out of scope, or committed.
         """
         result = await connection.execute(
-            "SELECT public.vision_lock_execution_fence(%s, %s, %s, %s, %s)",
+            "SELECT public.vision_begin_sink_effect(%s, %s, %s, %s, %s, %s)",
             (
                 self._idempotency_key,
                 self._lease_token,
                 self.tenant_id,
                 self.publication_revision,
                 self.attempt,
+                self._admission_fingerprint,
             ),
         )
         if await result.fetchone() != (True,):

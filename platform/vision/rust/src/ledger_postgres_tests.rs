@@ -4,16 +4,16 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use galadril_telemetry::contract::{ErrorCode, VisionPhase};
-use serde_json::json;
-use sqlx::PgPool;
+use serde_json::{Map, json};
+use sqlx::{PgPool, Postgres as Database, Transaction};
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::ImageExt as _;
 use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
 use uuid::Uuid;
 
 use crate::ledger::{
-    Claim, ExecutionCommand, ExecutionDiagnostic, ExecutionLedger,
-    FailureDisposition, LeaseDuration, LedgerError,
+    Claim, ExecutionCommand, ExecutionDiagnostic, ExecutionLease,
+    ExecutionLedger, FailureDisposition, LeaseDuration, LedgerError,
 };
 use crate::ledger_postgres::{EXECUTION_SCHEMA_SQL, PostgresExecutionLedger};
 use crate::publication::PublicationId;
@@ -168,7 +168,92 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
         restarted.claim(&legacy).await,
         Err(LedgerError::ScopeConflict)
     ));
+    verify_sink_crash_recovery(&admin, &restarted).await?;
     Ok(())
+}
+
+async fn verify_sink_crash_recovery(
+    admin: &PgPool,
+    ledger: &PostgresExecutionLedger,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let payload = Map::new();
+    let command =
+        command_for("sink", 0)?.with_sink_scope("admission", &payload)?;
+    let different_admission = command_for("sink", 0)?
+        .with_sink_scope("other admission", &payload)?;
+    let different_payload = command_for("sink", 0)?.with_sink_scope(
+        "admission",
+        &Map::from_iter([("record".to_owned(), json!({"altered": true}))]),
+    )?;
+    let Claim::Acquired(first) = ledger.claim(&command).await? else {
+        return Err("sink command should start with a fresh claim".into());
+    };
+    assert!(!first.sink_effect_was_committed());
+
+    let mut rolled_back = ledger.effect_transaction(&first).await?;
+    assert!(begin_sink_effect(&mut rolled_back, &first).await?);
+    rolled_back.rollback().await?;
+    assert!(!ledger.sink_effect_committed(&first).await?);
+
+    let mut effect = ledger.effect_transaction(&first).await?;
+    assert!(begin_sink_effect(&mut effect, &first).await?);
+    assert!(!begin_sink_effect(&mut effect, &first).await?);
+    effect.commit().await?;
+    assert!(ledger.sink_effect_committed(&first).await?);
+
+    sqlx::query(
+        "UPDATE public.pipeline_executions
+         SET lease_expires_at = pg_catalog.clock_timestamp() - INTERVAL '1 second'
+         WHERE tenant_id = 'sink' AND idempotency_key = $1",
+    )
+    .bind(command.idempotency_key())
+    .execute(admin)
+    .await?;
+    assert!(matches!(
+        ledger.claim(&different_admission).await,
+        Err(LedgerError::ScopeConflict)
+    ));
+    assert!(matches!(
+        ledger.claim(&different_payload).await,
+        Err(LedgerError::ScopeConflict)
+    ));
+    let Claim::Acquired(recovered) = ledger.claim(&command).await? else {
+        return Err("should reacquire after the worker reply is lost".into());
+    };
+    assert!(recovered.sink_effect_was_committed());
+    let mut duplicate = ledger.effect_transaction(&recovered).await?;
+    assert!(!begin_sink_effect(&mut duplicate, &recovered).await?);
+    duplicate.rollback().await?;
+
+    let diagnostic = ExecutionDiagnostic::new(
+        ErrorCode::Unavailable,
+        VisionPhase::Dispatch,
+    );
+    assert!(matches!(
+        ledger
+            .fail(recovered, diagnostic, FailureDisposition::Retry)
+            .await,
+        Err(LedgerError::SinkEffectCommitted)
+    ));
+    Ok(())
+}
+
+async fn begin_sink_effect(
+    transaction: &mut Transaction<'_, Database>,
+    lease: &ExecutionLease,
+) -> Result<bool, sqlx::Error> {
+    let command = lease.command();
+    sqlx::query_scalar(
+        "SELECT public.vision_begin_sink_effect($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(command.idempotency_key())
+    .bind(lease.dispatch_token())
+    .bind(command.publication().tenant_id())
+    .bind(command.publication().revision_id())
+    .bind(command.attempt())
+    .bind(command.sink_admission_fingerprint())
+    .fetch_one(&mut **transaction)
+    .await
 }
 
 fn command_for(

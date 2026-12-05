@@ -1,10 +1,12 @@
 //! Durable command ownership and replay contracts for admitted Vision work.
 
 use std::future::Future;
+use std::io::{self, Write};
 use std::time::Duration;
 
 use galadril_telemetry::contract::{ErrorCode, VisionPhase};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -28,6 +30,9 @@ pub enum LedgerError {
     /// The claim expired, was reassigned, or already reached a terminal state.
     #[error("execution lease no longer grants write authority")]
     LeaseLost,
+    /// The sink already committed its graph and outbox changes.
+    #[error("sink effects require completion recovery")]
+    SinkEffectCommitted,
     /// A replayed or new result could not be bound to the execution scope.
     #[error("execution result does not match the admitted command")]
     InvalidResult,
@@ -78,6 +83,26 @@ pub struct ExecutionCommand {
     attempt: i32,
     execution_identity: String,
     idempotency_key: String,
+    sink_scope: Option<Box<SinkScope>>,
+}
+
+#[derive(Clone, Debug)]
+struct SinkScope {
+    admission: [u8; 32],
+    payload: [u8; 32],
+}
+
+struct PayloadDigest(Sha256);
+
+impl Write for PayloadDigest {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl ExecutionCommand {
@@ -112,7 +137,48 @@ impl ExecutionCommand {
             attempt,
             execution_identity,
             idempotency_key,
+            sink_scope: None,
         })
+    }
+
+    /// Binds sink effect recovery to the admitted handle and complete payload.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the handle is invalid or the payload cannot be fingerprinted.
+    pub fn with_sink_scope(
+        mut self,
+        admission: &str,
+        payload: &Map<String, Value>,
+    ) -> Result<Self, LedgerError> {
+        if admission.is_empty()
+            || admission.trim() != admission
+            || admission.chars().count() > 4096
+        {
+            return Err(LedgerError::InvalidCommand);
+        }
+
+        let mut digest = PayloadDigest(Sha256::new());
+        serde_json::to_writer(&mut digest, payload)
+            .map_err(|_| LedgerError::InvalidCommand)?;
+        self.sink_scope = Some(Box::new(SinkScope {
+            admission: Sha256::digest(admission.as_bytes()).into(),
+            payload: digest.0.finalize().into(),
+        }));
+
+        Ok(self)
+    }
+
+    pub(crate) fn sink_admission_fingerprint(&self) -> Option<&[u8]> {
+        self.sink_scope
+            .as_ref()
+            .map(|scope| scope.admission.as_slice())
+    }
+
+    pub(crate) fn sink_payload_fingerprint(&self) -> Option<&[u8]> {
+        self.sink_scope
+            .as_ref()
+            .map(|scope| scope.payload.as_slice())
     }
 
     /// Returns the trusted immutable publication.
@@ -198,6 +264,7 @@ impl ExecutionCommand {
 pub struct ExecutionLease {
     pub(crate) command: ExecutionCommand,
     pub(crate) token: Uuid,
+    pub(crate) sink_effect_committed: bool,
 }
 
 impl ExecutionLease {
@@ -209,6 +276,11 @@ impl ExecutionLease {
     /// Returns the claim capability for a trusted sink's private request.
     pub(crate) const fn dispatch_token(&self) -> Uuid {
         self.token
+    }
+
+    /// Returns whether the acquisition recovered a committed sink transaction.
+    pub const fn sink_effect_was_committed(&self) -> bool {
+        self.sink_effect_committed
     }
 }
 
@@ -320,6 +392,16 @@ pub trait ExecutionLedger: Send + Sync {
         lease: &ExecutionLease,
     ) -> impl Future<Output = Result<(), LedgerError>> + Send;
 
+    /// Checks the durable sink marker under this lease's current write fence.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the lease has lost write authority or storage is unavailable.
+    fn sink_effect_committed(
+        &self,
+        lease: &ExecutionLease,
+    ) -> impl Future<Output = Result<bool, LedgerError>> + Send;
+
     /// Commits the result before attempting downstream publication.
     ///
     /// # Errors
@@ -338,7 +420,8 @@ pub trait ExecutionLedger: Send + Sync {
     /// # Errors
     ///
     /// Fails if the requested retry would overflow the attempt counter, the
-    /// lease has lost write authority, or storage is unavailable.
+    /// lease has lost write authority, sink effects already committed, or
+    /// storage is unavailable.
     fn fail(
         &self,
         lease: ExecutionLease,
@@ -350,7 +433,8 @@ pub trait ExecutionLedger: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Fails if the lease has lost write authority or storage is unavailable.
+    /// Fails if the lease has lost write authority, sink effects already
+    /// committed, or storage is unavailable.
     fn defer(
         &self,
         lease: ExecutionLease,
