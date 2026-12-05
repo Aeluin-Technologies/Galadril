@@ -118,6 +118,13 @@ compilation, Ruff, Rustfmt, Clippy, Rustdoc and negative Rust controls pass.
 [GitHub CI](https://github.com/Aeluin-Technologies/Galadril/actions/runs/47539122520) ·
 [GitHub coverage artifact](https://github.com/Aeluin-Technologies/Galadril/actions/runs/47539122520/artifacts/15941276037).
 
+#### Advisory CRAP scores in CI
+
+GitHub CI now annotates scores above 30 as warnings and keeps the full report.
+Missing measurements, invalid receipts and failures during collection still
+block the coverage job. Older results below show the policy used when those
+runs took place. Local `crap` remains strict by default.
+
 #### Targeted follow-up on high-CRAP paths
 
 The command palette obtains upload tickets through the Dashboard's same-origin

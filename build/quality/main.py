@@ -68,15 +68,34 @@ def source_paths(root: Path) -> list[str]:
     )
 
 
-def print_findings(findings: list[Finding]) -> bool:
-    """Emit deterministic compiler-style diagnostics and detect blocking findings."""
-
-    for finding in findings:
-        severity = "warning: " if finding.rule == "crap-target" else ""
-        print(
-            f"{finding.path}:{finding.line}: {severity}{finding.rule}: {finding.detail}"
+def _print_warning(message: str) -> None:
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        escaped = (
+            message.replace("%", "%25")
+            .replace("\r", "%0D")
+            .replace("\n", "%0A")
         )
-    return any(finding.rule != "crap-target" for finding in findings)
+        print(f"::warning::{escaped}")
+    else:
+        print(f"warning: {message}")
+
+
+def print_findings(
+    findings: list[Finding], *, warn_high_crap: bool = False
+) -> bool:
+    """Emit diagnostics and apply the optional CI policy for high CRAP scores."""
+
+    blocked = False
+    for finding in findings:
+        location = f"{finding.path}:{finding.line}"
+        if warn_high_crap and finding.rule == "crap-block":
+            _print_warning(f"{location}: crap-high: {finding.detail}")
+        elif finding.rule == "crap-target":
+            print(f"{location}: warning: {finding.rule}: {finding.detail}")
+        else:
+            print(f"{location}: {finding.rule}: {finding.detail}")
+            blocked = True
+    return blocked
 
 
 def _python_command(root: Path, module: str, args: list[str]) -> int:
@@ -214,15 +233,7 @@ def check_python_ci(root: Path, paths: list[str], output: Path) -> bool:
         location = f"{diagnostic.file}: " if diagnostic.file else ""
         rule = f" ({diagnostic.rule})" if diagnostic.rule else ""
         warning = f"{location}BasedPyright{rule}: {diagnostic.message}"
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            escaped = (
-                warning.replace("%", "%25")
-                .replace("\r", "%0D")
-                .replace("\n", "%0A")
-            )
-            print(f"::warning::{escaped}")
-        else:
-            print(f"warning: {warning}")
+        _print_warning(warning)
 
     return ruff_failed
 
@@ -237,6 +248,7 @@ class Arguments(argparse.Namespace):
     before: str | None = None
     execution_root: list[str]
     output: Path | None = None
+    warn_high_crap: bool = False
 
 
 def main() -> int:
@@ -262,8 +274,11 @@ def main() -> int:
     parser.add_argument("--before")
     parser.add_argument("--execution-root", action="append", default=[])
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--warn-high-crap", action="store_true")
     args = Arguments()
     parser.parse_args(namespace=args)
+    if args.warn_high_crap and args.check != "crap":
+        parser.error("--warn-high-crap requires the crap check")
     root = Path(os.environ["BUILD_WORKSPACE_DIRECTORY"]).resolve()
     paths = source_paths(root)
     if not paths:
@@ -345,7 +360,10 @@ def main() -> int:
             json.dumps(report, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
-    return int(print_findings(findings_for(metrics)) or receipt.exit_code != 0)
+    blocked = print_findings(
+        findings_for(metrics), warn_high_crap=args.warn_high_crap
+    )
+    return int(blocked or receipt.exit_code != 0)
 
 
 if __name__ == "__main__":

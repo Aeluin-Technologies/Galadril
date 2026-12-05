@@ -124,6 +124,11 @@ provenance and benchmark consumers still run in the test suite.
 
 ## Coverage and CRAP
 
+GitHub CI uses `crap --warn-high-crap` to annotate scores above 30 while
+retaining the complete score report. Missing measurements, invalid evidence
+and failed coverage collection block CI. The default `crap` command still
+blocks on scores above 30.
+
 Run the CI coverage lane from the repository root:
 
 ```sh

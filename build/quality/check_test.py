@@ -122,6 +122,22 @@ class EngineeringGateTest(unittest.TestCase):
         self.assertTrue(print_findings([missing]))
         self.assertFalse(print_findings([intermediate]))
 
+    def test_ci_warns_on_high_crap_but_blocks_missing_evidence(self) -> None:
+        high_score = Finding("rule.py", 1, "crap-block", "CRAP=31")
+        missing = Finding("rule.py", 9, "coverage-missing", "unmeasured")
+
+        with (
+            patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
+            patch("builtins.print") as output,
+        ):
+            self.assertFalse(print_findings([high_score], warn_high_crap=True))
+            output.assert_called_once_with(
+                "warning: rule.py:1: crap-high: CRAP=31"
+            )
+        self.assertTrue(
+            print_findings([high_score, missing], warn_high_crap=True)
+        )
+
     def test_python_analyzers_reject_explicit_and_inferred_any(self) -> None:
         runfiles = Path(os.environ.get("TEST_SRCDIR", "."))
         root = runfiles / os.environ.get("TEST_WORKSPACE", "")
