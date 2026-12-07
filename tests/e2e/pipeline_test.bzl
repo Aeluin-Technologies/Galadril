@@ -72,8 +72,8 @@ def vision_cpu_e2e_tests():
         )
 
     for mode, extras in [
-        ("rust-local", ["vision_native_ingress", "vision_native_local"]),
-        ("rust-ray-managed", ["vision_native_ingress", "vision_native_ray_cpu"]),
+        ("rust-local", ["vision_native_ingress", "vision_native_local_fixture"]),
+        ("rust-ray-managed", ["vision_native_ingress", "vision_native_ray_cpu_fixture"]),
     ]:
         scenarios = [
             ("vision_cpu_", {}),

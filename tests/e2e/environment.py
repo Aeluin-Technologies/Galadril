@@ -192,6 +192,16 @@ def _otlp_int(value: Mapping[str, object]) -> int:
     raise ValueError("Expected an OTLP integer value")
 
 
+def _is_vision_ingress_ready(record: Mapping[str, object]) -> bool:
+    if record.get("body") != {"stringValue": "Vision source ingress ready"}:
+        return False
+    return record.get("eventName") == "service.ready" or any(
+        item.get("key") == "event.name"
+        and item.get("value") == {"stringValue": "service.ready"}
+        for item in iter_json_objects(record.get("attributes"))
+    )
+
+
 def _failure_event(record: Mapping[str, object]) -> PipelineFailureEvent | None:
     event = record.get("eventName")
     if not isinstance(event, str) or event not in (
@@ -837,11 +847,7 @@ class ComposeEnvironment:
                 with log_path.open(encoding="utf-8") as logs:
                     for line in logs:
                         for record in _collector_log_records(line):
-                            if record.get(
-                                "eventName"
-                            ) == "service.ready" and record.get("body") == {
-                                "stringValue": "Vision source ingress ready"
-                            }:
+                            if _is_vision_ingress_ready(record):
                                 return True
         return None
 

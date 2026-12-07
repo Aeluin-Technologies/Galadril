@@ -761,7 +761,7 @@ pipeline_e2e_test(
     src = "test_intake_vision_smoke.py",
     intake = True,
     vision_database = True,
-    extra_images = ["vision_native_ingress", "vision_native_local"],
+    extra_images = ["vision_native_ingress", "vision_native_local_fixture"],
     environment = {"GALADRIL_E2E_VISION_CPU_MODE": "rust-local"},
     tags = ["manual"],
     deps = [
