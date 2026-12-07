@@ -37,6 +37,10 @@ use crate::publication::{
 mod native;
 pub use native::NativeBinding;
 
+#[path = "worker_service_extensions.rs"]
+mod extensions;
+use extensions::{Algorithm, CausalStatus, validate_causal_receipt};
+
 #[path = "worker_service_regex.rs"]
 mod regex;
 use regex::RegexAuthority;
@@ -58,6 +62,11 @@ enum ScientificStep {
     Inference,
     ReadOnlyResolution,
     TransactionalSink,
+    Causal,
+    OfficialAlgorithm {
+        algorithm: Algorithm,
+        version: Box<str>,
+    },
     RegexRoute(RegexAuthority),
 }
 
@@ -120,6 +129,59 @@ impl ScientificBinding {
         }
     }
 
+    /// Binds the built-in causal kernel to a lease-fenced scientific worker.
+    #[must_use]
+    pub const fn causal(
+        publication: PublicationId,
+        step: RuntimeName,
+        profile: RuntimeName,
+        requirements: Requirements,
+    ) -> Self {
+        Self {
+            publication,
+            step,
+            profile,
+            requirements,
+            kind: ScientificStep::Causal,
+        }
+    }
+
+    /// Compiles one of the approved pure official algorithms at its pinned
+    /// version.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing or unsupported algorithm IDs and missing versions.
+    pub fn official_algorithm(
+        publication: &Publication,
+        step: RuntimeName,
+        profile: RuntimeName,
+        requirements: Requirements,
+    ) -> Result<Self, WorkerServiceError> {
+        let route = publication
+            .step(step.as_str())
+            .filter(|route| route.kind() == StepKind::Algorithm)
+            .ok_or(WorkerServiceError::UnsupportedStep)?;
+        let algorithm = route
+            .capability_id()
+            .and_then(Algorithm::from_id)
+            .ok_or(WorkerServiceError::UnsupportedStep)?;
+        let version = route
+            .capability_version()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or(WorkerServiceError::UnsupportedStep)?;
+        Ok(Self {
+            publication: publication.identity().clone(),
+            step,
+            profile,
+            requirements,
+            kind: ScientificStep::OfficialAlgorithm {
+                algorithm,
+                version: version.into(),
+            },
+        })
+    }
+
     /// Binds the approved Python regex classifier to a published route.
     ///
     /// The worker executes the pinned pattern. Rust validates and applies
@@ -174,6 +236,13 @@ impl ScientificBinding {
                 .project(original, output)
                 .map(|output| ScientificOutcome::Completed { output })
                 .unwrap_or_else(|_| invalid()),
+            (
+                ScientificStep::OfficialAlgorithm { algorithm, .. },
+                Ok(ScientificOutcome::Completed { output }),
+            ) => algorithm
+                .project(original, output)
+                .map(|output| ScientificOutcome::Completed { output })
+                .unwrap_or_else(|_| invalid()),
             (_, Ok(outcome)) => outcome,
             (_, Err(_)) => invalid(),
         }
@@ -181,6 +250,14 @@ impl ScientificBinding {
 
     fn is_sink(&self) -> bool {
         matches!(self.kind, ScientificStep::TransactionalSink)
+    }
+
+    fn is_causal(&self) -> bool {
+        matches!(self.kind, ScientificStep::Causal)
+    }
+
+    fn is_fenced(&self) -> bool {
+        self.is_sink() || self.is_causal()
     }
 
     fn affinity(
@@ -201,6 +278,20 @@ impl ScientificBinding {
             (ScientificStep::ReadOnlyResolution, StepKind::Resolve) |
             (ScientificStep::TransactionalSink, StepKind::Sink)
                 if step.capability_id().is_none() =>
+            {
+                "no-model"
+            },
+            (ScientificStep::Causal, StepKind::Causal)
+                if step.capability_id().is_none() =>
+            {
+                "no-model"
+            },
+            (
+                ScientificStep::OfficialAlgorithm { algorithm, version },
+                StepKind::Algorithm,
+            ) if step.capability_id().and_then(Algorithm::from_id) ==
+                Some(*algorithm) &&
+                step.capability_version() == Some(version.as_ref()) =>
             {
                 "no-model"
             },
@@ -272,8 +363,8 @@ enum Work<'a> {
 }
 
 impl Work<'_> {
-    fn is_sink(&self) -> bool {
-        matches!(self, Self::Scientific { binding, .. } if binding.is_sink())
+    fn is_fenced(&self) -> bool {
+        matches!(self, Self::Scientific { binding, .. } if binding.is_fenced())
     }
 }
 
@@ -460,6 +551,9 @@ pub enum WorkerServiceError {
     /// writes.
     #[error("sink effect commit is unconfirmed")]
     SinkCommitUnconfirmed,
+    /// Causal completion requires an exact durable effect receipt.
+    #[error("causal effect commit is unconfirmed")]
+    CausalCommitUnconfirmed,
     /// A fresh Gateway permit or confirmed broker publication was unavailable.
     #[error(transparent)]
     Publish(#[from] GolPublishError<BrokerFailure>),
@@ -553,7 +647,7 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             command.step_id(),
             command.attempt(),
         )?;
-        let execution = if work.is_sink() {
+        let execution = if work.is_fenced() {
             execution.with_sink_lookup_payload(command.payload())?
         } else {
             execution
@@ -574,7 +668,7 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
                 },
             )
             .await?;
-        let execution = if work.is_sink() {
+        let execution = if work.is_fenced() {
             execution.with_sink_scope(gol.admission(), command.payload())?
         } else {
             execution
@@ -675,6 +769,9 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         let outcome = match work {
             Work::Scientific { binding, affinity } if binding.is_sink() => {
                 self.run_sink(delivery, binding, affinity, &lease).await
+            },
+            Work::Scientific { binding, affinity } if binding.is_causal() => {
+                self.run_causal(delivery, binding, affinity, &lease).await
             },
             Work::Scientific { binding, affinity } => {
                 self.run_scientific(delivery, binding, affinity, &lease)
@@ -808,6 +905,44 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         wire::sink_outcome(delivery.command(), outcome, committed)
     }
 
+    async fn run_causal(
+        &self,
+        delivery: &Delivery<'_>,
+        binding: &ScientificBinding,
+        affinity: Affinity,
+        lease: &ExecutionLease,
+    ) -> Result<ScientificOutcome, WorkerServiceError> {
+        if lease.sink_effect_was_committed() {
+            let receipt = self
+                .ledger
+                .effect_result(lease)
+                .await?
+                .ok_or(WorkerServiceError::CausalCommitUnconfirmed)?;
+            return causal_outcome(delivery.command(), receipt);
+        }
+
+        let outcome = self
+            .run_scientific(delivery, binding, affinity, lease)
+            .await;
+        if matches!(
+            outcome,
+            Err(WorkerServiceError::Ledger(_) |
+                WorkerServiceError::Backpressure)
+        ) {
+            return outcome;
+        }
+        if let Some(receipt) = self.ledger.effect_result(lease).await? {
+            return causal_outcome(delivery.command(), receipt);
+        }
+
+        match outcome {
+            Ok(ScientificOutcome::Completed { .. }) => {
+                Err(WorkerServiceError::CausalCommitUnconfirmed)
+            },
+            outcome => outcome,
+        }
+    }
+
     async fn run_scientific(
         &self,
         delivery: &Delivery<'_>,
@@ -815,7 +950,7 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         affinity: Affinity,
         lease: &ExecutionLease,
     ) -> Result<ScientificOutcome, WorkerServiceError> {
-        let input = if binding.is_sink() {
+        let input = if binding.is_fenced() {
             wire::fenced_command_payload(delivery, lease)?
         } else {
             command_payload(delivery)?
@@ -1063,6 +1198,30 @@ fn transfer_scope(
         source,
         transfer,
     )
+}
+
+fn causal_outcome(
+    command: &PipelineCommand,
+    receipt: Map<String, Value>,
+) -> Result<ScientificOutcome, WorkerServiceError> {
+    match validate_causal_receipt(&receipt)? {
+        CausalStatus::Completed => {
+            let record = command
+                .payload()
+                .get("record")
+                .filter(|record| record.is_object())
+                .ok_or(WorkerServiceError::InvalidResult)?;
+            let output = Map::from_iter([
+                ("record".to_owned(), record.clone()),
+                ("data".to_owned(), Value::Object(receipt)),
+            ]);
+            Ok(ScientificOutcome::Completed { output })
+        },
+        CausalStatus::Failed => Ok(ScientificOutcome::diagnostic(
+            ErrorCode::Internal,
+            VisionPhase::Handler,
+        )),
+    }
 }
 
 fn disposition(
