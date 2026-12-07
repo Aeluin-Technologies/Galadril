@@ -23,16 +23,31 @@ from galadril_pipeline.config import PipelineConfig, PipelineStep, Source
 from galadril_pipeline.events import PipelineCommand
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    model_validator,
+)
 from structlog.stdlib import get_logger
 
 from galadril_plugins.ontologies import GolPackageManifest
-from galadril_plugins.validation import compile_parameters, validate_parameters
+from galadril_plugins.validation import (
+    ParameterValidator,
+    compile_parameters,
+    validate_parameters,
+)
 
 logger = get_logger(__name__)
 
 _MAX_DEPLOYED_PLUGINS = 32
 _MAX_MANIFEST_BYTES = 256 * 1024
+_PROPOSAL_AUTHORIZATION_PARAMETERS = frozenset(
+    {"gol_transfer_symbol_key", "gol_required_symbols", "gol_allowed_kinds"}
+)
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
 class PluginExecutionError(RuntimeError):
@@ -73,11 +88,36 @@ type HandlerFactory = Callable[[PluginScope, PipelineStep], StepHandler]
 type ServiceFactory = Callable[[Mapping[str, str]], object]
 
 
+@dataclass(frozen=True, slots=True)
+class ProposalContract:
+    """An installed proposal's executable reference and input/output shapes."""
+
+    path: str
+    _parameters: ParameterValidator
+    _output: ParameterValidator
+
+    def load_factory(self) -> Callable[..., object]:
+        """Import the package-owned entrypoint inside the isolated process."""
+        return _load(self.path)
+
+    def validate_parameters(self, parameters: Mapping[str, JsonValue]) -> None:
+        """Check only business arguments admitted by the caller."""
+        validate_parameters(self._parameters, parameters)
+
+    def validate_output(self, value: object) -> dict[str, JsonValue]:
+        """Check the package's declared object shape without releasing effects."""
+        result = _JSON_OBJECT.validate_python(value, strict=True)
+        validate_parameters(self._output, result)
+        return result
+
+
 class Binding(BaseModel):
     """Only deployment manifests can name executable factories."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     pipeline: str | None = None
+    proposal: str | None = None
+    proposal_schema: dict[str, JsonValue] | None = None
     scribe: str | None = None
     model: str | None = None
     skill: str | None = None
@@ -101,6 +141,32 @@ class Binding(BaseModel):
             ):
                 raise ValueError("Invalid packaged skill reference")
         return self
+
+    @model_validator(mode="after")
+    def validate_proposal(self) -> Binding:
+        """Keep proposal bindings separate from privileged service factories."""
+        schema = self.proposal_schema
+        if self.proposal is None and schema is None:
+            return self
+        if (
+            self.proposal is None
+            or schema is None
+            or not _closed_object_schema(schema)
+            or self.pipeline is not None
+            or self.scribe is not None
+            or self.model is not None
+            or self.skill is not None
+            or self.service is not None
+        ):
+            raise ValueError("Invalid isolated proposal binding")
+        return self
+
+
+def _closed_object_schema(schema: Mapping[str, JsonValue]) -> bool:
+    return (
+        schema.get("type") == "object"
+        and schema.get("additionalProperties") is False
+    )
 
 
 class NativeService(BaseModel):
@@ -168,7 +234,12 @@ class PluginManifest(BaseModel):
             *(
                 path
                 for binding in self.bindings.values()
-                for path in (binding.pipeline, binding.scribe, binding.model)
+                for path in (
+                    binding.pipeline,
+                    binding.proposal,
+                    binding.scribe,
+                    binding.model,
+                )
                 if path
             ),
         ):
@@ -193,6 +264,15 @@ class PluginManifest(BaseModel):
                     "Plugin capability ownership or version mismatch"
                 )
             binding = self.bindings[item.id]
+            if binding.proposal is not None:
+                if (
+                    item.kind is not CapabilityKind.ALGORITHM
+                    or item.step_type != "algorithm"
+                    or item.targets != (CapabilityTarget.PIPELINE,)
+                    or not _closed_object_schema(item.parameters_schema)
+                ):
+                    raise ValueError("Invalid pipeline proposal capability")
+                continue
             if CapabilityTarget.PIPELINE in item.targets:
                 if item.kind is CapabilityKind.INPUT:
                     if (
@@ -357,6 +437,7 @@ class PluginRegistry:
         "_bindings",
         "_factories",
         "_parameters",
+        "_proposals",
         "_capabilities",
         "_unavailable",
     )
@@ -406,6 +487,11 @@ class PluginRegistry:
         self._parameters = {
             item.id: compile_parameters(item.parameters_schema)
             for item in self.catalog.capabilities
+        }
+        self._proposals = {
+            key: compile_parameters(schema)
+            for key, binding in self._bindings.items()
+            if (schema := binding.proposal_schema) is not None
         }
         logger.info(
             "plugins.loaded",
@@ -531,6 +617,11 @@ class PluginRegistry:
             for key, value in self._parameters.items()
             if key in available
         }
+        self._proposals = {
+            key: value
+            for key, value in self._proposals.items()
+            if key in available
+        }
         self._factories = {
             path: factory
             for path, factory in self._factories.items()
@@ -588,6 +679,9 @@ class PluginRegistry:
             or CapabilityTarget.PIPELINE not in capability.targets
         ):
             raise ValueError("Unknown or incompatible pipeline capability")
+        if capability.id in self._proposals:
+            raise ValueError("Capability requires the isolated proposal runner")
+
         selected = frozenset(
             selected_ids if selected_ids is not None else (capability.id,)
         )
@@ -605,6 +699,20 @@ class PluginRegistry:
         if not callable(getattr(delegate, "execute", None)):
             raise ValueError("Plugin factory did not return a step handler")
         return _ScopedHandler(scope, snapshot, delegate)
+
+    def proposal_contract(
+        self, identifier: str, version: str
+    ) -> ProposalContract:
+        """Resolve an installed proposal without importing or executing code."""
+        capability = self._validate_reference(identifier, version)
+        binding = self._bindings[capability.id]
+        if binding.proposal is None:
+            raise ValueError("Pipeline capability is not a proposal")
+        return ProposalContract(
+            binding.proposal,
+            self._parameters[capability.id],
+            self._proposals[capability.id],
+        )
 
     def _factory(self, path: str) -> Callable[..., object]:
         factory = self._factories.get(path)
@@ -722,12 +830,15 @@ class PluginRegistry:
             capability = self._capabilities.get(item.capability_id)
             if (
                 capability is not None
-                and "x-galadril-resource-binding"
-                in capability.parameters_schema
+                and (
+                    "x-galadril-resource-binding"
+                    in capability.parameters_schema
+                    or capability.id in self._proposals
+                )
                 and item.capability_version is None
             ):
                 raise ValueError(
-                    "Resource binding requires a capability version"
+                    "Published binding requires a capability version"
                 )
         selected = frozenset(
             item.capability_id for item in items if item.capability_id
@@ -765,10 +876,20 @@ class PluginRegistry:
                 if capability.step_type != step.type.value:
                     raise ValueError("Incompatible pipeline capability")
                 self._validate_selection(capability, selected, model=step.model)
-                validate_parameters(
-                    self._parameters[capability.id],
-                    step.params.model_extra or {},
-                )
+                parameters = step.params.model_extra or {}
+                if capability.id in self._proposals:
+                    if step.model is not None or step.artifact_path is not None:
+                        raise ValueError(
+                            "Proposal cannot configure a model artifact"
+                        )
+                    parameters = {
+                        name: value
+                        for name, value in _JSON_OBJECT.validate_python(
+                            parameters, strict=True
+                        ).items()
+                        if name not in _PROPOSAL_AUTHORIZATION_PARAMETERS
+                    }
+                validate_parameters(self._parameters[capability.id], parameters)
 
     def ontology_packages(self) -> list[dict[str, JsonValue]]:
         """Reads bounded package data without importing plugin implementations."""

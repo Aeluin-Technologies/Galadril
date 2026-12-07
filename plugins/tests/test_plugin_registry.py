@@ -48,6 +48,91 @@ def _manifest(
     }
 
 
+_PROPOSAL_ID = "geometry.algorithm.count"
+_PROPOSAL_FUNCTION = "galadril_plugins.geometry.projection.propose"
+
+
+def _proposal_manifest() -> dict[str, JsonValue]:
+    manifest = _manifest("geometry")
+    capabilities = manifest["capabilities"]
+    assert isinstance(capabilities, list)
+    (capability,) = capabilities
+    assert isinstance(capability, dict)
+    capability["parameters_schema"] = {
+        "type": "object",
+        "properties": {"factor": {"type": "integer", "minimum": 1}},
+        "required": ["factor"],
+        "additionalProperties": False,
+    }
+    manifest["bindings"] = {
+        _PROPOSAL_ID: {
+            "proposal": _PROPOSAL_FUNCTION,
+            "proposal_schema": {
+                "type": "object",
+                "properties": {"count": {"type": "integer"}},
+                "required": ["count"],
+                "additionalProperties": False,
+            },
+        }
+    }
+    return manifest
+
+
+def test_proposal_resolves_only_the_exact_version_and_closed_shapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = PluginRegistry.from_manifests([_proposal_manifest()])
+
+    def refuse(_path: str) -> object:
+        pytest.fail("Resolving a proposal imported its implementation")
+
+    monkeypatch.setattr(module, "_load", refuse)
+    with pytest.raises(ValueError, match="version"):
+        registry.proposal_contract(_PROPOSAL_ID, "2.0.0")
+    contract = registry.proposal_contract(_PROPOSAL_ID, "1.0.0")
+    assert contract.path == _PROPOSAL_FUNCTION
+    with pytest.raises(ValueError, match="parameters"):
+        contract.validate_parameters(
+            {"factor": 3, "endpoint": "http://private"}
+        )
+    contract.validate_parameters({"factor": 3})
+    with pytest.raises(ValueError, match="parameters"):
+        contract.validate_output({"count": 6, "destination": "kafka"})
+    assert contract.validate_output({"count": 6}) == {"count": 6}
+
+
+def test_authoring_and_factory_paths_keep_proposal_capability_separate() -> (
+    None
+):
+    registry = PluginRegistry.from_manifests([_proposal_manifest()])
+    step: dict[str, JsonValue] = {
+        "step": "translate",
+        "type": "algorithm",
+        "input_from": ["input"],
+        "capability_id": _PROPOSAL_ID,
+        "params": {
+            "factor": 1,
+            "gol_transfer_symbol_key": "documents.workbench::Document",
+        },
+    }
+    definition = {
+        "name": "Proposal",
+        "sources": [
+            {"id": "input", "match_pattern": ".*", "schema_path": "text.avsc"}
+        ],
+        "pipeline": [step],
+    }
+    with pytest.raises(ValueError, match="requires a capability version"):
+        registry.validate_pipeline(definition)
+    step["capability_version"] = "1.0.0"
+    registry.validate_pipeline(definition)
+    with pytest.raises(ValueError, match="isolated proposal runner"):
+        registry.handler(
+            PluginScope("tenant", "pipeline", "revision"),
+            PipelineStep.model_validate(step),
+        )
+
+
 def _write_manifest(
     root: Path,
     directory: str,
