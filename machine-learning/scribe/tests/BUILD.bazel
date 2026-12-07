@@ -371,3 +371,18 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "plugin_retrieval_test",
+    srcs = ["test_plugin_retrieval.py"],
+    main = "test_plugin_retrieval.py",
+    legacy_create_init = False,
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/ontology/src/galadril_ontology",
+        "@pip//anyio",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
