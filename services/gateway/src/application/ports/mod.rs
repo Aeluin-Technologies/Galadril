@@ -13,6 +13,7 @@ pub mod email;
 pub mod embedding_generator;
 pub mod entity_state_store;
 pub mod federation;
+pub(crate) mod gol_native_settlements;
 pub mod iam_store;
 pub mod pagination;
 pub mod pengolo_store;

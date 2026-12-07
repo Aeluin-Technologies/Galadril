@@ -3,6 +3,7 @@
 mod admission;
 mod effect_scope;
 mod host;
+mod native_settlement;
 mod receipts;
 pub(crate) mod runtime;
 mod snapshot;
@@ -42,6 +43,7 @@ use super::relationship_retry;
 use crate::application::ports::control_plane_store::{
     GolDisclosure, GolSummary,
 };
+use crate::application::ports::gol_native_settlements::NativeSettlements;
 use crate::application::ports::iam_store::IamStore;
 
 /// Keeps private worker evidence out of generic graph and search projections.
@@ -132,6 +134,7 @@ pub struct GolService {
     backend: Option<Backend>,
     admissions: admission::AdmissionRegistry,
     workers: host::Workers,
+    native_settlements: Option<Arc<dyn NativeSettlements>>,
 }
 
 impl GolService {
@@ -238,7 +241,16 @@ impl GolService {
                 Duration::from_secs(900),
             )?,
             workers: host::Workers::new()?,
+            native_settlements: None,
         })
+    }
+
+    pub(crate) fn with_native_settlements(
+        mut self,
+        store: Arc<dyn NativeSettlements>,
+    ) -> Self {
+        self.native_settlements = Some(store);
+        self
     }
 
     /// Rechecks every metadata candidate even when its index pages are cached.

@@ -367,6 +367,7 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
             Duration::from_secs(60),
         )?,
         workers: Workers::new()?,
+        native_settlements: None,
         backend: Some(Backend {
             provider: super::super::spicedb::SpiceDb::connect(
                 &endpoint, "test_key", &authority,
@@ -609,6 +610,7 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
             Duration::from_secs(60),
         )?,
         workers: Workers::new()?,
+        native_settlements: None,
         backend: Some(Backend {
             provider: super::super::spicedb::SpiceDb::connect(
                 &endpoint, "test_key", &authority,

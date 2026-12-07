@@ -31,6 +31,26 @@ pub(super) struct NativeRunningAttestation<'a> {
     command: CommandHandoff,
 }
 
+impl NativeRunningAttestation<'_> {
+    pub(super) fn reservation<'a>(
+        &self,
+        request_hash: [u8; 32],
+        authorization: &'a str,
+    ) -> crate::application::ports::gol_native_settlements::NativePermitReservation<'a>
+    where
+        Self: 'a,
+{
+        crate::application::ports::gol_native_settlements::NativePermitReservation {
+            tenant: &self.request.tenant_id,
+            command: self.command.command_id,
+            attempt: self.input.attempt,
+            command_proof_hash: self.proof_hash,
+            request_hash,
+            authorization,
+        }
+    }
+}
+
 pub(super) struct NativeOwnerSeal<'a> {
     pub binding: StageCheckpointBinding<'a>,
     pub authorization_hash: [u8; 32],

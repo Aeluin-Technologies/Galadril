@@ -518,7 +518,10 @@ async fn build_services(
             spicedb_endpoint,
             spicedb_token,
         )
-        .await?,
+        .await?
+        .with_native_settlements(Arc::new(
+            crate::adapters::outbound::database::gol_native_settlements::PgNativeSettlements::new(database.clone()),
+        )),
     );
     let registry_store =
         Arc::new(RegistryStore::new(registry_client, database.clone()));

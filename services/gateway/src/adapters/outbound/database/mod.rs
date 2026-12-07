@@ -8,6 +8,7 @@ pub mod conversations;
 pub mod document_index;
 pub mod entity_states;
 pub mod federation;
+pub(crate) mod gol_native_settlements;
 pub mod iam;
 pub mod pengolo;
 pub mod relations_age;

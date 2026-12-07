@@ -37,13 +37,16 @@ use super::receipts::{
     ReceiptSigner,
 };
 use super::runtime::{
-    BeginEffects, EffectAuthority, EffectRequest, EffectResponse,
-    EffectSubject, RequestedEffect, ResumeRequest, ResumeResponse,
-    RuntimeError, RuntimeLease, RuntimeRequest, RuntimeSymbol,
+    BeginEffects, CompleteEffects, EffectAuthority, EffectRequest,
+    EffectResponse, EffectSubject, RequestedEffect, ResumeRequest,
+    ResumeResponse, RuntimeError, RuntimeLease, RuntimeRequest, RuntimeSymbol,
     worker_metadata_targets,
 };
 use super::spicedb::DecisionProvider;
 use super::{GolService, owner, resolve, snapshot, symbol};
+use crate::application::ports::gol_native_settlements::{
+    NATIVE_PENDING_SECONDS, NativeSettlement,
+};
 use crate::application::usecases::authorization::{Permission, QueryContext};
 
 /// Shares an immutable generation pin and its reader with in-flight requests.
@@ -1472,46 +1475,14 @@ impl GolService {
     ) -> Result<EffectResponse, RuntimeError> {
         match request {
             EffectRequest::Complete(request) => {
-                let worker = self
-                    .worker(
-                        &request.admission,
-                        &request.tenant_id,
-                        &request.source_object_id,
-                    )
-                    .map_err(|_| RuntimeError::Denied)?;
-                let lease = worker
-                    .leases
-                    .lock()
-                    .map_err(|_| RuntimeError::Unavailable)?
-                    .get(&request.context_id)
-                    .cloned()
-                    .ok_or(RuntimeError::Denied)?;
-                if lease.pipeline != request.pipeline_id ||
-                    lease.revision != request.pipeline_revision_id ||
-                    lease.block != request.block_id ||
-                    lease.archive.generation().to_string() !=
-                        request.generation_id
-                {
-                    return Err(RuntimeError::Denied);
-                }
-                let outcome = self
-                    .workers
-                    .permits
-                    .complete(
-                        &request.completion,
-                        &request.tenant_id,
-                        &request.context_id,
-                        request.succeeded,
-                        Instant::now(),
-                    )
-                    .map_err(|_| RuntimeError::Unavailable)?
-                    .ok_or(RuntimeError::Denied)?;
+                let native_authorization =
+                    self.complete_effect(&request).await?;
                 Ok(EffectResponse {
                     allowed: true,
                     permit: None,
                     receipts: Vec::new(),
                     allowed_reads: None,
-                    native_authorization: outcome.native_authorization,
+                    native_authorization,
                     attachment_grant: None,
                 })
             },
@@ -1533,6 +1504,87 @@ impl GolService {
                 })
             },
         }
+    }
+
+    async fn complete_effect(
+        &self,
+        request: &CompleteEffects,
+    ) -> Result<Option<String>, RuntimeError> {
+        let has_owner = self
+            .workers
+            .entries
+            .lock()
+            .map_err(|_| RuntimeError::Unavailable)?
+            .contains_key(&request.admission);
+        if has_owner {
+            let worker = self
+                .worker(
+                    &request.admission,
+                    &request.tenant_id,
+                    &request.source_object_id,
+                )
+                .map_err(|_| RuntimeError::Denied)?;
+            let lease = worker
+                .leases
+                .lock()
+                .map_err(|_| RuntimeError::Unavailable)?
+                .get(&request.context_id)
+                .cloned()
+                .ok_or(RuntimeError::Denied)?;
+            if lease.pipeline != request.pipeline_id ||
+                lease.revision != request.pipeline_revision_id ||
+                lease.block != request.block_id ||
+                lease.archive.generation().to_string() !=
+                    request.generation_id
+            {
+                return Err(RuntimeError::Denied);
+            }
+        }
+
+        let permits = &self.workers.permits;
+        if let Some(store) = &self.native_settlements &&
+            !permits
+                .is_ordinary(&request.completion)
+                .map_err(|_| RuntimeError::Unavailable)?
+        {
+            let hash =
+                request.completion_hash().ok_or(RuntimeError::Denied)?;
+            let outcome = store
+                .complete(&request.tenant_id, hash, request.succeeded)
+                .await
+                .map_err(|_| RuntimeError::Unavailable)?;
+            let authorization = match outcome {
+                NativeSettlement::Confirmed(proof) => Some(proof),
+                NativeSettlement::Rejected => None,
+                NativeSettlement::Denied => return Err(RuntimeError::Denied),
+            };
+            // Durable confirmation always precedes releasing a live local
+            // gate.
+            let _released = permits
+                .complete(
+                    &request.completion,
+                    &request.tenant_id,
+                    &request.context_id,
+                    request.succeeded,
+                    Instant::now(),
+                )
+                .map_err(|_| RuntimeError::Unavailable)?;
+            return Ok(authorization);
+        }
+        if !has_owner {
+            return Err(RuntimeError::Denied);
+        }
+        permits
+            .complete(
+                &request.completion,
+                &request.tenant_id,
+                &request.context_id,
+                request.succeeded,
+                Instant::now(),
+            )
+            .map_err(|_| RuntimeError::Unavailable)?
+            .map(|outcome| outcome.native_authorization)
+            .ok_or(RuntimeError::Denied)
     }
 
     async fn begin_effects(
@@ -1655,40 +1707,73 @@ impl GolService {
             })
             .transpose()?;
         *phase = "release";
+        let (permit, attachment_grant) = if let Some(attachment) =
+            batch.source_override.as_ref()
+        {
+            let (permit, grant) = self.mint_attachment_effect(
+                &request, &worker, attachment, boundary,
+            )?;
+            (permit, Some(grant))
+        } else if let (Some(store), Some(attestation), Some(authorization)) = (
+            &self.native_settlements,
+            native_running.as_ref(),
+            native_authorization.as_deref(),
+        ) {
+            let id = Uuid::new_v4();
+            let hash = request
+                .completion_hash(&id.simple().to_string())
+                .ok_or(RuntimeError::Invalid)?;
+            let reserved = store
+                .reserve(attestation.reservation(hash, authorization))
+                .await
+                .map_err(|_| RuntimeError::Unavailable)?;
+            ensure!(reserved, RuntimeError::Denied);
+
+            // The durable clock starts before the local hold. Until both
+            // exist the worker gate is held here and no permit leaves Gateway.
+            let issued = if Instant::now() < worker.expires {
+                self.workers.permits.begin_reserved_native(
+                    &request.tenant_id,
+                    &request.context_id,
+                    Arc::clone(&worker.invalid),
+                    boundary,
+                    id,
+                )
+            } else {
+                Err(RuntimeError::Denied.into())
+            };
+            if issued.is_err() {
+                let _rejected = store
+                    .complete(&request.tenant_id, hash, false)
+                    .await
+                    .map_err(|_| RuntimeError::Unavailable)?;
+            }
+            (issued?, None)
+        } else {
+            (
+                self.workers.permits.begin(
+                    &request.tenant_id,
+                    &request.context_id,
+                    Arc::clone(&worker.invalid),
+                    boundary,
+                    Instant::now(),
+                    native_authorization.clone(),
+                )?,
+                None,
+            )
+        };
         let mut history = worker
             .effects
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL effect history unavailable"))?;
-        let authorization_hash =
-            native_authorization.as_ref().map(|authorization| {
-                Sha256::digest(authorization.as_bytes()).into()
-            });
-        let (permit, attachment_grant) =
-            if let Some(attachment) = batch.source_override.as_ref() {
-                let (permit, grant) = self.mint_attachment_effect(
-                    &request, &worker, attachment, boundary,
-                )?;
-                (permit, Some(grant))
-            } else {
-                (
-                    self.workers.permits.begin(
-                        &request.tenant_id,
-                        &request.context_id,
-                        Arc::clone(&worker.invalid),
-                        boundary,
-                        Instant::now(),
-                        native_authorization,
-                    )?,
-                    None,
-                )
-            };
-        if let Some((attestation, authorization_hash)) =
-            native_running.zip(authorization_hash)
+        if let Some((attestation, authorization)) =
+            native_running.zip(native_authorization)
         {
             *history = EffectHistory::NativeRunning {
                 context_id: request.context_id.clone(),
                 transfer_target: attestation.target.to_owned(),
-                authorization_hash,
+                authorization_hash: Sha256::digest(authorization.as_bytes())
+                    .into(),
             };
         } else if matches!(*history, EffectHistory::Pristine) {
             *history = EffectHistory::Ordinary;
@@ -2636,6 +2721,7 @@ mod tests {
                 Duration::from_secs(30),
             )?,
             workers: Workers::new()?,
+            native_settlements: None,
         };
         let now = Instant::now();
         let token = service.admissions.admit(
@@ -2781,6 +2867,174 @@ mod tests {
         assert!(
             !worker.accepts_checkpoint("running-context", "fixture::Other")?
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_completion_recovers_after_gateway_restart() -> Result<()> {
+        use testcontainers_modules::postgres::Postgres;
+        use testcontainers_modules::testcontainers::ImageExt as _;
+        use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
+
+        use crate::adapters::outbound::database::connection::Database;
+        use crate::adapters::outbound::database::gol_native_settlements::PgNativeSettlements;
+        use crate::application::ports::gol_native_settlements::{
+            NativePermitReservation, NativeSettlements,
+        };
+
+        let pg = Postgres::default().with_init_sql(
+            b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app';
+              GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;".to_vec(),
+        ).with_tag("18.6-alpine").start().await?;
+        let database_url = format!(
+            "postgres://galadril_app:galadril_app@{}:{}/postgres",
+            pg.get_host().await?,
+            pg.get_host_port_ipv4(5432).await?
+        );
+        let database = Database::connect(&database_url).await?;
+        database.verify_security().await?;
+        let store = Arc::new(PgNativeSettlements::new(database));
+        let (first, admission, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let first = first.with_native_settlements(store.clone());
+        let id = Uuid::new_v4();
+        let permit = id.simple().to_string();
+        let boundary = Arc::clone(&worker.gate).try_lock_owned()?;
+        let request = |tenant: &str, generation: &str, succeeded: bool| {
+            CompleteEffects {
+                tenant_id: tenant.into(),
+                pipeline_id: PIPELINE.into(),
+                pipeline_revision_id: REVISION.into(),
+                block_id: BLOCK.into(),
+                source_object_id: SOURCE.into(),
+                admission: admission.clone(),
+                context_id: "native_context".into(),
+                generation_id: generation.into(),
+                completion: permit.clone(),
+                succeeded,
+            }
+        };
+        let hash = request(TENANT, "native_generation", true)
+            .completion_hash()
+            .context("missing completion hash")?;
+        let command = Uuid::new_v4();
+        let reservation = |request_hash| NativePermitReservation {
+            tenant: TENANT,
+            command,
+            attempt: 0,
+            command_proof_hash: [42; 32],
+            request_hash,
+            authorization: "confirmed-native-authorization",
+        };
+        assert!(store.reserve(reservation(hash)).await?);
+        assert!(!store.reserve(reservation([1; 32])).await?);
+        assert!(worker.gate.try_lock().is_err());
+        let registered = first.workers.permits.begin_reserved_native(
+            TENANT,
+            "native_context",
+            Arc::clone(&worker.invalid),
+            boundary,
+            id,
+        )?;
+        assert_eq!(registered, permit);
+        assert!(worker.gate.try_lock().is_err());
+        drop(worker);
+        drop(first);
+        drop(store);
+
+        let database = Database::connect(&database_url).await?;
+        let (restarted, _, _) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let store = Arc::new(PgNativeSettlements::new(database.clone()));
+        let restarted = restarted.with_native_settlements(store.clone());
+        for (tenant, generation) in [
+            ("foreign", "native_generation"),
+            (TENANT, "foreign_generation"),
+        ] {
+            assert!(matches!(
+                restarted
+                    .runtime_effect(
+                        EffectRequest::Complete(request(
+                            tenant, generation, true
+                        ),),
+                        EffectAuthority::Worker
+                    )
+                    .await,
+                Err(RuntimeError::Denied)
+            ));
+        }
+        let complete = || {
+            restarted.runtime_effect(
+                EffectRequest::Complete(request(
+                    TENANT,
+                    "native_generation",
+                    true,
+                )),
+                EffectAuthority::Worker,
+            )
+        };
+        let (confirmed, duplicate) = tokio::join!(complete(), complete());
+        let confirmed = confirmed?;
+        assert_eq!(
+            confirmed.native_authorization.as_deref(),
+            Some("confirmed-native-authorization")
+        );
+        assert_eq!(
+            confirmed.native_authorization,
+            duplicate?.native_authorization
+        );
+        drop(restarted);
+        let (restarted, _, _) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let restarted = restarted.with_native_settlements(store.clone());
+        assert!(matches!(
+            restarted
+                .runtime_effect(
+                    EffectRequest::Complete(request(
+                        TENANT,
+                        "native_generation",
+                        false
+                    ),),
+                    EffectAuthority::Worker
+                )
+                .await,
+            Err(RuntimeError::Denied)
+        ));
+        let replayed = restarted
+            .runtime_effect(
+                EffectRequest::Complete(request(
+                    TENANT,
+                    "native_generation",
+                    true,
+                )),
+                EffectAuthority::Worker,
+            )
+            .await?;
+        assert_eq!(
+            replayed.native_authorization,
+            confirmed.native_authorization
+        );
+        assert!(!store.reserve(reservation([1; 32])).await?);
+
+        let mut tx = database.tenant(TENANT).await?;
+        sqlx::query("UPDATE gol_native_settlements SET expires_at = clock_timestamp() - INTERVAL '1 second' WHERE request_hash = $1")
+            .bind(hash.as_slice()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        assert!(matches!(
+            restarted
+                .runtime_effect(
+                    EffectRequest::Complete(request(
+                        TENANT,
+                        "native_generation",
+                        true
+                    )),
+                    EffectAuthority::Worker
+                )
+                .await,
+            Err(RuntimeError::Denied)
+        ));
+        assert!(!store.reserve(reservation([1; 32])).await?);
+
         Ok(())
     }
 

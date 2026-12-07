@@ -25,6 +25,7 @@ struct Permit {
 
 enum PermitPurpose {
     Worker(Option<String>),
+    DurableNative,
     Attachment {
         state: ReceiverState,
         deadline: Instant,
@@ -35,6 +36,11 @@ enum ReceiverState {
     Offered,
     Claimed,
     Finished,
+}
+
+struct PermitIssue {
+    id: Uuid,
+    now: Instant,
 }
 
 /// Monotonic conversion of the signed receiver deadline at permit issuance.
@@ -130,8 +136,33 @@ impl Permits {
             calculation,
             invalid,
             boundary,
-            now,
+            PermitIssue {
+                id: Uuid::new_v4(),
+                now,
+            },
             |_| Ok((PermitPurpose::Worker(native_authorization), ())),
+        )?;
+        Ok(token)
+    }
+
+    pub(super) fn begin_reserved_native(
+        &self,
+        tenant: &str,
+        calculation: &str,
+        invalid: Arc<AtomicBool>,
+        boundary: OwnedMutexGuard<()>,
+        id: Uuid,
+    ) -> Result<String> {
+        let (token, ()) = self.begin_with(
+            tenant,
+            calculation,
+            invalid,
+            boundary,
+            PermitIssue {
+                id,
+                now: Instant::now(),
+            },
+            |_| Ok((PermitPurpose::DurableNative, ())),
         )?;
         Ok(token)
     }
@@ -156,7 +187,10 @@ impl Permits {
             calculation,
             invalid,
             boundary,
-            window.now,
+            PermitIssue {
+                id: Uuid::new_v4(),
+                now: window.now,
+            },
             |id| {
                 Ok((
                     PermitPurpose::Attachment {
@@ -175,7 +209,7 @@ impl Permits {
         calculation: &str,
         invalid: Arc<AtomicBool>,
         boundary: OwnedMutexGuard<()>,
-        now: Instant,
+        PermitIssue { id, now }: PermitIssue,
         prepare: impl FnOnce(Uuid) -> Result<(PermitPurpose, T)>,
     ) -> Result<(String, T)> {
         ensure!(
@@ -195,7 +229,6 @@ impl Permits {
             records.active.len() < self.capacity,
             "GOL effect capacity reached"
         );
-        let id = Uuid::new_v4();
         ensure!(!records.settled.contains_key(&id), "GOL effect unavailable");
         let (purpose, output) = prepare(id)?;
         if matches!(purpose, PermitPurpose::Worker(Some(_))) {
@@ -227,6 +260,22 @@ impl Permits {
             _boundary: boundary,
         });
         Ok((id.simple().to_string(), output))
+    }
+
+    pub fn is_ordinary(&self, token: &str) -> Result<bool> {
+        let Ok(id) = Uuid::parse_str(token) else {
+            return Ok(false);
+        };
+        let records = self
+            .records
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL effects unavailable"))?;
+        Ok(records.active.get(&id).is_some_and(|permit| {
+            !matches!(
+                permit.purpose,
+                PermitPurpose::Worker(Some(_)) | PermitPurpose::DurableNative
+            )
+        }))
     }
 
     /// Only the authenticated scope can complete its own pending effect.
