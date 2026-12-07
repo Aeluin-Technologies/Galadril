@@ -16,7 +16,7 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::application::usecases::executable_capabilities::{
     AlgorithmProposal, AvailableExecutableVersions, ExecutableCapability,
-    ExecutableCapabilityAuthority, ExecutableClass,
+    ExecutableCapabilityAuthority, ExecutableClass, SourceReleaseContract,
 };
 
 const DISCOVERY_PAGE_SIZE: u32 = 100;
@@ -195,35 +195,59 @@ fn classify_resolution(
         Ok(ExecutableCapabilityState::Active) => {
             let activation_revision =
                 confirm_active_release(expected, &resolution)?;
-            let Some(Binding::AlgorithmProposal(binding)) =
-                resolution.release.and_then(|release| release.binding)
-            else {
-                anyhow::bail!("Approved executable binding unavailable");
-            };
-            ensure!(
-                binding.projection_version == 1 &&
-                    binding.artifact_sha256.len() == 64 &&
-                    binding
-                        .artifact_sha256
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() ||
-                            (b'a'..=b'f').contains(&byte)) &&
-                    !binding.input_path.is_empty() &&
-                    !binding.output_key.is_empty(),
-                "Approved executable binding unavailable"
-            );
-            Ok(ExecutableClass::Approved {
-                activation_revision,
-                binding: AlgorithmProposal {
-                    artifact_sha256: binding.artifact_sha256,
-                    projection_version: binding.projection_version,
-                    input_path: binding.input_path,
-                    output_key: binding.output_key,
+            let binding =
+                resolution.release.and_then(|release| release.binding);
+            match binding {
+                Some(Binding::AlgorithmProposal(binding)) => {
+                    ensure!(
+                        binding.projection_version == 1 &&
+                            valid_sha256(&binding.artifact_sha256) &&
+                            !binding.input_path.is_empty() &&
+                            !binding.output_key.is_empty(),
+                        "Approved executable binding unavailable"
+                    );
+                    Ok(ExecutableClass::Approved {
+                        activation_revision,
+                        binding: AlgorithmProposal {
+                            artifact_sha256: binding.artifact_sha256,
+                            projection_version: binding.projection_version,
+                            input_path: binding.input_path,
+                            output_key: binding.output_key,
+                        },
+                    })
                 },
-            })
+                Some(Binding::Source(binding)) => {
+                    ensure!(
+                        valid_sha256(&binding.artifact_sha256) &&
+                            valid_sha256(&binding.schema_sha256) &&
+                            (1..=256)
+                                .contains(&binding.schema_fullname.len()) &&
+                            (1..=256).contains(&binding.schema_path.len()) &&
+                            (1..=64).contains(&binding.parser.len()) &&
+                            (1..=64).contains(&binding.source_kind.len()),
+                        "Approved executable source binding unavailable"
+                    );
+                    Ok(ExecutableClass::ApprovedSource {
+                        activation_revision,
+                        binding: SourceReleaseContract {
+                            schema_path: binding.schema_path,
+                            parser: binding.parser,
+                            source_kind: binding.source_kind,
+                        },
+                    })
+                },
+                _ => anyhow::bail!("Approved executable binding unavailable"),
+            }
         },
         _ => anyhow::bail!("Executable capability unavailable"),
     }
+}
+
+fn valid_sha256(digest: &str) -> bool {
+    digest.len() == 64 &&
+        digest.bytes().all(|byte| {
+            byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+        })
 }
 
 #[cfg(test)]
@@ -247,6 +271,7 @@ mod tests {
                 state: state.into(),
                 release: None,
                 activation_revision: None,
+                ..ExecutableCapabilityResolution::default()
             }
         };
         let page = ListExecutableCapabilitiesResponse {
@@ -346,6 +371,7 @@ mod tests {
             state: ExecutableCapabilityState::Unmanaged.into(),
             release: None,
             activation_revision: None,
+            ..ExecutableCapabilityResolution::default()
         };
         assert_eq!(
             classify_resolution(requested, legacy.clone())?,
@@ -399,6 +425,7 @@ mod tests {
                 capability_version: "1.0.0".into(),
                 binding: Some(Binding::AlgorithmProposal(proposal)),
             }),
+            ..ExecutableCapabilityResolution::default()
         };
         let class = classify_resolution(requested, active.clone())?;
         let reactivated = classify_resolution(
@@ -440,6 +467,49 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn verifies_active_source_from_exact_registry_release() -> Result<()> {
+        let expected = ExecutableCapability {
+            id: "fixture.input.signal",
+            version: Some("1.0.0"),
+        };
+        let resolution = ExecutableCapabilityResolution {
+            capability_id: expected.id.into(),
+            capability_version: expected.version.map(str::to_owned),
+            state: ExecutableCapabilityState::Active.into(),
+            activation_revision: Some(
+                "11111111-1111-4111-8111-111111111111".into(),
+            ),
+            release: Some(ExecutableCapabilityRelease {
+                capability_id: expected.id.into(),
+                capability_version: "1.0.0".into(),
+                binding: Some(Binding::Source(
+                    galadril_registry::proto::SourceReleaseBinding {
+                        artifact_sha256: "a".repeat(64),
+                        schema_path: "plugin/signal.avsc".into(),
+                        parser: "json".into(),
+                        source_kind: "signal".into(),
+                        schema_fullname: "fixture.Signal".into(),
+                        schema_sha256: "b".repeat(64),
+                    },
+                )),
+            }),
+            ..ExecutableCapabilityResolution::default()
+        };
+        let first = classify_resolution(expected, resolution.clone())?;
+        let second = classify_resolution(
+            expected,
+            ExecutableCapabilityResolution {
+                activation_revision: Some(
+                    "22222222-2222-4222-8222-222222222222".into(),
+                ),
+                ..resolution
+            },
+        )?;
+        assert_ne!(first, second);
         Ok(())
     }
 }

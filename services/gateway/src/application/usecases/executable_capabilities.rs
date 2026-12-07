@@ -27,6 +27,10 @@ pub(crate) enum ExecutableClass {
         binding: AlgorithmProposal,
         activation_revision: Uuid,
     },
+    ApprovedSource {
+        binding: SourceReleaseContract,
+        activation_revision: Uuid,
+    },
 }
 
 /// The exact executable artifact and closed projection approved by Registry.
@@ -37,6 +41,31 @@ pub(crate) struct AlgorithmProposal {
     pub(crate) projection_version: u32,
     pub(crate) input_path: String,
     pub(crate) output_key: String,
+}
+
+/// Operator-approved source fields that may be used in a pipeline draft.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SourceReleaseContract {
+    pub(crate) schema_path: String,
+    pub(crate) parser: String,
+    pub(crate) source_kind: String,
+}
+
+impl SourceReleaseContract {
+    fn verify_source(&self, source: &Value) -> Result<()> {
+        ensure!(
+            source.get("schema_path").and_then(Value::as_str) ==
+                Some(self.schema_path.as_str()) &&
+                source.get("parser").and_then(Value::as_str) ==
+                    Some(self.parser.as_str()) &&
+                source.get("source_kind").and_then(Value::as_str) ==
+                    Some(self.source_kind.as_str()) &&
+                source.get("source_schema").is_none() &&
+                source.get("source_schema_document").is_none(),
+            "Incompatible executable source binding"
+        );
+        Ok(())
+    }
 }
 
 impl ExecutableClass {
@@ -96,9 +125,9 @@ pub(crate) enum LegacyValidation {
     Projected(Value),
 }
 
-/// Uses Registry as the sole authority for managed algorithms and preserves
-/// the original graph for storage. Scribe receives only the unmanaged
-/// capabilities plus the same structural graph.
+/// Uses Registry as the sole authority for managed algorithms and sources and
+/// preserves the original graph for storage. Scribe receives only the
+/// unmanaged capabilities plus the same structural graph.
 pub(crate) async fn legacy_validation(
     authority: &dyn ExecutableCapabilityAuthority,
     tenant: &str,
@@ -106,6 +135,7 @@ pub(crate) async fn legacy_validation(
 ) -> Result<LegacyValidation> {
     let mut resolved = HashMap::new();
     let mut managed_steps = Vec::new();
+    let mut managed_sources = Vec::new();
     let mut has_legacy = false;
     for group in ["sources", "pipeline"] {
         let blocks = definition
@@ -159,6 +189,14 @@ pub(crate) async fn legacy_validation(
                     );
                     managed_steps.push(index);
                 },
+                ExecutableClass::ApprovedSource { binding, .. } => {
+                    ensure!(
+                        group == "sources" && version.is_some(),
+                        "Incompatible executable source binding"
+                    );
+                    binding.verify_source(block)?;
+                    managed_sources.push(index);
+                },
             }
         }
     }
@@ -166,10 +204,22 @@ pub(crate) async fn legacy_validation(
     if !has_legacy {
         return Ok(LegacyValidation::NotRequired);
     }
-    if managed_steps.is_empty() {
+    if managed_steps.is_empty() && managed_sources.is_empty() {
         return Ok(LegacyValidation::Original);
     }
     let mut projection = definition.clone();
+    let sources = projection
+        .get_mut("sources")
+        .and_then(Value::as_array_mut)
+        .context("Compiled pipeline sources unavailable")?;
+    for index in managed_sources {
+        let source = sources
+            .get_mut(index)
+            .and_then(Value::as_object_mut)
+            .context("Compiled pipeline source unavailable")?;
+        source.remove("capability_id");
+        source.remove("capability_version");
+    }
     let blocks = projection
         .get_mut("pipeline")
         .and_then(Value::as_array_mut)
@@ -205,6 +255,18 @@ mod tests {
             match (capability.id, capability.version) {
                 ("fixture.algorithm.legacy", _) => {
                     Ok(ExecutableClass::Unmanaged)
+                },
+                ("fixture.input.signal", Some("1.0.0")) => {
+                    Ok(ExecutableClass::ApprovedSource {
+                        activation_revision: Uuid::from_u128(
+                            0x11111111_1111_4111_8111_111111111111,
+                        ),
+                        binding: SourceReleaseContract {
+                            schema_path: "plugin/signal.avsc".into(),
+                            parser: "json".into(),
+                            source_kind: "signal".into(),
+                        },
+                    })
                 },
                 ("fixture.algorithm.approved", Some("1.0.0")) => {
                     Ok(ExecutableClass::Approved {
@@ -265,6 +327,59 @@ mod tests {
         assert_eq!(
             original.pointer("/pipeline/0/capability_version"),
             Some(&json!("1.0.0"))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn authorized_source_preserves_metadata_for_legacy_graph_validation()
+    -> Result<()> {
+        let source = json!({
+            "id":"source", "capability_id":"fixture.input.signal", "capability_version":"1.0.0",
+            "topic":"raw", "schema_path":"plugin/signal.avsc", "match_pattern":"^tenant_a/raw/",
+            "parser":"json", "source_kind":"signal"
+        });
+        let mut original = graph(managed("1.0.0"));
+        original["sources"][0] = source.clone();
+        let LegacyValidation::Projected(validation) =
+            legacy_validation(&CurrentAuthority, "tenant_a", &original)
+                .await?
+        else {
+            bail!("expected a legacy validation projection");
+        };
+        assert_eq!(
+            validation.pointer("/sources/0"),
+            Some(
+                &json!({"id":"source","topic":"raw","schema_path":"plugin/signal.avsc",
+                "match_pattern":"^tenant_a/raw/","parser":"json","source_kind":"signal"})
+            )
+        );
+        assert_eq!(
+            validation.pointer("/pipeline/1"),
+            original.pointer("/pipeline/1")
+        );
+        assert_eq!(original.pointer("/sources/0"), Some(&source));
+
+        for (field, invalid) in [
+            ("parser", json!("metadata")),
+            ("source_kind", json!("other")),
+            ("schema_path", json!("plugin/other.avsc")),
+            ("source_schema_document", json!("untrusted")),
+        ] {
+            let mut tampered = original.clone();
+            tampered["sources"][0][field] = invalid;
+            assert!(
+                legacy_validation(&CurrentAuthority, "tenant_a", &tampered)
+                    .await
+                    .is_err()
+            );
+        }
+        original["pipeline"][0]["capability_id"] =
+            json!("fixture.input.signal");
+        assert!(
+            legacy_validation(&CurrentAuthority, "tenant_a", &original)
+                .await
+                .is_err()
         );
         Ok(())
     }
