@@ -679,3 +679,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "consumer_mail_tests.rs"]
+mod mail_tests;
