@@ -675,7 +675,7 @@ impl ChatTools {
                 capability_id,
                 resource,
             } => {
-                if scope.pengolo {
+                let approved_scopes = if scope.pengolo {
                     let service = self.pengolo_service()?;
                     let generation = service.store.get(&scope.tenant_id, crate::application::ports::pengolo_store::Collection::Generation, &scope.generation_id, scope.temporary).await?.context("MCP generation unavailable")?;
                     let actor = Principal {
@@ -691,7 +691,7 @@ impl ChatTools {
                             &capability_id,
                             &resource,
                         )
-                        .await?;
+                        .await?
                 } else {
                     ensure!(
                         scope.workspace.is_none() &&
@@ -701,7 +701,8 @@ impl ChatTools {
                                 crate::domain::mcp_workspace::resource(),
                         "MCP delegation denied"
                     );
-                }
+                    vec!["workspace:use".into()]
+                };
                 let issued =
                     self.mcp.issue(super::mcp_delegation::McpContext {
                         tenant: scope.tenant_id.clone(),
@@ -710,6 +711,7 @@ impl ChatTools {
                         temporary: scope.temporary,
                         capability: capability_id,
                         resource,
+                        scopes: approved_scopes,
                         expires: Instant::now() + Duration::from_secs(60),
                         parent: token.into(),
                     })?;
@@ -1238,7 +1240,9 @@ fn mcp_authorization_response(
     now: Instant,
 ) -> Result<Value> {
     let expires_in = grant.remaining_seconds_at(now)?;
-    let scopes = Value::Array(scopes.into_iter().map(Value::String).collect());
+    let mut scopes: Vec<String> = scopes.into_iter().collect();
+    scopes.sort_unstable();
+    ensure!(scopes == grant.scopes, "MCP grant authority changed");
     Ok(json!({
         "active": true,
         "subject": grant.user,
@@ -1982,6 +1986,7 @@ mod tests {
             temporary: false,
             capability: "fixture".into(),
             resource: "resource".into(),
+            scopes: vec!["workspace:use".into()],
             expires: now + Duration::from_secs(2),
             parent: "private".into(),
         };
@@ -1990,6 +1995,14 @@ mod tests {
         assert_eq!(response.get("expires_in"), Some(&json!(2)));
         assert_eq!(response.get("resource"), Some(&json!("resource")));
         assert!(response.get("parent").is_none());
+        assert!(
+            mcp_authorization_response(
+                &grant,
+                ["workspace:use".into(), "workspace:admin".into()],
+                now,
+            )
+            .is_err()
+        );
         assert!(
             mcp_authorization_response(&grant, [], grant.expires).is_err()
         );

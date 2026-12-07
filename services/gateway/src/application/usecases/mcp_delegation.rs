@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use uuid::Uuid;
 
-/// Pins a grant to its parent, actor, generation, and exact MCP resource.
+/// Pins a grant to its parent, actor, generation, and approved MCP authority.
 pub struct McpContext {
     pub tenant: String,
     pub user: String,
@@ -15,6 +15,7 @@ pub struct McpContext {
     pub temporary: bool,
     pub capability: String,
     pub resource: String,
+    pub scopes: Vec<String>,
     pub expires: Instant,
     pub parent: String,
 }
@@ -67,10 +68,24 @@ impl McpDelegations {
     ///
     /// Returns an error for an oversized scope, a lifetime outside one to
     /// ninety seconds, a full registry, or an unavailable registry lock.
-    pub fn issue(&self, context: McpContext) -> Result<IssuedMcpGrant> {
+    pub fn issue(&self, mut context: McpContext) -> Result<IssuedMcpGrant> {
         ensure!(
             context.capability.len() <= 128 && context.resource.len() <= 2048,
             "Invalid MCP scope"
+        );
+        context.scopes.sort_unstable();
+        ensure!(
+            !context.scopes.is_empty() &&
+                context.scopes.len() <= 32 &&
+                context.scopes.iter().all(|scope| {
+                    !scope.is_empty() &&
+                        scope.len() <= 128 &&
+                        scope.bytes().all(|byte| byte.is_ascii_graphic())
+                }) &&
+                context.scopes.windows(2).all(|pair| {
+                    matches!(pair, [left, right] if left != right)
+                }),
+            "Invalid approved MCP scopes"
         );
         let mut grants = self.grants.lock().map_err(|_| {
             anyhow::anyhow!("MCP delegation registry unavailable")
@@ -94,6 +109,7 @@ impl McpDelegations {
                     entry.parent == context.parent &&
                     entry.capability == context.capability &&
                     entry.resource == context.resource &&
+                    entry.scopes == context.scopes &&
                     entry.user == context.user &&
                     entry.tenant == context.tenant &&
                     entry.generation == context.generation &&
@@ -159,6 +175,7 @@ mod tests {
             temporary: false,
             capability: "core.mcp.workspace".into(),
             resource: "https://mcp.example/workspace/mcp".into(),
+            scopes: vec!["fixture:read".into()],
             expires: Instant::now() + Duration::from_secs(60),
             parent: "parent".into(),
         };
@@ -166,6 +183,31 @@ mod tests {
         for _ in 0..512 {
             assert_eq!(grants.issue(scope())?.token, token.token);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn changed_scope_requires_a_new_grant() -> Result<()> {
+        let grants = McpDelegations::default();
+        let now = Instant::now();
+        let scope = |scopes: &[&str]| McpContext {
+            tenant: "tenant".into(),
+            user: "user".into(),
+            generation: "run".into(),
+            temporary: false,
+            capability: "signalprobe.mcp.find".into(),
+            resource: "https://mcp.example/signalprobe/mcp".into(),
+            scopes: scopes.iter().map(|value| (*value).to_owned()).collect(),
+            expires: now + Duration::from_secs(60),
+            parent: "parent".into(),
+        };
+        let initial = grants.issue(scope(&["find:read", "find:list"]))?;
+        let reordered = grants.issue(scope(&["find:list", "find:read"]))?;
+        let attenuated = grants.issue(scope(&["find:read"]))?;
+
+        assert_eq!(initial.token, reordered.token);
+        assert_ne!(initial.token, attenuated.token);
+        assert!(grants.issue(scope(&["find:read", "find:read"])).is_err());
         Ok(())
     }
 
@@ -180,6 +222,7 @@ mod tests {
             temporary: false,
             capability: "fixture".into(),
             resource: "https://mcp.example".into(),
+            scopes: vec!["fixture:read".into()],
             expires: now + Duration::from_secs(seconds),
             parent: "parent".into(),
         };
@@ -209,6 +252,7 @@ mod tests {
             temporary: false,
             capability: "fixture".into(),
             resource: "https://mcp.example".into(),
+            scopes: vec!["fixture:read".into()],
             expires: Instant::now() + Duration::from_millis(999),
             parent: "parent".into(),
         });
@@ -226,6 +270,7 @@ mod tests {
             temporary: false,
             capability: "fixture.mcp.research".into(),
             resource: "https://mcp.example/research".into(),
+            scopes: vec!["fixture:read".into()],
             expires: Instant::now() + Duration::from_secs(30),
             parent: "generation-only-authority".into(),
         })?;
