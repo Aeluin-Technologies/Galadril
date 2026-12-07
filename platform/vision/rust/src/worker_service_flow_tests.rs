@@ -46,6 +46,9 @@ struct Fixture {
     reject_scheduled: AtomicBool,
     lose_issue: AtomicBool,
     identity_busy: AtomicBool,
+    hold_queued_execution: AtomicBool,
+    runtime_queued: AtomicBool,
+    runtime_dropped: AtomicBool,
 }
 
 impl Fixture {
@@ -253,6 +256,9 @@ impl ExecutionLedger for &Fixture {
     }
 
     async fn renew(&self, _: &ExecutionLease) -> Result<(), LedgerError> {
+        if self.runtime_queued.load(Ordering::Relaxed) {
+            return Err(LedgerError::LeaseLost);
+        }
         Ok(())
     }
 
@@ -326,6 +332,14 @@ impl ExecutionLedger for &Fixture {
     }
 }
 
+struct TrackDispatchDrop<'a>(&'a AtomicBool);
+
+impl Drop for TrackDispatchDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 impl ScientificRuntime for &Fixture {
     async fn execute(
         &self,
@@ -334,6 +348,11 @@ impl ScientificRuntime for &Fixture {
         entrypoint: RuntimeName,
         input: Map<String, Value>,
     ) -> Result<Map<String, Value>, RuntimeDispatchError> {
+        if self.hold_queued_execution.load(Ordering::Relaxed) {
+            let _guard = TrackDispatchDrop(&self.runtime_dropped);
+            self.runtime_queued.store(true, Ordering::Relaxed);
+            return std::future::pending().await;
+        }
         let mut state = self
             .state()
             .map_err(|_| RuntimeDispatchError::Unavailable)?;
@@ -900,6 +919,54 @@ async fn scheduled_causal_failure_requires_exact_handoff_and_terminal_receipt()
         }).await?;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn lost_lease_drops_queued_dispatch_before_the_runtime_can_start()
+-> Result<(), TestError> {
+    let fixture = Fixture::default();
+    fixture.hold_queued_execution.store(true, Ordering::Relaxed);
+    with_test_gateway(&fixture, |gate| async {
+        let catalogue = published_catalogue()
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let command =
+            command().map_err(|error| io::Error::other(error.to_string()))?;
+        let binding = ScientificBinding::new(
+            command.identity().clone(),
+            RuntimeName::try_from("embed")?,
+            RuntimeName::try_from("approved-profile")?,
+            Requirements::try_from(
+                vision_orchestration::wire::ResourceVector::new(
+                    1_000, 1_024, 0, 0,
+                ),
+            )?,
+        );
+        let service = WorkerService::new(
+            &fixture,
+            &fixture,
+            &fixture,
+            gate,
+            LeaseDuration::new(Duration::from_secs(30))?,
+            Duration::from_millis(10),
+        )?;
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(1),
+            service.handle(&catalogue, ResourceClass::Gpu, command, &binding),
+        )
+        .await?;
+
+        assert!(matches!(
+            outcome,
+            Err(WorkerServiceError::Ledger(LedgerError::LeaseLost))
+        ));
+        assert!(fixture.runtime_queued.load(Ordering::Relaxed));
+        assert!(fixture.runtime_dropped.load(Ordering::Relaxed));
+        let state = fixture.state()?;
+        assert!(!state.calls.contains(&"compute"));
+        assert_eq!(state.published, [WorkerDestination::Lineage]);
+        Ok(())
+    })
+    .await
 }
 
 async fn with_test_gateway<F, Application>(

@@ -506,8 +506,9 @@ pub enum RuntimeDispatchError {
 
 /// Host-owned port for executing an admitted scientific invocation.
 ///
-/// Cancelling the caller must retain the runtime's reservation until native
-/// work settles or the runtime obtains generation-specific cessation evidence.
+/// Cancelling the caller withdraws queued invocations. If native work has
+/// already started, the runtime retains its reservation until work settles or
+/// it obtains generation-specific cessation evidence.
 pub trait ScientificRuntime: Send + Sync {
     /// Submits an admitted invocation according to the host's runtime binding.
     ///
@@ -1172,11 +1173,7 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             tokio::select! {
                 result = &mut execution => break result,
                 () = sleep(self.renew_every) => {
-                    if let Err(error) = self.ledger.renew(lease).await {
-                        // The lease only fences writes; it cannot end native work.
-                        let _settled = execution.await;
-                        return Err(error.into());
-                    }
+                    self.ledger.renew(lease).await?;
                 }
             }
         };
