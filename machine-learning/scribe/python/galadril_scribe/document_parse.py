@@ -29,6 +29,11 @@ from galadril_scribe.retrieval_contracts import (
 )
 from galadril_scribe.retrieval_runtime import DocumentRuntime
 
+_RECEIVER_KEY_FILE = Path(
+    "/run/gol-scribe-document-receiver-secrets/receiver-key"
+)
+_CALLER_KEY_FILE = Path("/run/gol-scribe-document-caller-secrets/caller-key")
+_KEY_BYTES = 32
 _RECEIVER_PATH = "/internal/gol/document-receiver"
 _RECEIVER_HEADER = "x-galadril-scribe-document-receiver-key"
 _CALLER_HEADER = "x-galadril-scribe-document-parse-key"
@@ -66,18 +71,14 @@ class _DocumentAuthority:
         caller_path = os.getenv("SCRIBE_GOL_DOCUMENT_CALLER_KEY_FILE")
         if url is None and receiver_path is None and caller_path is None:
             return None
-        if (
-            not url
-            or not receiver_path
-            or not caller_path
-            or not (
-                Path(receiver_path).is_absolute()
-                and Path(caller_path).is_absolute()
-            )
-        ):
+        if not url or not receiver_path or not caller_path:
             raise ValueError(
                 "Incomplete document parser authority configuration"
             )
+        if receiver_path != str(_RECEIVER_KEY_FILE) or caller_path != str(
+            _CALLER_KEY_FILE
+        ):
+            raise ValueError("Invalid document parser secret mounts")
 
         parsed = urlsplit(url)
         if (
@@ -91,11 +92,16 @@ class _DocumentAuthority:
         ):
             raise ValueError("Invalid document receiver authority URL")
 
-        receiver_key = Path(receiver_path).read_bytes()
-        caller_key = Path(caller_path).read_bytes()
+        # One extra byte detects an oversized mount without loading its contents.
+        with (
+            _RECEIVER_KEY_FILE.open("rb") as receiver_mount,
+            _CALLER_KEY_FILE.open("rb") as caller_mount,
+        ):
+            receiver_key = receiver_mount.read(_KEY_BYTES + 1)
+            caller_key = caller_mount.read(_KEY_BYTES + 1)
         if (
-            len(receiver_key) != 32
-            or len(caller_key) != 32
+            len(receiver_key) != _KEY_BYTES
+            or len(caller_key) != _KEY_BYTES
             or hmac.compare_digest(receiver_key, caller_key)
         ):
             raise ValueError("Invalid document parser credentials")

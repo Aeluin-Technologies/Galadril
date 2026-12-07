@@ -63,14 +63,21 @@ def anyio_backend() -> str:
 @pytest.fixture
 def gateway_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> tuple[Path, Path]:
     key = tmp_path / "receiver-key"
     caller = tmp_path / "caller-key"
     key.write_bytes(_RECEIVER_KEY)
     caller.write_bytes(_CALLER_KEY)
+    monkeypatch.setattr(
+        "galadril_scribe.document_parse._RECEIVER_KEY_FILE", key
+    )
+    monkeypatch.setattr(
+        "galadril_scribe.document_parse._CALLER_KEY_FILE", caller
+    )
     monkeypatch.setenv("SCRIBE_GOL_DOCUMENT_AUTHORITY_URL", _GATEWAY)
     monkeypatch.setenv("SCRIBE_GOL_DOCUMENT_RECEIVER_KEY_FILE", str(key))
     monkeypatch.setenv("SCRIBE_GOL_DOCUMENT_CALLER_KEY_FILE", str(caller))
+    return key, caller
 
 
 @pytest.mark.anyio
@@ -111,6 +118,43 @@ async def test_partial_authority_configuration_fails_closed(
     monkeypatch.delenv("SCRIBE_GOL_DOCUMENT_CALLER_KEY_FILE", raising=False)
     async with httpx.AsyncClient() as client:
         with pytest.raises(ValueError, match="Incomplete document parser"):
+            install_document_parser(
+                FastAPI(), DocumentRuntime(), client, asyncio.Semaphore(2)
+            )
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("gateway_credentials")
+@pytest.mark.parametrize("role", ("RECEIVER", "CALLER"))
+async def test_authority_cannot_select_an_alternate_key_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    alternate = tmp_path / "alternate-key"
+    alternate.write_bytes(b"x" * 32)
+    monkeypatch.setenv(f"SCRIBE_GOL_DOCUMENT_{role}_KEY_FILE", str(alternate))
+
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(
+            ValueError, match="Invalid document parser secret mounts"
+        ):
+            install_document_parser(
+                FastAPI(), DocumentRuntime(), client, asyncio.Semaphore(2)
+            )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("role", ("receiver", "caller"))
+async def test_authority_rejects_oversized_mounted_keys(
+    gateway_credentials: tuple[Path, Path], role: str
+) -> None:
+    receiver, caller = gateway_credentials
+    oversized = receiver if role == "receiver" else caller
+    oversized.write_bytes(b"x" * 33)
+
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(
+            ValueError, match="Invalid document parser credentials"
+        ):
             install_document_parser(
                 FastAPI(), DocumentRuntime(), client, asyncio.Semaphore(2)
             )
