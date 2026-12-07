@@ -7,6 +7,7 @@ use super::{
     Delivery, DeliveryOutcome, VerifiedNativeWork, WorkerService,
     WorkerServiceError,
 };
+use crate::StagingAdmission;
 use crate::admission::AdmittedCommand;
 use crate::authorization::AuthorizationPort;
 use crate::gol::{
@@ -137,7 +138,11 @@ impl<
                 .map(|candidate| candidate.into_wire())
         } else {
             self.ledger
-                .prepared_completion(&lease, gol.admission())
+                .prepared_completion(
+                    &lease,
+                    &StagingAdmission::parse(gol.admission())
+                        .map_err(|_| LedgerError::InvalidCommand)?,
+                )
                 .await?
         }
         .ok_or(LedgerError::ScopeConflict)?;
@@ -149,12 +154,10 @@ impl<
             .await?;
         if input_bound {
             self.ledger
-                .complete_native(lease, &wire, checkpoint.as_str(), &evidence)
+                .complete_native(lease, &wire, &checkpoint, &evidence)
                 .await?;
         } else {
-            self.ledger
-                .complete(lease, &wire, checkpoint.as_str())
-                .await?;
+            self.ledger.complete(lease, &wire, &checkpoint).await?;
         }
         let delivery = Delivery {
             admitted: native.admitted,
@@ -224,7 +227,7 @@ impl<
             .complete_native_recovery(
                 lease,
                 &candidate,
-                checkpoint.as_str(),
+                &checkpoint,
                 &native.scope,
             )
             .await?;

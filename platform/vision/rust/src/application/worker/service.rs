@@ -9,12 +9,14 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio::time::{Instant, sleep};
 use vision_orchestration::model::{Affinity, ModelError};
+use vision_orchestration::runtime::WorkerInvocation;
 #[cfg(test)]
 use {
     crate::publication::PublicationId, uuid::Uuid,
     vision_orchestration::model::RuntimeName,
 };
 
+use crate::StagingAdmission;
 use crate::admission::{
     AdmissionError, AdmittedCommand, PipelineCommand, admit_command,
 };
@@ -486,7 +488,11 @@ impl<
         // its prepared wire bound to its original admission.
         if let Some(wire) = self
             .ledger
-            .prepared_completion(&lease, delivery.gol.admission())
+            .prepared_completion(
+                &lease,
+                &StagingAdmission::parse(delivery.gol.admission())
+                    .map_err(|_| LedgerError::InvalidCommand)?,
+            )
             .await?
         {
             let result =
@@ -599,15 +605,18 @@ impl<
     ) -> Result<DeliveryOutcome, WorkerServiceError> {
         let successors = result.successors(&delivery.admitted)?;
         self.ledger
-            .stage_completion(&lease, &wire, delivery.gol.admission())
+            .stage_completion(
+                &lease,
+                &wire,
+                &StagingAdmission::parse(delivery.gol.admission())
+                    .map_err(|_| LedgerError::InvalidCommand)?,
+            )
             .await?;
         let checkpoint = self
             .gate
             .issue_checkpoint(&delivery.gol, command, wire.digest())
             .await?;
-        self.ledger
-            .complete(lease, &wire, checkpoint.as_str())
-            .await?;
+        self.ledger.complete(lease, &wire, &checkpoint).await?;
         self.publish_result(delivery, result, successors).await?;
         Ok(DeliveryOutcome::Completed)
     }
@@ -802,11 +811,13 @@ impl<
             &binding.kind
         {
             let execution = self.runtime.execute_plugin(
-                affinity,
-                binding.requirements,
-                binding.step.clone(),
+                WorkerInvocation {
+                    affinity,
+                    requirements: binding.requirements,
+                    entrypoint: binding.step.clone().into(),
+                    input: capability.envelope(&delivery.admitted)?,
+                },
                 capability.artifact_sha256(),
-                capability.envelope(&delivery.admitted)?,
             );
             self.while_leased(lease, execution).await?
         } else {
@@ -815,19 +826,18 @@ impl<
             } else {
                 command_payload(delivery)?
             };
-            let execution = self.runtime.execute(
+            let execution = self.runtime.execute(WorkerInvocation {
                 affinity,
-                binding.requirements,
-                binding.step.clone(),
+                requirements: binding.requirements,
+                entrypoint: binding.step.clone().into(),
                 input,
-            );
+            });
             self.while_leased(lease, execution).await?
         };
 
         match output {
-            Ok(object) => {
-                Ok(binding.decode_result(&delivery.admitted, object))
-            },
+            Ok(object) => Ok(binding
+                .decode_result(&delivery.admitted, object.into_object())),
             Err(RuntimeDispatchError::Backpressure) => {
                 Err(WorkerServiceError::Backpressure)
             },

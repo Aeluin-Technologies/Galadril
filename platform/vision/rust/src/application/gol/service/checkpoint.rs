@@ -8,6 +8,7 @@ use super::{
     Admission, AdmittedGolCommand, GolError, GolTransferScope,
     MAX_LINEAGE_BYTES, Resource, open, valid_bounded_text,
 };
+pub(super) use crate::ResultCheckpoint as GolCheckpoint;
 use crate::authorization::AuthorizationPort;
 use crate::command_input::CommandInputDigest;
 use crate::ledger::{NativeAuthorization, NativePreparationCapability};
@@ -107,20 +108,11 @@ fn verified_input_scope(
     hash.finalize().into()
 }
 
-pub(crate) struct GolCheckpoint(String);
-
-impl GolCheckpoint {
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
+pub(super) fn validate_checkpoint(value: &str) -> Result<(), GolError> {
+    if !valid_bounded_text(value, MAX_CHECKPOINT_BYTES) {
+        return Err(GolError::Invalid);
     }
-
-    fn validate(value: &str) -> Result<(), GolError> {
-        if !valid_bounded_text(value, MAX_CHECKPOINT_BYTES) {
-            return Err(GolError::Invalid);
-        }
-
-        Ok(())
-    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -208,12 +200,12 @@ pub(super) async fn seal_native(
             .into(),
             native_authorization: authorization.as_str(),
             result_hash,
-            transfer_target: &scope.target,
+            transfer_target: scope.target.as_str(),
         })
         .await?;
-    GolCheckpoint::validate(&response.checkpoint)
+    validate_checkpoint(&response.checkpoint)
         .map_err(|_| GolError::Unavailable)?;
-    Ok(GolCheckpoint(response.checkpoint))
+    GolCheckpoint::parse(response.checkpoint).map_err(|_| GolError::Invalid)
 }
 
 #[derive(Deserialize)]
@@ -277,8 +269,13 @@ pub(super) async fn issue(
         return Err(GolError::Denied);
     }
     let scope = &admitted.scope;
-    let lease =
-        open(gateway, scope, &admitted.admission, Some(&scope.target)).await?;
+    let lease = open(
+        gateway,
+        scope,
+        &admitted.admission,
+        Some(scope.target.as_str()),
+    )
+    .await?;
     let result: IssueResponse = gateway
         .issue_checkpoint(&IssueBody {
             checkpoint_action: "issue",
@@ -289,13 +286,13 @@ pub(super) async fn issue(
             admission: &admitted.admission,
             context_id: &lease.context_id,
             result_hash,
-            transfer_target: &scope.target,
+            transfer_target: scope.target.as_str(),
         })
         .await?;
-    GolCheckpoint::validate(&result.checkpoint)
+    validate_checkpoint(&result.checkpoint)
         .map_err(|_| GolError::Unavailable)?;
 
-    Ok(GolCheckpoint(result.checkpoint))
+    GolCheckpoint::parse(result.checkpoint).map_err(|_| GolError::Invalid)
 }
 
 pub(super) async fn restore(
@@ -305,7 +302,7 @@ pub(super) async fn restore(
     result_hash: [u8; 32],
     checkpoint: &str,
 ) -> Result<AdmittedGolCommand, GolError> {
-    GolCheckpoint::validate(checkpoint)?;
+    validate_checkpoint(checkpoint)?;
     let result: super::ResumedAdmission = gateway
         .restore_checkpoint(&RestoreBody {
             checkpoint_action: "restore",
@@ -317,7 +314,7 @@ pub(super) async fn restore(
             command_proof_hash: Sha256::digest(command.lineage.as_bytes())
                 .into(),
             result_hash,
-            transfer_target: &scope.target,
+            transfer_target: scope.target.as_str(),
         })
         .await?;
     let admission = Admission::parse(&result.admission)

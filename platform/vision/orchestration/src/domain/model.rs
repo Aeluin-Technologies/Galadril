@@ -160,18 +160,18 @@ impl From<Requirements> for ResourceVector {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RayActorIdentity {
-    session: RuntimeName,
-    job: RuntimeName,
-    actor: RuntimeName,
+    session: RaySessionId,
+    job: RayJobId,
+    actor: RayActorId,
 }
 
 impl RayActorIdentity {
     /// Binds the three identity components reported by Ray.
     #[must_use]
     pub const fn new(
-        session: RuntimeName,
-        job: RuntimeName,
-        actor: RuntimeName,
+        session: RaySessionId,
+        job: RayJobId,
+        actor: RayActorId,
     ) -> Self {
         Self {
             session,
@@ -182,19 +182,19 @@ impl RayActorIdentity {
 
     /// Returns the original Ray cluster session.
     #[must_use]
-    pub const fn session(&self) -> &RuntimeName {
+    pub const fn session(&self) -> &RaySessionId {
         &self.session
     }
 
     /// Returns the actor's original Ray job.
     #[must_use]
-    pub const fn job(&self) -> &RuntimeName {
+    pub const fn job(&self) -> &RayJobId {
         &self.job
     }
 
     /// Returns the assigned Ray actor ID.
     #[must_use]
-    pub const fn actor(&self) -> &RuntimeName {
+    pub const fn actor(&self) -> &RayActorId {
         &self.actor
     }
 }
@@ -255,6 +255,10 @@ affinity_identity!(
     "Profile selected from the trusted deployment catalogue."
 );
 affinity_identity!(ModelId, "Model selected by an admitted runtime binding.");
+
+affinity_identity!(RaySessionId, "A Ray cluster session identity.");
+affinity_identity!(RayJobId, "A Ray job within a cluster session.");
+affinity_identity!(RayActorId, "A Ray actor assigned to a specific job.");
 
 /// A model can be reused only inside the same tenant and immutable binding.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -321,3 +325,8 @@ pub enum ModelError {
     #[error("invalid resource requirements")]
     InvalidResources,
 }
+
+affinity_identity!(
+    RayJournalScope,
+    "The deployment scope owning a Ray actor journal."
+);

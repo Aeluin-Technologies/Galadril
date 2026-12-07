@@ -38,7 +38,7 @@ use crate::gol::{
     CommandAdmission, GolError, GolHandoff, GolPublicationGate,
     GolPublishError, GolTransferScope,
 };
-use crate::ingress::{DispatchError, entry_commands};
+use crate::ingress::{DispatchError, entry_commands_with_admission};
 use crate::ingress_observation::{NormalizationError, normalize_intake};
 use crate::kafka::{BrokerError, BrokerTarget, KafkaPublisher, trace_context};
 use crate::publication::{
@@ -361,9 +361,14 @@ impl IngressDecoder {
             source_id,
             topic,
         )?;
-        let (record, admission) = record.into_parts();
+        let (record, admission) = record.into_admitted_parts();
 
-        Ok(entry_commands(&source, record, admission, occurred_at)?)
+        Ok(entry_commands_with_admission(
+            &source,
+            record,
+            admission,
+            occurred_at,
+        )?)
     }
 
     async fn load_schema(

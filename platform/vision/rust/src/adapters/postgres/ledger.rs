@@ -8,7 +8,6 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::execution_repository::IdentityResolution;
-use crate::identity_ownership;
 pub use crate::identity_ownership::IDENTITY_OWNERSHIP_SCHEMA_SQL;
 use crate::ledger::{
     Claim, CompletedResult, ExecutionCommand, ExecutionDiagnostic,
@@ -16,8 +15,9 @@ use crate::ledger::{
     LedgerError, NativeAuthorization, NativeRecoveryCandidate,
     PersistedFailure, PreparedNativeRecovery, PreparedNativeResult,
     ResultWire, VerifiedNativeInput, VerifiedNativeRecovery,
-    admission_fingerprint, has_transient_authority, valid_checkpoint,
+    admission_fingerprint, has_transient_authority,
 };
+use crate::{ResultCheckpoint, StagingAdmission, identity_ownership};
 
 /// Idempotent schema provisioned by Vision before creating the runtime pool.
 pub const EXECUTION_SCHEMA_SQL: &str = include_str!(
@@ -215,7 +215,7 @@ impl PostgresExecutionLedger {
         &self,
         lease: ExecutionLease,
         result: &ResultWire,
-        checkpoint: &str,
+        checkpoint: &ResultCheckpoint,
         evidence: Option<&VerifiedNativeInput>,
         recovery: Option<(&VerifiedNativeRecovery, &NativeAuthorization)>,
     ) -> Result<(), LedgerError> {
@@ -228,7 +228,7 @@ impl PostgresExecutionLedger {
         }
         let body = result.decode()?;
         command.verify_result(&body, command.attempt())?;
-        if !valid_checkpoint(checkpoint) || has_transient_authority(&body) {
+        if has_transient_authority(&body) {
             return Err(LedgerError::InvalidResult);
         }
 
@@ -255,7 +255,7 @@ impl PostgresExecutionLedger {
         .bind(command.idempotency_key())
         .bind(command.publication().tenant_id())
         .bind(result.as_str())
-        .bind(checkpoint)
+        .bind(checkpoint.as_str())
         .bind(evidence.map(VerifiedNativeInput::input_digest)
             .or_else(|| recovery.map(|(scope, _)| scope.input_digest())))
         .bind(evidence.map(VerifiedNativeInput::capability)
@@ -515,7 +515,7 @@ impl ExecutionLedger for PostgresExecutionLedger {
             Some((token, sink_effect_committed)) => {
                 Claim::Acquired(ExecutionLease {
                     command: command.clone(),
-                    token,
+                    token: token.into(),
                     sink_effect_committed,
                 })
             },
@@ -593,10 +593,10 @@ impl ExecutionLedger for PostgresExecutionLedger {
         &self,
         lease: &ExecutionLease,
         result: &ResultWire,
-        admission: &str,
+        admission: &StagingAdmission<'_>,
     ) -> Result<(), LedgerError> {
         let command = lease.command();
-        let hash = admission_fingerprint(admission)?;
+        let hash = admission_fingerprint(admission.as_str())?;
         if command
             .sink_admission_fingerprint()
             .is_some_and(|expected| expected != hash)
@@ -635,10 +635,10 @@ impl ExecutionLedger for PostgresExecutionLedger {
     async fn prepared_completion(
         &self,
         lease: &ExecutionLease,
-        admission: &str,
+        admission: &StagingAdmission<'_>,
     ) -> Result<Option<ResultWire>, LedgerError> {
         let command = lease.command();
-        let hash = admission_fingerprint(admission)?;
+        let hash = admission_fingerprint(admission.as_str())?;
         let mut transaction = self.effect_transaction(lease).await?;
         let row: Option<(String, Vec<u8>, bool)> = sqlx::query_as(
             "SELECT prepared_result_wire, prepared_admission_sha256,
@@ -802,7 +802,7 @@ impl ExecutionLedger for PostgresExecutionLedger {
         &self,
         lease: ExecutionLease,
         candidate: &PreparedNativeRecovery,
-        checkpoint: &str,
+        checkpoint: &ResultCheckpoint,
         scope: &VerifiedNativeRecovery,
     ) -> Result<(), LedgerError> {
         self.write_completed(
@@ -819,7 +819,7 @@ impl ExecutionLedger for PostgresExecutionLedger {
         &self,
         lease: ExecutionLease,
         result: &ResultWire,
-        checkpoint: &str,
+        checkpoint: &ResultCheckpoint,
         evidence: &VerifiedNativeInput,
     ) -> Result<(), LedgerError> {
         self.write_completed(lease, result, checkpoint, Some(evidence), None)
@@ -830,7 +830,7 @@ impl ExecutionLedger for PostgresExecutionLedger {
         &self,
         lease: ExecutionLease,
         result: &ResultWire,
-        checkpoint: &str,
+        checkpoint: &ResultCheckpoint,
     ) -> Result<(), LedgerError> {
         self.write_completed(lease, result, checkpoint, None, None)
             .await

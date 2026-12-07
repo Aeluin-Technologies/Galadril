@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::authorization::AuthorizationPort;
 use crate::command_input::CommandInputDigest;
+use crate::domain::transfer::{TransferSelector, valid_selector};
 use crate::ledger::NativeAuthorization;
 
 mod contract;
@@ -76,7 +77,7 @@ pub enum GolPublishError<E> {
 /// Immutable Registry scope and exact Gateway-bound source for one transfer.
 pub struct GolTransferScope {
     resource: Resource,
-    target: Box<str>,
+    target: TransferSelector,
 }
 
 impl GolTransferScope {
@@ -100,8 +101,7 @@ impl GolTransferScope {
     ) -> Result<Self, GolError> {
         if ![pipeline, revision, block]
             .iter()
-            .all(|id| valid_bounded_text(id, 128)) ||
-            !valid_selector(transfer_target)
+            .all(|id| valid_bounded_text(id, 128))
         {
             return Err(GolError::Invalid);
         }
@@ -115,7 +115,8 @@ impl GolTransferScope {
                 source_object_id: source_object_id(storage_uri, tenant)?
                     .into(),
             },
-            target: transfer_target.into(),
+            target: TransferSelector::parse(transfer_target)
+                .map_err(|_| GolError::Invalid)?,
         })
     }
 }
@@ -412,23 +413,6 @@ fn valid_tenant(tenant: &str) -> bool {
         })
 }
 
-fn valid_selector(value: &str) -> bool {
-    fn identifier(part: &str) -> bool {
-        part.as_bytes()
-            .first()
-            .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_') &&
-            part.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    }
-
-    value.len() <= 512 &&
-        value.split_once("::").is_some_and(|(module, symbol)| {
-            module.split('.').all(identifier) &&
-                symbol.split('.').all(identifier) &&
-                symbol.split('.').count() <= 2
-        })
-}
-
 /// Extracts an exact Gateway-bound raw key from a tenant-scoped S3 URI.
 ///
 /// URI parsing checks authority syntax, and the original source spelling
@@ -632,7 +616,7 @@ async fn authorize_admission(
     admission: Admission,
 ) -> Result<AdmittedGolCommand, GolError> {
     let _lease =
-        open(gateway, &scope, &admission, Some(&scope.target)).await?;
+        open(gateway, &scope, &admission, Some(scope.target.as_str())).await?;
     Ok(AdmittedGolCommand {
         scope,
         admission,
@@ -730,7 +714,7 @@ where
         gateway,
         &command.scope,
         &command.admission,
-        Some(&command.scope.target),
+        Some(command.scope.target.as_str()),
     )
     .await
     .map_err(GolPublishError::Authorization)?;
@@ -746,7 +730,7 @@ where
         native_running,
         effects: [Effect {
             operation: "transfer",
-            target: &command.scope.target,
+            target: command.scope.target.as_str(),
             destination: "kafka",
             purpose: "pipeline_dispatch",
             handoff: bound_handoff,

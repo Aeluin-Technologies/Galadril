@@ -41,8 +41,21 @@ pub enum DispatchError {
 /// mismatch, or an inconsistent publication snapshot.
 pub fn entry_commands(
     source: &AdmittedSource<'_>,
-    mut record: Map<String, Value>,
+    record: Map<String, Value>,
     admission: Option<String>,
+    occurred_at: DateTime<Utc>,
+) -> Result<Vec<PipelineCommand>, DispatchError> {
+    let admission = admission
+        .map(AdmissionHandle::try_from)
+        .transpose()
+        .map_err(|_| DispatchError::InvalidRecord)?;
+    entry_commands_with_admission(source, record, admission, occurred_at)
+}
+
+pub(crate) fn entry_commands_with_admission(
+    source: &AdmittedSource<'_>,
+    mut record: Map<String, Value>,
+    admission: Option<AdmissionHandle>,
     occurred_at: DateTime<Utc>,
 ) -> Result<Vec<PipelineCommand>, DispatchError> {
     let publication = source.publication();
@@ -58,10 +71,6 @@ pub fn entry_commands(
         return Err(DispatchError::InvalidRecord);
     }
 
-    let admission = admission
-        .map(AdmissionHandle::try_from)
-        .transpose()
-        .map_err(|_| DispatchError::InvalidRecord)?;
     let lineage = record.get("lineage");
     let correlation_id = observation_correlation_id(
         publication.identity().tenant_id(),

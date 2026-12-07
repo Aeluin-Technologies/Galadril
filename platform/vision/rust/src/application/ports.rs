@@ -3,13 +3,12 @@
 use std::future::Future;
 
 use chrono::{DateTime, Utc};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use thiserror::Error;
-use uuid::Uuid;
-use vision_orchestration::model::{
-    Affinity, ProfileId, Requirements, RuntimeName,
-};
+use vision_orchestration::model::ProfileId;
+use vision_orchestration::runtime::{WorkerInvocation, WorkerReply};
 
+use crate::execution_policy::{CorrelationId, EventKey};
 use crate::gol::BrokerDeliveryError;
 use crate::publication::{PublicationId, ResourceClass};
 
@@ -45,11 +44,8 @@ pub trait ScientificRuntime: Send + Sync {
     /// here.
     fn execute(
         &self,
-        affinity: Affinity,
-        requirements: Requirements,
-        entrypoint: RuntimeName,
-        input: Map<String, Value>,
-    ) -> impl Future<Output = Result<Map<String, Value>, RuntimeDispatchError>> + Send;
+        invocation: WorkerInvocation,
+    ) -> impl Future<Output = Result<WorkerReply, RuntimeDispatchError>> + Send;
 
     /// Executes a capability through a dedicated, artifact-verified plugin
     /// runtime. The input is the constrained host projection.
@@ -61,12 +57,9 @@ pub trait ScientificRuntime: Send + Sync {
     /// A loss of cessation evidence is reported as an uncertain dispatch.
     fn execute_plugin(
         &self,
-        _affinity: Affinity,
-        _requirements: Requirements,
-        _entrypoint: RuntimeName,
-        _approved_artifact_sha256: &str,
-        _input: Map<String, Value>,
-    ) -> impl Future<Output = Result<Map<String, Value>, RuntimeDispatchError>> + Send
+        _invocation: WorkerInvocation,
+        _approved_artifact_sha256: &crate::ArtifactDigest,
+    ) -> impl Future<Output = Result<WorkerReply, RuntimeDispatchError>> + Send
     {
         async { Err(RuntimeDispatchError::Unavailable) }
     }
@@ -90,9 +83,9 @@ pub struct WorkerPublication {
     /// The topic family and, for commands, its resource lane.
     pub destination: WorkerDestination,
     /// Stable broker key used to correlate replays.
-    pub key: Uuid,
+    pub key: EventKey,
     /// The original causal correlation.
-    pub correlation_id: Uuid,
+    pub correlation_id: CorrelationId,
     /// The existing pipeline event encoded as JSON.
     pub payload: Value,
 }
@@ -144,5 +137,9 @@ pub trait Clock: Send + Sync {
 /// The runtime adapter also verifies the loaded executable before starting it.
 pub trait ArtifactVerifier: Send + Sync {
     /// Accepts only the exact trusted deployment approval for this profile.
-    fn approves(&self, profile: &ProfileId, digest: &str) -> bool;
+    fn approves(
+        &self,
+        profile: &ProfileId,
+        digest: &crate::ArtifactDigest,
+    ) -> bool;
 }

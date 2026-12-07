@@ -15,6 +15,7 @@ use galadril_vision::ledger_postgres::{
     PostgresExecutionLedger, PostgresLedgerStartupError,
 };
 use galadril_vision::publication::PublicationId;
+use galadril_vision::{ResultCheckpoint, StagingAdmission};
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres as Database, Transaction};
 use testcontainers_modules::postgres::Postgres;
@@ -124,7 +125,7 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
             .complete(
                 retired,
                 &ResultWire::new(&result(&command))?,
-                CHECKPOINT
+                &ResultCheckpoint::parse(CHECKPOINT.to_owned())?
             )
             .await,
         Err(LedgerError::LeaseLost)
@@ -147,7 +148,13 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
 
     let completed = result(&command);
     let wire = ResultWire::new(&completed)?;
-    ledger.complete(reclaimed, &wire, CHECKPOINT).await?;
+    ledger
+        .complete(
+            reclaimed,
+            &wire,
+            &ResultCheckpoint::parse(CHECKPOINT.to_owned())?,
+        )
+        .await?;
     ledger.close().await;
     let restarted =
         PostgresExecutionLedger::connect(&app_url, pool_size, lease_duration)
@@ -250,7 +257,13 @@ async fn verify_native_preparation_is_isolated(
     assert!(conflict.is_err());
     assert!(ledger.lookup_completed(&command).await?.is_none());
     assert!(matches!(
-        ledger.complete(lease, &wire, CHECKPOINT).await,
+        ledger
+            .complete(
+                lease,
+                &wire,
+                &ResultCheckpoint::parse(CHECKPOINT.to_owned())?
+            )
+            .await,
         Err(LedgerError::ScopeConflict)
     ));
     Ok(())
@@ -335,12 +348,16 @@ async fn verify_prepared_completion(
     let wire = ResultWire::new(&result(&command))?;
     assert!(
         ledger
-            .prepared_completion(&retired, "handle")
+            .prepared_completion(&retired, &StagingAdmission::parse("handle")?)
             .await?
             .is_none()
     );
-    ledger.stage_completion(&retired, &wire, "handle").await?;
-    ledger.stage_completion(&retired, &wire, "handle").await?;
+    ledger
+        .stage_completion(&retired, &wire, &StagingAdmission::parse("handle")?)
+        .await?;
+    ledger
+        .stage_completion(&retired, &wire, &StagingAdmission::parse("handle")?)
+        .await?;
     assert!(ledger.lookup_completed(&command).await?.is_none());
 
     sqlx::query(
@@ -352,7 +369,9 @@ async fn verify_prepared_completion(
     .execute(admin)
     .await?;
     assert!(matches!(
-        ledger.prepared_completion(&retired, "handle").await,
+        ledger
+            .prepared_completion(&retired, &StagingAdmission::parse("handle")?)
+            .await,
         Err(LedgerError::LeaseLost)
     ));
     let Claim::Acquired(reclaimed) = ledger.claim_execution(&command).await?
@@ -361,16 +380,25 @@ async fn verify_prepared_completion(
     };
     assert!(matches!(
         ledger
-            .prepared_completion(&reclaimed, "rotated handle")
+            .prepared_completion(
+                &reclaimed,
+                &StagingAdmission::parse("rotated handle")?
+            )
             .await,
         Err(LedgerError::ScopeConflict)
     ));
     let saved = ledger
-        .prepared_completion(&reclaimed, "handle")
+        .prepared_completion(&reclaimed, &StagingAdmission::parse("handle")?)
         .await?
         .ok_or("prepared result is absent after reclaim")?;
     assert_eq!(saved.digest(), wire.digest());
-    ledger.complete(reclaimed, &saved, CHECKPOINT).await?;
+    ledger
+        .complete(
+            reclaimed,
+            &saved,
+            &ResultCheckpoint::parse(CHECKPOINT.to_owned())?,
+        )
+        .await?;
     assert!(ledger.lookup_completed(&command).await?.is_some());
     Ok(())
 }
@@ -395,7 +423,13 @@ async fn verify_numeric_wire_recovery(
         output.insert("metadata".to_owned(), serde_json::from_str(scalar)?);
 
         let wire = ResultWire::new(&completed)?;
-        ledger.complete(lease, &wire, CHECKPOINT).await?;
+        ledger
+            .complete(
+                lease,
+                &wire,
+                &ResultCheckpoint::parse(CHECKPOINT.to_owned())?,
+            )
+            .await?;
         let Claim::Completed(replayed) =
             ledger.claim_execution(&command).await?
         else {
@@ -467,7 +501,13 @@ async fn verify_completed_lookup(
     };
     assert!(ledger.lookup_completed(&read).await?.is_none());
     let wire = ResultWire::new(&result(&command))?;
-    ledger.complete(lease, &wire, CHECKPOINT).await?;
+    ledger
+        .complete(
+            lease,
+            &wire,
+            &ResultCheckpoint::parse(CHECKPOINT.to_owned())?,
+        )
+        .await?;
 
     let cached = ledger
         .lookup_completed(&read)

@@ -198,16 +198,48 @@ fn neutral_binding_rejects_artifact_substitution_and_changed_publication()
     let pinned = publication("7.2.1")?;
     let original = pinned.step("count").ok_or("missing original step")?;
     assert!(
-        PluginCapability::compile(&pinned, original, &"b".repeat(64)).is_err()
+        PluginCapability::compile(
+            &pinned,
+            original,
+            &crate::ArtifactDigest::try_from("b".repeat(64))?
+        )
+        .is_err()
     );
 
-    let capability = PluginCapability::compile(&pinned, original, &digest)?;
+    let capability = PluginCapability::compile(
+        &pinned,
+        original,
+        &crate::ArtifactDigest::try_from(digest.clone())?,
+    )?;
     assert!(capability.matches(&pinned, original));
     let substituted = publication("7.2.2")?;
     let replacement = substituted
         .step("count")
         .ok_or("missing substituted step")?;
     assert!(!capability.matches(&substituted, replacement));
+
+    Ok(())
+}
+
+#[test]
+fn artifact_digest_preserves_wire_format_and_rejects_noncanonical_values()
+-> Result<(), Box<dyn std::error::Error>> {
+    let canonical = "ab".repeat(32);
+    let digest: crate::ArtifactDigest =
+        serde_json::from_value(serde_json::Value::String(canonical.clone()))?;
+
+    assert_eq!(
+        serde_json::to_value(digest)?,
+        serde_json::Value::String(canonical)
+    );
+    for malformed in ["AB".repeat(32), "g0".repeat(32), "ab".repeat(31)] {
+        assert!(
+            serde_json::from_value::<crate::ArtifactDigest>(
+                serde_json::Value::String(malformed)
+            )
+            .is_err()
+        );
+    }
 
     Ok(())
 }

@@ -11,6 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use vision_orchestration::model::Requirements;
+use vision_orchestration::runtime::{WorkerInvocation, WorkerReply};
 
 use super::*;
 use crate::execution_repository::IdentityResolution;
@@ -22,6 +23,7 @@ use crate::ledger::{
 use crate::worker_service::tests::{
     command, observation, published_catalogue,
 };
+use crate::{ResultCheckpoint, StagingAdmission};
 
 #[path = "kafka_flow.rs"]
 mod kafka;
@@ -354,18 +356,20 @@ impl ExecutionLedger for &Fixture {
         &self,
         _: &ExecutionLease,
         wire: &ResultWire,
-        admission: &str,
+        admission: &StagingAdmission<'_>,
     ) -> Result<(), LedgerError> {
         let mut state = self.state()?;
         if let Some((original_admission, original_wire)) = &state.prepared {
-            if original_admission != admission ||
+            if original_admission != admission.as_str() ||
                 original_wire != wire.as_str()
             {
                 return Err(LedgerError::ScopeConflict);
             }
         } else {
-            state.prepared =
-                Some((admission.to_owned(), wire.as_str().to_owned()));
+            state.prepared = Some((
+                admission.as_str().to_owned(),
+                wire.as_str().to_owned(),
+            ));
         }
         Ok(())
     }
@@ -373,13 +377,13 @@ impl ExecutionLedger for &Fixture {
     async fn prepared_completion(
         &self,
         _: &ExecutionLease,
-        admission: &str,
+        admission: &StagingAdmission<'_>,
     ) -> Result<Option<ResultWire>, LedgerError> {
         let state = self.state()?;
         let Some((stored, wire)) = &state.prepared else {
             return Ok(None);
         };
-        if stored != admission || state.native_input.is_some() {
+        if stored != admission.as_str() || state.native_input.is_some() {
             return Err(LedgerError::ScopeConflict);
         }
         Ok(Some(ResultWire::from_stored(wire.clone())?))
@@ -430,7 +434,7 @@ impl ExecutionLedger for &Fixture {
         &self,
         lease: ExecutionLease,
         wire: &ResultWire,
-        checkpoint: &str,
+        checkpoint: &ResultCheckpoint,
         evidence: &VerifiedNativeInput,
     ) -> Result<(), LedgerError> {
         let prepared = self
@@ -499,7 +503,7 @@ impl ExecutionLedger for &Fixture {
         &self,
         lease: ExecutionLease,
         candidate: &PreparedNativeRecovery,
-        checkpoint: &str,
+        checkpoint: &ResultCheckpoint,
         scope: &VerifiedNativeRecovery,
     ) -> Result<(), LedgerError> {
         let NativeRecoveryCandidate::Authorized(stored) =
@@ -515,11 +519,11 @@ impl ExecutionLedger for &Fixture {
         let mut state = self.state()?;
         assert_eq!(state.calls.last(), Some(&"seal_native"));
         assert_eq!(state.issued, Some(candidate.wire().digest()));
-        assert_eq!(checkpoint, CHECKPOINT);
+        assert_eq!(checkpoint.as_str(), CHECKPOINT);
         state.calls.push("complete_native_recovery");
         state.completed = Some((
             candidate.wire().as_str().to_owned(),
-            checkpoint.to_owned(),
+            checkpoint.as_str().to_owned(),
         ));
         Ok(())
     }
@@ -554,7 +558,7 @@ impl ExecutionLedger for &Fixture {
         state.token = Some(token);
         Ok(Claim::Acquired(ExecutionLease {
             command: command.clone(),
-            token,
+            token: token.into(),
             sink_effect_committed: state.sink_effect_committed,
         }))
     }
@@ -585,19 +589,19 @@ impl ExecutionLedger for &Fixture {
         &self,
         _: ExecutionLease,
         result: &ResultWire,
-        checkpoint: &str,
+        checkpoint: &ResultCheckpoint,
     ) -> Result<(), LedgerError> {
         let mut state = self.state()?;
         assert_eq!(state.calls.last(), Some(&"issue"));
         assert_eq!(state.issued, Some(result.digest()));
-        assert_eq!(checkpoint, CHECKPOINT);
+        assert_eq!(checkpoint.as_str(), CHECKPOINT);
         if result.decode()?.get("step") == Some(&json!("sink")) {
             assert!(state.sink_effect_committed);
         }
 
         state.calls.push("complete");
         state.completed =
-            Some((result.as_str().to_owned(), checkpoint.to_owned()));
+            Some((result.as_str().to_owned(), checkpoint.as_str().to_owned()));
         Ok(())
     }
 
@@ -652,15 +656,18 @@ impl Drop for TrackDispatchDrop<'_> {
 impl ScientificRuntime for &Fixture {
     async fn execute_plugin(
         &self,
-        affinity: Affinity,
-        _: Requirements,
-        entrypoint: RuntimeName,
-        approved_artifact_sha256: &str,
-        input: Map<String, Value>,
-    ) -> Result<Map<String, Value>, RuntimeDispatchError> {
+        invocation: WorkerInvocation,
+        approved_artifact_sha256: &crate::ArtifactDigest,
+    ) -> Result<WorkerReply, RuntimeDispatchError> {
+        let WorkerInvocation {
+            affinity,
+            entrypoint,
+            input,
+            ..
+        } = invocation;
         assert_eq!(affinity.model().as_str(), "no-model");
         assert_eq!(entrypoint.as_str(), "count");
-        assert_eq!(approved_artifact_sha256, "a".repeat(64));
+        assert_eq!(approved_artifact_sha256.as_str(), "a".repeat(64));
         assert_eq!(input.len(), 3);
         assert_eq!(input.get("data"), Some(&json!("one two")));
         assert_eq!(input.get("parameters"), Some(&json!({})));
@@ -684,16 +691,20 @@ impl ScientificRuntime for &Fixture {
         Ok(Map::from_iter([
             ("type".to_owned(), json!("completed")),
             ("output".to_owned(), json!({"proposal":{"words":2}})),
-        ]))
+        ])
+        .into())
     }
 
     async fn execute(
         &self,
-        affinity: Affinity,
-        _: Requirements,
-        entrypoint: RuntimeName,
-        input: Map<String, Value>,
-    ) -> Result<Map<String, Value>, RuntimeDispatchError> {
+        invocation: WorkerInvocation,
+    ) -> Result<WorkerReply, RuntimeDispatchError> {
+        let WorkerInvocation {
+            affinity,
+            entrypoint,
+            input,
+            ..
+        } = invocation;
         if self.hold_queued_execution.load(Ordering::Relaxed) {
             let _guard = TrackDispatchDrop(&self.runtime_dropped);
             self.runtime_queued.store(true, Ordering::Relaxed);
@@ -758,7 +769,8 @@ impl ScientificRuntime for &Fixture {
                             "occurrence_id": Uuid::new_v4(),
                         }),
                     ),
-                ]));
+                ])
+                .into());
             }
             state.sink_effect_committed = true;
             state.identity_output =
@@ -776,7 +788,8 @@ impl ScientificRuntime for &Fixture {
                     "tenant",
                 )),
             ),
-        ]))
+        ])
+        .into())
     }
 }
 

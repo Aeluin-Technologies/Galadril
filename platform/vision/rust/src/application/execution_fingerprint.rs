@@ -32,11 +32,7 @@ pub(crate) fn payload_fingerprint(
 pub(crate) fn admission_fingerprint(
     admission: &str,
 ) -> Result<[u8; 32], LedgerError> {
-    if admission.is_empty() ||
-        admission.trim() != admission ||
-        admission.chars().count() > 4096
-    {
-        return Err(LedgerError::InvalidCommand);
-    }
-    Ok(Sha256::digest(admission.as_bytes()).into())
+    let admission = crate::StagingAdmission::parse(admission)
+        .map_err(|_| LedgerError::InvalidCommand)?;
+    Ok(Sha256::digest(admission.as_str().as_bytes()).into())
 }

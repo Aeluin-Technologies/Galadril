@@ -152,7 +152,7 @@ fn result_wire_excludes_authority_and_preserves_successor_identity()
 
     let broker =
         replayed.into_publication(&command, WorkerDestination::Results);
-    assert_eq!(broker.key, result.event_id());
+    assert_eq!(broker.key.as_uuid(), result.event_id());
     assert_eq!(broker.payload.get("admission"), None);
     Ok(())
 }

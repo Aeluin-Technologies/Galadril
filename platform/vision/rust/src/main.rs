@@ -41,16 +41,17 @@ use galadril_vision::worker_service::{
     ScientificBinding, ScientificRuntime, WorkerBinding, WorkerDestination,
     WorkerPublication, WorkerService, WorkerServiceError,
 };
-use serde_json::{Map, Value};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::Instrument as _;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 use vision_orchestration::model::ProfileId;
 use vision_orchestration::pool::{LocalOrchestrator, LocalProfile};
 use vision_orchestration::ray::{DriverExit, RayError, RayOrchestrator};
-use vision_orchestration::runtime::WorkerRuntime;
-use vision_orchestration::supervisor::{Affinity, LifecycleError, Supervisor};
-use vision_orchestration::wire::{Requirements, RuntimeName};
+use vision_orchestration::runtime::{
+    WorkerInvocation, WorkerReply, WorkerRuntime,
+};
+use vision_orchestration::supervisor::{LifecycleError, Supervisor};
+use vision_orchestration::wire::RuntimeName;
 
 use crate::worker_config::{
     CommandConcurrency, ConfigurationError, ISOLATED_PLUGIN_LAUNCHER,
@@ -315,8 +316,8 @@ impl CommandPublisher for WorkerPublisher {
             .publish_scoped(
                 scope,
                 target,
-                event.key,
-                event.correlation_id,
+                event.key.as_uuid(),
+                event.correlation_id.as_uuid(),
                 &event.payload,
             )
             .await
@@ -443,7 +444,7 @@ struct PluginLaunch {
 
 impl PluginLaunch {
     fn local_profile(&self, profile: &RuntimeName) -> RunResult<LocalProfile> {
-        let digest = &self.artifact.artifact_sha256;
+        let digest = self.artifact.artifact_sha256.as_str();
         Ok(LocalProfile::new(
             PathBuf::from(ISOLATED_PLUGIN_LAUNCHER),
             vec![
@@ -498,7 +499,7 @@ fn binding(
             config.step.clone(),
             profile.clone(),
             resources,
-            &artifact.artifact_sha256,
+            artifact.artifact_sha256.as_str(),
         )?;
         let launch = PluginLaunch {
             artifact,
@@ -616,11 +617,17 @@ fn binding(
     ))
 }
 
-struct PinnedArtifactApprovals(HashMap<RuntimeName, String>);
+struct PinnedArtifactApprovals(
+    HashMap<RuntimeName, galadril_vision::ArtifactDigest>,
+);
 
 impl ArtifactVerifier for PinnedArtifactApprovals {
-    fn approves(&self, profile: &ProfileId, digest: &str) -> bool {
-        self.0.get(profile.as_str()).map(String::as_str) == Some(digest)
+    fn approves(
+        &self,
+        profile: &ProfileId,
+        digest: &galadril_vision::ArtifactDigest,
+    ) -> bool {
+        self.0.get(profile.as_str()) == Some(digest)
     }
 }
 
@@ -727,61 +734,40 @@ impl Runtime {
 impl ScientificRuntime for Runtime {
     async fn execute(
         &self,
-        affinity: Affinity,
-        requirements: Requirements,
-        entrypoint: RuntimeName,
-        input: Map<String, Value>,
-    ) -> Result<Map<String, Value>, RuntimeDispatchError> {
+        invocation: WorkerInvocation,
+    ) -> Result<WorkerReply, RuntimeDispatchError> {
         match self {
             Self::Native => Err(RuntimeDispatchError::Unavailable),
             Self::Local {
                 runtime,
                 plugin_artifacts: None,
-            } => {
-                ScientificRuntime::execute(
-                    runtime,
-                    affinity,
-                    requirements,
-                    entrypoint,
-                    input,
-                )
-                .await
-            },
+            } => ScientificRuntime::execute(runtime, invocation).await,
             Self::Local { .. } => Err(RuntimeDispatchError::Unavailable),
-            Self::Ray(runtime) => WorkerRuntime::execute(
-                runtime,
-                affinity,
-                requirements,
-                entrypoint,
-                input,
-            )
-            .await
-            .map_err(|error| match error {
-                RayError::QueueFull |
-                RayError::Admission(
-                    LifecycleError::GlobalBudget |
-                    LifecycleError::TenantBudget |
-                    LifecycleError::WorkerLimit,
-                ) => RuntimeDispatchError::Backpressure,
-                RayError::DeadlineSettled => {
-                    RuntimeDispatchError::DeadlineExceeded
-                },
-                other if other.cessation_confirmed() => {
-                    RuntimeDispatchError::Unavailable
-                },
-                _ => RuntimeDispatchError::CessationUnconfirmed,
-            }),
+            Self::Ray(runtime) => WorkerRuntime::execute(runtime, invocation)
+                .await
+                .map_err(|error| match error {
+                    RayError::QueueFull |
+                    RayError::Admission(
+                        LifecycleError::GlobalBudget |
+                        LifecycleError::TenantBudget |
+                        LifecycleError::WorkerLimit,
+                    ) => RuntimeDispatchError::Backpressure,
+                    RayError::DeadlineSettled => {
+                        RuntimeDispatchError::DeadlineExceeded
+                    },
+                    other if other.cessation_confirmed() => {
+                        RuntimeDispatchError::Unavailable
+                    },
+                    _ => RuntimeDispatchError::CessationUnconfirmed,
+                }),
         }
     }
 
     async fn execute_plugin(
         &self,
-        affinity: Affinity,
-        requirements: Requirements,
-        entrypoint: RuntimeName,
-        approved_artifact_sha256: &str,
-        input: Map<String, Value>,
-    ) -> Result<Map<String, Value>, RuntimeDispatchError> {
+        invocation: WorkerInvocation,
+        approved_artifact_sha256: &galadril_vision::ArtifactDigest,
+    ) -> Result<WorkerReply, RuntimeDispatchError> {
         let Self::Local {
             runtime,
             plugin_artifacts: Some(artifacts),
@@ -789,17 +775,12 @@ impl ScientificRuntime for Runtime {
         else {
             return Err(RuntimeDispatchError::Unavailable);
         };
-        if !artifacts.approves(affinity.profile(), approved_artifact_sha256) {
+        if !artifacts
+            .approves(invocation.affinity.profile(), approved_artifact_sha256)
+        {
             return Err(RuntimeDispatchError::Unavailable);
         }
-        ScientificRuntime::execute(
-            runtime,
-            affinity,
-            requirements,
-            entrypoint,
-            input,
-        )
-        .await
+        ScientificRuntime::execute(runtime, invocation).await
     }
 }
 

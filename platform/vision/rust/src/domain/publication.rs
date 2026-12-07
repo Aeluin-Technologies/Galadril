@@ -542,7 +542,7 @@ where
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CapabilityBinding {
-    pub(crate) artifact_sha256: String,
+    pub(crate) artifact_sha256: crate::ArtifactDigest,
     pub(crate) projection_version: u8,
     pub(crate) input_path: String,
     pub(crate) output_key: String,
@@ -631,7 +631,7 @@ impl StepDefinition {
 /// Runtime view received from Registry under a validated tenant scope.
 pub struct Publication {
     identity: PublicationId,
-    definition_sha256: String,
+    definition_sha256: crate::domain::artifact::PublicationDigest,
     sources: HashMap<String, SourceRoute>,
     steps: HashMap<String, StepRoute>,
     scheduled_steps: Vec<String>,
@@ -658,7 +658,10 @@ impl Publication {
             .map_err(|_| PublicationError::InvalidDefinition)?;
         validate_pipeline_structure(&value)
             .map_err(|_| PublicationError::InvalidDefinition)?;
-        let definition_sha256 = hex::encode(Sha256::digest(definition));
+        let definition_sha256 =
+            crate::domain::artifact::PublicationDigest::from_bytes(
+                Sha256::digest(definition).into(),
+            );
         let definition: Definition = serde_json::from_slice(definition)
             .map_err(|_| PublicationError::InvalidDefinition)?;
 
@@ -668,7 +671,7 @@ impl Publication {
     fn compile(
         identity: PublicationId,
         definition: Definition,
-        definition_sha256: String,
+        definition_sha256: crate::domain::artifact::PublicationDigest,
     ) -> Result<Self, PublicationError> {
         if definition.sources.len() + definition.pipeline.len() > MAX_BLOCKS {
             return Err(PublicationError::InvalidDefinition);
@@ -770,6 +773,13 @@ impl Publication {
 
     /// Returns the fingerprint of the exact trusted Registry definition.
     #[must_use]
+    pub(crate) fn definition_digest(
+        &self,
+    ) -> &crate::domain::artifact::PublicationDigest {
+        &self.definition_sha256
+    }
+
+    /// Returns the exact definition digest for transport.
     pub fn definition_sha256(&self) -> &str {
         self.definition_sha256.as_str()
     }

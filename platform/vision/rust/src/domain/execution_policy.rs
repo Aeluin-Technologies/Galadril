@@ -85,3 +85,57 @@ impl ExecutionCommandId {
         self.0
     }
 }
+
+/// Stable publication key, independent of causal correlation.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct EventKey(uuid::Uuid);
+
+impl From<uuid::Uuid> for EventKey {
+    fn from(value: uuid::Uuid) -> Self {
+        Self(value)
+    }
+}
+
+impl EventKey {
+    /// Returns the UUID at the protocol boundary.
+    #[must_use]
+    pub const fn as_uuid(self) -> uuid::Uuid {
+        self.0
+    }
+}
+
+/// Causal correlation carried across commands and events.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct CorrelationId(uuid::Uuid);
+
+impl From<uuid::Uuid> for CorrelationId {
+    fn from(value: uuid::Uuid) -> Self {
+        Self(value)
+    }
+}
+
+impl CorrelationId {
+    /// Returns the UUID at the protocol boundary.
+    #[must_use]
+    pub const fn as_uuid(self) -> uuid::Uuid {
+        self.0
+    }
+}
+
+/// Write fence for a single execution lease.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct LeaseToken(uuid::Uuid);
+
+impl From<uuid::Uuid> for LeaseToken {
+    fn from(value: uuid::Uuid) -> Self {
+        Self(value)
+    }
+}
+
+impl LeaseToken {
+    /// Returns the UUID at the protocol boundary.
+    #[must_use]
+    pub const fn as_uuid(self) -> uuid::Uuid {
+        self.0
+    }
+}

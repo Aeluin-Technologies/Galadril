@@ -6,7 +6,6 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
-pub(crate) use super::evidence::valid_admission_handle;
 use super::evidence::{AdmissionHandle, LineageProof};
 use crate::domain::schedule::StepId;
 use crate::execution_policy::ExecutionCommandId;

@@ -5,6 +5,7 @@ use std::error::Error;
 use serde_json::json;
 
 use super::*;
+use crate::ingress::entry_commands;
 use crate::publication::PublicationId;
 
 const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

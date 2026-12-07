@@ -10,11 +10,14 @@ use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::ImageExt as _;
 use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
 use uuid::Uuid;
-use vision_orchestration::model::{BindingId, ModelId, ProfileId, TenantId};
+use vision_orchestration::model::{
+    BindingId, ModelId, ProfileId, RayActorId, RayJobId, RayJournalScope,
+    RaySessionId, TenantId,
+};
 use vision_orchestration::ray::{RayClaim, RayJournal, RayJournalError};
 use vision_orchestration::supervisor::Affinity;
 use vision_orchestration::wire::{
-    RayActorIdentity, Requirements, ResourceVector, RuntimeName, WorkerId,
+    RayActorIdentity, Requirements, ResourceVector, WorkerId,
 };
 
 #[tokio::test]
@@ -27,7 +30,7 @@ async fn ray_reservations_survive_controller_loss_and_require_exact_fencing()
     let mut provisioner = PgConnection::connect(&url).await?;
     sqlx::raw_sql(SCHEMA_SQL).execute(&mut provisioner).await?;
 
-    let scope = RuntimeName::try_from("external-fixture")?;
+    let scope = RayJournalScope::try_from("external-fixture")?;
     let mut controller = PgRayJournal::connect(&url, scope.clone()).await?;
     assert!(matches!(
         PgRayJournal::connect(&url, scope.clone()).await,
@@ -57,16 +60,16 @@ async fn ray_reservations_survive_controller_loss_and_require_exact_fencing()
         Err(RayJournalError::InvalidClaim)
     ));
     let identity = RayActorIdentity::new(
-        RuntimeName::try_from("session")?,
-        RuntimeName::try_from("job")?,
-        RuntimeName::try_from("actor")?,
+        RaySessionId::try_from("session")?,
+        RayJobId::try_from("job")?,
+        RayActorId::try_from("actor")?,
     );
     controller.record_identity(worker, nonce, &identity).await?;
     controller.record_identity(worker, nonce, &identity).await?;
     let different_actor = RayActorIdentity::new(
-        RuntimeName::try_from("session")?,
-        RuntimeName::try_from("job")?,
-        RuntimeName::try_from("replacement")?,
+        RaySessionId::try_from("session")?,
+        RayJobId::try_from("job")?,
+        RayActorId::try_from("replacement")?,
     );
     assert!(matches!(
         controller

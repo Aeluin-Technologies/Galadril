@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::ResultCheckpoint;
+use crate::domain::command::evidence::valid_checkpoint;
 pub(crate) use crate::execution_fingerprint::admission_fingerprint;
 use crate::execution_fingerprint::payload_fingerprint;
 pub use crate::execution_policy::{FailureDisposition, LeaseDuration};
@@ -14,8 +16,6 @@ use crate::gol::VerifiedInputDigest;
 use crate::publication::{PublicationId, valid_event_string};
 pub use crate::result_codec::ResultWire;
 pub(crate) use crate::result_codec::has_transient_authority;
-
-const CHECKPOINT_BYTES: usize = 65_536;
 
 /// Ledger failures suitable for structured operational reporting.
 #[derive(Debug, Error)]
@@ -52,7 +52,7 @@ pub struct ExecutionCommand {
     publication: PublicationId,
     command_id: crate::execution_policy::ExecutionCommandId,
     correlation_id: Uuid,
-    step: String,
+    step: crate::domain::schedule::StepId,
     attempt: i32,
     execution_identity: String,
     idempotency_key: String,
@@ -93,7 +93,8 @@ impl ExecutionCommand {
             publication,
             command_id: command_id.into(),
             correlation_id,
-            step: step.to_owned(),
+            step: crate::domain::schedule::StepId::try_from(step.to_owned())
+                .map_err(|_| LedgerError::InvalidCommand)?,
             attempt,
             execution_identity,
             idempotency_key,
@@ -170,7 +171,7 @@ impl ExecutionCommand {
 
     /// Returns the step in the selected revision.
     pub fn step(&self) -> &str {
-        &self.step
+        self.step.as_str()
     }
 
     /// Returns the delivery attempt, using the persisted SQL representation.
@@ -193,7 +194,7 @@ impl ExecutionCommand {
             "{}:{}:{}",
             self.command_id(),
             self.execution_identity,
-            self.step
+            self.step()
         )
     }
 
@@ -237,7 +238,7 @@ impl ExecutionCommand {
 /// exits or confirms drain independently of the lease's write authority.
 pub struct ExecutionLease {
     pub(crate) command: ExecutionCommand,
-    pub(crate) token: Uuid,
+    pub(crate) token: crate::execution_policy::LeaseToken,
     pub(crate) sink_effect_committed: bool,
 }
 
@@ -249,7 +250,7 @@ impl ExecutionLease {
 
     /// Returns the claim capability for a trusted sink's private request.
     pub(crate) const fn dispatch_token(&self) -> Uuid {
-        self.token
+        self.token.as_uuid()
     }
 
     /// Returns whether the acquisition recovered a committed sink transaction.
@@ -475,16 +476,10 @@ impl PreparedNativeResult {
     }
 }
 
-pub(crate) fn valid_checkpoint(checkpoint: &str) -> bool {
-    !checkpoint.is_empty() &&
-        checkpoint.len() <= CHECKPOINT_BYTES &&
-        !checkpoint.contains('\0')
-}
-
 /// Completed result and its opaque Gateway signature, when installed.
 pub struct CompletedResult {
     wire: ResultWire,
-    checkpoint: Option<String>,
+    checkpoint: Option<ResultCheckpoint>,
 }
 
 impl CompletedResult {
@@ -497,12 +492,10 @@ impl CompletedResult {
         wire: ResultWire,
         checkpoint: Option<String>,
     ) -> Result<Self, LedgerError> {
-        if checkpoint
-            .as_deref()
-            .is_some_and(|value| !valid_checkpoint(value))
-        {
-            return Err(LedgerError::InvalidState);
-        }
+        let checkpoint = checkpoint
+            .map(ResultCheckpoint::parse)
+            .transpose()
+            .map_err(|_| LedgerError::InvalidState)?;
         Ok(Self { wire, checkpoint })
     }
 
@@ -513,7 +506,7 @@ impl CompletedResult {
 
     /// Returns the private signed checkpoint if this row was written with one.
     pub fn checkpoint(&self) -> Option<&str> {
-        self.checkpoint.as_deref()
+        self.checkpoint.as_ref().map(ResultCheckpoint::as_str)
     }
 }
 

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 
-use crate::admission::valid_admission_handle;
+use crate::domain::command::evidence::AdmissionHandle;
 use crate::gol::source_object_id;
 use crate::publication::{valid_event_string, valid_segment};
 
@@ -26,7 +26,7 @@ pub enum NormalizationError {
 pub struct NormalizedIntake {
     source: String,
     record: Map<String, Value>,
-    admission: Option<String>,
+    admission: Option<AdmissionHandle>,
 }
 
 impl NormalizedIntake {
@@ -39,6 +39,15 @@ impl NormalizedIntake {
     /// Transfers the canonical record and admission to deterministic entry
     /// dispatch.
     pub fn into_parts(self) -> (Map<String, Value>, Option<String>) {
+        (
+            self.record,
+            self.admission.map(|handle| handle.as_str().to_owned()),
+        )
+    }
+
+    pub(crate) fn into_admitted_parts(
+        self,
+    ) -> (Map<String, Value>, Option<AdmissionHandle>) {
         (self.record, self.admission)
     }
 }
@@ -121,7 +130,7 @@ fn intake_admission(
     payload: &Map<String, Value>,
     tenant: &str,
     storage: Option<&str>,
-) -> Result<Option<String>, NormalizationError> {
+) -> Result<Option<AdmissionHandle>, NormalizationError> {
     let authz = payload
         .get("authz")
         .ok_or(NormalizationError::Authorization)?;
@@ -162,12 +171,13 @@ fn intake_admission(
     let storage = storage.ok_or(NormalizationError::Authorization)?;
     let resource = source_object_id(storage, tenant)
         .map_err(|_| NormalizationError::Authorization)?;
-    if !valid_admission_handle(handle) || resource != authz.requested_resource
-    {
+    if resource != authz.requested_resource {
         return Err(NormalizationError::Authorization);
     }
 
-    Ok(Some(handle.to_owned()))
+    AdmissionHandle::try_from(handle.to_owned())
+        .map(Some)
+        .map_err(|_| NormalizationError::Authorization)
 }
 
 fn normalize_tenant(value: &str) -> &str {

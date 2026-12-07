@@ -369,8 +369,8 @@ impl CommandPublisher for BrokerPublisher<'_> {
             .publish_scoped(
                 scope,
                 target,
-                event.key,
-                event.correlation_id,
+                event.key.as_uuid(),
+                event.correlation_id.as_uuid(),
                 &event.payload,
             )
             .await

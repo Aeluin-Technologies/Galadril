@@ -9,14 +9,15 @@ use sqlx::{Connection, PgConnection, Row};
 use thiserror::Error;
 use tokio::time::timeout;
 use uuid::Uuid;
-use vision_orchestration::model::{BindingId, ModelId, ProfileId, TenantId};
+use vision_orchestration::model::{
+    BindingId, ModelId, ProfileId, RayActorId, RayJobId, RayJournalScope,
+    RaySessionId, TenantId,
+};
 use vision_orchestration::ray::{
     RayClaim, RayJournal, RayJournalError, RayJournalFuture,
 };
 use vision_orchestration::supervisor::Affinity;
-use vision_orchestration::wire::{
-    RayActorIdentity, Requirements, RuntimeName, WorkerId,
-};
+use vision_orchestration::wire::{RayActorIdentity, Requirements, WorkerId};
 
 /// Schema provisioned for the dedicated controller database role.
 pub const SCHEMA_SQL: &str =
@@ -31,7 +32,7 @@ const STORAGE_TIMEOUT: Duration = Duration::from_secs(5);
 /// admitting work, and another controller must reconcile the retained rows.
 pub struct PgRayJournal {
     connection: PgConnection,
-    scope: RuntimeName,
+    scope: RayJournalScope,
     owner: String,
 }
 
@@ -44,7 +45,7 @@ impl PgRayJournal {
     /// provisioned, or PostgreSQL cannot confirm the lock.
     pub async fn connect(
         database_url: &str,
-        scope: RuntimeName,
+        scope: RayJournalScope,
     ) -> Result<Self, RayJournalConnectError> {
         let owner = Uuid::new_v4().simple().to_string();
         let (connection, acquired) = database(async {
@@ -245,9 +246,13 @@ fn read_claim(row: PgRow) -> Result<RayClaim, RayJournalError> {
         field::<Option<String>>(&row, "ray_actor")?,
     ) {
         (None, None, None) => None,
-        (Some(session), Some(job), Some(actor)) => Some(
-            RayActorIdentity::new(name(session)?, name(job)?, name(actor)?),
-        ),
+        (Some(session), Some(job), Some(actor)) => {
+            Some(RayActorIdentity::new(
+                runtime_identity::<RaySessionId>(session)?,
+                runtime_identity::<RayJobId>(job)?,
+                runtime_identity::<RayActorId>(actor)?,
+            ))
+        },
         _ => return Err(RayJournalError::InvalidClaim),
     };
     let affinity = Affinity::new(
@@ -270,8 +275,10 @@ fn read_claim(row: PgRow) -> Result<RayClaim, RayJournalError> {
     })
 }
 
-fn name(value: String) -> Result<RuntimeName, RayJournalError> {
-    RuntimeName::try_from(value).map_err(|_| RayJournalError::InvalidClaim)
+fn runtime_identity<T: TryFrom<String>>(
+    value: String,
+) -> Result<T, RayJournalError> {
+    T::try_from(value).map_err(|_| RayJournalError::InvalidClaim)
 }
 
 fn identity_field<T: TryFrom<String>>(

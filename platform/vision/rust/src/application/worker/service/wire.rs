@@ -279,8 +279,8 @@ pub(super) fn command_publication(
 
     Ok(WorkerPublication {
         destination: WorkerDestination::Commands(command.resource_class()),
-        key: command.event_id(),
-        correlation_id: command.correlation_id(),
+        key: command.event_id().into(),
+        correlation_id: command.correlation_id().into(),
         payload: serialize_command(command)?,
     })
 }
@@ -432,8 +432,8 @@ impl ResultEvent {
 
         WorkerPublication {
             destination,
-            key: self.event_id,
-            correlation_id: command.correlation_id(),
+            key: self.event_id.into(),
+            correlation_id: command.correlation_id().into(),
             payload,
         }
     }
@@ -531,8 +531,8 @@ pub(super) fn lineage_event(
 
     WorkerPublication {
         destination: WorkerDestination::Lineage,
-        key: event_id,
-        correlation_id: command.correlation_id(),
+        key: event_id.into(),
+        correlation_id: command.correlation_id().into(),
         payload: Value::Object(body),
     }
 }

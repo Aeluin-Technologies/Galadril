@@ -13,6 +13,7 @@ use galadril_vision::publication::{
 };
 use serde::Deserialize;
 use thiserror::Error;
+use vision_orchestration::model::RayJournalScope;
 use vision_orchestration::pool::{LocalPolicy, LocalProfile, ProfileError};
 use vision_orchestration::ray::RayLimits;
 use vision_orchestration::wire::{Requirements, ResourceVector, RuntimeName};
@@ -128,7 +129,7 @@ pub(crate) struct PublicationConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PluginArtifactConfig {
-    pub(crate) artifact_sha256: String,
+    pub(crate) artifact_sha256: galadril_vision::ArtifactDigest,
     pub(crate) oci_layout: PathBuf,
 }
 
@@ -150,7 +151,7 @@ impl PublicationConfig {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuntimeConfig {
     mode: RuntimeMode,
-    journal_scope: Option<RuntimeName>,
+    journal_scope: Option<RayJournalScope>,
     program: PathBuf,
     args: Vec<String>,
     environment: BTreeMap<String, String>,
@@ -238,7 +239,7 @@ pub(crate) enum RuntimeBackend {
     Local,
     Ray {
         mode: &'static str,
-        scope: RuntimeName,
+        scope: RayJournalScope,
     },
 }
 

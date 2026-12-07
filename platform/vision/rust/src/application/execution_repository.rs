@@ -10,6 +10,7 @@ use crate::ledger::{
     PreparedNativeRecovery, PreparedNativeResult, ResultWire,
     VerifiedNativeInput, VerifiedNativeRecovery,
 };
+use crate::{ResultCheckpoint, StagingAdmission};
 
 /// Reads identity outcomes independently of the scientific runtime.
 /// The result comes from the same tenant-fenced transaction as the update.
@@ -95,7 +96,7 @@ pub trait ExecutionRepository: IdentityResolution {
         &self,
         lease: &ExecutionLease,
         result: &ResultWire,
-        admission: &str,
+        admission: &StagingAdmission<'_>,
     ) -> impl Future<Output = Result<(), LedgerError>> + Send;
 
     /// Recovers staged bytes only under the original admission and active
@@ -107,7 +108,7 @@ pub trait ExecutionRepository: IdentityResolution {
     fn prepared_completion(
         &self,
         lease: &ExecutionLease,
-        admission: &str,
+        admission: &StagingAdmission<'_>,
     ) -> impl Future<Output = Result<Option<ResultWire>, LedgerError>> + Send;
 
     /// Stages a candidate under verified input for effect-free native work.
@@ -152,7 +153,7 @@ pub trait ExecutionRepository: IdentityResolution {
         &self,
         _lease: ExecutionLease,
         _result: &ResultWire,
-        _checkpoint: &str,
+        _checkpoint: &ResultCheckpoint,
         _evidence: &VerifiedNativeInput,
     ) -> impl Future<Output = Result<(), LedgerError>> + Send {
         async { Err(LedgerError::InvalidState) }
@@ -199,7 +200,7 @@ pub trait ExecutionRepository: IdentityResolution {
         &self,
         _lease: ExecutionLease,
         _candidate: &PreparedNativeRecovery,
-        _checkpoint: &str,
+        _checkpoint: &ResultCheckpoint,
         _scope: &VerifiedNativeRecovery,
     ) -> impl Future<Output = Result<(), LedgerError>> + Send {
         async { Err(LedgerError::InvalidState) }
@@ -215,7 +216,7 @@ pub trait ExecutionRepository: IdentityResolution {
         &self,
         lease: ExecutionLease,
         result: &ResultWire,
-        checkpoint: &str,
+        checkpoint: &ResultCheckpoint,
     ) -> impl Future<Output = Result<(), LedgerError>> + Send;
 
     /// Publishes a durable retry or terminal decision for later broker

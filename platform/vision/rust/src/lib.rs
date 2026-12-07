@@ -41,3 +41,8 @@ pub use domain::{execution_policy, publication};
 mod adapters;
 mod application;
 mod domain;
+
+pub use domain::artifact::ArtifactDigest;
+pub use domain::command::evidence::{
+    InvalidEvidence, ResultCheckpoint, StagingAdmission,
+};

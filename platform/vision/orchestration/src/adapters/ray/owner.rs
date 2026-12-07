@@ -1048,12 +1048,17 @@ impl crate::runtime::WorkerRuntime for RayOrchestrator {
 
     async fn execute(
         &self,
-        affinity: Affinity,
-        requirements: Requirements,
-        entrypoint: RuntimeName,
-        input: Map<String, Value>,
-    ) -> Result<Map<String, Value>, Self::Error> {
-        Self::execute(self, affinity, requirements, entrypoint, input).await
+        invocation: crate::runtime::WorkerInvocation,
+    ) -> Result<crate::runtime::WorkerReply, Self::Error> {
+        Self::execute(
+            self,
+            invocation.affinity,
+            invocation.requirements,
+            invocation.entrypoint.into_runtime_name(),
+            invocation.input,
+        )
+        .await
+        .map(Into::into)
     }
 
     async fn shutdown(&mut self) -> Result<Self::Shutdown, Self::Error> {

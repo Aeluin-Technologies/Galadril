@@ -196,10 +196,14 @@ impl ScientificBinding {
             .step(step.as_str())
             .filter(|route| route.kind() == StepKind::Algorithm)
             .ok_or(WorkerServiceError::UnsupportedStep)?;
+        let approved_artifact_sha256 = crate::ArtifactDigest::try_from(
+            approved_artifact_sha256.to_owned(),
+        )
+        .map_err(|_| WorkerServiceError::UnsupportedStep)?;
         let capability = PluginCapability::compile(
             publication,
             route,
-            approved_artifact_sha256,
+            &approved_artifact_sha256,
         )?;
         Ok(Self {
             publication: publication.identity().clone(),

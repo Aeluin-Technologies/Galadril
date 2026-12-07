@@ -14,32 +14,31 @@ const RESULT_NAMESPACE: &str = "algorithm_results";
 pub(super) struct PluginCapability {
     id: Box<str>,
     version: Box<str>,
-    publication_sha256: String,
-    artifact_sha256: String,
+    publication_sha256: crate::domain::artifact::PublicationDigest,
+    artifact_sha256: crate::ArtifactDigest,
     projection: PluginProjection,
 }
 
 impl PluginCapability {
-    pub(super) fn artifact_sha256(&self) -> &str {
+    pub(super) fn artifact_sha256(&self) -> &crate::ArtifactDigest {
         &self.artifact_sha256
     }
 
     pub(super) fn compile(
         publication: &Publication,
         route: &StepRoute,
-        approved_artifact_sha256: &str,
+        approved_artifact_sha256: &crate::ArtifactDigest,
     ) -> Result<Self, WorkerServiceError> {
         if route.kind() != StepKind::Algorithm ||
             route.model().is_some() ||
-            route.artifact_path().is_some() ||
-            !valid_digest(approved_artifact_sha256)
+            route.artifact_path().is_some()
         {
             return Err(WorkerServiceError::UnsupportedStep);
         }
         let policy = route
             .capability_binding()
             .ok_or(WorkerServiceError::UnsupportedStep)?;
-        if policy.artifact_sha256 != approved_artifact_sha256 {
+        if &policy.artifact_sha256 != approved_artifact_sha256 {
             return Err(WorkerServiceError::UnsupportedStep);
         }
 
@@ -60,8 +59,8 @@ impl PluginCapability {
         Ok(Self {
             id: id.into(),
             version: version.into(),
-            publication_sha256: publication.definition_sha256().to_owned(),
-            artifact_sha256: approved_artifact_sha256.to_owned(),
+            publication_sha256: publication.definition_digest().clone(),
+            artifact_sha256: approved_artifact_sha256.clone(),
             projection,
         })
     }
@@ -74,7 +73,7 @@ impl PluginCapability {
         step.kind() == StepKind::Algorithm &&
             step.capability_id() == Some(self.id.as_ref()) &&
             step.capability_version() == Some(self.version.as_ref()) &&
-            publication.definition_sha256() == self.publication_sha256
+            publication.definition_digest() == &self.publication_sha256
     }
 
     pub(super) fn envelope(
@@ -264,17 +263,10 @@ pub(super) fn validate_causal_receipt(
             (cache_key, CausalStatus::Failed)
         },
     };
-    if !valid_digest(cache_key) {
+    if !crate::domain::artifact::is_canonical_sha256(cache_key) {
         return Err(WorkerServiceError::InvalidResult);
     }
     Ok(status)
-}
-
-fn valid_digest(value: &str) -> bool {
-    value.len() == 64 &&
-        value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub(super) fn hipporag2_projection(
