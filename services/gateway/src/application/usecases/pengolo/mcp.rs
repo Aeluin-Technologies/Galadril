@@ -1,9 +1,10 @@
 //! MCP grants derive their identity and selection from a live generation.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use super::*;
 use crate::application::usecases::mcp_delegation::{McpAccess, McpReleasePin};
+use crate::domain::capabilities::Capability;
 
 pub(super) const REGISTERED_MCP: &str = "registered_mcp";
 const MAX_GENERATION_MCP_BINDINGS: usize = 8;
@@ -67,15 +68,23 @@ pub(crate) enum McpAuthorityDecision {
     Active(McpBindingApproval),
 }
 
+/// A deployed MCP version either has Registry authority or an approved
+/// legacy exemption; a Registry-only descriptor requires the former.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum McpAvailability {
+    Active,
+    Unmanaged,
+}
+
+pub(crate) type AvailableMcpReleases =
+    BTreeMap<(String, String), McpAvailability>;
+
 /// Resolves current tenant authority without trusting a manifest's scope
 /// declarations.
 #[async_trait::async_trait]
 pub(crate) trait McpAuthority: Send + Sync {
     /// Returns exact tenant releases that can be joined to installed tools.
-    async fn available(
-        &self,
-        tenant: &str,
-    ) -> Result<BTreeSet<(String, String)>>;
+    async fn available(&self, tenant: &str) -> Result<AvailableMcpReleases>;
 
     async fn resolve(
         &self,
@@ -92,11 +101,11 @@ impl PengoloService {
         actor: &Principal<'_>,
     ) -> Result<CapabilityCatalog> {
         let catalog = self.agent.capabilities().await?;
-        let Some(authority) = &self.mcp_authority else {
-            return Ok(catalog);
+        let available = match &self.mcp_authority {
+            Some(authority) => Some(authority.available(actor.tenant).await?),
+            None => None,
         };
-        let available = authority.available(actor.tenant).await?;
-        Ok(restrict_mcp_catalog(catalog, &available))
+        Ok(restrict_mcp_catalog(catalog, available.as_ref()))
     }
 
     /// Resolves operator descriptors only for tools explicitly inherited from
@@ -112,11 +121,6 @@ impl PengoloService {
             legacy: Vec::new(),
             registered: Vec::new(),
         };
-        let Some(authority) = &self.mcp_authority else {
-            tools.legacy = selected;
-            return Ok(tools);
-        };
-
         for id in selected {
             let item = catalog
                 .capabilities
@@ -128,12 +132,20 @@ impl PengoloService {
                 continue;
             }
 
+            let Some(authority) = &self.mcp_authority else {
+                require_legacy_mcp(item)?;
+                tools.legacy.push(id);
+                continue;
+            };
             let version = item
                 .plugin_version
                 .as_deref()
                 .context("Selected MCP tool version unavailable")?;
             match authority.resolve(tenant, &id, version).await? {
-                McpAuthorityDecision::Unmanaged => tools.legacy.push(id),
+                McpAuthorityDecision::Unmanaged => {
+                    require_legacy_mcp(item)?;
+                    tools.legacy.push(id);
+                },
                 McpAuthorityDecision::Denied => {
                     anyhow::bail!("Selected MCP tool inactive")
                 },
@@ -218,19 +230,26 @@ impl PengoloService {
             resource,
         )?;
         let pinned = generation_mcp_pin(&generation.data, capability_id)?;
-        let Some(authority) = &self.mcp_authority else {
-            ensure!(pinned.is_none(), "Registered MCP authority unavailable");
-            return Ok(McpAccess::unmanaged(declared_scopes));
-        };
-        let version = catalog
+        let item = catalog
             .capabilities
             .iter()
             .find(|item| item.id == capability_id)
-            .and_then(|item| item.plugin_version.as_deref())
+            .context("MCP capability unavailable")?;
+        let Some(authority) = &self.mcp_authority else {
+            require_legacy_mcp(item)?;
+            ensure!(pinned.is_none(), "Registered MCP authority unavailable");
+            return Ok(McpAccess::unmanaged(declared_scopes));
+        };
+        let version = item
+            .plugin_version
+            .as_deref()
             .context("MCP capability version unavailable")?;
         let decision = authority
             .resolve(actor.tenant, capability_id, version)
             .await?;
+        if matches!(decision, McpAuthorityDecision::Unmanaged) {
+            require_legacy_mcp(item)?;
+        }
         resolve_mcp_authority(
             decision,
             selected.iter().any(|id| id == capability_id),
@@ -277,20 +296,45 @@ impl PengoloService {
     }
 }
 
+fn registry_only_mcp(item: &Capability) -> bool {
+    item.kind == CapabilityKind::Mcp &&
+        item.parameters_schema
+            .pointer("/x-galadril-mcp/binding")
+            .and_then(Value::as_str) ==
+            Some("registry")
+}
+
+fn require_legacy_mcp(item: &Capability) -> Result<()> {
+    ensure!(
+        !registry_only_mcp(item),
+        "Registered MCP requires an active deployment binding"
+    );
+    Ok(())
+}
+
 /// Removes unavailable tools and their dependents from a live view. Persisted
 /// specialist selections and their historical outputs keep their original IDs.
 fn restrict_mcp_catalog(
     mut catalog: CapabilityCatalog,
-    available: &BTreeSet<(String, String)>,
+    available: Option<&AvailableMcpReleases>,
 ) -> CapabilityCatalog {
     let mut disabled: HashSet<_> = catalog
         .capabilities
         .iter()
         .filter(|item| item.kind == CapabilityKind::Mcp)
         .filter(|item| {
-            item.plugin_version.as_ref().is_none_or(|version| {
-                !available.contains(&(item.id.clone(), version.clone()))
-            })
+            let registry_only = registry_only_mcp(item);
+            let Some(available) = available else {
+                return registry_only;
+            };
+            let state = item.plugin_version.as_ref().and_then(|version| {
+                available.get(&(item.id.clone(), version.clone()))
+            });
+            match state {
+                Some(McpAvailability::Active) => false,
+                Some(McpAvailability::Unmanaged) => registry_only,
+                None => true,
+            }
         })
         .map(|item| item.id.clone())
         .collect();
@@ -543,22 +587,87 @@ mod tests {
                 }]
             }))?)?;
         let key = |version: &str| {
-            BTreeSet::from([("signalprobe.mcp.find".into(), version.into())])
+            AvailableMcpReleases::from([(
+                ("signalprobe.mcp.find".into(), version.into()),
+                McpAvailability::Active,
+            )])
         };
 
         assert_eq!(
-            restrict_mcp_catalog(catalog.clone(), &key("7.2.1"))
+            restrict_mcp_catalog(catalog.clone(), Some(&key("7.2.1")))
                 .capabilities
                 .len(),
             4
         );
-        let unavailable = restrict_mcp_catalog(catalog, &key("7.2.2"));
+        let unavailable = restrict_mcp_catalog(catalog, Some(&key("7.2.2")));
         let remaining: Vec<_> = unavailable
             .capabilities
             .iter()
             .map(|item| item.id.as_str())
             .collect();
         assert_eq!(remaining, ["core.tool.review"]);
+        Ok(())
+    }
+
+    #[test]
+    fn registry_only_mcp_is_hidden_with_unmanaged_classification() -> Result<()>
+    {
+        let catalog =
+            CapabilityCatalog::parse(&serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "capabilities": [{
+                    "id": "signalprobe.mcp.find",
+                    "plugin_id": "signalprobe",
+                    "plugin_version": "7.2.1",
+                    "kind": "mcp",
+                    "targets": ["scribe"],
+                    "name": "Find signals",
+                    "description": "Count signals",
+                    "parameters_schema": {
+                        "type": "object",
+                        "x-galadril-mcp": {"binding": "registry"}
+                    }
+                }, {
+                    "id": "signalprobe.skill.find",
+                    "plugin_id": "signalprobe",
+                    "plugin_version": "7.2.1",
+                    "kind": "skill",
+                    "targets": ["scribe"],
+                    "name": "Find signals",
+                    "description": "Count signals",
+                    "parameters_schema": {"type": "object"},
+                    "compatibility": {"requires": ["signalprobe.mcp.find"]}
+                }]
+            }))?)?;
+        let key = ("signalprobe.mcp.find".into(), "7.2.1".into());
+        let unmanaged = AvailableMcpReleases::from([(
+            key.clone(),
+            McpAvailability::Unmanaged,
+        )]);
+        for unavailable in [None, Some(&unmanaged)] {
+            assert!(
+                restrict_mcp_catalog(catalog.clone(), unavailable)
+                    .capabilities
+                    .is_empty()
+            );
+        }
+        let active =
+            AvailableMcpReleases::from([(key, McpAvailability::Active)]);
+        assert_eq!(
+            restrict_mcp_catalog(catalog.clone(), Some(&active))
+                .capabilities
+                .len(),
+            2,
+        );
+        let item = catalog
+            .capabilities
+            .iter()
+            .find(|item| item.kind == CapabilityKind::Mcp)
+            .context("Missing MCP fixture")?;
+        assert!(require_legacy_mcp(item).is_err());
+        let mut legacy = item.clone();
+        legacy.parameters_schema = json!({"type": "object"});
+        require_legacy_mcp(&legacy)?;
         Ok(())
     }
 

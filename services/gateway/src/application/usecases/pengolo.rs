@@ -3634,8 +3634,8 @@ mod document_fields;
 mod history;
 mod mcp;
 pub(crate) use mcp::{
-    McpAuthority, McpAuthorityDecision, McpBindingApproval,
-    RegisteredMcpDescriptor, RegisteredMcpTool,
+    AvailableMcpReleases, McpAuthority, McpAuthorityDecision, McpAvailability,
+    McpBindingApproval, RegisteredMcpDescriptor, RegisteredMcpTool,
 };
 mod signatures;
 pub(crate) use document_fields::compiler_binding_key_matches;

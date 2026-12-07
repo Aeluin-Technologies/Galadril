@@ -10,8 +10,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::application::ports::capability_activation::parse_activation_revision;
 use crate::application::usecases::pengolo::{
-    McpAuthority, McpAuthorityDecision, McpBindingApproval,
-    RegisteredMcpDescriptor, RegisteredMcpTool,
+    AvailableMcpReleases, McpAuthority, McpAuthorityDecision, McpAvailability,
+    McpBindingApproval, RegisteredMcpDescriptor, RegisteredMcpTool,
 };
 
 const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -26,12 +26,9 @@ impl RegistryMcpAuthority {
 
 #[async_trait::async_trait]
 impl McpAuthority for RegistryMcpAuthority {
-    async fn available(
-        &self,
-        tenant: &str,
-    ) -> Result<BTreeSet<(String, String)>> {
+    async fn available(&self, tenant: &str) -> Result<AvailableMcpReleases> {
         let mut client = self.0.clone();
-        let mut available = BTreeSet::new();
+        let mut available = AvailableMcpReleases::new();
         let mut token: Option<String> = None;
         let deadline = Instant::now() + AUTHORITY_TIMEOUT;
         for _ in 0..40 {
@@ -54,9 +51,10 @@ impl McpAuthority for RegistryMcpAuthority {
                 "Invalid MCP capability catalogue page"
             );
             for response in page.capabilities {
-                if let Some(key) = available_release(response)? {
+                if let Some((key, availability)) = available_release(response)?
+                {
                     ensure!(
-                        available.insert(key),
+                        available.insert(key, availability).is_none(),
                         "Duplicate MCP capability resolution"
                     );
                 }
@@ -103,14 +101,17 @@ impl McpAuthority for RegistryMcpAuthority {
 
 fn available_release(
     response: proto::ExecutableCapabilityResolution,
-) -> Result<Option<(String, String)>> {
+) -> Result<Option<((String, String), McpAvailability)>> {
     let Some(version) = response.capability_version.clone() else {
         return Ok(None);
     };
     let id = response.capability_id.clone();
     match decision(response, &id, &version)? {
-        McpAuthorityDecision::Active(_) | McpAuthorityDecision::Unmanaged => {
-            Ok(Some((id, version)))
+        McpAuthorityDecision::Active(_) => {
+            Ok(Some(((id, version), McpAvailability::Active)))
+        },
+        McpAuthorityDecision::Unmanaged => {
+            Ok(Some(((id, version), McpAvailability::Unmanaged)))
         },
         McpAuthorityDecision::Denied => Ok(None),
     }
@@ -272,7 +273,10 @@ mod tests {
 
         assert_eq!(
             available_release(response.clone())?,
-            Some(("signalprobe.mcp.find".into(), "7.2.1".into()))
+            Some((
+                ("signalprobe.mcp.find".into(), "7.2.1".into()),
+                McpAvailability::Active
+            ))
         );
         let McpAuthorityDecision::Active(approval) =
             decision(response.clone(), "signalprobe.mcp.find", "7.2.1")?
