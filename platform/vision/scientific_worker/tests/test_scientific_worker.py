@@ -28,9 +28,10 @@ from galadril_ontology import (
     GolRequest,
     active_gol_lease,
 )
-from galadril_pipeline.config import RoutingStrategy, StepType
+from galadril_pipeline.config import PipelineStep, RoutingStrategy, StepType
 from galadril_pipeline.events import PipelineCommand, ResourceClass
 from galadril_scientific_worker import slm_branch
+from galadril_scientific_worker.causal_step import CausalStep
 from galadril_scientific_worker.profiles import WorkerProfile
 from galadril_scientific_worker.worker import (
     NO_MODEL,
@@ -38,6 +39,7 @@ from galadril_scientific_worker.worker import (
     WorkerBindingError,
 )
 from galadril_vision.adapters import builtin, inference, routing
+from galadril_vision.adapters.builtin import BuiltinStepAdapter
 from galadril_vision.common.config import PipelineStepConfig, VisionConfig
 from galadril_vision.compute import tasks
 from galadril_vision.compute.tasks import PostgresStores
@@ -476,18 +478,77 @@ def test_identity_disabled_resolution_uses_scoped_read_only_candidate_lookup(
         worker.drain()
 
 
-def test_resolution_profiles_cannot_allocate_li_eskg_ownership() -> None:
-    config = _config(StepType.RESOLVE)
-    config.identity_resolution = config.identity_resolution.model_copy(
-        update={"enabled": True}
+@pytest.mark.parametrize("kind", [StepType.CAUSAL, StepType.RESOLVE])
+def test_stateful_science_requires_a_matching_controller_fence(
+    monkeypatch: pytest.MonkeyPatch, kind: StepType
+) -> None:
+    config = _config(kind)
+    if kind is StepType.RESOLVE:
+        config.identity_resolution = config.identity_resolution.model_copy(
+            update={"enabled": True}
+        )
+    gateway = _Gateway()
+    worker = PublishedWorker(_PROFILE, config, gateway)
+    worker.load(NO_MODEL)
+    command = _command(step_type=kind)
+    event_id = command["event_id"]
+    assert isinstance(event_id, str)
+    token = uuid4()
+    expected = ExecutionFence.for_command(
+        tenant_id=_PROFILE.tenant_id,
+        pipeline_identity=_PROFILE.execution_id,
+        publication_revision=_PROFILE.revision_id,
+        step=_PROFILE.step_id,
+        command_id=UUID(event_id),
+        attempt=0,
+        lease_token=token,
+        admission="accepted",
     )
-    with pytest.raises(WorkerBindingError, match="tenant identity owner"):
-        PublishedWorker(_PROFILE, config, _Gateway())
 
+    async def execute(
+        _adapter: BuiltinStepAdapter | CausalStep,
+        scoped: PipelineCommand,
+        step: PipelineStep,
+        *,
+        execution_fence: ExecutionFence,
+    ) -> dict[str, JsonValue]:
+        assert step.type is kind
+        assert scoped.event_id == UUID(event_id)
+        assert execution_fence == expected
+        lease = active_gol_lease()
+        assert lease is not None and lease.tenant_id == _PROFILE.tenant_id
+        return {"data": {"applied": True}}
 
-def test_causal_profile_requires_fenced_edge_and_cache_commits() -> None:
-    with pytest.raises(WorkerBindingError):
-        PublishedWorker(_PROFILE, _config(StepType.CAUSAL), _Gateway())
+    adapter = CausalStep if kind is StepType.CAUSAL else BuiltinStepAdapter
+    monkeypatch.setattr(adapter, "execute", execute)
+    try:
+        with pytest.raises(ValueError):
+            worker.execute("embed", command)
+        with pytest.raises(WorkerBindingError, match="Gateway admission"):
+            worker.execute(
+                "embed",
+                {
+                    "command": {**command, "admission": None},
+                    "execution_fence": {"lease_token": str(token)},
+                },
+            )
+        assert not gateway.requests
+
+        completed = worker.execute(
+            "embed",
+            {
+                "command": command,
+                "execution_fence": {"lease_token": str(token)},
+            },
+        )
+        assert completed == {
+            "type": "completed",
+            "output": {"data": {"applied": True}},
+        }
+        assert len(gateway.requests) == 1
+        assert gateway.requests[0].pipeline_revision_id == _PROFILE.revision_id
+    finally:
+        worker.drain()
 
 
 _ROUTE_PATTERN = (

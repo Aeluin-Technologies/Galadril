@@ -38,6 +38,7 @@ from galadril_vision.connectors.postgres.fence import (
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from structlog.contextvars import bound_contextvars
 
+from galadril_scientific_worker.causal_step import CausalStep
 from galadril_scientific_worker.profiles import WorkerProfile
 from galadril_scientific_worker.regex_branch import RegexBranchClassifier
 from galadril_scientific_worker.slm_branch import SlmBranchClassifier
@@ -47,6 +48,7 @@ NO_MODEL = "no-model"
 _SUPPORTED = frozenset(
     {
         StepType.ALGORITHM,
+        StepType.CAUSAL,
         StepType.INFERENCE,
         StepType.RESOLVE,
         StepType.ROUTE,
@@ -116,7 +118,7 @@ class _TransportFence(BaseModel):
     ]
 
 
-class _SinkInput(BaseModel):
+class _FencedInput(BaseModel):
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, hide_input_in_errors=True
     )
@@ -172,8 +174,6 @@ class PublishedWorker:
             )
         ):
             raise WorkerBindingError("Profile capability is unsupported")
-        if step.type is StepType.RESOLVE and config.identity_resolution.enabled:
-            raise WorkerBindingError("Profile needs a tenant identity owner")
         if step.type is StepType.INFERENCE and step.model is None:
             raise WorkerBindingError("Profile does not bind an inference model")
 
@@ -181,9 +181,17 @@ class PublishedWorker:
         self._step = step
         self._gateway = gateway
         self._ontology = GolRuntimeManager(gateway)
-        self._adapter: StepHandler
+        self._requires_fence = step.type in {
+            StepType.CAUSAL,
+            StepType.SINK,
+        } or (
+            step.type is StepType.RESOLVE and config.identity_resolution.enabled
+        )
+        self._adapter: StepHandler | CausalStep
         if step.type is StepType.ALGORITHM:
             self._adapter = _bind_algorithm(profile, publication, step)
+        elif step.type is StepType.CAUSAL:
+            self._adapter = CausalStep(config)
         elif step.type is StepType.ROUTE:
             try:
                 self._adapter = (
@@ -262,8 +270,8 @@ class PublishedWorker:
                 "Entrypoint is outside the loaded capability"
             )
         fenced = (
-            _SinkInput.model_validate(payload)
-            if self._step.type is StepType.SINK
+            _FencedInput.model_validate(payload)
+            if self._requires_fence
             else None
         )
         command = (
@@ -283,15 +291,13 @@ class PublishedWorker:
 
         invoke: Callable[
             [PipelineCommand, PipelineStep], Awaitable[dict[str, JsonValue]]
-        ] = self._adapter.execute
+        ]
         if fenced is not None:
-            if not isinstance(self._adapter, BuiltinStepAdapter):
-                raise WorkerBindingError(
-                    "Sink capability requires a database adapter"
-                )
+            if not isinstance(self._adapter, (BuiltinStepAdapter, CausalStep)):
+                raise WorkerBindingError("Profile has no fenced adapter")
             if command.admission is None:
                 raise WorkerBindingError(
-                    "Sink command has no Gateway admission"
+                    "Fenced command has no Gateway admission"
                 )
 
             execution_fence = ExecutionFence.for_command(
@@ -307,6 +313,12 @@ class PublishedWorker:
             invoke = partial(
                 self._adapter.execute, execution_fence=execution_fence
             )
+        elif isinstance(self._adapter, CausalStep):
+            raise WorkerBindingError(
+                "Causal calculation requires an execution fence"
+            )
+        else:
+            invoke = self._adapter.execute
 
         with bound_contextvars(
             pipeline=command.pipeline,
@@ -358,7 +370,8 @@ class PublishedWorker:
         async with AsyncExitStack() as stack:
             stack.push_async_callback(self._gateway.close)
             if isinstance(
-                self._adapter, (BuiltinStepAdapter, SlmBranchClassifier)
+                self._adapter,
+                (BuiltinStepAdapter, CausalStep, SlmBranchClassifier),
             ):
                 stack.push_async_callback(self._adapter.close)
             if self._engine is not None and self._step.model is not None:
