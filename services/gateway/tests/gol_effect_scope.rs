@@ -152,3 +152,52 @@ async fn abandoned_effects_cannot_resume_a_lower_labeled_calculation()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn durable_native_holds_are_distinct_and_never_cache_a_receipt()
+-> TestResult {
+    let permits = Permits::new(2, Duration::from_secs(2))?;
+    let native_gate = Arc::new(Mutex::new(()));
+    let native_invalid = Arc::new(AtomicBool::new(false));
+    let original = uuid::Uuid::new_v4();
+    let native = permits.begin_reserved_native(
+        "tenant_a",
+        "native",
+        Arc::clone(&native_invalid),
+        Arc::clone(&native_gate).try_lock_owned()?,
+        original,
+    )?;
+    let ordinary_gate = Arc::new(Mutex::new(()));
+    let ordinary = permits.begin(
+        "tenant_a",
+        "ordinary",
+        Arc::new(AtomicBool::new(false)),
+        Arc::clone(&ordinary_gate).try_lock_owned()?,
+        Instant::now(),
+        None,
+    )?;
+    assert_eq!(native, original.simple().to_string());
+    assert!(!permits.is_ordinary(&native)?);
+    assert!(permits.is_ordinary(&ordinary)?);
+    assert!(native_gate.try_lock().is_err());
+    assert!(
+        permits
+            .complete(&native, "tenant_a", "ordinary", true, Instant::now())?
+            .is_none()
+    );
+    assert!(native_gate.try_lock().is_err());
+    let outcome = permits
+        .complete(&native, "tenant_a", "native", true, Instant::now())?
+        .ok_or("exact durable settlement must release the local hold")?;
+    assert!(outcome.native_authorization.is_none());
+    assert!(native_gate.try_lock().is_ok());
+    assert!(!native_invalid.load(Ordering::Acquire));
+    assert!(
+        permits
+            .complete(&native, "tenant_a", "native", true, Instant::now())?
+            .is_none()
+    );
+    assert!(permits.is_ordinary(&ordinary)?);
+    assert!(ordinary_gate.try_lock().is_err());
+    Ok(())
+}

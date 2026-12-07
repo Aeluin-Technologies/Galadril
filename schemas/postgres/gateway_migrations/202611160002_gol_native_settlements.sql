@@ -1,6 +1,6 @@
 -- A native Running transfer is one broker effect per signed command attempt.
 -- Retain its disposition even after the bounded receipt replay window closes.
-CREATE TABLE gol_native_settlements (
+CREATE TABLE IF NOT EXISTS gol_native_settlements (
     tenant_id TEXT NOT NULL,
     command_id TEXT NOT NULL CHECK (octet_length(command_id) = 36),
     attempt BIGINT NOT NULL CHECK (attempt BETWEEN 0 AND 4294967295),
@@ -14,12 +14,13 @@ CREATE TABLE gol_native_settlements (
     CHECK (disposition <> 'rejected' OR signed_receipt IS NULL)
 );
 
-CREATE INDEX gol_native_settlements_receipt_expiry
+CREATE INDEX IF NOT EXISTS gol_native_settlements_receipt_expiry
     ON gol_native_settlements (tenant_id, expires_at)
     WHERE signed_receipt IS NOT NULL;
 
 ALTER TABLE gol_native_settlements ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gol_native_settlements FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON gol_native_settlements;
 CREATE POLICY tenant_isolation ON gol_native_settlements
     USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''))
     WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''));

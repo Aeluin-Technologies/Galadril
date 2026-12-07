@@ -11,6 +11,9 @@ mod domain;
 #[cfg(test)]
 mod chat_tools_test_fixture;
 
+#[cfg(test)]
+mod gol_native_settlement_test_fixture;
+
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

@@ -2901,28 +2901,11 @@ mod tests {
 
     #[tokio::test]
     async fn native_completion_recovers_after_gateway_restart() -> Result<()> {
-        use testcontainers_modules::postgres::Postgres;
-        use testcontainers_modules::testcontainers::ImageExt as _;
-        use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
+        use crate::application::ports::gol_native_settlements::NativePermitReservation;
+        use crate::gol_native_settlement_test_fixture::NativeSettlementFixture;
 
-        use crate::adapters::outbound::database::connection::Database;
-        use crate::adapters::outbound::database::gol_native_settlements::PgNativeSettlements;
-        use crate::application::ports::gol_native_settlements::{
-            NativePermitReservation, NativeSettlements,
-        };
-
-        let pg = Postgres::default().with_init_sql(
-            b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app';
-              GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;".to_vec(),
-        ).with_tag("18.6-alpine").start().await?;
-        let database_url = format!(
-            "postgres://galadril_app:galadril_app@{}:{}/postgres",
-            pg.get_host().await?,
-            pg.get_host_port_ipv4(5432).await?
-        );
-        let database = Database::connect(&database_url).await?;
-        database.verify_security().await?;
-        let store = Arc::new(PgNativeSettlements::new(database));
+        let fixture = NativeSettlementFixture::start().await?;
+        let store = fixture.connect().await?;
         let (first, admission, worker) =
             runtime_fixture(Arc::new(IdentityProbe::default()))?;
         let first = first.with_native_settlements(store.clone());
@@ -2971,10 +2954,9 @@ mod tests {
         drop(first);
         drop(store);
 
-        let database = Database::connect(&database_url).await?;
         let (restarted, _, _) =
             runtime_fixture(Arc::new(IdentityProbe::default()))?;
-        let store = Arc::new(PgNativeSettlements::new(database.clone()));
+        let store = fixture.connect().await?;
         let restarted = restarted.with_native_settlements(store.clone());
         for (tenant, generation) in [
             ("foreign", "native_generation"),
@@ -3045,10 +3027,7 @@ mod tests {
         );
         assert!(!store.reserve(reservation([1; 32])).await?);
 
-        let mut tx = database.tenant(TENANT).await?;
-        sqlx::query("UPDATE gol_native_settlements SET expires_at = clock_timestamp() - INTERVAL '1 second' WHERE request_hash = $1")
-            .bind(hash.as_slice()).execute(&mut *tx).await?;
-        tx.commit().await?;
+        fixture.expire(TENANT, hash).await?;
         assert!(matches!(
             restarted
                 .runtime_effect(
