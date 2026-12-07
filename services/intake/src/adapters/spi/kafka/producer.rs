@@ -18,6 +18,8 @@ use schema_registry_converter::schema_registry_common::{
     SchemaType, SubjectNameStrategy, SuppliedSchema,
 };
 use serde::de::DeserializeOwned;
+use serde::ser::Error as _;
+use serde::{Serialize, Serializer};
 
 use crate::domain::ports::{EventProducer, PipelineIdentity};
 use crate::telemetry::current_w3c_carrier;
@@ -390,6 +392,47 @@ fn is_record_fullname(value: &str) -> bool {
         .is_some_and(char::is_uppercase)
 }
 
+/// Serializes a JSON record to Avro without serde_json's private number tags.
+/// JSON integers must fit Avro's signed `long`; fractional evidence uses
+/// `double`.
+struct AvroJson<'a>(&'a serde_json::Value);
+
+impl Serialize for AvroJson<'_> {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self.0 {
+            serde_json::Value::Null => serializer.serialize_unit(),
+            serde_json::Value::Bool(value) => {
+                serializer.serialize_bool(*value)
+            },
+            serde_json::Value::String(value) => {
+                serializer.serialize_str(value)
+            },
+            serde_json::Value::Number(value) => {
+                if let Some(integer) = value.as_i64() {
+                    return serializer.serialize_i64(integer);
+                }
+                if value.is_f64() &&
+                    let Some(fractional) = value.as_f64()
+                {
+                    return serializer.serialize_f64(fractional);
+                }
+                Err(S::Error::custom(
+                    "JSON number is outside the Avro numeric range",
+                ))
+            },
+            serde_json::Value::Array(values) => {
+                serializer.collect_seq(values.iter().map(Self))
+            },
+            serde_json::Value::Object(values) => serializer.collect_map(
+                values.iter().map(|(key, value)| (key, Self(value))),
+            ),
+        }
+    }
+}
+
 fn avro_publication_error(error: SRCError) -> anyhow::Error {
     // Registry errors can embed HTTP destinations, schema text or raw values.
     let reason = match error.error.as_str() {
@@ -435,7 +478,7 @@ impl EventProducer for KafkaProducerAdapter {
                 target_fullname.to_string(),
             );
             self.encoder
-                .encode_struct(payload, &strategy)
+                .encode_struct(AvroJson(payload), &strategy)
                 .await
                 .map_err(avro_publication_error)?
         } else {
@@ -563,6 +606,148 @@ mod tests {
         assert!(authz < video);
         assert!(observation < sensor);
 
+        Ok(())
+    }
+
+    #[test]
+    fn authored_text_observation_resolves_against_the_registry_schema()
+    -> Result<()> {
+        use crate::application::layers::{enrich_record, observation_ids};
+        use crate::application::parser::{ParseContext, parse_content};
+        use crate::application::router::ResolvedRoute;
+        use crate::domain::models::FileEvent;
+        use crate::telemetry::TraceMetadata;
+
+        let schema_dir = bundled_schema_dir()?;
+        let schemas = ["authz.avsc", "observation_context.avsc", "text.avsc"]
+            .into_iter()
+            .map(|name| -> Result<_> {
+                let path = schema_dir.join(name);
+                let content = fs::read_to_string(&path)?;
+                Ok((path, content))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let plan = schema_registration_plan(schemas)?;
+        let mut registered = HashMap::new();
+        let mut text_schema = None;
+        for descriptor in plan {
+            if descriptor.fullname == "com.galadril.raw.Text" {
+                text_schema = Some(apache_avro::Schema::parse_str(
+                    &inline_registry_dependencies(&descriptor, &registered)?,
+                )?);
+            }
+            registered.insert(
+                descriptor.fullname,
+                RegisteredInfo {
+                    content: descriptor.content,
+                    dependencies: descriptor.dependencies,
+                },
+            );
+        }
+        let schema = text_schema.context("The Text schema is required")?;
+
+        let event = FileEvent {
+            bucket: "lake".to_owned(),
+            key: "debug_tenant/raw/default/nonce/e2e-record.txt".to_owned(),
+            size: 44,
+            e_tag: "fixture-etag".to_owned(),
+            content_type: "text/plain".to_owned(),
+            event_name: "s3:ObjectCreated:Copy".to_owned(),
+            received_at: chrono::Utc::now(),
+        };
+        let route = ResolvedRoute {
+            identity: PipelineIdentity::new(
+                "debug_tenant",
+                "cpu-proof",
+                "revision",
+            )?,
+            source_id: "e2e_text".to_owned(),
+            topic: "e2e.raw".to_owned(),
+            schema_path: Some("schemas/avro/text.avsc".to_owned()),
+            parser: "text".to_owned(),
+            source_kind: "e2e_fixture".to_owned(),
+            sensor_id: None,
+            sensor_type: None,
+            device_id: None,
+        };
+        let mut records = parse_content(
+            "text",
+            b"public fixture input",
+            &ParseContext {
+                key: &event.key,
+                bucket: &event.bucket,
+                media_type: &event.content_type,
+            },
+        )?;
+        let [record] = records.as_mut_slice() else {
+            bail!("The Text parser must emit a single observation");
+        };
+        enrich_record(
+            record,
+            &event,
+            &route,
+            &observation_ids(&event),
+            &TraceMetadata::default(),
+            0,
+        )?;
+        let raw_resource = format!("raw:{}", event.key);
+        let object = record
+            .as_object_mut()
+            .context("The observation must be an object")?;
+        object.insert("authz".to_owned(), serde_json::json!({
+            "tenant": "debug_tenant",
+            "tuples": [{"resource": raw_resource, "relation": "parent", "subject": "tenant:debug_tenant"}],
+            "source_principal": "service:intake",
+            "execution_identity": "service:intake",
+            "initiating_actor": "fixture-user",
+            "authentication_provenance": "fixture-issuer",
+            "delegation_id": "fixture-delegation",
+            "gol_admission": "fixture-handle",
+            "requested_permission": "materialize",
+            "requested_resource": raw_resource,
+        }));
+        let avro =
+            apache_avro::to_value(AvroJson(record))?.resolve(&schema)?;
+        let body = apache_avro::to_avro_datum(&schema, avro)?;
+        let decoded =
+            apache_avro::from_avro_datum(&schema, &mut body.as_slice(), None)?;
+        let apache_avro::types::Value::Record(fields) = decoded else {
+            bail!("The Text schema must decode a record");
+        };
+        let timestamp = apache_avro::types::Value::TimestampMillis(
+            event.received_at.timestamp_millis(),
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|(key, value)| key == "timestamp" && *value == timestamp)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn avro_json_preserves_nested_integers_and_floating_evidence() -> Result<()>
+    {
+        use apache_avro::types::Value as AvroValue;
+
+        let evidence =
+            serde_json::json!({"values": [7, i64::MIN, i64::MAX, 0.875]});
+        assert_eq!(
+            apache_avro::to_value(AvroJson(&evidence))?,
+            AvroValue::Map(HashMap::from([(
+                "values".to_owned(),
+                AvroValue::Array(vec![
+                    AvroValue::Long(7),
+                    AvroValue::Long(i64::MIN),
+                    AvroValue::Long(i64::MAX),
+                    AvroValue::Double(0.875),
+                ])
+            ),]))
+        );
+        assert!(
+            apache_avro::to_value(AvroJson(&serde_json::json!(u64::MAX)))
+                .is_err()
+        );
         Ok(())
     }
 
