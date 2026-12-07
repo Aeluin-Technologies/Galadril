@@ -100,4 +100,4 @@ def test_ray_data_preserves_scientific_results(
 
 
 if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
+    raise SystemExit(pytest.main([__file__]))

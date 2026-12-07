@@ -9,6 +9,7 @@ py_test(
         "test_ray_data_pcmci.py",
     ],
     imports = ["."],
+    legacy_create_init = False,
     tags = ["manual"],
     deps = [
         "//platform/amarth/src/amarth",
