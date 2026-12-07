@@ -825,6 +825,24 @@ class TrustBoundaryTest(unittest.TestCase):
         self.assertIn('wsEndpoint: "/graphql"', config)
         self.assertNotIn('tokenName: "token"', config)
 
+    def test_local_registry_rechecks_cold_unhealthy_backend(self) -> None:
+        resources = mapping(load_yaml(ROOT / "local.yaml")["static_resources"])
+        registry = next(
+            item
+            for item in mappings(resources["clusters"])
+            if item["name"] == "registry"
+        )
+        health = mapping(configuration_at(registry, "health_checks", 0))
+        self.assertEqual(health["no_traffic_interval"], "3s")
+        self.assertEqual(health["no_traffic_healthy_interval"], "60s")
+        self.assertEqual(health["grpc_health_check"], {})
+        self.assertEqual(
+            configuration_at(
+                registry, "common_lb_config", "healthy_panic_threshold", "value"
+            ),
+            0,
+        )
+
     def test_sso_jwks_are_fetched_from_a_pinned_tls_upstream(self) -> None:
         config = load_yaml(ROOT / "local.yaml")
         resources = mapping(config["static_resources"])
