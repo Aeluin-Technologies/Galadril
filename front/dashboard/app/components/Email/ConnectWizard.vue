@@ -1,13 +1,7 @@
 <script setup lang="ts">
 import { CheckIcon } from "@heroicons/vue/20/solid";
 import type { EmailConfig, EmailDiscoveryResult } from "~/utils/email";
-import {
-  parseDiscovery,
-  mailHost,
-  validMailHost,
-  parseSmtpPort,
-  emailSmtpOptions,
-} from "~/utils/email";
+import { parseDiscovery, mailHost, validMailHost } from "~/utils/email";
 const open = defineModel<boolean>("open", { default: false });
 const props = defineProps<{ providers: string[] }>();
 const emit = defineEmits<{
@@ -20,9 +14,7 @@ const phase = ref<"address" | "servers" | "credentials">("address");
 const address = ref(""),
   username = ref(""),
   password = ref("");
-const imap = ref(""),
-  smtp = ref(""),
-  port = ref("465");
+const imap = ref("");
 const result = shallowRef<EmailDiscoveryResult>();
 const busy = ref(false),
   error = ref(""),
@@ -50,10 +42,8 @@ function reset() {
     username.value =
     password.value =
     imap.value =
-    smtp.value =
     error.value =
       "";
-  port.value = "465";
   result.value = undefined;
   manualPassword.value = false;
   manualServers.value = false;
@@ -81,7 +71,7 @@ async function discover() {
   busy.value = true;
   error.value = "";
   result.value = undefined;
-  imap.value = smtp.value = password.value = "";
+  imap.value = password.value = "";
   manualPassword.value = false;
   manualServers.value = false;
   const domain = address.value.trim().split("@").pop() ?? "";
@@ -92,15 +82,13 @@ async function discover() {
     if (own !== epoch) return;
     result.value = found;
     imap.value = found.imap[0]?.host ?? "";
-    smtp.value = found.smtp[0]?.host ?? "";
-    port.value = String(found.smtp[0]?.port ?? 465);
     username.value =
       found.username === "manual"
         ? ""
         : found.username === "local_part"
           ? (address.value.split("@")[0] ?? "")
           : address.value.trim();
-    phase.value = imap.value && smtp.value ? "credentials" : "servers";
+    phase.value = imap.value ? "credentials" : "servers";
   } catch {
     if (own !== epoch) return;
     phase.value = "servers";
@@ -114,10 +102,7 @@ async function next() {
   if (busy.value) return;
   if (phase.value === "address") return discover();
   if (phase.value === "servers") {
-    if (
-      (imap.value.trim() && !validMailHost(imap.value)) ||
-      !validMailHost(smtp.value)
-    ) {
+    if (!validMailHost(imap.value)) {
       error.value = t("email.wizard.invalidServers");
       return;
     }
@@ -128,14 +113,11 @@ async function next() {
       await api.operation({
         operation: "validate_servers",
         servers: {
-          imap_host: imap.value.trim() ? mailHost(imap.value) : "",
-          smtp_host: mailHost(smtp.value),
-          smtp_port: Number(port.value),
+          imap_host: mailHost(imap.value),
         },
       });
       if (own !== epoch) return;
-      imap.value = imap.value.trim() ? mailHost(imap.value) : "";
-      smtp.value = mailHost(smtp.value);
+      imap.value = mailHost(imap.value);
       phase.value = "credentials";
       manualServers.value = true;
       manualPassword.value = true;
@@ -154,13 +136,11 @@ async function next() {
   const own = epoch;
   busy.value = true;
   error.value = "";
-  const config: EmailConfig = {
+  const config: Omit<EmailConfig, "smtp_host" | "smtp_port"> = {
     name: address.value.trim(),
     address: address.value.trim(),
     imap_host: imap.value.trim(),
     imap_port: 993,
-    smtp_host: smtp.value.trim(),
-    smtp_port: parseSmtpPort(Number(port.value)),
     folders: ["INBOX"],
     enabled: true,
     ingest: false,
@@ -271,21 +251,9 @@ async function next() {
           <UiInput
             v-model="imap"
             :label="$t('email.imapServer')"
-            :help="$t('email.optionalImap')"
-            :disabled="busy"
-            autocomplete="off"
-          />
-          <UiInput
-            v-model="smtp"
-            :label="$t('email.smtpServer')"
             :disabled="busy"
             autocomplete="off"
             required
-          />
-          <UiSelect
-            v-model="port"
-            :label="$t('email.smtpSecurity')"
-            :options="emailSmtpOptions"
           />
         </template>
         <template v-else>
@@ -327,7 +295,7 @@ async function next() {
             />
           </template>
           <p class="text-sm text-muted">
-            {{ $t(imap ? "email.wizard.defaults" : "email.sendingOnlyHelp") }}
+            {{ $t("email.wizard.defaults") }}
           </p>
         </template>
       </template>

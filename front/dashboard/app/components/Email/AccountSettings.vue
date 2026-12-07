@@ -13,7 +13,13 @@ import {
 } from "~/utils/email";
 const props = defineProps<{ account: EmailAccount; busy: boolean }>();
 const emit = defineEmits<{ action: [action: EmailAccountAction] }>();
-const { t } = useI18n();
+const { t, d } = useI18n();
+const lastSync = computed(() => {
+  const timestamp = new Date(props.account.last_sync * 1000);
+  return props.account.last_sync > 0 && Number.isFinite(timestamp.getTime())
+    ? timestamp
+    : undefined;
+});
 const serverActions = computed<MenuItem[]>(() =>
   emailAccountActions(props.account.rights, "servers").map((id) => ({
     id,
@@ -49,12 +55,6 @@ function serverAction(id: string) {
           {{ account.config.imap_host }}:{{ account.config.imap_port }}
         </dd>
       </div>
-      <div>
-        <dt class="text-sm text-muted">{{ $t("email.smtpServer") }}</dt>
-        <dd class="mt-1 break-all">
-          {{ account.config.smtp_host }}:{{ account.config.smtp_port }}
-        </dd>
-      </div>
     </dl>
   </UiCard>
   <UiCard
@@ -78,6 +78,24 @@ function serverAction(id: string) {
       <div>
         <dt class="text-sm text-muted">{{ $t("email.pollSeconds") }}</dt>
         <dd class="mt-1">{{ account.config.poll_seconds }}</dd>
+      </div>
+      <div>
+        <dt class="text-sm text-muted">{{ $t("email.ingestionStatus") }}</dt>
+        <dd class="mt-1">
+          {{
+            $t(
+              account.config.ingest
+                ? "email.ingestionEnabled"
+                : "email.ingestionDisabled",
+            )
+          }}
+        </dd>
+      </div>
+      <div v-if="lastSync">
+        <dt class="text-sm text-muted">{{ $t("email.lastSync") }}</dt>
+        <dd class="mt-1">
+          <time :datetime="lastSync.toISOString()">{{ d(lastSync) }}</time>
+        </dd>
       </div>
     </dl>
   </UiCard>

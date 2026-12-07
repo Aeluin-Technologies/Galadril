@@ -4,14 +4,13 @@ import { parseDiscovery } from "~/utils/email";
 
 const props = defineProps<{ initialDomain: string; disabled: boolean }>();
 const emit = defineEmits<{
-  apply: [imap: EmailEndpoint | undefined, smtp: EmailEndpoint | undefined];
+  apply: [imap: EmailEndpoint];
 }>();
 const { t } = useI18n();
 const api = useEmailApi();
 const domain = ref(props.initialDomain);
 const result = shallowRef<EmailDiscoveryResult>();
-const imap = ref(""),
-  smtp = ref("");
+const imap = ref("");
 const loading = ref(false),
   error = ref(""),
   applied = ref(false);
@@ -46,9 +45,6 @@ async function discover() {
     result.value = response;
     requested = value;
     imap.value = response.imap[0]?.host ?? "";
-    smtp.value = response.smtp[0]
-      ? `${response.smtp[0].host}:${response.smtp[0].port}`
-      : "";
   } catch {
     if (own === epoch) error.value = t("email.discovery.error");
   } finally {
@@ -59,11 +55,8 @@ async function discover() {
 function apply() {
   if (!result.value || loading.value || props.disabled) return;
   const incoming = result.value.imap.find((item) => item.host === imap.value);
-  const outgoing = result.value.smtp.find(
-    (item) => `${item.host}:${item.port}` === smtp.value,
-  );
-  if (!incoming && !outgoing) return;
-  emit("apply", incoming, outgoing);
+  if (!incoming) return;
+  emit("apply", incoming);
   applied.value = true;
 }
 </script>
@@ -115,24 +108,9 @@ function apply() {
         <p v-else role="status" class="text-sm text-muted">
           {{ $t(`email.discovery.imapStatus.${result.imap_status}`) }}
         </p>
-        <UiSelect
-          v-if="result.smtp.length"
-          v-model="smtp"
-          :label="$t('email.discovery.smtp')"
-          :disabled="disabled || loading"
-          :options="
-            result.smtp.map((item) => ({
-              value: `${item.host}:${item.port}`,
-              label: `${item.host} · ${item.security === 'tls' ? 'TLS' : 'STARTTLS'} (${item.port})`,
-            }))
-          "
-        />
-        <p v-else role="status" class="text-sm text-muted">
-          {{ $t(`email.discovery.smtpStatus.${result.smtp_status}`) }}
-        </p>
       </div>
       <UiButton
-        v-if="result.imap.length || result.smtp.length"
+        v-if="result.imap.length"
         type="button"
         variant="secondary"
         :disabled="disabled || loading"

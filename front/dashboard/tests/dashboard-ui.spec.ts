@@ -2809,7 +2809,7 @@ test("completed questions remain inside the response and outside copied text", a
   await expect(copy).toBeVisible();
 });
 
-test("Pengolo sends two files only after the user approves the email", async ({
+test("Pengolo renders incoming draft activity without enabling mail actions", async ({
   page,
 }) => {
   const id = "d".repeat(32);
@@ -2838,68 +2838,26 @@ test("Pengolo sends two files only after the user approves the email", async ({
       ],
     },
   });
-  const mutations: string[] = [];
+  const operations: string[] = [];
   await page.route("**/graphql", async (route) => {
     const payload = graphQL(route.request().postDataJSON());
     if (!payload.query.includes("mutation Email")) return route.fallback();
-    const request = parseObject(payload.variables.request);
-    const respond = (emailOperation: unknown) =>
-      route.fulfill({ json: { data: { emailOperation } } });
-    if (request.operation === "proposal_status")
-      return respond({ status: "new" });
-    if (request.operation === "tracking_status") return respond({});
-    if (request.operation === "accounts") {
-      return respond([
-        {
-          id: "e".repeat(32),
-          revision: 1,
-          rights: ["use", "read", "approve", "send"],
-          has_credentials: true,
-          sync_status: "ok",
-          last_sync: 0,
-          config: {
-            name: "Test mail",
-            address: "sender@example.org",
-            imap_port: 993,
-            smtp_host: "smtp.example.org",
-            smtp_port: 465,
-            folders: ["INBOX"],
-            enabled: true,
-            ingest: false,
-            poll_seconds: 300,
-          },
-        },
-      ]);
-    }
-    if (request.operation === "draft")
-      return route.fulfill({ json: { errors: [{ message: "Not found" }] } });
-    mutations.push(text(request.operation));
-    if (request.operation === "save_draft") {
-      expect(record(request.content).attachments).toEqual([
-        { name: "memoire.txt", content_type: "text/plain", content: "T25l" },
-        { name: "bordereau.txt", content_type: "text/plain", content: "VHdv" },
-      ]);
-      return respond({ revision: 1 });
-    }
-    return respond({});
+    operations.push(text(parseObject(payload.variables.request).operation));
+    return route.fulfill({
+      json: { errors: [{ message: "Mail action unavailable" }] },
+    });
   });
   await page.goto("/pengolo/" + chatFixtureId);
   await expect(
     page.locator(".p-thinking > summary .p-agent-typing i"),
   ).toHaveCount(3);
-  const attachments = page.getByLabel("Attachments", { exact: true });
-  await attachments.setInputFiles([
-    { name: "memoire.txt", mimeType: "text/plain", buffer: Buffer.from("One") },
-    {
-      name: "bordereau.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("Two"),
-    },
-  ]);
-  await expect(page.getByText("bordereau.txt", { exact: true })).toBeVisible();
-  expect(mutations).toEqual([]);
-  await page.getByRole("button", { name: "Send email", exact: true }).click();
-  await expect.poll(() => mutations).toEqual(["save_draft", "approve", "send"]);
+  await expect(page.getByText(proposal.subject, { exact: true })).toBeVisible();
+  await expect(page.getByText(proposal.body, { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Attachments", { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Send email", exact: true }),
+  ).toHaveCount(0);
+  expect(operations).toEqual([]);
 });
 
 test("library discovery attaches only the document cited in the final response", async ({

@@ -2,6 +2,9 @@
 import { emailRights, rows, object, text, texts } from "~/utils/email";
 import type { EmailAccount, EmailRight } from "~/utils/email";
 const props = defineProps<{ account: EmailAccount }>();
+const connectionRights = emailRights.filter(
+  (right) => right !== "send" && right !== "approve" && right !== "automate",
+);
 const api = useEmailApi();
 const { t } = useI18n();
 const open = defineModel<boolean>("open", { default: false });
@@ -79,13 +82,16 @@ onDeactivated(() => {
           variant="ghost"
           @click="
             user = grant.user;
-            selected = emailRights.filter((right) =>
+            selected = connectionRights.filter((right) =>
               grant.rights.includes(right),
             );
           "
           >{{ grant.user }}</UiButton
         ><span class="text-xs text-muted">{{
-          grant.rights.map((right) => $t(`email.rights.${right}`)).join(", ")
+          connectionRights
+            .filter((right) => grant.rights.includes(right))
+            .map((right) => $t(`email.rights.${right}`))
+            .join(", ")
         }}</span>
       </div>
       <form
@@ -102,7 +108,7 @@ onDeactivated(() => {
         />
         <div class="grid gap-3 sm:grid-cols-2">
           <UiCheckbox
-            v-for="right in emailRights"
+            v-for="right in connectionRights"
             :key="right"
             :model-value="selected.includes(right)"
             :label="$t(`email.rights.${right}`)"
