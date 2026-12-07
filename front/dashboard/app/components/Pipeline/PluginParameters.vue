@@ -60,13 +60,25 @@ const schemas = [
   "video",
 ];
 const schemaOptions = computed(() => {
-  const options = schemas.map((name) => ({
+  const builtins = schemas.map((name) => ({
     value: `schemas/avro/${name}.avsc`,
     label: t(`pipeline.schemas.${name}`),
   }));
+  const declared = fields.value.find(
+    (field) => field.key === "schema_path",
+  )?.options;
+  const options = declared
+    ? declared.map((value) => ({
+        value,
+        label:
+          builtins.find((option) => option.value === value)?.label ?? value,
+      }))
+    : builtins;
   const stored = values.value.schema_path;
   if (typeof stored !== "string" || !stored) return options;
-  const name = schemas.find((item) => stored === `${item}.avsc`);
+  const name = declared
+    ? undefined
+    : schemas.find((item) => stored === `${item}.avsc`);
   if (name)
     return options.map((item) =>
       item.value.endsWith(`/${name}.avsc`) ? { ...item, value: stored } : item,

@@ -696,11 +696,14 @@ test("the model picker finds installed algorithms by purpose and refuses stale v
   page,
 }, testInfo) => {
   let stale = false;
+  let publishedSource: Definition["sources"][number] | undefined;
   let composedStep: Definition["pipeline"][number] | undefined;
+  const firstSchema = "schemas/avro/signalprobe/v1.avsc";
+  const secondSchema = "schemas/avro/signalprobe/v2.avsc";
   const capability = {
-    id: "fixture.algorithm.count",
-    pluginId: "fixture",
-    pluginVersion: "1.0.0",
+    id: "signalprobe.algorithm.count",
+    pluginId: "signalprobe",
+    pluginVersion: "7.2.1",
     origin: "PLUGIN",
     execution: "REGISTERED",
     kind: "ALGORITHM",
@@ -717,6 +720,27 @@ test("the model picker finds installed algorithms by purpose and refuses stale v
       additionalProperties: false,
     }),
     compatibility: { allowedModels: [], requires: [] },
+  };
+  const source = {
+    ...capability,
+    id: "signalprobe.input.events",
+    kind: "INPUT",
+    name: "Read telemetry events",
+    description: "Read events from the registered telemetry source.",
+    stepType: "source",
+    parametersSchemaJson: JSON.stringify({
+      type: "object",
+      properties: {
+        schema_path: {
+          type: "string",
+          title: "Event schema",
+          enum: [firstSchema, secondSchema],
+          default: firstSchema,
+        },
+      },
+      required: ["schema_path"],
+      additionalProperties: false,
+    }),
   };
   await page.route("**/auth/session", (route) =>
     route.fulfill({
@@ -742,7 +766,8 @@ test("the model picker finds installed algorithms by purpose and refuses stale v
           data: {
             pipelineCapabilities: {
               capabilities: [
-                { ...capability, pluginVersion: stale ? "2.0.0" : "1.0.0" },
+                ...(stale ? [] : [source]),
+                { ...capability, pluginVersion: stale ? "7.3.0" : "7.2.1" },
               ],
             },
           },
@@ -751,6 +776,9 @@ test("the model picker finds installed algorithms by purpose and refuses stale v
     if (body.query.includes("pipelineComposition")) {
       const definition = parseDefinition(body.variables.definition);
       composedStep = definition.pipeline[0];
+      publishedSource = definition.sources.find(
+        (entry) => entry.capability_id === source.id,
+      );
       return route.fulfill({
         json: {
           data: {
@@ -779,6 +807,45 @@ test("the model picker finds installed algorithms by purpose and refuses stale v
   );
   await page.goto("/pipeline/new");
   await page.getByRole("button", { name: "Add a block", exact: true }).click();
+  await page.getByRole("menuitem", { name: /Installed plugins/ }).click();
+  const pluginPicker = page.getByRole("dialog", {
+    name: "Installed plugin blocks",
+  });
+  await pluginPicker
+    .getByRole("combobox", { name: "Plugin", exact: true })
+    .click();
+  await page.getByRole("option", { name: "signalprobe", exact: true }).click();
+  await pluginPicker
+    .getByRole("combobox", { name: "Plugin block", exact: true })
+    .click();
+  await page
+    .getByRole("option", { name: "Read telemetry events · signalprobe 7.2.1" })
+    .click();
+  await pluginPicker
+    .getByRole("button", { name: "Add block", exact: true })
+    .click();
+  await page
+    .locator('[data-step-kind="source"]')
+    .filter({ hasText: "Read telemetry events" })
+    .getByRole("button", { name: "Configure block" })
+    .click();
+  const settings = page.getByRole("region", { name: "Configure block" });
+  await settings
+    .getByRole("combobox", { name: "Input format", exact: true })
+    .click();
+  await expect(
+    page.getByRole("option", { name: "Plain text", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("option", { name: secondSchema, exact: true }).click();
+  await settings.getByRole("button", { name: "Apply changes" }).click();
+  await expect
+    .poll(() => publishedSource)
+    .toMatchObject({
+      capability_id: source.id,
+      capability_version: "7.2.1",
+      schema_path: secondSchema,
+    });
+  await page.getByRole("button", { name: "Add a block", exact: true }).click();
   await page.getByRole("menuitem", { name: /^Model/ }).click();
   const picker = page.getByRole("dialog", {
     name: "Choose a model or algorithm",
@@ -792,7 +859,6 @@ test("the model picker finds installed algorithms by purpose and refuses stale v
   await picker.getByRole("button", { name: "Add block", exact: true }).click();
   const node = page.locator('[data-step-kind="algorithm"]');
   await node.getByRole("button", { name: "Configure block" }).click();
-  const settings = page.getByRole("region", { name: "Configure block" });
   await settings.getByRole("combobox", { name: "Incoming block" }).click();
   await page.getByRole("option", { name: "input", exact: true }).click();
   await settings.getByRole("spinbutton", { name: "Record limit" }).fill("7");
@@ -819,7 +885,7 @@ test("the model picker finds installed algorithms by purpose and refuses stale v
     .poll(() => composedStep)
     .toMatchObject({
       capability_id: capability.id,
-      capability_version: "1.0.0",
+      capability_version: "7.2.1",
       params: { limit: 7 },
     });
   stale = true;
@@ -828,6 +894,9 @@ test("the model picker finds installed algorithms by purpose and refuses stale v
   await expect(
     settings.getByRole("button", { name: "Apply changes" }),
   ).toBeDisabled();
+  await expect
+    .poll(() => publishedSource)
+    .toMatchObject({ capability_version: "7.2.1", schema_path: secondSchema });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({
     path: testInfo.outputPath("plugin-narrow.png"),
