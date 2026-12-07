@@ -162,22 +162,26 @@ impl IngestionServicePort for IngestionService {
 }
 
 impl IngestionService {
-    async fn ingest(&self, event: FileEvent) -> Result<()> {
+    async fn ingest(&self, mut event: FileEvent) -> Result<()> {
         crate::telemetry::record_current_trace_identifiers();
         let trace = crate::telemetry::current_trace_metadata();
+        let metadata = self
+            .storage
+            .object_metadata(&event.bucket, &event.key)
+            .await
+            .with_context(|| {
+                format!(
+                    "Failed to inspect finalized object s3://{}/{}",
+                    event.bucket, event.key
+                )
+            })?;
+        let hints = &metadata.authorization;
+        let tenant = hints
+            .require_trusted_ingestion(&event.key)
+            .context("Untrusted or invalid ingestion delegation")?;
+        metadata.bind_event(&mut event)?;
         let bucket = &event.bucket;
         let key = &event.key;
-        let hints = self.storage.authz_hints(bucket, key).await.with_context(
-            || {
-                format!(
-                    "Failed to retrieve authz hints for s3://{bucket}/{key}"
-                )
-            },
-        )?;
-
-        let tenant = hints
-            .require_trusted_ingestion(key)
-            .context("Untrusted or invalid ingestion delegation")?;
         tracing::info!(
             event.name = "security.context.accepted",
             tenant_id = tenant,
@@ -227,9 +231,14 @@ impl IngestionService {
             .iter()
             .any(|route| parser::requires_content(&route.parser))
         {
-            self.storage.download_file(key).await.with_context(|| {
-                format!("Data payload missing or inaccessible for {key}")
-            })?
+            self.storage
+                .download_file(key, &event.e_tag)
+                .await
+                .with_context(|| {
+                    format!(
+                        "Expected object version is inaccessible for {key}"
+                    )
+                })?
         } else {
             bytes::Bytes::new()
         };
@@ -256,7 +265,7 @@ impl IngestionService {
                 .with_context(|| {
                     format!("Observation validation failed for {key}")
                 })?;
-                Self::inject_authz(record, &hints).context(
+                Self::inject_authz(record, hints).context(
                     "Failed to inject trusted authorization context",
                 )?;
 

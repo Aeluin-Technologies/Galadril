@@ -9,7 +9,7 @@ use intake::application::router::PipelineRouter;
 use intake::domain::models::FileEvent;
 use intake::domain::ports::{
     AuthzHints, BlobStorage, EventProducer, IngestionServicePort,
-    PipelineCatalog, PipelineIdentity, PublishedPipeline,
+    ObjectMetadata, PipelineCatalog, PipelineIdentity, PublishedPipeline,
 };
 use mockall::mock;
 use serde_json::{Value, json};
@@ -20,8 +20,8 @@ mock! {
 
     #[async_trait]
     impl BlobStorage for BlobStorageMock {
-        async fn download_file(&self, key: &str) -> Result<Bytes>;
-        async fn authz_hints(&self, bucket: &str, key: &str) -> Result<AuthzHints>;
+        async fn download_file(&self, key: &str, e_tag: &str) -> Result<Bytes>;
+        async fn object_metadata(&self, bucket: &str, key: &str) -> Result<ObjectMetadata>;
     }
 }
 
@@ -92,68 +92,80 @@ async fn test_intake_pipeline_e2e_lifecycle() {
     let catalog = Box::new(Catalog(pipeline_json_data));
 
     storage_mock
-        .expect_authz_hints()
+        .expect_object_metadata()
         .with(
             mockall::predicate::eq("galadril-bronze"),
             mockall::predicate::eq("tenant-alpha/finance/october_tx.csv"),
         )
         .times(1)
         .returning(|_, _| {
-            Ok(AuthzHints {
-                tenant: Some("tenant-alpha".to_string()),
-                viewers: vec!["finance-auditors".to_string()],
-                owner: Some("finance-manager".to_string()),
-                source_principal: Some("service:gateway".to_string()),
-                permission: Some("ingest".to_string()),
-                resource: Some(
-                    "raw:tenant-alpha/finance/october_tx.csv".to_string(),
-                ),
-                authentication_provenance: Some(
-                    "https://issuer.example".to_string(),
-                ),
-                delegation_id: Some("delegation-test".to_string()),
-                gol_admission: Some("gateway-admission".to_owned()),
+            Ok(ObjectMetadata {
+                e_tag: "csv-etag".to_owned(),
+                content_type: Some("text/csv".to_owned()),
+                authorization: AuthzHints {
+                    tenant: Some("tenant-alpha".to_string()),
+                    viewers: vec!["finance-auditors".to_string()],
+                    owner: Some("finance-manager".to_string()),
+                    source_principal: Some("service:gateway".to_string()),
+                    permission: Some("ingest".to_string()),
+                    resource: Some(
+                        "raw:tenant-alpha/finance/october_tx.csv".to_string(),
+                    ),
+                    authentication_provenance: Some(
+                        "https://issuer.example".to_string(),
+                    ),
+                    delegation_id: Some("delegation-test".to_string()),
+                    gol_admission: Some("gateway-admission".to_owned()),
+                },
             })
         });
 
     storage_mock
-        .expect_authz_hints()
+        .expect_object_metadata()
         .with(
             mockall::predicate::eq("galadril-bronze"),
             mockall::predicate::eq("tenant-beta/identity/audit.json"),
         )
         .times(1)
         .returning(|_, _| {
-            Ok(AuthzHints {
-                tenant: Some("tenant-beta".to_string()),
-                viewers: vec!["security-ops".to_string()],
-                owner: Some("iam-admin".to_string()),
-                source_principal: Some("service:gateway".to_string()),
-                permission: Some("ingest".to_string()),
-                resource: Some(
-                    "raw:tenant-beta/identity/audit.json".to_string(),
-                ),
-                authentication_provenance: Some(
-                    "https://issuer.example".to_string(),
-                ),
-                delegation_id: Some("delegation-test".to_string()),
-                gol_admission: Some("gateway-admission".to_owned()),
+            Ok(ObjectMetadata {
+                e_tag: "json-etag".to_owned(),
+                content_type: Some("application/json".to_owned()),
+                authorization: AuthzHints {
+                    tenant: Some("tenant-beta".to_string()),
+                    viewers: vec!["security-ops".to_string()],
+                    owner: Some("iam-admin".to_string()),
+                    source_principal: Some("service:gateway".to_string()),
+                    permission: Some("ingest".to_string()),
+                    resource: Some(
+                        "raw:tenant-beta/identity/audit.json".to_string(),
+                    ),
+                    authentication_provenance: Some(
+                        "https://issuer.example".to_string(),
+                    ),
+                    delegation_id: Some("delegation-test".to_string()),
+                    gol_admission: Some("gateway-admission".to_owned()),
+                },
             })
         });
 
     storage_mock
         .expect_download_file()
-        .with(mockall::predicate::eq(
-            "tenant-alpha/finance/october_tx.csv",
-        ))
+        .with(
+            mockall::predicate::eq("tenant-alpha/finance/october_tx.csv"),
+            mockall::predicate::eq("csv-etag"),
+        )
         .times(1)
-        .return_once(move |_| Ok(Bytes::from_static(transaction_csv_data)));
+        .return_once(move |_, _| Ok(Bytes::from_static(transaction_csv_data)));
 
     storage_mock
         .expect_download_file()
-        .with(mockall::predicate::eq("tenant-beta/identity/audit.json"))
+        .with(
+            mockall::predicate::eq("tenant-beta/identity/audit.json"),
+            mockall::predicate::eq("json-etag"),
+        )
         .times(1)
-        .return_once(move |_| Ok(Bytes::from_static(identity_json_data)));
+        .return_once(move |_, _| Ok(Bytes::from_static(identity_json_data)));
 
     producer_mock
         .expect_publish()
@@ -317,26 +329,41 @@ async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
     }
 
     let mut storage = MockBlobStorageMock::new();
-    storage.expect_authz_hints().times(2).returning(|_, key| {
-        Ok(AuthzHints {
-            tenant: Some("tenant-a".to_owned()),
-            viewers: Vec::new(),
-            owner: Some("device-operator".to_owned()),
-            source_principal: Some("service:gateway".to_owned()),
-            permission: Some("ingest".to_owned()),
-            resource: Some(format!("raw:{key}")),
-            authentication_provenance: Some(
-                "https://issuer.example".to_owned(),
-            ),
-            delegation_id: Some("device-source-delegation".to_owned()),
-            gol_admission: Some("device-source-admission".to_owned()),
-        })
-    });
+    storage
+        .expect_object_metadata()
+        .times(4)
+        .returning(|_, key| {
+            let content_type = match key {
+                ATTACHMENT => Some("application/octet-stream".to_owned()),
+                TRIGGER => Some("application/json".to_owned()),
+                _ => None,
+            };
+            Ok(ObjectMetadata {
+                e_tag: "\"immutable-device-object\"".to_owned(),
+                content_type,
+                authorization: AuthzHints {
+                    tenant: Some("tenant-a".to_owned()),
+                    viewers: Vec::new(),
+                    owner: Some("device-operator".to_owned()),
+                    source_principal: Some("service:gateway".to_owned()),
+                    permission: Some("ingest".to_owned()),
+                    resource: Some(format!("raw:{key}")),
+                    authentication_provenance: Some(
+                        "https://issuer.example".to_owned(),
+                    ),
+                    delegation_id: Some("device-source-delegation".to_owned()),
+                    gol_admission: Some("device-source-admission".to_owned()),
+                },
+            })
+        });
     storage
         .expect_download_file()
-        .with(mockall::predicate::eq(TRIGGER))
+        .with(
+            mockall::predicate::eq(TRIGGER),
+            mockall::predicate::eq("\"immutable-device-object\""),
+        )
         .times(1)
-        .returning(|_| Ok(Bytes::from_static(br#"{"reading":18}"#)));
+        .returning(|_, _| Ok(Bytes::from_static(br#"{"reading":18}"#)));
 
     let mut producer = MockEventProducerMock::new();
     producer
@@ -368,10 +395,21 @@ async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
         received_at: Utc::now(),
     };
 
-    let attachment = service
-        .process(event(ATTACHMENT, "application/octet-stream"))
-        .await;
-    service.process(event(TRIGGER, "application/json")).await?;
-    attachment?;
+    service
+        .process(event(ATTACHMENT, "application/json"))
+        .await?;
+    let mut stale = event(TRIGGER, "application/json");
+    stale.e_tag = "older-storage-version".to_owned();
+    assert!(service.process(stale).await.is_err());
+    assert!(
+        service
+            .process(event(
+                "tenant-a/raw/device-events/unknown.json",
+                "application/json"
+            ))
+            .await
+            .is_err()
+    );
+    service.process(event(TRIGGER, "")).await?;
     Ok(())
 }

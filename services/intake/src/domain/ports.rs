@@ -265,16 +265,54 @@ impl AuthzHints {
     }
 }
 
+/// Gateway-authenticated facts obtained from one immutable object head.
+pub struct ObjectMetadata {
+    /// Gateway authorization attached during raw object finalization.
+    pub authorization: AuthzHints,
+    /// Storage HTTP validator for the finalized object bytes.
+    pub e_tag: String,
+    /// Content type of the finalized object, when available.
+    pub content_type: Option<String>,
+}
+
+impl ObjectMetadata {
+    /// Binds event routing and lineage to the finalized object version.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a missing storage validator or a conflicting reported version.
+    pub fn bind_event(&self, event: &mut FileEvent) -> Result<()> {
+        let actual = self.e_tag.trim_matches('"');
+        let reported = event.e_tag.trim_matches('"');
+        ensure!(
+            !actual.is_empty() &&
+                actual.len() <= 256 &&
+                actual.bytes().all(|byte| {
+                    byte.is_ascii_graphic() &&
+                        !matches!(byte, b'"' | b',' | b'*')
+                }) &&
+                (reported.is_empty() || reported == actual),
+            "Storage notification and finalized object versions disagree"
+        );
+        event.e_tag.clone_from(&self.e_tag);
+        event.content_type = self.content_type.clone().unwrap_or_default();
+        Ok(())
+    }
+}
+
 /// Driven port for remote binary interactions.
 #[async_trait]
 pub trait BlobStorage: Send + Sync {
     /// Reads the raw object bytes after admission; adapters must bound the
-    /// payload size.
-    async fn download_file(&self, key: &str) -> Result<Bytes>;
+    /// payload size and require the exact validated ETag.
+    async fn download_file(&self, key: &str, e_tag: &str) -> Result<Bytes>;
 
-    /// Queries associated ownership and reader tags.
-    async fn authz_hints(&self, bucket: &str, key: &str)
-    -> Result<AuthzHints>;
+    /// Queries the finalized version, content type and Gateway authorization.
+    async fn object_metadata(
+        &self,
+        bucket: &str,
+        key: &str,
+    ) -> Result<ObjectMetadata>;
 }
 
 #[cfg(test)]

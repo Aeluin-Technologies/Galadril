@@ -149,19 +149,32 @@ impl PipelineRouter {
             .map(|(group, _)| group);
         let media_type =
             content_type.split(';').next().unwrap_or_default().trim();
+        let media_type = valid_media_type(media_type).then_some(media_type);
 
         for rule in &rules.rules {
-            if rule
+            if !rule
                 .group_id
                 .as_deref()
-                .is_none_or(|expected| Some(expected) == group) &&
-                (rule.content_types.is_empty() ||
-                    rule.content_types.iter().any(|expected| {
-                        expected.eq_ignore_ascii_case(media_type)
-                    })) &&
-                rule.regex.is_match(s3_key) &&
-                !matches.contains(&&rule.route)
+                .is_none_or(|expected| Some(expected) == group) ||
+                !rule.regex.is_match(s3_key)
             {
+                continue;
+            }
+            if !rule.content_types.is_empty() {
+                let media_type = media_type.ok_or_else(|| {
+                    anyhow!(
+                        "Finalized object media type is required for routing"
+                    )
+                })?;
+                if !rule
+                    .content_types
+                    .iter()
+                    .any(|expected| expected.eq_ignore_ascii_case(media_type))
+                {
+                    continue;
+                }
+            }
+            if !matches.contains(&&rule.route) {
                 matches.push(&rule.route);
             }
         }
@@ -228,12 +241,10 @@ impl PipelineRouter {
                                 byte == b'-'
                         })
                 }) || source.content_types.len() > 16 ||
-                    source.content_types.iter().any(|value| {
-                        value.len() > 128 ||
-                            !value.contains('/') ||
-                            value.contains(';') ||
-                            value.chars().any(char::is_whitespace)
-                    })
+                    source
+                        .content_types
+                        .iter()
+                        .any(|value| !valid_media_type(value))
                 {
                     bail!("Invalid source ingestion filters");
                 }
@@ -280,6 +291,20 @@ impl PipelineRouter {
             rules: compiled_rules,
         })))
     }
+}
+
+fn valid_media_type(media_type: &str) -> bool {
+    let token = |value: &str| {
+        !value.is_empty() &&
+            value.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() ||
+                    b"!#$%&'*+-.^_`|~".contains(&byte)
+            })
+    };
+    media_type.len() <= 128 &&
+        media_type
+            .split_once('/')
+            .is_some_and(|(kind, subtype)| token(kind) && token(subtype))
 }
 
 #[cfg(test)]
@@ -475,6 +500,33 @@ mod tests {
                 .await
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unknown_media_type_cannot_rule_out_a_matching_source()
+    -> Result<()> {
+        let router = PipelineRouter::new(Box::new(MailCatalog), 10);
+        assert!(
+            router
+                .resolve_event_routes(
+                    "tenant_a",
+                    "tenant_a/raw/email/message.txt",
+                    "",
+                )
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            router
+                .resolve_event_routes(
+                    "tenant_a",
+                    "tenant_a/raw/unrelated/message.txt",
+                    "",
+                )
+                .await?,
+            EventRoutes::NoMatch
+        ));
         Ok(())
     }
 

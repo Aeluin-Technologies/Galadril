@@ -14,7 +14,7 @@ pub struct FileEvent {
     pub size: i64,
     /// Storage-provided immutable object fingerprint.
     pub e_tag: String,
-    /// Notification media type.
+    /// Media type replaced by the finalized storage fact before routing.
     pub content_type: String,
     /// Original object-store event verb used for lineage replay.
     pub event_name: String,
