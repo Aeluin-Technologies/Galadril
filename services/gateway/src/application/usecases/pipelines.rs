@@ -625,18 +625,32 @@ impl PipelineService {
             .verify_user(tenant_id, user_id)
             .await
             .map_err(|_| DiscoveryError::Forbidden)?;
-        if let Some(runtime) = &self.runtime_catalog {
-            return runtime
+        let mut catalog = if let Some(runtime) = &self.runtime_catalog {
+            runtime
                 .pipeline_capabilities()
                 .await
-                .map_err(|_| DiscoveryError::Unavailable);
+                .map_err(|_| DiscoveryError::Unavailable)?
+        } else {
+            match self.catalog.as_deref() {
+                Some(catalog) => catalog.clone(),
+                None => builtin_catalog()
+                    .cloned()
+                    .map_err(|_| DiscoveryError::Unavailable)?,
+            }
+        };
+
+        if let Some(authority) = &self.executable_catalog {
+            let available = authority
+                .available_versions(tenant_id)
+                .await
+                .map_err(|_| DiscoveryError::Unavailable)?;
+            catalog.capabilities.retain(|item| {
+                available.get(&item.id).is_some_and(|versions| {
+                    versions.contains(&item.plugin_version)
+                })
+            });
         }
-        match self.catalog.as_deref() {
-            Some(catalog) => Ok(catalog.clone()),
-            None => builtin_catalog()
-                .cloned()
-                .map_err(|_| DiscoveryError::Unavailable),
-        }
+        Ok(catalog)
     }
 
     /// Starts audit before applying identity, SpiceDB, and Cedar checks.
@@ -1480,6 +1494,92 @@ mod tests {
                 ensure!(matches!(result, Err(DiscoveryError::Forbidden)));
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn capabilities_catalog_intersects_exact_live_tenant_versions()
+    -> Result<()> {
+        use crate::application::usecases::executable_capabilities::{
+            AvailableExecutableVersions, ExecutableCapability, ExecutableClass,
+        };
+
+        struct DiscoveryAuthority;
+
+        #[async_trait::async_trait]
+        impl ExecutableCapabilityAuthority for DiscoveryAuthority {
+            async fn classify(
+                &self,
+                _: &str,
+                _: ExecutableCapability<'_>,
+            ) -> Result<ExecutableClass> {
+                bail!("The catalog must read the tenant inventory in bulk")
+            }
+
+            async fn available_versions(
+                &self,
+                tenant: &str,
+            ) -> Result<AvailableExecutableVersions> {
+                match tenant {
+                    "tenant_a" => Ok(AvailableExecutableVersions::from([
+                        (
+                            "signalprobe.algorithm.count".into(),
+                            HashSet::from([Some("7.2.1".into())]),
+                        ),
+                        (
+                            "signalprobe.algorithm.normalize".into(),
+                            HashSet::from([Some("7.3.0".into())]),
+                        ),
+                    ])),
+                    "tenant_b" => Ok(AvailableExecutableVersions::new()),
+                    _ => bail!("Authority unavailable"),
+                }
+            }
+        }
+
+        let rows: Vec<_> = ["count", "normalize", "revoked"]
+            .into_iter()
+            .map(|name| serde_json::json!({
+                "id": format!("signalprobe.algorithm.{name}"),
+                "plugin_id": "signalprobe", "plugin_version": "7.2.1",
+                "kind": "algorithm", "targets": ["pipeline"], "step_type": "algorithm",
+                "name": name, "description": "Telemetry transformation",
+                "parameters_schema": {"type": "object"},
+            }))
+            .collect();
+        let catalog = Arc::new(CapabilityCatalog::parse(
+            &serde_json::to_vec(
+                &serde_json::json!({"schema_version": 1, "capabilities": rows}),
+            )?,
+        )?);
+        let (audit, _) = audit();
+        let service = PipelineService::with_catalog(
+            Arc::new(MemoryPipelineStore::default()),
+            identity(true),
+            TestAuthorization::new(AuthorizationDecision::Deny),
+            audit,
+            Some(catalog),
+        )
+        .with_executable_catalog(Arc::new(DiscoveryAuthority));
+
+        let active = service.capabilities("tenant_a", "user_a").await?;
+        let visible: Vec<_> = active
+            .capabilities
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(visible, ["signalprobe.algorithm.count"]);
+        assert!(
+            service
+                .capabilities("tenant_b", "user_a")
+                .await?
+                .capabilities
+                .is_empty()
+        );
+        assert!(matches!(
+            service.capabilities("offline", "user_a").await,
+            Err(DiscoveryError::Unavailable)
+        ));
         Ok(())
     }
 

@@ -1,6 +1,6 @@
 //! Live classification of exact pipeline capabilities by Registry.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -13,6 +13,10 @@ pub(crate) struct ExecutableCapability<'a> {
     pub(crate) id: &'a str,
     pub(crate) version: Option<&'a str>,
 }
+
+/// A tenant's active releases and explicitly permitted unmanaged versions.
+pub(crate) type AvailableExecutableVersions =
+    HashMap<String, HashSet<Option<String>>>;
 
 /// Successful decisions from the live authority. Disabled, unknown, and
 /// rejected releases never produce a classification.
@@ -66,6 +70,14 @@ impl ExecutableClass {
 
 #[async_trait::async_trait]
 pub(crate) trait ExecutableCapabilityAuthority: Send + Sync {
+    /// Returns only versions with an affirmative live discovery decision.
+    async fn available_versions(
+        &self,
+        _tenant: &str,
+    ) -> Result<AvailableExecutableVersions> {
+        anyhow::bail!("Executable capability discovery unavailable")
+    }
+
     /// Classifies the exact reference under the authenticated tenant's current
     /// activation. Errors include inactive, revoked, and
     /// authority-unavailable.
