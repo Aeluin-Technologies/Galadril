@@ -21,13 +21,14 @@ use crate::command_input::CommandInputDigest;
 use crate::gol::{
     AdmittedGolCommand, CheckpointCommand, CommandAdmission, GolError,
     GolExecutionContract, GolHandoff, GolPublicationGate, GolPublishError,
-    GolTransferScope,
+    GolTransferScope, NativeRecoveryRequest,
 };
 use crate::ingress::DispatchError;
 use crate::ledger::{
     Claim, CompletedResult, ExecutionCommand, ExecutionDiagnostic,
     ExecutionLease, ExecutionLedger, FailureDisposition, LeaseDuration,
-    LedgerError, PersistedFailure, ResultWire, VerifiedNativeInput,
+    LedgerError, NativeRecoveryCandidate, PersistedFailure,
+    PreparedNativeRecovery, ResultWire, VerifiedNativeRecovery,
 };
 use crate::publication::{
     Publication, PublicationCatalog, PublicationId, ResourceClass,
@@ -482,6 +483,14 @@ enum Work<'a> {
     Native(&'a NativeBinding),
 }
 
+struct VerifiedNativeWork<'a> {
+    admitted: AdmittedCommand<'a>,
+    transfer: GolTransferScope,
+    binding: &'a NativeBinding,
+    request: NativeRecoveryRequest<'a>,
+    scope: VerifiedNativeRecovery,
+}
+
 impl Work<'_> {
     fn is_fenced(&self) -> bool {
         matches!(self, Self::Scientific { binding, .. } if binding.is_fenced())
@@ -782,14 +791,12 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         } else {
             None
         };
-        let verified_input = if matches!(work, Work::Native(_)) {
+        let native_input = if matches!(work, Work::Native(_)) {
+            let digest = CommandInputDigest::calculate(&command)?;
             self.gate
-                .authorize_native_lookup(
-                    &scope,
-                    checkpoint_command,
-                    CommandInputDigest::calculate(&command)?,
-                )
+                .authorize_native_lookup(&scope, checkpoint_command, digest)
                 .await?
+                .map(|verified| (digest, verified))
         } else {
             self.gate
                 .authorize_lookup(&scope, checkpoint_command)
@@ -812,6 +819,27 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             return self
                 .replay_completed(admitted, scope, checkpoint_command, result)
                 .await;
+        }
+
+        if let (Work::Native(binding), Some((input_digest, verified))) =
+            (&work, native_input)
+        {
+            let capability = binding.preparation_capability();
+            let native = VerifiedNativeWork {
+                admitted,
+                transfer: scope,
+                binding,
+                request: NativeRecoveryRequest {
+                    command: checkpoint_command,
+                    input_digest,
+                    attempt: command.attempt(),
+                    capability,
+                },
+                scope: VerifiedNativeRecovery::from_gateway(
+                    &execution, capability, verified,
+                )?,
+            };
+            return self.handle_verified_native(&execution, native).await;
         }
 
         let gol = if let Some(gol) = scheduled_gol {
@@ -857,25 +885,6 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             },
             Claim::Acquired(lease) => {
                 let delivery = Delivery { admitted, gol };
-                if let (Work::Native(binding), Some(verified)) =
-                    (&work, verified_input)
-                {
-                    let evidence = VerifiedNativeInput::from_verified_gateway(
-                        lease.command(),
-                        delivery.gol.admission(),
-                        binding.preparation_capability(),
-                        verified,
-                    )?;
-                    return self
-                        .execute_verified_native(
-                            &delivery,
-                            lease,
-                            binding,
-                            checkpoint_command,
-                            &evidence,
-                        )
-                        .await;
-                }
                 self.execute_claim(&delivery, lease, work, checkpoint_command)
                     .await
             },
@@ -1018,57 +1027,222 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             .await
     }
 
-    async fn execute_verified_native(
+    async fn handle_verified_native(
         &self,
-        delivery: &Delivery<'_>,
-        lease: ExecutionLease,
-        binding: &NativeBinding,
-        command: CheckpointCommand<'_>,
-        evidence: &VerifiedNativeInput,
+        execution: &ExecutionCommand,
+        native: VerifiedNativeWork<'_>,
     ) -> Result<DeliveryOutcome, WorkerServiceError> {
-        let prepared = self
-            .ledger
-            .prepared_native_completion(&lease, evidence)
-            .await?;
-        let (lease, result, wire, successors) = if let Some(prepared) =
-            prepared
-        {
-            // The input proof binds the Kafka payload, not the flow added
-            // by the original running transfer or metadata observations.
-            if !prepared.same_admission() {
-                return Err(LedgerError::ScopeConflict.into());
-            }
-            let wire = prepared.into_wire();
-            let result =
-                ResultEvent::replay(&delivery.admitted, wire.decode()?)?;
-            let successors = result.successors(&delivery.admitted)?;
-            (lease, result, wire, successors)
-        } else {
-            let lease = self.start_claim_execution(delivery, lease).await?;
-            self.ledger.renew(&lease).await?;
-            let started = Instant::now();
-            let output = binding.execute(delivery.command().payload()).await?;
-            let result = ResultEvent::completed(
-                delivery.command(),
-                started.elapsed(),
-                output,
-            )?;
-            let successors = result.successors(&delivery.admitted)?;
-            let wire = ResultWire::new(result.body())?;
-            self.ledger
-                .stage_native_completion(&lease, &wire, evidence)
-                .await?;
-            (lease, result, wire, successors)
+        let lease = match self.ledger.claim(execution).await? {
+            Claim::InProgress => return Err(WorkerServiceError::InProgress),
+            Claim::Completed(result) => {
+                return self
+                    .replay_completed(
+                        native.admitted,
+                        native.transfer,
+                        native.request.command,
+                        result,
+                    )
+                    .await;
+            },
+            Claim::Failed(failure) => {
+                let admission = self
+                    .resume_native(native.transfer, &native.admitted)
+                    .await?;
+                let delivery = Delivery {
+                    admitted: native.admitted,
+                    gol: admission,
+                };
+                let attempt = u32::try_from(failure.attempt())
+                    .map_err(|_| WorkerServiceError::InvalidRetry)?;
+                self.replay_failure(&delivery, failure, attempt).await?;
+                return Ok(DeliveryOutcome::FailurePublished);
+            },
+            Claim::Acquired(lease) => lease,
         };
+
+        match self
+            .ledger
+            .prepared_native_recovery(&lease, &native.scope)
+            .await?
+        {
+            NativeRecoveryCandidate::Authorized(candidate) => {
+                let result = ResultEvent::replay(
+                    &native.admitted,
+                    candidate.wire().decode()?,
+                )?;
+                let output = native
+                    .binding
+                    .execute(native.admitted.command().payload())
+                    .await?;
+                let expected = result
+                    .body()
+                    .get("output")
+                    .ok_or(WorkerServiceError::InvalidResult)?;
+                if serde_json::to_vec(expected)
+                    .map_err(|_| WorkerServiceError::InvalidResult)?
+                    != serde_json::to_vec(&output)
+                        .map_err(|_| WorkerServiceError::InvalidResult)?
+                {
+                    return Err(WorkerServiceError::InvalidResult);
+                }
+                self.release_native_candidate(
+                    native, lease, candidate, result,
+                )
+                .await?;
+                Ok(DeliveryOutcome::Replayed)
+            },
+            NativeRecoveryCandidate::Legacy { input_bound } => {
+                self.finish_legacy_native(native, lease, input_bound).await
+            },
+            NativeRecoveryCandidate::Missing => {
+                self.execute_native_first(native, lease).await
+            },
+        }
+    }
+
+    async fn resume_native(
+        &self,
+        scope: GolTransferScope,
+        admitted: &AdmittedCommand<'_>,
+    ) -> Result<AdmittedGolCommand, WorkerServiceError> {
+        let command = admitted.command();
+        let proof = command.lineage().ok_or(GolError::Denied)?;
+        Ok(self
+            .gate
+            .authorize_before_claim(
+                scope,
+                CommandAdmission::Lineage {
+                    proof,
+                    command_id: command.event_id(),
+                },
+            )
+            .await?)
+    }
+
+    async fn finish_legacy_native(
+        &self,
+        native: VerifiedNativeWork<'_>,
+        lease: ExecutionLease,
+        input_bound: bool,
+    ) -> Result<DeliveryOutcome, WorkerServiceError> {
+        let gol = self
+            .resume_native(native.transfer, &native.admitted)
+            .await?;
+        let evidence = native.scope.bind_admission(gol.admission())?;
+        let wire = if input_bound {
+            self.ledger
+                .prepared_native_completion(&lease, &evidence)
+                .await?
+                .filter(|candidate| candidate.same_admission())
+                .map(|candidate| candidate.into_wire())
+        } else {
+            self.ledger
+                .prepared_completion(&lease, gol.admission())
+                .await?
+        }
+        .ok_or(LedgerError::ScopeConflict)?;
+        let result = ResultEvent::replay(&native.admitted, wire.decode()?)?;
+        let successors = result.successors(&native.admitted)?;
         let checkpoint = self
             .gate
-            .issue_checkpoint(&delivery.gol, command, wire.digest())
+            .issue_checkpoint(&gol, native.request.command, wire.digest())
+            .await?;
+        if input_bound {
+            self.ledger
+                .complete_native(lease, &wire, checkpoint.as_str(), &evidence)
+                .await?;
+        } else {
+            self.ledger
+                .complete(lease, &wire, checkpoint.as_str())
+                .await?;
+        }
+        let delivery = Delivery {
+            admitted: native.admitted,
+            gol,
+        };
+        self.publish_result(&delivery, result, successors).await?;
+        Ok(DeliveryOutcome::Replayed)
+    }
+
+    async fn execute_native_first(
+        &self,
+        mut native: VerifiedNativeWork<'_>,
+        lease: ExecutionLease,
+    ) -> Result<DeliveryOutcome, WorkerServiceError> {
+        let gol = self
+            .resume_native(native.transfer, &native.admitted)
+            .await?;
+        let contract = GolExecutionContract::from_parameters(
+            native.admitted.step().parameters(),
+        )?;
+        self.gate.authorize_execution(&gol, &contract).await?;
+        self.ledger.renew(&lease).await?;
+        let command = native.admitted.command();
+        let event = lineage_event(command, "running", command.attempt(), None);
+        let authorization = self
+            .gate
+            .publish_native_running(&gol, native.request, || {
+                self.publisher.publish(command.identity(), event)
+            })
+            .await?;
+        let started = Instant::now();
+        let output = native.binding.execute(command.payload()).await?;
+        let result =
+            ResultEvent::completed(command, started.elapsed(), output)?;
+        let candidate = PreparedNativeRecovery {
+            wire: ResultWire::new(result.body())?,
+            authorization,
+        };
+        let evidence = native.scope.bind_admission(gol.admission())?;
+        self.ledger
+            .stage_native_recovery(&lease, &candidate, &evidence)
+            .await?;
+        native.transfer = gol.into_scope();
+        self.release_native_candidate(native, lease, candidate, result)
+            .await?;
+        Ok(DeliveryOutcome::Completed)
+    }
+
+    async fn release_native_candidate(
+        &self,
+        native: VerifiedNativeWork<'_>,
+        lease: ExecutionLease,
+        candidate: PreparedNativeRecovery,
+        result: ResultEvent,
+    ) -> Result<(), WorkerServiceError> {
+        let successors = result.successors(&native.admitted)?;
+        let hash = candidate.wire().digest();
+        let checkpoint = self
+            .gate
+            .seal_native(
+                &native.transfer,
+                native.request,
+                hash,
+                candidate.authorization(),
+            )
             .await?;
         self.ledger
-            .complete_native(lease, &wire, checkpoint.as_str(), evidence)
+            .complete_native_recovery(
+                lease,
+                &candidate,
+                checkpoint.as_str(),
+                &native.scope,
+            )
             .await?;
-        self.publish_result(delivery, result, successors).await?;
-        Ok(DeliveryOutcome::Completed)
+        let gol = self
+            .gate
+            .restore_checkpoint(
+                native.transfer,
+                native.request.command,
+                hash,
+                checkpoint.as_str(),
+            )
+            .await?;
+        let delivery = Delivery {
+            admitted: native.admitted,
+            gol,
+        };
+        self.publish_result(&delivery, result, successors).await
     }
 
     async fn seal_result(

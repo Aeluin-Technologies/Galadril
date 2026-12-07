@@ -73,6 +73,13 @@ ALTER TABLE public.pipeline_executions
                 AND NOT sink_effect_committed
             )
         ),
+    ADD COLUMN IF NOT EXISTS prepared_native_authorization TEXT
+        CHECK (
+            prepared_native_authorization IS NULL OR (
+                octet_length(prepared_native_authorization) BETWEEN 1 AND 65536
+                AND prepared_native_input_sha256 IS NOT NULL
+            )
+        ),
     ADD COLUMN IF NOT EXISTS effect_marker_xid XID8,
     ADD COLUMN IF NOT EXISTS effect_result JSONB
         CHECK (

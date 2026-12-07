@@ -10,7 +10,9 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::gol::GatewayGolClient;
-use crate::ledger::{PreparedNativeResult, VerifiedNativeInput};
+use crate::ledger::{
+    NativeAuthorization, PreparedNativeResult, VerifiedNativeInput,
+};
 use crate::worker_service::tests::{
     command, observation, published_catalogue,
 };
@@ -20,6 +22,7 @@ mod kafka;
 
 const RESTORED_ADMISSION: &str = "fedcba9876543210fedcba9876543210";
 const CHECKPOINT: &str = "signed-checkpoint";
+const BASELINE: &str = "signed-native-authorization";
 const TEST_ADMISSION: &str = "0123456789abcdef0123456789abcdef";
 const RESTARTED_ADMISSION: &str = "abababababababababababababababab";
 type TestError = Box<dyn Error + Send + Sync>;
@@ -32,6 +35,8 @@ struct State {
     issued: Option<[u8; 32]>,
     prepared: Option<(String, String)>,
     native_input: Option<Vec<u8>>,
+    native_authorization: Option<String>,
+    native_permit: bool,
     token: Option<Uuid>,
     sink_effect_committed: bool,
     effect_result: Option<Map<String, Value>>,
@@ -49,6 +54,8 @@ struct Fixture {
     reject_lookup: AtomicBool,
     reject_scheduled: AtomicBool,
     lose_issue: AtomicBool,
+    lose_native_confirmation: AtomicBool,
+    busy_native_claim: AtomicBool,
     gateway_restarted: AtomicBool,
     attested_input: Mutex<Option<Value>>,
     identity_busy: AtomicBool,
@@ -122,8 +129,42 @@ impl Fixture {
                 }
                 return Ok(json!({"checkpoint": CHECKPOINT}));
             },
+            Some("seal_native_recovery") => {
+                assert!(request.get("admission").is_none());
+                assert!(request.get("contextId").is_none());
+                assert_eq!(request.get("attempt"), Some(&json!(0)));
+                assert_eq!(request.get("capability"), Some(&json!("forward")));
+                assert_eq!(
+                    request.get("nativeAuthorization"),
+                    Some(&json!(BASELINE))
+                );
+                assert_eq!(
+                    request.get("transferTarget"),
+                    Some(&json!("mail::Document"))
+                );
+                let digest: [u8; 32] = serde_json::from_value(
+                    request
+                        .get("resultHash")
+                        .cloned()
+                        .ok_or(LedgerError::InvalidState)?,
+                )
+                .map_err(|_| LedgerError::InvalidState)?;
+                if let Some(issued) = state.issued {
+                    assert_eq!(issued, digest);
+                }
+                state.issued = Some(digest);
+                state.calls.push("seal_native");
+                if self.lose_issue.swap(false, Ordering::Relaxed) {
+                    return Ok(json!({}));
+                }
+                return Ok(json!({"checkpoint": CHECKPOINT}));
+            },
             Some("restore") => {
-                assert_eq!(state.calls.last(), Some(&"lookup_completed"));
+                assert!(matches!(
+                    state.calls.last(),
+                    Some(&"lookup_completed")
+                        | Some(&"complete_native_recovery")
+                ));
                 assert_eq!(
                     request.get("checkpoint"),
                     Some(&json!(CHECKPOINT))
@@ -173,7 +214,19 @@ impl Fixture {
         {
             assert!(!state.permit);
             state.permit = true;
+            state.native_permit = request.get("nativeRunning").is_some();
             state.calls.push("begin");
+            if let Some(running) = request.get("nativeRunning") {
+                assert_eq!(state.execution_opens, 1);
+                assert_eq!(
+                    running.get("lineage"),
+                    Some(&json!("server-proof"))
+                );
+                assert_eq!(running.get("capability"), Some(&json!("forward")));
+                assert_eq!(running.get("attempt"), Some(&json!(0)));
+                assert!(running.get("inputDigest").is_some());
+                state.calls.push("begin_native");
+            }
             let handoff =
                 effects.first().and_then(|effect| effect.get("handoff"));
             let receipt = handoff.map(|_| "signed-successor");
@@ -185,6 +238,14 @@ impl Fixture {
             assert!(state.permit);
             state.permit = false;
             state.calls.push("finish");
+            if std::mem::take(&mut state.native_permit)
+                && request.get("succeeded") == Some(&json!(true))
+                && !self.lose_native_confirmation.load(Ordering::Relaxed)
+            {
+                return Ok(
+                    json!({"allowed":true, "nativeAuthorization":BASELINE}),
+                );
+            }
             return Ok(json!({"allowed":true}));
         }
 
@@ -335,17 +396,106 @@ impl ExecutionLedger for &Fixture {
         self.complete(lease, wire, checkpoint).await
     }
 
+    async fn prepared_native_recovery(
+        &self,
+        lease: &ExecutionLease,
+        scope: &VerifiedNativeRecovery,
+    ) -> Result<NativeRecoveryCandidate, LedgerError> {
+        scope.check(lease.command())?;
+        let state = self.state()?;
+        assert_eq!(state.token, Some(lease.dispatch_token()));
+        let Some((_, wire)) = &state.prepared else {
+            return Ok(NativeRecoveryCandidate::Missing);
+        };
+        let Some(authorization) = &state.native_authorization else {
+            return Ok(NativeRecoveryCandidate::Legacy {
+                input_bound: state.native_input.is_some(),
+            });
+        };
+        if state.native_input.as_deref() != Some(scope.input_digest()) {
+            return Err(LedgerError::ScopeConflict);
+        }
+        Ok(NativeRecoveryCandidate::Authorized(
+            PreparedNativeRecovery {
+                wire: ResultWire::from_stored(wire.clone())?,
+                authorization: NativeAuthorization::parse(
+                    authorization.clone(),
+                )?,
+            },
+        ))
+    }
+
+    async fn stage_native_recovery(
+        &self,
+        lease: &ExecutionLease,
+        candidate: &PreparedNativeRecovery,
+        evidence: &VerifiedNativeInput,
+    ) -> Result<(), LedgerError> {
+        evidence.check(lease.command())?;
+        let mut state = self.state()?;
+        assert_eq!(state.token, Some(lease.dispatch_token()));
+        assert_eq!(state.calls.last(), Some(&"finish"));
+        assert!(state.prepared.is_none());
+        assert_eq!(candidate.authorization().as_str(), BASELINE);
+        state.prepared = Some((
+            hex::encode(evidence.admission_digest()),
+            candidate.wire().as_str().to_owned(),
+        ));
+        state.native_input = Some(evidence.input_digest().to_vec());
+        state.native_authorization =
+            Some(candidate.authorization().as_str().to_owned());
+        Ok(())
+    }
+
+    async fn complete_native_recovery(
+        &self,
+        lease: ExecutionLease,
+        candidate: &PreparedNativeRecovery,
+        checkpoint: &str,
+        scope: &VerifiedNativeRecovery,
+    ) -> Result<(), LedgerError> {
+        let NativeRecoveryCandidate::Authorized(stored) =
+            self.prepared_native_recovery(&lease, scope).await?
+        else {
+            return Err(LedgerError::ScopeConflict);
+        };
+        assert_eq!(candidate.wire().as_str(), stored.wire().as_str());
+        assert_eq!(
+            candidate.authorization().as_str(),
+            stored.authorization().as_str()
+        );
+        let mut state = self.state()?;
+        assert_eq!(state.calls.last(), Some(&"seal_native"));
+        assert_eq!(state.issued, Some(candidate.wire().digest()));
+        assert_eq!(checkpoint, CHECKPOINT);
+        state.calls.push("complete_native_recovery");
+        state.completed = Some((
+            candidate.wire().as_str().to_owned(),
+            checkpoint.to_owned(),
+        ));
+        Ok(())
+    }
+
     async fn claim(
         &self,
         command: &ExecutionCommand,
     ) -> Result<Claim, LedgerError> {
         let mut state = self.state()?;
-        if state.calls.contains(&"strict_resume") {
+        if state.calls.contains(&"strict_resume")
+            || self
+                .attested_input
+                .lock()
+                .map_err(|_| LedgerError::Storage)?
+                .is_some()
+        {
             assert_eq!(state.calls.last(), Some(&"lookup_completed"));
         } else {
             assert_eq!(state.calls.last(), Some(&"open"));
         }
         state.calls.push("claim");
+        if self.busy_native_claim.load(Ordering::Relaxed) {
+            return Ok(Claim::InProgress);
+        }
 
         if let Some((wire, checkpoint)) = &state.completed {
             return Ok(Claim::Completed(CompletedResult::new(
@@ -762,6 +912,19 @@ fn native_forward_fixture()
     Ok((catalogue, binding, wire))
 }
 
+fn attest_fixture_input(
+    fixture: &Fixture,
+    command: &PipelineCommand,
+) -> Result<(), TestError> {
+    let input = CommandInputDigest::calculate(command)?;
+    *fixture
+        .attested_input
+        .lock()
+        .map_err(|_| LedgerError::Storage)? =
+        Some(serde_json::to_value(input)?);
+    Ok(())
+}
+
 #[tokio::test]
 async fn restarted_gateway_cannot_replace_a_prepared_native_result()
 -> Result<(), TestError> {
@@ -828,7 +991,7 @@ async fn restarted_gateway_cannot_replace_a_prepared_native_result()
 #[tokio::test]
 async fn authenticated_native_retry_reuses_exact_prepared_wire()
 -> Result<(), TestError> {
-    for rotated in [false, true] {
+    for (rotated, legacy) in [(false, false), (true, false), (false, true)] {
         let fixture = Fixture::default();
         fixture.lose_issue.store(true, Ordering::Relaxed);
         with_test_gateway(&fixture, |gate| async {
@@ -836,13 +999,9 @@ async fn authenticated_native_retry_reuses_exact_prepared_wire()
             let first = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
             let unchanged =
                 PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
-            let input =
-                crate::command_input::CommandInputDigest::calculate(&first)?;
-            *fixture
-                .attested_input
-                .lock()
-                .map_err(|_| LedgerError::Storage)? =
-                Some(serde_json::to_value(input)?);
+            if !legacy {
+                attest_fixture_input(&fixture, &first)?;
+            }
             let service = WorkerService::new(
                 &fixture,
                 &fixture,
@@ -858,7 +1017,26 @@ async fn authenticated_native_retry_reuses_exact_prepared_wire()
                 initial,
                 Err(WorkerServiceError::Authorization(GolError::Unavailable))
             ));
+            if legacy {
+                attest_fixture_input(&fixture, &unchanged)?;
+            }
             fixture.gateway_restarted.store(rotated, Ordering::Relaxed);
+
+            fixture.busy_native_claim.store(true, Ordering::Relaxed);
+            let competing =
+                PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+            assert!(matches!(
+                service
+                    .handle(
+                        &catalogue,
+                        ResourceClass::Cpu,
+                        competing,
+                        &binding
+                    )
+                    .await,
+                Err(WorkerServiceError::InProgress)
+            ));
+            fixture.busy_native_claim.store(false, Ordering::Relaxed);
 
             let payload = wire
                 .get_mut("payload")
@@ -904,30 +1082,39 @@ async fn authenticated_native_retry_reuses_exact_prepared_wire()
                 state.prepared.as_ref().map(|(_, raw)| raw),
                 Some(&original_wire)
             );
-            if rotated {
-                assert!(matches!(
-                    resumed,
-                    Err(WorkerServiceError::Ledger(
-                        LedgerError::ScopeConflict
-                    ))
-                ));
-                assert!(state.completed.is_none());
-                assert_eq!(state.published, [WorkerDestination::Lineage]);
-            } else {
-                assert_eq!(resumed?, DeliveryOutcome::Completed);
-                assert_eq!(
-                    state.completed.as_ref().map(|(raw, _)| raw),
-                    Some(&original_wire)
-                );
-                assert_eq!(
-                    state.published,
-                    [
-                        WorkerDestination::Lineage,
-                        WorkerDestination::Results,
-                        WorkerDestination::Lineage
-                    ]
-                );
-            }
+            assert_eq!(resumed?, DeliveryOutcome::Replayed);
+            assert_eq!(
+                state.completed.as_ref().map(|(raw, _)| raw),
+                Some(&original_wire)
+            );
+            assert_eq!(
+                state.calls.iter().filter(|&&call| call == "resume").count(),
+                if legacy { 2 } else { 1 }
+            );
+            assert_eq!(
+                state
+                    .calls
+                    .iter()
+                    .filter(|&&call| call == "begin_native")
+                    .count(),
+                usize::from(!legacy)
+            );
+            assert_eq!(
+                state
+                    .calls
+                    .iter()
+                    .filter(|&&call| call == "seal_native")
+                    .count(),
+                if legacy { 0 } else { 2 }
+            );
+            assert_eq!(
+                state.published,
+                [
+                    WorkerDestination::Lineage,
+                    WorkerDestination::Results,
+                    WorkerDestination::Lineage,
+                ]
+            );
             assert_eq!(state.execution_opens, 1);
             assert!(!state.permit);
             Ok(())
@@ -935,6 +1122,109 @@ async fn authenticated_native_retry_reuses_exact_prepared_wire()
         .await?;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn native_running_without_confirmed_authorization_stages_no_candidate()
+-> Result<(), TestError> {
+    let fixture = Fixture::default();
+    fixture
+        .lose_native_confirmation
+        .store(true, Ordering::Relaxed);
+    with_test_gateway(&fixture, |gate| async {
+        let (catalogue, binding, wire) = native_forward_fixture()?;
+        let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+        attest_fixture_input(&fixture, &command)?;
+        let service = WorkerService::new(
+            &fixture,
+            &fixture,
+            &fixture,
+            gate,
+            LeaseDuration::new(Duration::from_secs(30))?,
+            Duration::from_secs(5),
+        )?;
+        let outcome = service
+            .handle(&catalogue, ResourceClass::Cpu, command, &binding)
+            .await;
+        assert!(matches!(
+            outcome,
+            Err(WorkerServiceError::Publish(GolPublishError::Completion(
+                GolError::Unavailable
+            )))
+        ));
+        let state = fixture.state()?;
+        assert!(state.prepared.is_none());
+        assert!(state.native_authorization.is_none());
+        assert!(!state.calls.contains(&"seal_native"));
+        assert_eq!(state.published, [WorkerDestination::Lineage]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn native_recovery_rejects_a_candidate_that_differs_from_recomputed_output()
+-> Result<(), TestError> {
+    let fixture = Fixture::default();
+    fixture.lose_issue.store(true, Ordering::Relaxed);
+    with_test_gateway(&fixture, |gate| async {
+        let (catalogue, binding, mut wire) = native_forward_fixture()?;
+        let payload = wire
+            .get_mut("payload")
+            .and_then(Value::as_object_mut)
+            .ok_or("payload required")?;
+        payload.insert("data".to_owned(), serde_json::from_str("-0.0")?);
+        let bytes = serde_json::to_vec(&wire)?;
+        let initial = PipelineCommand::decode(&bytes)?;
+        attest_fixture_input(&fixture, &initial)?;
+        let service = WorkerService::new(
+            &fixture,
+            &fixture,
+            &fixture,
+            gate,
+            LeaseDuration::new(Duration::from_secs(30))?,
+            Duration::from_secs(5),
+        )?;
+        assert!(matches!(
+            service
+                .handle(&catalogue, ResourceClass::Cpu, initial, &binding)
+                .await,
+            Err(WorkerServiceError::Authorization(GolError::Unavailable))
+        ));
+        {
+            let mut state = fixture.state()?;
+            let (_, wire) = state.prepared.as_mut().ok_or("candidate required")?;
+            let mut candidate: Value = serde_json::from_str(wire)?;
+            let output = candidate
+                .get_mut("output")
+                .and_then(Value::as_object_mut)
+                .ok_or("result output required")?;
+            output.insert("data".to_owned(), serde_json::from_str("0.0")?);
+            *wire = serde_json::to_string(&candidate)?;
+        }
+
+        fixture.gateway_restarted.store(true, Ordering::Relaxed);
+        let restarted = PipelineCommand::decode(&bytes)?;
+        assert!(matches!(
+            service
+                .handle(&catalogue, ResourceClass::Cpu, restarted, &binding)
+                .await,
+            Err(WorkerServiceError::InvalidResult)
+        ));
+        let state = fixture.state()?;
+        assert_eq!(
+            state
+                .calls
+                .iter()
+                .filter(|&&call| call == "seal_native")
+                .count(),
+            1
+        );
+        assert!(state.completed.is_none());
+        assert_eq!(state.published, [WorkerDestination::Lineage]);
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

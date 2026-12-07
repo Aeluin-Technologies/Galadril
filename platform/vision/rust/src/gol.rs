@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::command_input::CommandInputDigest;
+use crate::ledger::NativeAuthorization;
 
 #[path = "gol_contract.rs"]
 mod contract;
@@ -22,7 +23,9 @@ pub use gateway::GatewayGolClient;
 #[path = "gol_checkpoint.rs"]
 mod checkpoint;
 use checkpoint::GolCheckpoint;
-pub(crate) use checkpoint::{CheckpointCommand, VerifiedInputDigest};
+pub(crate) use checkpoint::{
+    CheckpointCommand, NativeRecoveryRequest, VerifiedInputDigest,
+};
 
 #[cfg(test)]
 #[path = "gol_tests.rs"]
@@ -136,6 +139,10 @@ pub struct AdmittedGolCommand {
 }
 
 impl AdmittedGolCommand {
+    pub(crate) fn into_scope(self) -> GolTransferScope {
+        self.scope
+    }
+
     /// Borrows the admission for another trusted Gateway runtime consumer.
     ///
     /// The opaque value is excluded from logs and broker handoffs.
@@ -339,23 +346,60 @@ impl GolPublicationGate {
     {
         publish(&self.gateway, command, handoff, send).await
     }
+
+    pub(crate) async fn publish_native_running<T, E, SendFuture>(
+        &self,
+        command: &AdmittedGolCommand,
+        request: NativeRecoveryRequest<'_>,
+        send: impl FnOnce() -> SendFuture,
+    ) -> Result<NativeAuthorization, GolPublishError<E>>
+    where
+        SendFuture: Future<Output = Result<T, E>>,
+    {
+        let (_, authorization) = publish_scoped(
+            &self.gateway,
+            command,
+            None,
+            Some(request.running()),
+            |_| send(),
+        )
+        .await?;
+        authorization.ok_or(GolPublishError::Completion(GolError::Unavailable))
+    }
+
+    pub(crate) async fn seal_native(
+        &self,
+        scope: &GolTransferScope,
+        request: NativeRecoveryRequest<'_>,
+        result_hash: [u8; 32],
+        authorization: &NativeAuthorization,
+    ) -> Result<GolCheckpoint, GolError> {
+        checkpoint::seal_native(
+            &self.gateway,
+            scope,
+            request,
+            result_hash,
+            authorization,
+        )
+        .await
+    }
 }
 
 fn valid_bounded_text(value: &str, max: usize) -> bool {
-    !value.is_empty() &&
-        value.len() <= max &&
-        !value.chars().any(char::is_control)
+    !value.is_empty()
+        && value.len() <= max
+        && !value.chars().any(char::is_control)
 }
 
 fn valid_tenant(tenant: &str) -> bool {
-    tenant.len() <= 128 &&
-        tenant
+    tenant.len() <= 128
+        && tenant
             .as_bytes()
             .first()
-            .is_some_and(u8::is_ascii_alphanumeric) &&
-        tenant.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() ||
-                matches!(byte, b'_' | b'.' | b':' | b'-')
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && tenant.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'_' | b'.' | b':' | b'-')
         })
 }
 
@@ -511,6 +555,11 @@ struct Begin<'a> {
     #[serde(flatten)]
     calculation: &'a Calculation<'a>,
     effects: [Effect<'a>; 1],
+    #[serde(
+        rename = "nativeRunning",
+        skip_serializing_if = "Option::is_none"
+    )]
+    native_running: Option<checkpoint::NativeRunning<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -531,6 +580,8 @@ struct Finish<'a> {
 #[derive(Deserialize)]
 struct Completed {
     allowed: bool,
+    #[serde(rename = "nativeAuthorization")]
+    native_authorization: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -540,6 +591,7 @@ enum Rpc {
     CheckpointLookup,
     CheckpointIssue,
     CheckpointRestore,
+    CheckpointSealNative,
     Begin,
     BeginAttested,
     Finish,
@@ -548,11 +600,12 @@ enum Rpc {
 impl Rpc {
     fn path(self) -> &'static str {
         match self {
-            Self::Open |
-            Self::Resume |
-            Self::CheckpointLookup |
-            Self::CheckpointIssue |
-            Self::CheckpointRestore => "/internal/gol/runtime",
+            Self::Open
+            | Self::Resume
+            | Self::CheckpointLookup
+            | Self::CheckpointIssue
+            | Self::CheckpointRestore
+            | Self::CheckpointSealNative => "/internal/gol/runtime",
             Self::Begin | Self::BeginAttested | Self::Finish => {
                 "/internal/gol/effect"
             },
@@ -561,11 +614,12 @@ impl Rpc {
 
     fn request_limit(self) -> usize {
         match self {
-            Self::Open |
-            Self::Resume |
-            Self::CheckpointLookup |
-            Self::CheckpointIssue |
-            Self::CheckpointRestore => 72 * 1024,
+            Self::Open
+            | Self::Resume
+            | Self::CheckpointLookup
+            | Self::CheckpointIssue
+            | Self::CheckpointRestore
+            | Self::CheckpointSealNative => 72 * 1024,
             Self::Begin | Self::BeginAttested | Self::Finish => 160 * 1024,
         }
     }
@@ -695,6 +749,21 @@ async fn publish<T, E, SendFuture>(
 where
     SendFuture: Future<Output = Result<T, E>>,
 {
+    publish_scoped(gateway, command, handoff, None, send)
+        .await
+        .map(|(value, _)| value)
+}
+
+async fn publish_scoped<T, E, SendFuture>(
+    gateway: &impl Transport,
+    command: &AdmittedGolCommand,
+    handoff: Option<GolHandoff<'_>>,
+    native_running: Option<checkpoint::NativeRunning<'_>>,
+    send: impl FnOnce(Option<GolLineage>) -> SendFuture,
+) -> Result<(T, Option<NativeAuthorization>), GolPublishError<E>>
+where
+    SendFuture: Future<Output = Result<T, E>>,
+{
     let bound_handoff = handoff
         .as_ref()
         .map(|recipient| recipient.bind(&command.scope))
@@ -728,6 +797,7 @@ where
             begin,
             &Begin {
                 calculation: &calculation,
+                native_running,
                 effects: [Effect {
                     operation: "transfer",
                     target: &command.scope.target,
@@ -764,7 +834,7 @@ where
 
     match delivered {
         Ok(value) => completion
-            .map(|()| value)
+            .map(|authorization| (value, authorization))
             .map_err(GolPublishError::Completion),
         Err(error) => Err(GolPublishError::Broker {
             error,
@@ -799,7 +869,7 @@ async fn finish(
     calculation: &Calculation<'_>,
     permit: &str,
     succeeded: bool,
-) -> Result<(), GolError> {
+) -> Result<Option<NativeAuthorization>, GolError> {
     let result: Completed = gateway
         .post(
             Rpc::Finish,
@@ -810,9 +880,15 @@ async fn finish(
             },
         )
         .await?;
-    if result.allowed {
-        Ok(())
-    } else {
-        Err(GolError::Denied)
+    if !result.allowed {
+        return Err(GolError::Denied);
     }
+    if !succeeded && result.native_authorization.is_some() {
+        return Err(GolError::Denied);
+    }
+    result
+        .native_authorization
+        .map(NativeAuthorization::parse)
+        .transpose()
+        .map_err(|_| GolError::Unavailable)
 }

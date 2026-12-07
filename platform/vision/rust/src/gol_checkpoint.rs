@@ -9,6 +9,7 @@ use super::{
     MAX_LINEAGE_BYTES, Resource, Rpc, Transport, open, valid_bounded_text,
 };
 use crate::command_input::CommandInputDigest;
+use crate::ledger::{NativeAuthorization, NativePreparationCapability};
 use crate::publication::PublicationId;
 
 const MAX_CHECKPOINT_BYTES: usize = 64 * 1024;
@@ -34,6 +35,34 @@ impl<'a> CheckpointCommand<'a> {
             command_id,
             lineage,
         })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct NativeRecoveryRequest<'a> {
+    pub(crate) command: CheckpointCommand<'a>,
+    pub(crate) input_digest: CommandInputDigest,
+    pub(crate) attempt: u32,
+    pub(crate) capability: NativePreparationCapability,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NativeRunning<'a> {
+    lineage: &'a str,
+    input_digest: CommandInputDigest,
+    attempt: u32,
+    capability: &'static str,
+}
+
+impl<'a> NativeRecoveryRequest<'a> {
+    pub(super) fn running(self) -> NativeRunning<'a> {
+        NativeRunning {
+            lineage: self.command.lineage,
+            input_digest: self.input_digest,
+            attempt: self.attempt,
+            capability: self.capability.as_str(),
+        }
     }
 }
 
@@ -134,6 +163,55 @@ struct RestoreBody<'a> {
     command_proof_hash: [u8; 32],
     result_hash: [u8; 32],
     transfer_target: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeSealBody<'a> {
+    checkpoint_action: &'static str,
+    #[serde(flatten)]
+    command: CommandBody<'a>,
+    input_digest: CommandInputDigest,
+    attempt: u32,
+    capability: &'static str,
+    command_proof_hash: [u8; 32],
+    native_authorization: &'a str,
+    result_hash: [u8; 32],
+    transfer_target: &'a str,
+}
+
+pub(super) async fn seal_native(
+    gateway: &impl Transport,
+    scope: &GolTransferScope,
+    request: NativeRecoveryRequest<'_>,
+    result_hash: [u8; 32],
+    authorization: &NativeAuthorization,
+) -> Result<GolCheckpoint, GolError> {
+    let response: IssueResponse = gateway
+        .post(
+            Rpc::CheckpointSealNative,
+            &NativeSealBody {
+                checkpoint_action: "seal_native_recovery",
+                command: CommandBody {
+                    resource: &scope.resource,
+                    command_id: request.command.command_id,
+                },
+                input_digest: request.input_digest,
+                attempt: request.attempt,
+                capability: request.capability.as_str(),
+                command_proof_hash: Sha256::digest(
+                    request.command.lineage.as_bytes(),
+                )
+                .into(),
+                native_authorization: authorization.as_str(),
+                result_hash,
+                transfer_target: &scope.target,
+            },
+        )
+        .await?;
+    GolCheckpoint::validate(&response.checkpoint)
+        .map_err(|_| GolError::Unavailable)?;
+    Ok(GolCheckpoint(response.checkpoint))
 }
 
 #[derive(Deserialize)]

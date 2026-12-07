@@ -351,16 +351,53 @@ impl NativePreparationCapability {
 /// The authorizing Gateway response must verify the digest on the signed
 /// handoff before the controller may construct this evidence.
 pub struct VerifiedNativeInput {
-    command_scope: [u8; 32],
-    input_digest: [u8; 32],
+    recovery: VerifiedNativeRecovery,
     admission_digest: [u8; 32],
-    capability: NativePreparationCapability,
 }
 
 impl VerifiedNativeInput {
-    pub(crate) fn from_verified_gateway(
+    #[cfg(test)]
+    pub(crate) fn from_gateway(
         command: &ExecutionCommand,
         admission: &str,
+        capability: NativePreparationCapability,
+        digest: [u8; 32],
+    ) -> Result<Self, LedgerError> {
+        VerifiedNativeRecovery::from_digest(command, capability, digest)
+            .bind_admission(admission)
+    }
+
+    pub(crate) fn check(
+        &self,
+        command: &ExecutionCommand,
+    ) -> Result<(), LedgerError> {
+        self.recovery.check(command)
+    }
+
+    pub(crate) const fn input_digest(&self) -> &[u8] {
+        self.recovery.input_digest()
+    }
+
+    pub(crate) const fn admission_digest(&self) -> &[u8] {
+        self.admission_digest.as_slice()
+    }
+
+    pub(crate) const fn capability(&self) -> &'static str {
+        self.recovery.capability()
+    }
+}
+
+/// Authenticated native input whose scope does not convey execution authority.
+#[derive(Clone, Copy)]
+pub struct VerifiedNativeRecovery {
+    command_scope: [u8; 32],
+    input_digest: [u8; 32],
+    capability: NativePreparationCapability,
+}
+
+impl VerifiedNativeRecovery {
+    pub(crate) fn from_gateway(
+        command: &ExecutionCommand,
         capability: NativePreparationCapability,
         verified: VerifiedInputDigest,
     ) -> Result<Self, LedgerError> {
@@ -371,30 +408,28 @@ impl VerifiedNativeInput {
                 command.command_id(),
             )
             .ok_or(LedgerError::ScopeConflict)?;
-        Self::from_digest(command, admission, capability, digest)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_gateway(
-        command: &ExecutionCommand,
-        admission: &str,
-        capability: NativePreparationCapability,
-        digest: [u8; 32],
-    ) -> Result<Self, LedgerError> {
-        Self::from_digest(command, admission, capability, digest)
+        Ok(Self::from_digest(command, capability, digest))
     }
 
     fn from_digest(
         command: &ExecutionCommand,
-        admission: &str,
         capability: NativePreparationCapability,
         digest: [u8; 32],
-    ) -> Result<Self, LedgerError> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             command_scope: native_scope(command),
             input_digest: digest,
-            admission_digest: admission_fingerprint(admission)?,
             capability,
+        }
+    }
+
+    pub(crate) fn bind_admission(
+        self,
+        admission: &str,
+    ) -> Result<VerifiedNativeInput, LedgerError> {
+        Ok(VerifiedNativeInput {
+            recovery: self,
+            admission_digest: admission_fingerprint(admission)?,
         })
     }
 
@@ -414,12 +449,56 @@ impl VerifiedNativeInput {
         self.input_digest.as_slice()
     }
 
-    pub(crate) const fn admission_digest(&self) -> &[u8] {
-        self.admission_digest.as_slice()
-    }
-
     pub(crate) const fn capability(&self) -> &'static str {
         self.capability.as_str()
+    }
+}
+
+/// Opaque signed authorization returned after a confirmed native Running send.
+pub struct NativeAuthorization(String);
+
+impl NativeAuthorization {
+    pub(crate) fn parse(value: String) -> Result<Self, LedgerError> {
+        if !valid_checkpoint(&value) || value.chars().any(char::is_control) {
+            return Err(LedgerError::InvalidState);
+        }
+        Ok(Self(value))
+    }
+
+    /// Borrows the private signed receipt.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// State of a native candidate under the current fenced claim.
+pub enum NativeRecoveryCandidate {
+    /// The command has no staged result.
+    Missing,
+    /// The result predates signed authorization and needs the original admission.
+    Legacy {
+        /// Whether the original worker staged a verified input fingerprint.
+        input_bound: bool,
+    },
+    /// Exact result bytes and a confirmed Gateway authorization receipt.
+    Authorized(PreparedNativeRecovery),
+}
+
+/// The immutable result and authorization staged together before broker release.
+pub struct PreparedNativeRecovery {
+    pub(crate) wire: ResultWire,
+    pub(crate) authorization: NativeAuthorization,
+}
+
+impl PreparedNativeRecovery {
+    /// Returns the exact staged result.
+    pub const fn wire(&self) -> &ResultWire {
+        &self.wire
+    }
+
+    /// Returns the signed baseline for Gateway's private recovery endpoint.
+    pub const fn authorization(&self) -> &NativeAuthorization {
+        &self.authorization
     }
 }
 
@@ -780,6 +859,49 @@ pub trait ExecutionLedger: Send + Sync {
         _result: &ResultWire,
         _checkpoint: &str,
         _evidence: &VerifiedNativeInput,
+    ) -> impl Future<Output = Result<(), LedgerError>> + Send {
+        async { Err(LedgerError::InvalidState) }
+    }
+
+    /// Reads a proof-backed candidate under exact verified input and a live fence.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a stale lease, different scope, or unavailable storage.
+    fn prepared_native_recovery(
+        &self,
+        _lease: &ExecutionLease,
+        _scope: &VerifiedNativeRecovery,
+    ) -> impl Future<Output = Result<NativeRecoveryCandidate, LedgerError>> + Send
+    {
+        async { Err(LedgerError::InvalidState) }
+    }
+
+    /// Stages exact native result bytes and a confirmed Gateway baseline atomically.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a stale lease, incompatible existing stage or invalid result.
+    fn stage_native_recovery(
+        &self,
+        _lease: &ExecutionLease,
+        _candidate: &PreparedNativeRecovery,
+        _evidence: &VerifiedNativeInput,
+    ) -> impl Future<Output = Result<(), LedgerError>> + Send {
+        async { Err(LedgerError::InvalidState) }
+    }
+
+    /// Completes an exact native candidate after Gateway seals its result hash.
+    ///
+    /// # Errors
+    ///
+    /// Fails for stale ownership, different staged bytes or proof, or invalid checkpoint.
+    fn complete_native_recovery(
+        &self,
+        _lease: ExecutionLease,
+        _candidate: &PreparedNativeRecovery,
+        _checkpoint: &str,
+        _scope: &VerifiedNativeRecovery,
     ) -> impl Future<Output = Result<(), LedgerError>> + Send {
         async { Err(LedgerError::InvalidState) }
     }

@@ -12,9 +12,10 @@ pub use crate::identity_ownership::IDENTITY_OWNERSHIP_SCHEMA_SQL;
 use crate::ledger::{
     Claim, CompletedResult, ExecutionCommand, ExecutionDiagnostic,
     ExecutionLease, ExecutionLedger, FailureDisposition, LeaseDuration,
-    LedgerError, PersistedFailure, PreparedNativeResult, ResultWire,
-    VerifiedNativeInput, admission_fingerprint, has_transient_authority,
-    valid_checkpoint,
+    LedgerError, NativeAuthorization, NativeRecoveryCandidate,
+    PersistedFailure, PreparedNativeRecovery, PreparedNativeResult,
+    ResultWire, VerifiedNativeInput, VerifiedNativeRecovery,
+    admission_fingerprint, has_transient_authority, valid_checkpoint,
 };
 
 /// Idempotent schema provisioned by Vision before creating the runtime pool.
@@ -177,10 +178,14 @@ impl PostgresExecutionLedger {
         result: &ResultWire,
         checkpoint: &str,
         evidence: Option<&VerifiedNativeInput>,
+        recovery: Option<(&VerifiedNativeRecovery, &NativeAuthorization)>,
     ) -> Result<(), LedgerError> {
         let command = lease.command();
         if let Some(evidence) = evidence {
             evidence.check(command)?;
+        }
+        if let Some((scope, _)) = recovery {
+            scope.check(command)?;
         }
         let body = result.decode()?;
         command.verify_result(&body, command.attempt())?;
@@ -195,13 +200,16 @@ impl PostgresExecutionLedger {
                  result = ($3::text)::jsonb, error = NULL,
                  prepared_result_wire = NULL, prepared_admission_sha256 = NULL,
                  prepared_native_input_sha256 = NULL, prepared_native_capability = NULL,
+                 prepared_native_authorization = NULL,
                  updated_at = pg_catalog.clock_timestamp()
              WHERE idempotency_key = $1 AND tenant_id = $2 AND (
                  ($5::bytea IS NULL AND prepared_native_input_sha256 IS NULL
                    AND (prepared_result_wire IS NULL OR prepared_result_wire = $3))
                  OR (prepared_native_input_sha256 = $5
                    AND prepared_native_capability = $6 AND prepared_result_wire = $3
-                   AND prepared_admission_sha256 = $7
+                   AND ((prepared_native_authorization IS NULL
+                         AND $8::text IS NULL AND prepared_admission_sha256 = $7)
+                        OR prepared_native_authorization = $8)
                    AND NOT sink_effect_committed)
              )",
         )
@@ -209,15 +217,65 @@ impl PostgresExecutionLedger {
         .bind(command.publication().tenant_id())
         .bind(result.as_str())
         .bind(checkpoint)
-        .bind(evidence.map(VerifiedNativeInput::input_digest))
-        .bind(evidence.map(VerifiedNativeInput::capability))
+        .bind(evidence.map(VerifiedNativeInput::input_digest)
+            .or_else(|| recovery.map(|(scope, _)| scope.input_digest())))
+        .bind(evidence.map(VerifiedNativeInput::capability)
+            .or_else(|| recovery.map(|(scope, _)| scope.capability())))
         .bind(evidence.map(VerifiedNativeInput::admission_digest))
+        .bind(recovery.map(|(_, proof)| proof.as_str()))
         .execute(&mut *transaction)
         .await?;
         if updated.rows_affected() != 1 {
             return Err(LedgerError::ScopeConflict);
         }
         transaction.commit().await?;
+        Ok(())
+    }
+
+    async fn write_native_stage(
+        &self,
+        lease: &ExecutionLease,
+        result: &ResultWire,
+        evidence: &VerifiedNativeInput,
+        authorization: Option<&NativeAuthorization>,
+    ) -> Result<(), LedgerError> {
+        let command = lease.command();
+        evidence.check(command)?;
+        let body = result.decode()?;
+        command.verify_result(&body, command.attempt())?;
+        if has_transient_authority(&body) {
+            return Err(LedgerError::InvalidResult);
+        }
+
+        let mut transaction = self.effect_transaction(lease).await?;
+        let updated = sqlx::query(
+            "UPDATE public.pipeline_executions
+             SET prepared_result_wire = $3, prepared_admission_sha256 = $4,
+                 prepared_native_input_sha256 = $5, prepared_native_capability = $6,
+                 prepared_native_authorization = $7
+             WHERE idempotency_key = $1 AND tenant_id = $2
+               AND NOT sink_effect_committed
+               AND sink_admission_sha256 IS NULL AND sink_payload_sha256 IS NULL
+               AND (prepared_result_wire IS NULL OR (
+                   prepared_result_wire = $3 AND prepared_admission_sha256 = $4
+                   AND prepared_native_input_sha256 = $5 AND prepared_native_capability = $6
+                   AND prepared_native_authorization IS NOT DISTINCT FROM $7
+               ))",
+        )
+        .bind(command.idempotency_key())
+        .bind(command.publication().tenant_id())
+        .bind(result.as_str())
+        .bind(evidence.admission_digest())
+        .bind(evidence.input_digest())
+        .bind(evidence.capability())
+        .bind(authorization.map(NativeAuthorization::as_str))
+        .execute(&mut *transaction)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(LedgerError::ScopeConflict);
+        }
+        transaction.commit().await?;
+
         Ok(())
     }
 
@@ -575,41 +633,22 @@ impl ExecutionLedger for PostgresExecutionLedger {
         result: &ResultWire,
         evidence: &VerifiedNativeInput,
     ) -> Result<(), LedgerError> {
-        let command = lease.command();
-        evidence.check(command)?;
-        let body = result.decode()?;
-        command.verify_result(&body, command.attempt())?;
-        if has_transient_authority(&body) {
-            return Err(LedgerError::InvalidResult);
-        }
+        self.write_native_stage(lease, result, evidence, None).await
+    }
 
-        let mut transaction = self.effect_transaction(lease).await?;
-        let updated = sqlx::query(
-            "UPDATE public.pipeline_executions
-             SET prepared_result_wire = $3, prepared_admission_sha256 = $4,
-                 prepared_native_input_sha256 = $5, prepared_native_capability = $6
-             WHERE idempotency_key = $1 AND tenant_id = $2
-               AND NOT sink_effect_committed
-               AND sink_admission_sha256 IS NULL AND sink_payload_sha256 IS NULL
-               AND (prepared_result_wire IS NULL OR (
-                   prepared_result_wire = $3 AND prepared_admission_sha256 = $4
-                   AND prepared_native_input_sha256 = $5 AND prepared_native_capability = $6
-               ))",
+    async fn stage_native_recovery(
+        &self,
+        lease: &ExecutionLease,
+        candidate: &PreparedNativeRecovery,
+        evidence: &VerifiedNativeInput,
+    ) -> Result<(), LedgerError> {
+        self.write_native_stage(
+            lease,
+            candidate.wire(),
+            evidence,
+            Some(candidate.authorization()),
         )
-        .bind(command.idempotency_key())
-        .bind(command.publication().tenant_id())
-        .bind(result.as_str())
-        .bind(evidence.admission_digest())
-        .bind(evidence.input_digest())
-        .bind(evidence.capability())
-        .execute(&mut *transaction)
-        .await?;
-        if updated.rows_affected() != 1 {
-            return Err(LedgerError::ScopeConflict);
-        }
-        transaction.commit().await?;
-
-        Ok(())
+        .await
     }
 
     async fn prepared_native_completion(
@@ -627,6 +666,7 @@ impl ExecutionLedger for PostgresExecutionLedger {
                               AND prepared_native_input_sha256 = $3
                               AND prepared_native_capability = $4
                               AND prepared_admission_sha256 = $5
+                              AND prepared_native_authorization IS NULL
                          THEN prepared_result_wire END AS authorized_wire
              FROM public.pipeline_executions
              WHERE idempotency_key = $1 AND tenant_id = $2",
@@ -658,6 +698,82 @@ impl ExecutionLedger for PostgresExecutionLedger {
         Ok(Some(PreparedNativeResult::new(wire, true)))
     }
 
+    async fn prepared_native_recovery(
+        &self,
+        lease: &ExecutionLease,
+        scope: &VerifiedNativeRecovery,
+    ) -> Result<NativeRecoveryCandidate, LedgerError> {
+        let command = lease.command();
+        scope.check(command)?;
+        let mut transaction = self.effect_transaction(lease).await?;
+        let row = sqlx::query(
+            "SELECT sink_effect_committed,
+                    prepared_result_wire IS NOT NULL AS has_candidate,
+                    prepared_native_input_sha256 IS NOT NULL AS input_bound,
+                    prepared_native_authorization IS NOT NULL AS has_proof,
+                    CASE WHEN matches THEN prepared_result_wire END AS wire,
+                    CASE WHEN matches THEN prepared_native_authorization END AS authorization
+             FROM public.pipeline_executions
+             CROSS JOIN LATERAL (VALUES (
+                 NOT sink_effect_committed AND prepared_native_authorization IS NOT NULL
+                 AND prepared_native_input_sha256 = $3 AND prepared_native_capability = $4
+             )) AS verified_scope(matches)
+             WHERE idempotency_key = $1 AND tenant_id = $2",
+        )
+        .bind(command.idempotency_key())
+        .bind(command.publication().tenant_id())
+        .bind(scope.input_digest())
+        .bind(scope.capability())
+        .fetch_one(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        if row.try_get("sink_effect_committed")? {
+            return Err(LedgerError::ScopeConflict);
+        }
+        if !row.try_get::<bool, _>("has_candidate")? {
+            return Ok(NativeRecoveryCandidate::Missing);
+        }
+        if !row.try_get::<bool, _>("has_proof")? {
+            return Ok(NativeRecoveryCandidate::Legacy {
+                input_bound: row.try_get("input_bound")?,
+            });
+        }
+        let wire = ResultWire::from_stored(
+            row.try_get::<Option<String>, _>("wire")?
+                .ok_or(LedgerError::ScopeConflict)?,
+        )?;
+        let authorization =
+            NativeAuthorization::parse(row.try_get("authorization")?)?;
+        let body = wire.decode()?;
+        command.verify_result(&body, command.attempt())?;
+        if has_transient_authority(&body) {
+            return Err(LedgerError::InvalidState);
+        }
+        Ok(NativeRecoveryCandidate::Authorized(
+            PreparedNativeRecovery {
+                wire,
+                authorization,
+            },
+        ))
+    }
+
+    async fn complete_native_recovery(
+        &self,
+        lease: ExecutionLease,
+        candidate: &PreparedNativeRecovery,
+        checkpoint: &str,
+        scope: &VerifiedNativeRecovery,
+    ) -> Result<(), LedgerError> {
+        self.write_completed(
+            lease,
+            candidate.wire(),
+            checkpoint,
+            None,
+            Some((scope, candidate.authorization())),
+        )
+        .await
+    }
+
     async fn complete_native(
         &self,
         lease: ExecutionLease,
@@ -665,7 +781,7 @@ impl ExecutionLedger for PostgresExecutionLedger {
         checkpoint: &str,
         evidence: &VerifiedNativeInput,
     ) -> Result<(), LedgerError> {
-        self.write_completed(lease, result, checkpoint, Some(evidence))
+        self.write_completed(lease, result, checkpoint, Some(evidence), None)
             .await
     }
 
@@ -675,7 +791,8 @@ impl ExecutionLedger for PostgresExecutionLedger {
         result: &ResultWire,
         checkpoint: &str,
     ) -> Result<(), LedgerError> {
-        self.write_completed(lease, result, checkpoint, None).await
+        self.write_completed(lease, result, checkpoint, None, None)
+            .await
     }
 
     async fn fail(
