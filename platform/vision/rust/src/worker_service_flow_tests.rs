@@ -37,6 +37,7 @@ struct State {
     native_input: Option<Vec<u8>>,
     native_authorization: Option<String>,
     native_permit: bool,
+    native_completion: Option<Value>,
     token: Option<Uuid>,
     sink_effect_committed: bool,
     effect_result: Option<Map<String, Value>>,
@@ -55,6 +56,7 @@ struct Fixture {
     reject_scheduled: AtomicBool,
     lose_issue: AtomicBool,
     lose_native_confirmation: AtomicBool,
+    lose_next_native_confirmation: AtomicBool,
     native_delivery_unconfirmed: AtomicBool,
     busy_native_claim: AtomicBool,
     gateway_restarted: AtomicBool,
@@ -236,13 +238,31 @@ impl Fixture {
             );
         }
         if request.get("completion").is_some() {
-            assert!(state.permit);
+            if !state.permit {
+                assert_eq!(state.native_completion.as_ref(), Some(request));
+                state.calls.push("replay_native_completion");
+                if self.lose_native_confirmation.load(Ordering::Relaxed) {
+                    return Ok(json!({"allowed":true}));
+                }
+                return Ok(
+                    json!({"allowed":true, "nativeAuthorization":BASELINE}),
+                );
+            }
             state.permit = false;
             state.calls.push("finish");
             if std::mem::take(&mut state.native_permit) &&
-                request.get("succeeded") == Some(&json!(true)) &&
-                !self.lose_native_confirmation.load(Ordering::Relaxed)
+                request.get("succeeded") == Some(&json!(true))
             {
+                state.native_completion = Some(request.clone());
+                if self.lose_native_confirmation.load(Ordering::Relaxed) {
+                    return Ok(json!({"allowed":true}));
+                }
+                if self
+                    .lose_next_native_confirmation
+                    .swap(false, Ordering::Relaxed)
+                {
+                    return Ok(Value::Null);
+                }
                 return Ok(
                     json!({"allowed":true, "nativeAuthorization":BASELINE}),
                 );
@@ -435,7 +455,10 @@ impl ExecutionLedger for &Fixture {
         evidence.check(lease.command())?;
         let mut state = self.state()?;
         assert_eq!(state.token, Some(lease.dispatch_token()));
-        assert_eq!(state.calls.last(), Some(&"finish"));
+        assert!(matches!(
+            state.calls.last(),
+            Some(&"finish" | &"replay_native_completion")
+        ));
         assert!(state.prepared.is_none());
         assert_eq!(candidate.authorization().as_str(), BASELINE);
         state.prepared = Some((
@@ -1131,6 +1154,53 @@ async fn authenticated_native_retry_reuses_exact_prepared_wire()
 }
 
 #[tokio::test]
+async fn lost_native_completion_reply_replays_the_same_settled_permit()
+-> Result<(), TestError> {
+    let fixture = Fixture::default();
+    fixture
+        .lose_next_native_confirmation
+        .store(true, Ordering::Relaxed);
+    with_test_gateway(&fixture, |gate| async {
+        let (catalogue, binding, wire) = native_forward_fixture()?;
+        let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+        attest_fixture_input(&fixture, &command)?;
+        let service = WorkerService::new(
+            &fixture,
+            &fixture,
+            &fixture,
+            gate,
+            LeaseDuration::new(Duration::from_secs(30))?,
+            Duration::from_secs(5),
+        )?;
+        let outcome = service
+            .handle(&catalogue, ResourceClass::Cpu, command, &binding)
+            .await?;
+        assert_eq!(outcome, DeliveryOutcome::Completed);
+        let state = fixture.state()?;
+        assert_eq!(
+            state
+                .calls
+                .iter()
+                .filter(|call| **call == "begin_native")
+                .count(),
+            1
+        );
+        assert!(state.calls.contains(&"replay_native_completion"));
+        assert!(state.completed.is_some());
+        assert_eq!(
+            state.published,
+            [
+                WorkerDestination::Lineage,
+                WorkerDestination::Results,
+                WorkerDestination::Lineage
+            ]
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn native_running_without_confirmed_authorization_stages_no_candidate()
 -> Result<(), TestError> {
     let fixture = Fixture::default();
@@ -1162,6 +1232,14 @@ async fn native_running_without_confirmed_authorization_stages_no_candidate()
         assert!(state.prepared.is_none());
         assert!(state.native_authorization.is_none());
         assert!(!state.calls.contains(&"seal_native"));
+        assert_eq!(
+            state
+                .calls
+                .iter()
+                .filter(|call| **call == "replay_native_completion")
+                .count(),
+            1
+        );
         assert_eq!(state.published, [WorkerDestination::Lineage]);
         Ok(())
     })
@@ -1706,9 +1784,12 @@ async fn gateway_exchange(
         .ok_or("invalid test HTTP body length")?;
     let mut body = vec![0; size];
     stream.read_exact(&mut body).await?;
-    let response = fixture
-        .gateway_response(&serde_json::from_slice(&body)?)?
-        .to_string();
+    let response =
+        fixture.gateway_response(&serde_json::from_slice(&body)?)?;
+    if response.is_null() {
+        return Ok(());
+    }
+    let response = response.to_string();
     let reply = format!(
         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",
         response.len(),

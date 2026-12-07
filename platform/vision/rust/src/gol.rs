@@ -795,6 +795,7 @@ where
         context_id: &lease.context_id,
         generation_id: &lease.generation_id,
     };
+    let expects_native_authorization = native_running.is_some();
     let mut decision: PermitResponse = gateway
         .post(
             begin,
@@ -832,10 +833,20 @@ where
         },
     };
     match send(proof).await {
-        Ok(value) => finish(gateway, &calculation, permit, true)
-            .await
-            .map(|authorization| (value, authorization))
-            .map_err(GolPublishError::Completion),
+        Ok(value) => {
+            let completion = finish(gateway, &calculation, permit, true).await;
+            // Only confirmed Native sends have a replayable completion.
+            let completion = if expects_native_authorization &&
+                matches!(completion, Ok(None) | Err(GolError::Unavailable))
+            {
+                finish(gateway, &calculation, permit, true).await
+            } else {
+                completion
+            };
+            completion
+                .map(|authorization| (value, authorization))
+                .map_err(GolPublishError::Completion)
+        },
         Err(error) => {
             let completion = if failure_is_confirmed(&error) {
                 finish(gateway, &calculation, permit, false).await.err()
