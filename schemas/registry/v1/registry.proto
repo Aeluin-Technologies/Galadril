@@ -306,11 +306,23 @@ message AlgorithmProposalBinding {
   string output_key = 4;
 }
 
+// Operator-approved ingestion identity. Schema bytes are projected only into
+// the admitted compiled pipeline, never supplied on this metadata channel.
+message SourceReleaseBinding {
+  string artifact_sha256 = 1;
+  string schema_path = 2;
+  string parser = 3;
+  string source_kind = 4;
+  string schema_fullname = 5;
+  string schema_sha256 = 6;
+}
+
 message ExecutableCapabilityRelease {
   string capability_id = 1;
   string capability_version = 2;
   oneof binding {
     AlgorithmProposalBinding algorithm_proposal = 3;
+    SourceReleaseBinding source = 4;
   }
 }
 

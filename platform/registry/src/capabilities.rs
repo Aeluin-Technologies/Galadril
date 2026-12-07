@@ -1,10 +1,13 @@
-//! Operator-approved executable bindings for proposal-producing algorithms.
+//! Operator-approved executable releases and immutable source pins.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::source_release::SourceRelease;
 
 const MAX_CATALOG_BYTES: usize = 256 * 1024;
 const MAX_CAPABILITIES: usize = 256;
@@ -15,8 +18,7 @@ const MAX_CAPABILITIES: usize = 256;
 /// configuration can populate this catalog.
 #[derive(Default)]
 pub struct ExecutableCapabilityCatalog {
-    pub(crate) approvals:
-        BTreeMap<String, BTreeMap<String, CapabilityBinding>>,
+    pub(crate) approvals: BTreeMap<String, BTreeMap<String, ApprovedRelease>>,
     pub(crate) legacy: BTreeMap<String, BTreeSet<Option<String>>>,
 }
 
@@ -33,7 +35,53 @@ struct CatalogDocument {
 struct Approval {
     capability_id: String,
     capability_version: String,
-    capability_binding: CapabilityBinding,
+    capability_binding: Option<CapabilityBinding>,
+    source_binding: Option<SourceRelease>,
+}
+
+pub(crate) type ReleaseDigest = [u8; 32];
+pub(crate) type SourcePins = BTreeMap<String, ReleaseDigest>;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ExecutableBinding {
+    Algorithm(CapabilityBinding),
+    Source(SourceRelease),
+}
+
+pub(crate) struct ApprovedRelease {
+    pub(crate) binding: ExecutableBinding,
+    pub(crate) digest: ReleaseDigest,
+}
+
+impl ApprovedRelease {
+    fn new(binding: ExecutableBinding) -> Result<Self> {
+        let mut digest = Sha256::new();
+        digest.update(b"galadril.executable.release.v1\0");
+        digest.update(serde_json::to_vec(&binding)?);
+        Ok(Self {
+            binding,
+            digest: digest.finalize().into(),
+        })
+    }
+
+    fn algorithm(&self) -> Result<&CapabilityBinding> {
+        match &self.binding {
+            ExecutableBinding::Algorithm(binding) => Ok(binding),
+            ExecutableBinding::Source(_) => {
+                anyhow::bail!("Capability release is for an ingestion source")
+            },
+        }
+    }
+
+    pub(crate) fn source(&self) -> Result<&SourceRelease> {
+        match &self.binding {
+            ExecutableBinding::Source(binding) => Ok(binding),
+            ExecutableBinding::Algorithm(_) => {
+                anyhow::bail!("Capability release is for an algorithm step")
+            },
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -141,13 +189,32 @@ impl ExecutableCapabilityCatalog {
                     valid_capability_version(&entry.capability_version),
                 "Invalid executable capability identity"
             );
-            entry.capability_binding.validate()?;
+            let binding =
+                match (entry.capability_binding, entry.source_binding) {
+                    (Some(algorithm), None) => {
+                        algorithm.validate()?;
+                        ExecutableBinding::Algorithm(algorithm)
+                    },
+                    (None, Some(source)) => ExecutableBinding::Source(source),
+                    _ => anyhow::bail!(
+                        "One approved capability binding is required"
+                    ),
+                };
+            let versions =
+                catalog.approvals.entry(entry.capability_id).or_default();
             ensure!(
-                catalog
-                    .approvals
-                    .entry(entry.capability_id)
-                    .or_default()
-                    .insert(entry.capability_version, entry.capability_binding)
+                versions.values().next().is_none_or(|entry| {
+                    std::mem::discriminant(&entry.binding) ==
+                        std::mem::discriminant(&binding)
+                }),
+                "An executable capability cannot change kinds"
+            );
+            ensure!(
+                versions
+                    .insert(
+                        entry.capability_version,
+                        ApprovedRelease::new(binding)?
+                    )
                     .is_none(),
                 "Repeated executable capability approval"
             );
@@ -206,8 +273,45 @@ impl ExecutableCapabilityCatalog {
     fn approved_versions(
         &self,
         step: &Value,
-    ) -> Option<&BTreeMap<String, CapabilityBinding>> {
+    ) -> Option<&BTreeMap<String, ApprovedRelease>> {
         self.approvals.get(step.get("capability_id")?.as_str()?)
+    }
+
+    pub(crate) fn source_selection<'a>(
+        &'a self,
+        source: &Value,
+    ) -> Result<Option<&'a ApprovedRelease>> {
+        let Some(versions) = self.approved_versions(source) else {
+            return Ok(None);
+        };
+        let approved = approved_release(source, versions)?;
+        approved.source()?.validate_source(source)?;
+        Ok(Some(approved))
+    }
+
+    pub(crate) fn source_pins(
+        &self,
+        definition: &Value,
+    ) -> Result<SourcePins> {
+        let mut pins = BTreeMap::new();
+        for source in definition
+            .get("sources")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(approved) = self.source_selection(source)? {
+                let id = source
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .context("Executable source block identity required")?;
+                ensure!(
+                    pins.insert(id.to_owned(), approved.digest).is_none(),
+                    "Duplicate executable source block"
+                );
+            }
+        }
+        Ok(pins)
     }
 
     pub(crate) fn validate(&self, definition: &Value) -> Result<()> {
@@ -233,7 +337,8 @@ impl ExecutableCapabilityCatalog {
                 .filter(|value| !value.is_null());
             if step.get("type").and_then(Value::as_str) != Some("algorithm") {
                 ensure!(
-                    binding.is_none(),
+                    binding.is_none() &&
+                        self.approved_versions(step).is_none(),
                     "Executable capability bindings require algorithm steps"
                 );
                 continue;
@@ -259,13 +364,20 @@ impl ExecutableCapabilityCatalog {
 
 fn approved_binding<'a>(
     step: &Value,
-    versions: &'a BTreeMap<String, CapabilityBinding>,
+    versions: &'a BTreeMap<String, ApprovedRelease>,
 ) -> Result<&'a CapabilityBinding> {
     ensure!(
         step.get("model").is_none_or(Value::is_null) &&
             step.get("artifact_path").is_none_or(Value::is_null),
         "Executable capability cannot select a model or artifact path"
     );
+    approved_release(step, versions)?.algorithm()
+}
+
+fn approved_release<'a>(
+    step: &Value,
+    versions: &'a BTreeMap<String, ApprovedRelease>,
+) -> Result<&'a ApprovedRelease> {
     let version = step
         .get("capability_version")
         .and_then(Value::as_str)

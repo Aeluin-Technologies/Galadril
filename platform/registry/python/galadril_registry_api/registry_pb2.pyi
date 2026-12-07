@@ -496,15 +496,33 @@ class AlgorithmProposalBinding(_message.Message):
     output_key: str
     def __init__(self, artifact_sha256: _Optional[str] = ..., projection_version: _Optional[int] = ..., input_path: _Optional[str] = ..., output_key: _Optional[str] = ...) -> None: ...
 
+class SourceReleaseBinding(_message.Message):
+    __slots__ = ("artifact_sha256", "schema_path", "parser", "source_kind", "schema_fullname", "schema_sha256")
+    ARTIFACT_SHA256_FIELD_NUMBER: _ClassVar[int]
+    SCHEMA_PATH_FIELD_NUMBER: _ClassVar[int]
+    PARSER_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_KIND_FIELD_NUMBER: _ClassVar[int]
+    SCHEMA_FULLNAME_FIELD_NUMBER: _ClassVar[int]
+    SCHEMA_SHA256_FIELD_NUMBER: _ClassVar[int]
+    artifact_sha256: str
+    schema_path: str
+    parser: str
+    source_kind: str
+    schema_fullname: str
+    schema_sha256: str
+    def __init__(self, artifact_sha256: _Optional[str] = ..., schema_path: _Optional[str] = ..., parser: _Optional[str] = ..., source_kind: _Optional[str] = ..., schema_fullname: _Optional[str] = ..., schema_sha256: _Optional[str] = ...) -> None: ...
+
 class ExecutableCapabilityRelease(_message.Message):
-    __slots__ = ("capability_id", "capability_version", "algorithm_proposal")
+    __slots__ = ("capability_id", "capability_version", "algorithm_proposal", "source")
     CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
     CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
     ALGORITHM_PROPOSAL_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
     capability_id: str
     capability_version: str
     algorithm_proposal: AlgorithmProposalBinding
-    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., algorithm_proposal: _Optional[_Union[AlgorithmProposalBinding, _Mapping]] = ...) -> None: ...
+    source: SourceReleaseBinding
+    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., algorithm_proposal: _Optional[_Union[AlgorithmProposalBinding, _Mapping]] = ..., source: _Optional[_Union[SourceReleaseBinding, _Mapping]] = ...) -> None: ...
 
 class ExecutableCapabilityResolution(_message.Message):
     __slots__ = ("capability_id", "capability_version", "state", "release", "activation_revision")

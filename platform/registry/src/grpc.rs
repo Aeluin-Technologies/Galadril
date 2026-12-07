@@ -11,6 +11,7 @@ use subtle::ConstantTimeEq;
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Response, Status};
 
+use crate::capabilities::ExecutableBinding;
 use crate::capability_service::{
     ActivationConflict, CapabilityResolution, CapabilityState,
     SetCapabilityActivation,
@@ -928,7 +929,7 @@ fn pipeline_message(view: PipelineView) -> Result<proto::Pipeline, Status> {
 }
 
 fn capability_message(
-    resolution: CapabilityResolution,
+    resolution: CapabilityResolution<'_>,
 ) -> proto::ExecutableCapabilityResolution {
     let state = match resolution.state {
         CapabilityState::Unmanaged => {
@@ -943,20 +944,46 @@ fn capability_message(
             proto::ExecutableCapabilityState::Unapproved
         },
     };
-    let release = resolution.binding.zip(resolution.version.as_ref()).map(|(binding, version)| {
-        proto::ExecutableCapabilityRelease {
-            capability_id: resolution.capability_id.clone(),
-            capability_version: version.clone(),
-            binding: Some(proto::executable_capability_release::Binding::AlgorithmProposal(
-                proto::AlgorithmProposalBinding {
-                    artifact_sha256: binding.artifact_sha256,
-                    projection_version: u32::from(binding.projection_version),
-                    input_path: binding.input_path,
-                    output_key: binding.output_key,
-                }
-            )),
-        }
-    });
+    let release = resolution.binding.zip(resolution.version.as_ref()).map(
+        |(binding, version)| {
+            use proto::executable_capability_release::Binding;
+            let binding = match binding {
+                ExecutableBinding::Algorithm(binding) => {
+                    Binding::AlgorithmProposal(
+                        proto::AlgorithmProposalBinding {
+                            artifact_sha256: binding.artifact_sha256.clone(),
+                            projection_version: u32::from(
+                                binding.projection_version,
+                            ),
+                            input_path: binding.input_path.clone(),
+                            output_key: binding.output_key.clone(),
+                        },
+                    )
+                },
+                ExecutableBinding::Source(binding) => {
+                    Binding::Source(proto::SourceReleaseBinding {
+                        artifact_sha256: binding.artifact_sha256().to_owned(),
+                        schema_path: binding.schema_path().to_owned(),
+                        parser: binding.parser().to_owned(),
+                        source_kind: binding.source_kind().to_owned(),
+                        schema_fullname: binding
+                            .source_schema()
+                            .fullname()
+                            .to_owned(),
+                        schema_sha256: binding
+                            .source_schema()
+                            .sha256()
+                            .to_owned(),
+                    })
+                },
+            };
+            proto::ExecutableCapabilityRelease {
+                capability_id: resolution.capability_id.clone(),
+                capability_version: version.clone(),
+                binding: Some(binding),
+            }
+        },
+    );
     proto::ExecutableCapabilityResolution {
         capability_id: resolution.capability_id,
         capability_version: resolution.version,

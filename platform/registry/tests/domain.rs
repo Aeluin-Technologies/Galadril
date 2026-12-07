@@ -278,6 +278,181 @@ async fn newly_installed_catalogue_cannot_rewrite_an_unsealed_revision()
     Ok(())
 }
 
+#[tokio::test]
+async fn registered_source_exposes_only_its_activated_immutable_avro_schema()
+-> Result<()> {
+    use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+    use galadril_registry::grpc::RegistryGrpc;
+    use galadril_registry::proto::registry_server::Registry as RegistryRpc;
+    use galadril_registry::proto::{
+        ExecutableCapabilityState, SetExecutableCapabilityActivationRequest,
+    };
+
+    const SOURCE_ID: &str = "fixture.input.signal";
+    const SCHEMA_PATH: &str = "schemas/avro/plugin/signal.avsc";
+    let avro = json!({
+        "type":"record", "name":"Signal", "namespace":"org.example",
+        "fields":[{"name":"content","type":"string"},{"name":"id","type":"string"},
+            {"name":"source","type":"string"},{"name":"storage_path","type":"string"},
+            {"name":"authz","type":{"type":"map","values":"string"}}]
+    })
+    .to_string();
+    let catalog = ExecutableCapabilityCatalog::parse(&serde_json::to_vec(
+        &json!({
+            "capabilities": [{
+                "capability_id": SOURCE_ID, "capability_version": CAPABILITY_VERSION,
+                "source_binding": {
+                    "artifact_sha256": "b".repeat(64), "schema_path": SCHEMA_PATH,
+                    "parser":"text", "source_kind":"object_store", "avro_json":avro
+                }
+            }]
+        }),
+    )?)?;
+    let registry = Arc::new(
+        Registry::new(MemoryStore::default())
+            .with_executable_capability_catalog(catalog),
+    );
+    registry.put_tenant("tenant_a").await?;
+    let service = RegistryGrpc::new(Arc::clone(&registry))
+        .with_gateway_key(&[7u8; 32])?;
+    let transition = |to: ExecutableCapabilityState, expected| -> Result<_> {
+        let mut request =
+            tonic::Request::new(SetExecutableCapabilityActivationRequest {
+                tenant_id: "tenant_a".into(),
+                capability_id: SOURCE_ID.into(),
+                capability_version: CAPABILITY_VERSION.into(),
+                desired_state: to.into(),
+                expected_activation_revision: expected,
+                actor_id: "owner".into(),
+            });
+        request
+            .metadata_mut()
+            .insert("x-galadril-registry-key", "07".repeat(32).parse()?);
+        Ok(request)
+    };
+    let active = service
+        .set_executable_capability_activation(transition(
+            ExecutableCapabilityState::Active,
+            None,
+        )?)
+        .await?
+        .into_inner();
+    ensure!(active.state == ExecutableCapabilityState::Active as i32);
+    let binding = active
+        .release
+        .as_ref()
+        .and_then(|release| release.binding.as_ref());
+    ensure!(matches!(
+        binding,
+        Some(galadril_registry::proto::executable_capability_release::Binding::Source(binding))
+            if binding.schema_fullname == "org.example.Signal"
+                && binding.schema_path == SCHEMA_PATH
+                && binding.artifact_sha256 == "b".repeat(64)
+    ));
+    let definition = json!({
+        "name":"Signal", "sources":[{
+            "id":"source", "capability_id":SOURCE_ID, "capability_version":CAPABILITY_VERSION,
+            "topic":"raw", "match_pattern":".*", "schema_path":SCHEMA_PATH,
+            "parser":"text","source_kind":"object_store"
+        }],
+        "pipeline":[{"step":"copy","type":"forward","input_from":["source"]}]
+    });
+    for (field, invalid) in [
+        ("parser", json!("metadata")),
+        ("schema_path", json!("schemas/avro/plugin/different.avsc")),
+        ("source_schema_document", json!("untrusted schema")),
+    ] {
+        let mut tampered = definition.clone();
+        tampered["sources"][0][field] = invalid;
+        ensure!(
+            registry
+                .put_pipeline(PutPipeline {
+                    tenant_id: "tenant_a",
+                    pipeline_id: "tampered",
+                    name: "Signal",
+                    owner_id: "owner",
+                    definition: tampered,
+                    author: "owner",
+                    message: "Invalid source",
+                    expected_revision_id: None,
+                    create_only: true,
+                })
+                .await
+                .is_err()
+        );
+    }
+    let candidate = registry
+        .put_pipeline(PutPipeline {
+            tenant_id: "tenant_a",
+            pipeline_id: "signal",
+            name: "Signal",
+            owner_id: "owner",
+            definition: definition.clone(),
+            author: "owner",
+            message: "Create source pipeline",
+            expected_revision_id: None,
+            create_only: true,
+        })
+        .await?;
+    ensure!(candidate.record.definition == definition);
+    registry
+        .publish_pipeline("tenant_a", "signal", &candidate.head_revision_id)
+        .await?;
+    let compiled = registry
+        .runtime_pipeline("tenant_a", "signal", &candidate.head_revision_id)
+        .await?;
+    ensure!(
+        compiled
+            .definition
+            .pointer("/sources/0/source_schema/fullname") ==
+            Some(&json!("org.example.Signal")) &&
+            compiled
+                .definition
+                .pointer("/sources/0/source_schema_document") ==
+                Some(&json!(avro))
+    );
+
+    let forged_transfer = json!({
+        "name":"Root", "sources":[{"id":"unexpected_wire"}],
+        "pipeline":[{"step":"send", "type":"pipeline", "input_from":["unexpected_wire"],
+            "pipeline_ref":{"pipeline_id":"signal", "revision_id":candidate.head_revision_id,
+                "input_source":"source"}}]
+    });
+    ensure!(
+        registry
+            .put_pipeline(PutPipeline {
+                tenant_id: "tenant_a",
+                pipeline_id: "root",
+                name: "Root",
+                owner_id: "owner",
+                definition: forged_transfer,
+                author: "owner",
+                message: "Invalid virtual entry",
+                expected_revision_id: None,
+                create_only: true,
+            })
+            .await
+            .is_err()
+    );
+    service
+        .set_executable_capability_activation(transition(
+            ExecutableCapabilityState::Revoked,
+            active.activation_revision,
+        )?)
+        .await?;
+    ensure!(
+        registry
+            .runtime_pipeline(
+                "tenant_a",
+                "signal",
+                &candidate.head_revision_id
+            )
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
 #[async_trait]
 impl RevisionStore for MemoryStore {
     async fn list_tenants(

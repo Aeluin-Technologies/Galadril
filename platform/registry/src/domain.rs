@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 use serde_json::Value;
 
-use crate::capabilities::ExecutableCapabilityCatalog;
+use crate::capabilities::{ExecutableCapabilityCatalog, SourcePins};
 use crate::semantics::{
     PipelineBinding, validate_pipeline, validate_pipeline_structure,
 };
@@ -15,6 +15,7 @@ use crate::storage::{
 };
 
 const MAX_TENANT_VALIDATIONS: usize = 100;
+const MAX_PROJECTED_SOURCE_SCHEMA_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PipelineValidation {
@@ -228,11 +229,15 @@ where
         validate_pipeline_structure(&input.definition)?;
         self.executable_capabilities
             .materialize(&mut input.definition)?;
+        let source_pins = self
+            .executable_capabilities
+            .source_pins(&input.definition)?;
         self.compile_composition(
             input.tenant_id,
             input.pipeline_id,
             &snapshot.revision_id,
             &input.definition,
+            &source_pins,
             PipelineValidation::Draft,
         )
         .await?;
@@ -252,6 +257,7 @@ where
             owner_id: input.owner_id.to_owned(),
             published_revision_id,
             definition: input.definition,
+            source_pins,
             author_id: input.author.to_owned(),
             message: input.message.to_owned(),
             created_at_ms,
@@ -381,6 +387,7 @@ where
             pipeline_id,
             revision_id,
             &candidate.definition,
+            &candidate.source_pins,
             PipelineValidation::Release,
         )
         .await?;
@@ -529,6 +536,7 @@ where
                 pipeline_id,
                 revision_id,
                 &record.definition,
+                &record.source_pins,
                 validation,
             )
             .await?;
@@ -543,12 +551,31 @@ where
         pipeline_id: &str,
         revision_id: &str,
         definition: &Value,
+        source_pins: &SourcePins,
         validation: PipelineValidation,
     ) -> Result<Value> {
         let mut pending = crate::composition::references(definition)?;
         let mut definitions = std::collections::BTreeMap::new();
+        let mut child_sources: std::collections::BTreeMap<
+            _,
+            std::collections::BTreeSet<String>,
+        > = std::collections::BTreeMap::new();
+        if validation != PipelineValidation::Draft {
+            ensure!(
+                self.executable_capabilities.source_pins(definition)? ==
+                    *source_pins,
+                "Executable source release differs from the immutable revision"
+            );
+        }
         while let Some(reference) = pending.pop() {
             let key = (reference.pipeline_id, reference.revision_id);
+            let receiving = reference.input_source;
+            if let Some(selected) = child_sources.get(&key) {
+                ensure!(
+                    !selected.contains(&receiving),
+                    "A pipeline transfer cannot replace executable source admission"
+                );
+            }
             if definitions.contains_key(&key) {
                 continue;
             }
@@ -565,7 +592,18 @@ where
                 .remove(child_id)
                 .filter(|record| record.deleted_at_ms.is_none())
                 .context("Referenced pipeline unavailable")?;
+            let current_pins = self
+                .executable_capabilities
+                .source_pins(&child.definition)?;
+            ensure!(
+                !current_pins.contains_key(&receiving),
+                "A pipeline transfer cannot replace executable source admission"
+            );
             if validation != PipelineValidation::Draft {
+                ensure!(
+                    current_pins == child.source_pins,
+                    "Executable source release differs from the immutable revision"
+                );
                 self.validate_pipeline_bindings(
                     tenant_id,
                     &snapshot.state,
@@ -576,9 +614,15 @@ where
                 .await?;
             }
             pending.extend(crate::composition::references(&child.definition)?);
+            child_sources.insert(
+                key.clone(),
+                current_pins
+                    .into_keys()
+                    .collect::<std::collections::BTreeSet<_>>(),
+            );
             definitions.insert(key, child.definition);
         }
-        let compiled = crate::composition::compile(
+        let mut compiled = crate::composition::compile(
             pipeline_id,
             revision_id,
             definition,
@@ -593,12 +637,38 @@ where
                         .is_some_and(|binding| !binding.is_null())
                 })
             });
-        if validation != PipelineValidation::Draft && has_executable_binding {
+        if validation != PipelineValidation::Draft &&
+            (has_executable_binding || !source_pins.is_empty())
+        {
             let current = self.store.load(tenant_id, None).await?;
             self.executable_capabilities.verify_activation(
                 &compiled,
                 &current.state.capability_activations,
             )?;
+            let mut projected_bytes = 0usize;
+            for source in compiled
+                .get_mut("sources")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(approved) =
+                    self.executable_capabilities.source_selection(source)?
+                {
+                    self.executable_capabilities.require_active_release(
+                        source,
+                        &current.state.capability_activations,
+                    )?;
+                    let release = approved.source()?;
+                    projected_bytes = projected_bytes
+                        .saturating_add(release.avro_json().len());
+                    ensure!(
+                        projected_bytes <= MAX_PROJECTED_SOURCE_SCHEMA_BYTES,
+                        "Compiled executable source schemas exceed byte limit"
+                    );
+                    release.compile_source(source)?;
+                }
+            }
         }
         Ok(compiled)
     }

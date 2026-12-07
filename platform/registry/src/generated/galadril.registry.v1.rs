@@ -453,13 +453,30 @@ pub struct AlgorithmProposalBinding {
     #[prost(string, tag = "4")]
     pub output_key: ::prost::alloc::string::String,
 }
+/// Operator-approved ingestion identity. Schema bytes are projected only into
+/// the admitted compiled pipeline, never supplied on this metadata channel.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceReleaseBinding {
+    #[prost(string, tag = "1")]
+    pub artifact_sha256: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub schema_path: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub parser: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub source_kind: ::prost::alloc::string::String,
+    #[prost(string, tag = "5")]
+    pub schema_fullname: ::prost::alloc::string::String,
+    #[prost(string, tag = "6")]
+    pub schema_sha256: ::prost::alloc::string::String,
+}
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ExecutableCapabilityRelease {
     #[prost(string, tag = "1")]
     pub capability_id: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
     pub capability_version: ::prost::alloc::string::String,
-    #[prost(oneof = "executable_capability_release::Binding", tags = "3")]
+    #[prost(oneof = "executable_capability_release::Binding", tags = "3, 4")]
     pub binding:
         ::core::option::Option<executable_capability_release::Binding>,
 }
@@ -469,6 +486,8 @@ pub mod executable_capability_release {
     pub enum Binding {
         #[prost(message, tag = "3")]
         AlgorithmProposal(super::AlgorithmProposalBinding),
+        #[prost(message, tag = "4")]
+        Source(super::SourceReleaseBinding),
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

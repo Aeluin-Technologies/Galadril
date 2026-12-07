@@ -131,6 +131,7 @@ impl<S: RevisionStore> Registry<S> {
             owner_id: input.owner_id.to_owned(),
             published_revision_id: None,
             definition: serde_json::Value::Null,
+            source_pins: Default::default(),
             author_id: input.author.to_owned(),
             message: input.message.to_owned(),
             created_at_ms: now,
@@ -168,7 +169,11 @@ impl<S: RevisionStore> Registry<S> {
                         Some(input.name),
                     "pipeline name mismatch"
                 );
+                let source_pins = self
+                    .executable_capabilities
+                    .source_pins(&input.definition)?;
                 if branch == "main" {
+                    record.source_pins = source_pins;
                     record.definition = input.definition;
                     record.name = input.name.to_owned();
                     record.authoring.approval = None;
@@ -318,6 +323,9 @@ impl<S: RevisionStore> Registry<S> {
                     .and_then(serde_json::Value::as_str)
                     .context("pipeline name missing")?
                     .to_owned();
+                record.source_pins = self
+                    .executable_capabilities
+                    .source_pins(&preview.definition)?;
                 record.definition = preview.definition;
                 record.authoring.approval = None;
                 record.authoring.proposals.remove(&proposal_id);
@@ -345,6 +353,7 @@ impl<S: RevisionStore> Registry<S> {
                     input.pipeline_id,
                     &snapshot.revision_id,
                     &record.definition,
+                    &record.source_pins,
                     PipelineValidation::Draft,
                 )
                 .await?;
@@ -378,6 +387,7 @@ impl<S: RevisionStore> Registry<S> {
                     input.pipeline_id,
                     &snapshot.revision_id,
                     &record.definition,
+                    &record.source_pins,
                     PipelineValidation::Release,
                 )
                 .await?;

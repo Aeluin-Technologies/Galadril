@@ -8,7 +8,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::capabilities::{
-    CapabilityBinding, ExecutableCapabilityCatalog, valid_capability_id,
+    ApprovedRelease, CapabilityBinding, ExecutableBinding,
+    ExecutableCapabilityCatalog, ReleaseDigest, valid_capability_id,
     valid_capability_version,
 };
 use crate::domain::Registry;
@@ -24,8 +25,30 @@ pub(crate) type CapabilityActivations =
 #[serde(deny_unknown_fields)]
 pub(crate) struct CapabilityActivation {
     revision: Uuid,
-    binding: CapabilityBinding,
+    binding: ActivationBinding,
     active: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+enum ActivationBinding {
+    Fingerprint { release_sha256: ReleaseDigest },
+    LegacyAlgorithm(CapabilityBinding),
+}
+
+impl ActivationBinding {
+    fn matches(&self, approved: &ApprovedRelease) -> bool {
+        match (self, &approved.binding) {
+            (Self::Fingerprint { release_sha256 }, _) => {
+                *release_sha256 == approved.digest
+            },
+            (
+                Self::LegacyAlgorithm(previous),
+                ExecutableBinding::Algorithm(current),
+            ) => previous == current,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,16 +60,16 @@ pub(crate) enum CapabilityState {
     Unapproved,
 }
 
-pub(crate) struct CapabilityResolution {
+pub(crate) struct CapabilityResolution<'catalog> {
     pub(crate) capability_id: String,
     pub(crate) version: Option<String>,
     pub(crate) state: CapabilityState,
-    pub(crate) binding: Option<CapabilityBinding>,
+    pub(crate) binding: Option<&'catalog ExecutableBinding>,
     pub(crate) revision: Option<Uuid>,
 }
 
-pub(crate) struct CapabilityPage {
-    pub(crate) capabilities: Vec<CapabilityResolution>,
+pub(crate) struct CapabilityPage<'catalog> {
+    pub(crate) capabilities: Vec<CapabilityResolution<'catalog>>,
     pub(crate) next_page_token: Option<String>,
 }
 
@@ -74,12 +97,12 @@ impl std::fmt::Display for ActivationConflict {
 impl std::error::Error for ActivationConflict {}
 
 impl ExecutableCapabilityCatalog {
-    fn resolution(
-        &self,
+    fn resolution<'catalog>(
+        &'catalog self,
         id: &str,
         version: Option<&str>,
         current: &CapabilityActivations,
-    ) -> CapabilityResolution {
+    ) -> CapabilityResolution<'catalog> {
         let tenant_versions = current.get(id);
         let activation =
             version.and_then(|version| tenant_versions?.get(version));
@@ -91,7 +114,7 @@ impl ExecutableCapabilityCatalog {
                 CapabilityState::Revoked
             },
             (Some(binding), Some(activation))
-                if binding == &activation.binding =>
+                if activation.binding.matches(binding) =>
             {
                 CapabilityState::Active
             },
@@ -113,7 +136,7 @@ impl ExecutableCapabilityCatalog {
             state,
             binding: binding
                 .filter(|_| state == CapabilityState::Active)
-                .cloned(),
+                .map(|release| &release.binding),
             revision: activation.map(|activation| activation.revision),
         }
     }
@@ -132,18 +155,38 @@ impl ExecutableCapabilityCatalog {
             if step.get("capability_binding").is_none_or(Value::is_null) {
                 continue;
             }
-            let id = step
-                .get("capability_id")
-                .and_then(Value::as_str)
-                .context("Executable capability identity is required")?;
-            let version =
-                step.get("capability_version").and_then(Value::as_str);
-            ensure!(
-                self.resolution(id, version, current).state ==
-                    CapabilityState::Active,
-                "Executable capability is inactive in this tenant"
-            );
+            self.require_active_release(step, current)?;
         }
+
+        Ok(())
+    }
+
+    pub(crate) fn require_active_release(
+        &self,
+        node: &Value,
+        current: &CapabilityActivations,
+    ) -> Result<()> {
+        let id = node
+            .get("capability_id")
+            .and_then(Value::as_str)
+            .context("Executable capability identity is required")?;
+        let version = node
+            .get("capability_version")
+            .and_then(Value::as_str)
+            .context("Executable capability version is required")?;
+        let approved = self
+            .approvals
+            .get(id)
+            .and_then(|versions| versions.get(version))
+            .context("Executable capability is not approved")?;
+        ensure!(
+            current
+                .get(id)
+                .and_then(|versions| versions.get(version))
+                .is_some_and(|activation| activation.active &&
+                    activation.binding.matches(approved)),
+            "Executable capability is inactive in this tenant"
+        );
         Ok(())
     }
 }
@@ -154,7 +197,7 @@ impl<S: RevisionStore> Registry<S> {
         tenant: &str,
         id: &str,
         version: Option<&str>,
-    ) -> Result<CapabilityResolution> {
+    ) -> Result<CapabilityResolution<'_>> {
         validate_selection(tenant, id, version)?;
         let snapshot = self.store.load(tenant, None).await?;
         Ok(self.executable_capabilities.resolution(
@@ -169,7 +212,7 @@ impl<S: RevisionStore> Registry<S> {
         tenant: &str,
         limit: u32,
         page_token: Option<&str>,
-    ) -> Result<CapabilityPage> {
+    ) -> Result<CapabilityPage<'_>> {
         ensure!(valid_tenant(tenant), "Invalid executable capability tenant");
         ensure!(
             (1..=MAX_PAGE).contains(&limit),
@@ -225,7 +268,7 @@ impl<S: RevisionStore> Registry<S> {
     pub(crate) async fn set_executable_capability_activation(
         &self,
         input: SetCapabilityActivation<'_>,
-    ) -> Result<CapabilityResolution> {
+    ) -> Result<CapabilityResolution<'_>> {
         validate_selection(
             input.tenant,
             input.capability_id,
@@ -255,15 +298,19 @@ impl<S: RevisionStore> Registry<S> {
                 .and_then(|versions| versions.get(input.version))
                 .context("Executable capability is not approved")?;
             ensure!(
-                existing
-                    .is_none_or(|activation| &activation.binding == approved),
+                existing.is_none_or(|activation| activation
+                    .binding
+                    .matches(approved)),
                 "Executable capability artifact or projection changed under the same version"
             );
-            approved
+            ActivationBinding::Fingerprint {
+                release_sha256: approved.digest,
+            }
         } else {
-            &existing
+            existing
                 .context("Executable capability activation is unavailable")?
                 .binding
+                .clone()
         };
         if existing.is_some_and(|activation| activation.active == input.active)
         {
@@ -281,7 +328,7 @@ impl<S: RevisionStore> Registry<S> {
         );
         let activation = CapabilityActivation {
             revision: Uuid::new_v4(),
-            binding: binding.clone(),
+            binding,
             active: input.active,
         };
         current
