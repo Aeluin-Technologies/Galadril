@@ -150,9 +150,24 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct MemoryIamStore {
         state: Mutex<IamState>,
+        gol_clearance: Option<(
+            String,
+            String,
+            galadril_ontology::authorization::Clearance,
+        )>,
     }
 
     impl MemoryIamStore {
+        pub(crate) fn with_gol_clearance(
+            mut self,
+            tenant: &str,
+            user: &str,
+            clearance: galadril_ontology::authorization::Clearance,
+        ) -> Self {
+            self.gol_clearance = Some((tenant.into(), user.into(), clearance));
+            self
+        }
+
         /// Locks IAM state without hiding poisoning failures.
         fn lock(&self) -> Result<std::sync::MutexGuard<'_, IamState>> {
             self.state
@@ -163,6 +178,19 @@ pub(crate) mod tests {
 
     #[async_trait::async_trait]
     impl IamStore for MemoryIamStore {
+        async fn gol_clearance(
+            &self,
+            tenant: &str,
+            user: &str,
+        ) -> Result<Option<galadril_ontology::authorization::Clearance>>
+        {
+            Ok(self
+                .gol_clearance
+                .as_ref()
+                .filter(|(scope, actor, _)| scope == tenant && actor == user)
+                .map(|(_, _, clearance)| clearance.clone()))
+        }
+
         async fn search_users_page(
             &self,
             tenant: &str,

@@ -476,7 +476,11 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
     let service = GolService {
         registry: registry_client_with_key(&registry_endpoint, &KEY)?,
         identity: identity(true),
-        iam: Arc::new(MemoryIamStore::default()),
+        iam: Arc::new(MemoryIamStore::default().with_gol_clearance(
+            TENANT,
+            USER,
+            Clearance::new(Classification::Restricted),
+        )),
         auth: TestAuthorization::new(AuthorizationDecision::Allow),
         admissions: super::super::admission::AdmissionRegistry::new(
             8,
