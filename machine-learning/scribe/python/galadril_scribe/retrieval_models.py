@@ -169,7 +169,7 @@ class LegacyTextEmbeddings:
             )
 
     async def embed(self, request: EmbedTexts) -> EmbeddedTexts:
-        return await asyncio.to_thread(self._embed, request)
+        return await _run_owned_native(lambda: self._embed(request))
 
 
 class LocalReranker:

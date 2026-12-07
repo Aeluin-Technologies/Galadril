@@ -18,6 +18,12 @@ from galadril_ontology import (
     GolLease,
     GolSymbolKind,
 )
+from galadril_ontology.effect_deadline import (
+    EFFECT_COMPLETE_HEADER,
+    EFFECT_REQUEST_HEADER,
+    RemoteEffect,
+)
+from galadril_ontology.errors import GolUnavailable
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand, ResourceClass
 from galadril_vision.adapters.memory import MemorySink, evidence_units
@@ -300,9 +306,11 @@ def test_units_are_bounded_stable_and_tenant_qualified() -> None:
         evidence_units("tenant_a", "record", {"content": "x" * 300000})
 
 
-@pytest.mark.parametrize("stale_claim", [False, True])
+@pytest.mark.parametrize(
+    ("stale_claim", "confirmed"), [(False, True), (True, True), (False, False)]
+)
 def test_native_memory_commits_a_replay_receipt_with_evidence(
-    monkeypatch: pytest.MonkeyPatch, stale_claim: bool
+    monkeypatch: pytest.MonkeyPatch, stale_claim: bool, confirmed: bool
 ) -> None:
     async def run() -> None:
         command = _memory_command().model_copy(
@@ -323,13 +331,19 @@ def test_native_memory_commits_a_replay_receipt_with_evidence(
 
         @asynccontextmanager
         async def hold(
-            effects: Sequence[GolEffect], *, tenant_id: str
+            effects: Sequence[GolEffect],
+            *,
+            tenant_id: str,
+            remote_effect: RemoteEffect | None = None,
         ) -> AsyncGenerator[tuple[str, ...]]:
             nonlocal active
             assert tenant_id == command.tenant_id
             assert active is None
             (active,) = effects
             stages.append(active.operation)
+            assert (remote_effect is not None) == (
+                active.operation == "transfer"
+            )
             try:
                 yield ("receipt",)
             finally:
@@ -339,11 +353,17 @@ def test_native_memory_commits_a_replay_receipt_with_evidence(
             assert active is not None and active.operation == "transfer"
             assert request.headers.get("x-galadril-effect-deadline")
             assert request.url.host == "scribe"
+            proof = (
+                {EFFECT_COMPLETE_HEADER: request.headers[EFFECT_REQUEST_HEADER]}
+                if confirmed
+                else {}
+            )
             if request.url.path == "/documents/extract":
                 data = cast("dict[str, JsonValue]", json.loads(request.content))
                 passages = cast("list[dict[str, JsonValue]]", data["passages"])
                 return httpx.Response(
                     200,
+                    headers=proof,
                     json={
                         "passages": [
                             {"id": passage["id"]} for passage in passages
@@ -352,7 +372,9 @@ def test_native_memory_commits_a_replay_receipt_with_evidence(
                 )
             assert request.url.path == "/documents/embed"
             return httpx.Response(
-                200, json={"profile_id": "a" * 64, "vectors": [[0.1, 0.2]]}
+                200,
+                headers=proof,
+                json={"profile_id": "a" * 64, "vectors": [[0.1, 0.2]]},
             )
 
         async def write(
@@ -420,7 +442,13 @@ def test_native_memory_commits_a_replay_receipt_with_evidence(
                     ),
                 ),
             ):
-                if stale_claim:
+                if not confirmed:
+                    with pytest.raises(GolUnavailable):
+                        await sink.execute(
+                            command, _memory_step(), execution_fence=fence
+                        )
+                    assert stages == ["transfer"]
+                elif stale_claim:
                     with pytest.raises(ExecutionFenceLost):
                         await sink.execute(
                             command, _memory_step(), execution_fence=fence

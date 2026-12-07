@@ -11,8 +11,9 @@ import httpx
 import regex
 from galadril_ontology import GolDenied, protected_gol_effect
 from galadril_ontology.effect_deadline import (
+    EFFECT_COMPLETE_HEADER,
     EFFECT_DEADLINE_HEADER,
-    effect_deadline_headers,
+    RemoteEffect,
 )
 from galadril_pipeline.branching import (
     ModelAlias,
@@ -190,12 +191,14 @@ class SlmRouter:
         target = (step.params.model_extra or {}).get("gol_transfer_symbol_key")
         if not isinstance(target, str):
             raise GolDenied("GOL external transfer unavailable")
+        remote = RemoteEffect() if deadline is not None else None
         async with protected_gol_effect(
             operation="transfer",
             target=target,
             tenant_id=command.tenant_id,
             destination="llm",
             purpose="classification",
+            remote_effect=remote,
         ):
             text = _text(
                 command.payload, self._params.field, self._params.max_characters
@@ -237,13 +240,15 @@ class SlmRouter:
                 update={"text": text, "timeout_seconds": timeout}
             )
             headers = (
-                effect_deadline_headers(
+                remote.request_headers(
                     deadline, reserve_seconds=_SCRIBE_TRANSPORT_MARGIN_SECONDS
                 )
-                if deadline is not None
+                if remote is not None and deadline is not None
                 else None
             )
-            decision = await self._request_decision(request, headers=headers)
+            decision = await self._request_decision(
+                request, headers=headers, remote=remote
+            )
             if decision.branch not in request.labels:
                 raise ValueError("Scribe returned an undeclared branch")
 
@@ -254,7 +259,11 @@ class SlmRouter:
             }
 
     async def _request_decision(
-        self, request: RoutingRequest, *, headers: dict[str, str] | None = None
+        self,
+        request: RoutingRequest,
+        *,
+        headers: dict[str, str] | None = None,
+        remote: RemoteEffect | None = None,
     ) -> RoutingDecision:
         if self._client is None:
             self._client = httpx.AsyncClient(
@@ -285,6 +294,10 @@ class SlmRouter:
                 if len(data) + len(part) > 4096:
                     raise ValueError("Routing decision exceeds limit")
                 data.extend(part)
+            if remote is not None:
+                remote.confirm(
+                    response.headers.get_list(EFFECT_COMPLETE_HEADER)
+                )
 
         return RoutingDecision.model_validate_json(data, strict=True)
 

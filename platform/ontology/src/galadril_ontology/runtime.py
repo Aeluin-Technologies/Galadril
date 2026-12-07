@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from uuid import UUID
 
 import orjson
@@ -23,6 +23,7 @@ from .contracts import (
     GolOperation,
     GolRequest,
 )
+from .effect_deadline import RemoteEffect
 from .errors import GolDenied
 from .identity import normalize_tenant_id
 
@@ -51,6 +52,21 @@ class RuntimeGateway(Protocol):
         *,
         effects: Sequence[GolEffect],
     ) -> AbstractAsyncContextManager[tuple[bool, ...]]: ...
+
+
+@runtime_checkable
+class RemoteTransferGateway(Protocol):
+    """The transport can retain a permit after an unconfirmed remote effect."""
+
+    def protected_remote(
+        self,
+        request: GolRequest,
+        selected: GolLease,
+        admission: str,
+        *,
+        effects: Sequence[GolEffect],
+        remote_effect: RemoteEffect,
+    ) -> AbstractAsyncContextManager[tuple[str | None, ...]]: ...
 
 
 @dataclass(slots=True)
@@ -158,6 +174,7 @@ async def protected_gol_effects(
     effects: Sequence[GolEffect],
     *,
     tenant_id: str | None = None,
+    remote_effect: RemoteEffect | None = None,
 ) -> AsyncGenerator[tuple[str | None, ...], None]:
     """All effects in a transaction share one host-retained exclusion boundary."""
     bound = _current_calculation()
@@ -166,7 +183,9 @@ async def protected_gol_effects(
         and normalize_tenant_id(tenant_id) != bound.request.tenant_id
     ):
         raise GolDenied("GOL effect unavailable")
-    async with bound.manager.protected(effects) as receipts:
+    async with bound.manager.protected(
+        effects, remote_effect=remote_effect
+    ) as receipts:
         yield receipts
 
 
@@ -196,6 +215,7 @@ async def protected_gol_effect(
     instance_id: str | None = None,
     receipt: str | None = None,
     tenant_id: str | None = None,
+    remote_effect: RemoteEffect | None = None,
 ) -> AsyncGenerator[str | None, None]:
     """The caller must place its actual I/O inside this scope."""
     effect = GolEffect(
@@ -208,7 +228,7 @@ async def protected_gol_effect(
         receipt=receipt,
     )
     async with protected_gol_effects(
-        (effect,), tenant_id=tenant_id
+        (effect,), tenant_id=tenant_id, remote_effect=remote_effect
     ) as receipts:
         yield next(iter(receipts))
 
@@ -346,7 +366,10 @@ class GolRuntimeManager:
 
     @asynccontextmanager
     async def protected(
-        self, effects: Sequence[GolEffect]
+        self,
+        effects: Sequence[GolEffect],
+        *,
+        remote_effect: RemoteEffect | None = None,
     ) -> AsyncGenerator[tuple[str | None, ...], None]:
         """A preflight cannot release the exclusion boundary before its actual I/O."""
         bound = _current_calculation()
@@ -378,7 +401,8 @@ class GolRuntimeManager:
         held = _EFFECT_ACTIVE.get()
         if held is not None:
             if (
-                not held.active
+                remote_effect is not None
+                or not held.active
                 or held.manager is not self
                 or held.owner_task is not asyncio.current_task()
             ):
@@ -405,9 +429,21 @@ class GolRuntimeManager:
             record_exception=False,
             set_status_on_exception=False,
         ):
-            async with self._gateway.protected(
-                bound.request, bound.lease, bound.admission, effects=effects
-            ) as receipts:
+            if remote_effect is None:
+                scope = self._gateway.protected(
+                    bound.request, bound.lease, bound.admission, effects=effects
+                )
+            elif isinstance(self._gateway, RemoteTransferGateway):
+                scope = self._gateway.protected_remote(
+                    bound.request,
+                    bound.lease,
+                    bound.admission,
+                    effects=effects,
+                    remote_effect=remote_effect,
+                )
+            else:
+                raise GolDenied("GOL remote effect authority unavailable")
+            async with scope as receipts:
                 if (
                     not bound.active
                     or len(receipts) != len(effects)

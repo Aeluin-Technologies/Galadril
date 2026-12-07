@@ -28,6 +28,11 @@ from galadril_ontology import (
     GolRequest,
     active_gol_lease,
 )
+from galadril_ontology.effect_deadline import (
+    EFFECT_COMPLETE_HEADER,
+    EFFECT_REQUEST_HEADER,
+    RemoteEffect,
+)
 from galadril_pipeline.config import PipelineStep, RoutingStrategy, StepType
 from galadril_pipeline.events import PipelineCommand, ResourceClass
 from galadril_scientific_worker import slm_branch
@@ -681,7 +686,7 @@ class _RoutingGateway(_Gateway):
         super().__init__()
         self.transfer_allowed = True
         self.transferring = False
-        self.exits: list[bool] = []
+        self.exits: list[bool | None] = []
 
     async def open(self, request: GolRequest, admission: str) -> GolLease:
         lease = await super().open(request, admission)
@@ -708,6 +713,7 @@ class _RoutingGateway(_Gateway):
         admission: str,
         *,
         effects: Sequence[GolEffect],
+        remote_effect: RemoteEffect | None = None,
     ) -> AsyncGenerator[tuple[str | None, ...]]:
         assert request.tenant_id == _PROFILE.tenant_id
         assert selected.context_id == "context"
@@ -730,7 +736,13 @@ class _RoutingGateway(_Gateway):
             completed = True
         finally:
             self.transferring = False
-            self.exits.append(completed)
+            self.exits.append(
+                None
+                if remote_effect is not None and remote_effect.pending
+                else completed
+            )
+
+    protected_remote = protected
 
 
 def test_published_hipporag_uses_the_fenced_evidence_adapter(
@@ -830,6 +842,9 @@ def test_slm_worker_holds_transfer_until_scribe_returns_a_proposal(
         observed.append(request)
         return httpx.Response(
             200,
+            headers={
+                EFFECT_COMPLETE_HEADER: request.headers[EFFECT_REQUEST_HEADER]
+            },
             json={
                 "branch": branch,
                 "model_alias": "classifier_backup",
@@ -917,7 +932,7 @@ def test_slm_worker_expires_stalled_scribe_without_a_successful_transfer(
         assert _JSON_OBJECT.validate_python(failed["failure"])["code"] == (
             "deadline_exceeded"
         )
-        assert gateway.exits == [False]
+        assert gateway.exits == [None]
         assert not gateway.transferring
     finally:
         worker.drain()

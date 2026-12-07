@@ -8,7 +8,7 @@ import os
 import re
 import stat
 from collections.abc import AsyncGenerator, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from os import PathLike
 from typing import Literal
 from uuid import UUID
@@ -19,6 +19,7 @@ from opentelemetry import propagate
 from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 
 from .contracts import GolEffect, GolLease, GolRequest
+from .effect_deadline import RemoteEffect
 from .errors import GolDenied, GolError, GolUnavailable
 
 _LOGGER = logging.getLogger(__name__)
@@ -229,16 +230,41 @@ class GatewayGolClient:
         admission: str,
         *,
         effects: Sequence[GolEffect | Mapping[str, object]],
+        remote_effect: RemoteEffect | None = None,
     ) -> AsyncGenerator[tuple[str | None, ...], None]:
         """Retain the host's exclusion boundary until I/O completes.
 
         A recognized permit is completed as failed if its receipts are unusable
-        or the caller raises. A completion error is reported if I/O succeeds.
+        or local I/O fails. An unresolved remote effect keeps its permit
+        until Gateway expiration. A completion error is reported if I/O settles.
         """
         async with self._protected_batch(
-            request, selected, admission, effects=effects, select_readable=False
+            request,
+            selected,
+            admission,
+            effects=effects,
+            select_readable=False,
+            remote_effect=remote_effect,
         ) as (receipts, _):
             yield receipts
+
+    def protected_remote(
+        self,
+        request: GolRequest,
+        selected: GolLease,
+        admission: str,
+        *,
+        effects: Sequence[GolEffect],
+        remote_effect: RemoteEffect,
+    ) -> AbstractAsyncContextManager[tuple[str | None, ...]]:
+        """Require terminal response evidence before completing a transfer."""
+        return self.protected(
+            request,
+            selected,
+            admission,
+            effects=effects,
+            remote_effect=remote_effect,
+        )
 
     @asynccontextmanager
     async def authorized_reads(
@@ -269,6 +295,7 @@ class GatewayGolClient:
         *,
         effects: Sequence[GolEffect | Mapping[str, object]],
         select_readable: bool,
+        remote_effect: RemoteEffect | None = None,
     ) -> AsyncGenerator[
         tuple[tuple[str | None, ...], tuple[bool, ...] | None], None
     ]:
@@ -353,12 +380,21 @@ class GatewayGolClient:
                 mask = tuple(allowed is True for allowed in allowed_reads)
             yield receipts, mask
         except BaseException:
-            try:
-                await self._finish(completion)
-            except GolError:
-                _log_rpc_failure("finish", "after_effect_error")
+            if remote_effect is not None and remote_effect.pending:
+                _log_rpc_failure("finish", "remote_effect_unconfirmed")
+            else:
+                try:
+                    await self._finish(completion)
+                except GolError:
+                    _log_rpc_failure("finish", "after_effect_error")
             raise
         else:
+            if remote_effect is not None and not remote_effect.settled:
+                if remote_effect.pending:
+                    _log_rpc_failure("finish", "remote_effect_unconfirmed")
+                else:
+                    await self._finish(completion)
+                raise GolUnavailable("Scientific effect completion unavailable")
             completion["succeeded"] = True
             await self._finish(completion)
 

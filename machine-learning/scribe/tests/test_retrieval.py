@@ -1466,3 +1466,111 @@ def test_private_model_directory_refuses_symlinked_assets(
     (directory / "model.safetensors").unlink()
     (directory / "model.safetensors").touch()
     assert private_model_directory(str(directory)) == directory.resolve()
+
+
+@pytest.mark.anyio
+async def test_protected_embedding_drains_native_child_before_terminal_response() -> (
+    None
+):
+    import asyncio
+    import threading
+    import time
+
+    import httpx
+    from fastapi import FastAPI
+    from galadril_scribe.retrieval_api import install_documents
+    from galadril_scribe.retrieval_models import _run_owned_native
+
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def native() -> EmbeddedTexts:
+        loop.call_soon_threadsafe(started.set)
+        if not release.wait(5):
+            raise TimeoutError("test native worker failed to drain")
+        return EmbeddedTexts(profile_id="a" * 64, vectors=((1.0,),))
+
+    class Runtime(DocumentRuntime):
+        async def embed(self, request: EmbedTexts) -> EmbeddedTexts:
+            return await _run_owned_native(native)
+
+    app = FastAPI()
+    install_documents(app, Runtime())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://scribe"
+    ) as client:
+        request_id = "a" * 32
+
+        def headers(duration_ms: int) -> dict[str, str]:
+            return {
+                "x-galadril-effect-deadline": str(
+                    time.time_ns() // 1_000_000 + duration_ms
+                ),
+                "x-galadril-effect-request-id": request_id,
+            }
+
+        pending = asyncio.create_task(
+            client.post(
+                "/documents/embed",
+                json={"texts": ["native"]},
+                headers=headers(500),
+            )
+        )
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            await asyncio.sleep(0.55)
+            assert not pending.done()
+        finally:
+            release.set()
+        timed_out = await asyncio.wait_for(pending, 2)
+        assert timed_out.status_code == 408
+        assert "x-galadril-effect-complete-id" not in timed_out.headers
+
+        completed = await client.post(
+            "/documents/embed",
+            json={"texts": ["native"]},
+            headers=headers(1000),
+        )
+        assert completed.status_code == 200
+        assert completed.headers["x-galadril-effect-complete-id"] == request_id
+
+
+@pytest.mark.anyio
+async def test_protected_provider_disables_hidden_retries_without_mutating_the_catalogue() -> (
+    None
+):
+    import time
+
+    from fastapi import Request
+    from galadril_scribe.gol_transport import (
+        bounded_provider_model,
+        scientific_effect_window,
+    )
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    model = OpenAIChatModel(
+        "fixture",
+        provider=OpenAIProvider(base_url="http://provider", api_key="fixture"),
+    )
+    retries = model.client.max_retries
+    incoming = Request(
+        {
+            "type": "http",
+            "headers": [
+                (b"x-galadril-effect-request-id", b"a" * 32),
+                (
+                    b"x-galadril-effect-deadline",
+                    str(time.time_ns() // 1_000_000 + 2000).encode(),
+                ),
+            ],
+        }
+    )
+    async with scientific_effect_window(incoming):
+        selected = bounded_provider_model(model)
+        assert isinstance(selected, OpenAIChatModel)
+        assert selected.client.max_retries == 0
+        assert selected.client.base_url == model.client.base_url
+    assert model.client.max_retries == retries
+    assert bounded_provider_model(model) is model

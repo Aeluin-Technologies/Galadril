@@ -285,3 +285,43 @@ async def test_provider_authorization_failure_is_terminal(
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
+
+
+async def test_protected_routing_never_confirms_or_falls_back_after_unknown_provider_outcome(
+    service: Runtime,
+) -> None:
+    import time
+
+    from fastapi import FastAPI
+    from galadril_scribe.routing import install_pipeline_routes
+
+    fallback = service.models["api"]
+    assert isinstance(fallback, TestModel)
+    called: list[str] = []
+
+    async def unavailable(
+        _messages: list[ModelMessage], _info: AgentInfo
+    ) -> Never:
+        called.append("local")
+        raise TimeoutError("provider outcome unknown")
+
+    service.models["local"] = FunctionModel(unavailable)
+    app = FastAPI()
+    install_pipeline_routes(app, service)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://scribe"
+    ) as client:
+        response = await client.post(
+            "/pipeline/route",
+            json=payload(fallback_models=["api"]),
+            headers={
+                "x-galadril-effect-request-id": "d" * 32,
+                "x-galadril-effect-deadline": str(
+                    time.time_ns() // 1_000_000 + 3000
+                ),
+            },
+        )
+    assert response.status_code == 503
+    assert "x-galadril-effect-complete-id" not in response.headers
+    assert called == ["local"]
+    assert fallback.last_model_request_parameters is None

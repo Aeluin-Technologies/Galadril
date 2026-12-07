@@ -22,8 +22,9 @@ from galadril_ontology import (
     scoped_instance_id,
 )
 from galadril_ontology.effect_deadline import (
+    EFFECT_COMPLETE_HEADER,
     EFFECT_WINDOW_SECONDS,
-    effect_deadline_headers,
+    RemoteEffect,
 )
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
@@ -256,17 +257,21 @@ class MemorySink:
         endpoint = self._config.connectors.scribe_endpoint.rstrip("/")
         async with AsyncExitStack() as scope:
             headers = None
+            remote = None
             if transfer is not None:
                 deadline = (
                     asyncio.get_running_loop().time() + EFFECT_WINDOW_SECONDS
                 )
                 await scope.enter_async_context(asyncio.timeout_at(deadline))
+                remote = RemoteEffect()
                 await scope.enter_async_context(
                     protected_gol_effects(
-                        transfer.effects, tenant_id=transfer.tenant_id
+                        transfer.effects,
+                        tenant_id=transfer.tenant_id,
+                        remote_effect=remote,
                     )
                 )
-                headers = effect_deadline_headers(deadline)
+                headers = remote.request_headers(deadline)
 
             response = await scope.enter_async_context(
                 http.stream(
@@ -286,6 +291,10 @@ class MemorySink:
                         "Evidence inference response exceeds limit"
                     )
                 body.extend(chunk)
+            if remote is not None:
+                remote.confirm(
+                    response.headers.get_list(EFFECT_COMPLETE_HEADER)
+                )
             return bytes(body)
 
     async def execute(
