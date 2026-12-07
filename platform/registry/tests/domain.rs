@@ -63,6 +63,154 @@ async fn pipeline_edits_preserve_an_immutable_revision_chain() -> Result<()> {
     Ok(())
 }
 
+const CAPABILITY_ID: &str = "fixture.algorithm.classify";
+const CAPABILITY_VERSION: &str = "1.0.0";
+
+fn approved_binding() -> serde_json::Value {
+    json!({
+        "artifact_sha256": "a".repeat(64), "projection_version": 1,
+        "input_path": "record.raw_payload.text", "output_key": "classification"
+    })
+}
+
+fn approved_catalog()
+-> Result<galadril_registry::capabilities::ExecutableCapabilityCatalog> {
+    galadril_registry::capabilities::ExecutableCapabilityCatalog::parse(
+        &serde_json::to_vec(&json!({"capabilities": [{
+            "capability_id": CAPABILITY_ID,
+            "capability_version": CAPABILITY_VERSION,
+            "capability_binding": approved_binding()
+        }]}))?,
+    )
+}
+
+fn plugin_definition() -> serde_json::Value {
+    json!({
+        "name": "Notes", "sources": [{"id": "source"}],
+        "pipeline": [{
+            "step": "classify", "type": "algorithm", "input_from": ["source"],
+            "capability_id": CAPABILITY_ID, "capability_version": CAPABILITY_VERSION
+        }]
+    })
+}
+
+async fn save_plugin(
+    registry: &Registry<MemoryStore>,
+    definition: serde_json::Value,
+) -> Result<galadril_registry::domain::PipelineView> {
+    registry
+        .put_pipeline(PutPipeline {
+            tenant_id: "tenant_a",
+            pipeline_id: "notes",
+            name: "Notes",
+            owner_id: "owner",
+            definition,
+            author: "owner",
+            message: "Author a plugin step",
+            expected_revision_id: None,
+            create_only: true,
+        })
+        .await
+}
+
+#[tokio::test]
+async fn plugin_binding_cannot_publish_without_an_independent_catalogue()
+-> Result<()> {
+    let registry = Registry::new(MemoryStore::default());
+    let mut definition = plugin_definition();
+    definition["pipeline"][0]["capability_binding"] = approved_binding();
+    let candidate = save_plugin(&registry, definition).await?;
+    ensure!(
+        registry
+            .publish_pipeline("tenant_a", "notes", &candidate.head_revision_id)
+            .await
+            .is_err(),
+        "An authored binding must not authorize its own executable"
+    );
+    ensure!(
+        registry
+            .list_published_pipelines("tenant_a", 1)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn published_algorithm_preserves_the_registry_binding_through_a_transfer()
+-> Result<()> {
+    let registry = Registry::new(MemoryStore::default())
+        .with_executable_capability_catalog(approved_catalog()?);
+    let mut tampered = plugin_definition();
+    let mut pin = approved_binding();
+    pin["artifact_sha256"] = json!("b".repeat(64));
+    tampered["pipeline"][0]["capability_binding"] = pin;
+    ensure!(save_plugin(&registry, tampered).await.is_err());
+
+    let mut tampered = plugin_definition();
+    let mut pin = approved_binding();
+    pin["input_path"] = json!("data.unapproved");
+    tampered["pipeline"][0]["capability_binding"] = pin;
+    ensure!(save_plugin(&registry, tampered).await.is_err());
+
+    let mut tampered = plugin_definition();
+    tampered["pipeline"][0]["capability_version"] = json!("9.0.0");
+    ensure!(save_plugin(&registry, tampered).await.is_err());
+
+    let child = save_plugin(&registry, plugin_definition()).await?;
+    ensure!(
+        child
+            .record
+            .definition
+            .pointer("/pipeline/0/capability_binding") ==
+            Some(&approved_binding())
+    );
+    registry
+        .publish_pipeline("tenant_a", "notes", &child.head_revision_id)
+        .await?;
+    let root = registry.put_pipeline(PutPipeline {
+        tenant_id: "tenant_a", pipeline_id: "root", name: "Root", owner_id: "owner",
+        definition: json!({"name":"Root","sources":[{"id":"input"}],"pipeline":[{
+            "step":"send","type":"pipeline","input_from":["input"],
+            "pipeline_ref":{"pipeline_id":"notes", "revision_id":child.head_revision_id, "input_source":"source"}
+        }]}), author: "owner", message: "Compose", expected_revision_id: None, create_only: true,
+    }).await?;
+    registry
+        .publish_pipeline("tenant_a", "root", &root.head_revision_id)
+        .await?;
+    let expanded = registry
+        .runtime_pipeline("tenant_a", "root", &root.head_revision_id)
+        .await?;
+    ensure!(
+        expanded
+            .definition
+            .pointer("/pipeline/1/capability_binding") ==
+            Some(&approved_binding()) &&
+            expanded
+                .definition
+                .pointer("/pipeline/1/origin/revision_id") ==
+                Some(&json!(child.head_revision_id))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn newly_installed_catalogue_cannot_rewrite_an_unsealed_revision()
+-> Result<()> {
+    let registry = Registry::new(MemoryStore::default());
+    let draft = save_plugin(&registry, plugin_definition()).await?;
+    let registry =
+        registry.with_executable_capability_catalog(approved_catalog()?);
+    ensure!(
+        registry
+            .publish_pipeline("tenant_a", "notes", &draft.head_revision_id)
+            .await
+            .is_err(),
+        "Publication must not attach an artifact to a historical draft"
+    );
+    Ok(())
+}
+
 #[async_trait]
 impl RevisionStore for MemoryStore {
     async fn list_tenants(

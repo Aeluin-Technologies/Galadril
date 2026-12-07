@@ -1,4 +1,5 @@
-//! Read GOL deployment inputs from the service's dedicated mounts.
+//! Read Registry and GOL deployment inputs from the service's dedicated
+//! mounts.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -15,6 +16,8 @@ pub enum DeploymentFile {
     RegistryKey,
     /// Private Vision worker channel credential.
     WorkerKey,
+    /// Operator-approved executable algorithm catalog.
+    ExecutableCapabilityCatalog,
     /// Gateway provenance signing credential.
     EffectKey,
 }
@@ -40,6 +43,10 @@ impl DeploymentFile {
                 "/etc/gol/gol-runtime.json",
                 "/etc/galadril/gol-runtime.json",
                 "/e2e/gol-runtime.json",
+            ],
+            Self::ExecutableCapabilityCatalog => &[
+                "/etc/galadril/executable-capabilities.json",
+                "/e2e/executable-capabilities.json",
             ],
             Self::RegistryKey => &["/run/registry-secrets/gateway-key"],
             Self::WorkerKey => &["/run/gol-worker-secrets/worker-key"],
@@ -71,6 +78,7 @@ impl DeploymentFile {
         let path = self.approved_path(configured)?;
         let limit = match self {
             Self::Authority | Self::Runtime => 1024 * 1024,
+            Self::ExecutableCapabilityCatalog => 256 * 1024,
             Self::RegistryKey | Self::WorkerKey | Self::EffectKey => 32,
         };
         // Kubernetes rotates projected files using symlinks inside its mounts.
@@ -110,7 +118,12 @@ impl DeploymentFile {
     /// kind, or [`io::ErrorKind::InvalidData`] if the credential does not
     /// contain exactly 32 bytes. Propagates the errors from [`Self::read`].
     pub fn read_key(self, configured: &Path) -> io::Result<[u8; 32]> {
-        if matches!(self, Self::Authority | Self::Runtime) {
+        if matches!(
+            self,
+            Self::Authority |
+                Self::Runtime |
+                Self::ExecutableCapabilityCatalog
+        ) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Deployment input is not a credential",

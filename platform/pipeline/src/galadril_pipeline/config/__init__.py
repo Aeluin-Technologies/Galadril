@@ -71,6 +71,30 @@ class PipelineOrigin(BaseModel):
     block_id: str = Field(min_length=1, max_length=128)
 
 
+class ExecutableCapabilityBinding(BaseModel):
+    """Retains a Registry artifact and bounded algorithm proposal projection."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    artifact_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    projection_version: int = Field(ge=1, le=1)
+    input_path: str = Field(
+        pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}(\.[A-Za-z][A-Za-z0-9_]{0,63}){0,7}$"
+    )
+    output_key: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+
+    @model_validator(mode="after")
+    def validate_path(self) -> ExecutableCapabilityBinding:
+        """Permit only the admitted data projection or a raw payload leaf."""
+        segments = self.input_path.split(".")
+        if segments[0] != "data" and (
+            len(segments) < 3 or segments[:2] != ["record", "raw_payload"]
+        ):
+            raise ValueError(
+                "Executable proposal projection addresses a protected field"
+            )
+        return self
+
+
 class RetryPolicy(BaseModel):
     """Defines the error recovery behavior for an execution node."""
 
@@ -194,6 +218,7 @@ class PipelineStep(BaseModel):
     capability_version: (
         Annotated[str, Field(min_length=1, max_length=64)] | None
     ) = None
+    capability_binding: ExecutableCapabilityBinding | None = None
     branches: dict[CleanStr, list[CleanStr]] = Field(
         default_factory=dict, max_length=32
     )
@@ -209,6 +234,16 @@ class PipelineStep(BaseModel):
     @model_validator(mode="after")
     def validate_semantics(self) -> PipelineStep:
         """Validates step-specific business constraints."""
+        if self.capability_binding is not None and (
+            self.type is not StepType.ALGORITHM
+            or self.capability_id is None
+            or self.capability_version is None
+            or self.model is not None
+            or self.artifact_path is not None
+        ):
+            raise ValueError(
+                "Executable proposals require a pinned algorithm capability"
+            )
         if (
             self.type is StepType.INFERENCE
             and self.model is None

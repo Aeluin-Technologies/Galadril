@@ -14,6 +14,7 @@ macro_rules! documented_modules {
 documented_modules! {
     pub mod authoring;
     mod authoring_service;
+    pub mod capabilities;
     pub mod composition;
     pub mod deployment_file;
     pub mod domain;

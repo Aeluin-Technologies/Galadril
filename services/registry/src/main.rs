@@ -7,10 +7,13 @@
 )]
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use config::{Config, File, FileFormat};
+use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+use galadril_registry::deployment_file::DeploymentFile;
 use galadril_registry::domain::Registry;
 use galadril_registry::gol::{GolAuthorityConfig, registered_external_types};
 use galadril_registry::gol_service::GolPublicationConfig;
@@ -30,6 +33,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[derive(Debug)]
 struct ServiceConfig {
     bind: SocketAddr,
+    executable_catalog_path: Option<&'static Path>,
     lakefs: LakeFsConfig,
     s3: S3Config,
     gol: Option<GolServiceConfig>,
@@ -173,8 +177,14 @@ impl ServiceConfig {
                 "GOL_ARTIFACT_BUCKET and GOL_AUTHORITY_CONFIG_PATH must be configured together"
             ),
         };
+        let executable_catalog_path = lookup("REGISTRY_EXECUTABLE_CAPABILITY_CATALOG_PATH")
+            .as_deref()
+            .map(|path| DeploymentFile::ExecutableCapabilityCatalog.approved_path(Path::new(path)))
+            .transpose()
+            .context("Executable capability catalog must use an approved operator mount")?;
         Ok(Self {
             bind,
+            executable_catalog_path,
             gol,
             lakefs: LakeFsConfig {
                 endpoint,
@@ -207,6 +217,14 @@ async fn main() -> Result<()> {
         let store = LakeFsStore::new(config.lakefs, config.s3)?;
         let artifact_client = store.artifact_client();
         let mut registry = Registry::new(store);
+        if let Some(path) = config.executable_catalog_path {
+            let bytes = DeploymentFile::ExecutableCapabilityCatalog
+                .read(path)
+                .context("Approved executable capability catalog unavailable")?;
+            registry = registry.with_executable_capability_catalog(
+                ExecutableCapabilityCatalog::parse(&bytes)?,
+            );
+        }
         if let Some(gol) = config.gol {
             let bytes = galadril_registry::deployment_file::DeploymentFile::Authority
                 .read(std::path::Path::new(&gol.authority_path))

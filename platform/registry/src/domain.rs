@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 use serde_json::Value;
 
+use crate::capabilities::ExecutableCapabilityCatalog;
 use crate::semantics::{
     PipelineBinding, validate_pipeline, validate_pipeline_structure,
 };
@@ -65,6 +66,7 @@ pub struct PutPipeline<'a> {
 /// Canonical Registry domain operations over a versioned storage backend.
 pub struct Registry<S> {
     pub(crate) store: S,
+    pub(crate) executable_capabilities: ExecutableCapabilityCatalog,
     pub(crate) gol: Option<crate::gol_service::GolPublicationConfig>,
     pub(crate) gol_locks: [tokio::sync::Mutex<()>; 64],
 }
@@ -77,9 +79,20 @@ where
     pub fn new(store: S) -> Self {
         Self {
             store,
+            executable_capabilities: ExecutableCapabilityCatalog::default(),
             gol: None,
             gol_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// Installs executable approvals supplied by the deployment host.
+    #[must_use]
+    pub fn with_executable_capability_catalog(
+        mut self,
+        catalog: ExecutableCapabilityCatalog,
+    ) -> Self {
+        self.executable_capabilities = catalog;
+        self
     }
 
     /// Enumerates initialized tenants for authenticated runtime discovery.
@@ -181,7 +194,7 @@ where
     /// composition, or a storage initialization, read, or commit failure.
     pub async fn put_pipeline(
         &self,
-        input: PutPipeline<'_>,
+        mut input: PutPipeline<'_>,
     ) -> Result<PipelineView> {
         validate_identity(input.tenant_id, input.pipeline_id)?;
         ensure!(!input.name.is_empty(), "pipeline name is required");
@@ -213,6 +226,8 @@ where
             "managed pipeline requires explicit authoring commands"
         );
         validate_pipeline_structure(&input.definition)?;
+        self.executable_capabilities
+            .materialize(&mut input.definition)?;
         self.compile_composition(
             input.tenant_id,
             input.pipeline_id,
@@ -622,6 +637,7 @@ where
         validation: PipelineValidation,
     ) -> Result<()> {
         validate_pipeline(definition, &bindings_for(state, pipeline_id))?;
+        self.executable_capabilities.validate(definition)?;
         let pins = state
             .bindings
             .values()

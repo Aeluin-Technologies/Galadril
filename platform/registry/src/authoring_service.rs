@@ -76,7 +76,7 @@ impl<S: RevisionStore> Registry<S> {
     #[tracing::instrument(skip_all, fields(operation = command.operation_name()))]
     pub async fn author_pipeline(
         &self,
-        input: PutPipeline<'_>,
+        mut input: PutPipeline<'_>,
         command: AuthoringCommand,
     ) -> Result<PipelineView> {
         ensure!(
@@ -158,6 +158,8 @@ impl<S: RevisionStore> Registry<S> {
             },
             AuthoringCommand::SaveDraft { branch } => {
                 validate_draft(&input.definition)?;
+                self.executable_capabilities
+                    .materialize(&mut input.definition)?;
                 ensure!(
                     input
                         .definition

@@ -92,3 +92,42 @@ def test_pipeline_config_graph_integrity() -> None:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
+
+
+def test_executable_plugin_binding_round_trips_without_losing_projection() -> (
+    None
+):
+    """The Python codec retains exactly the immutable Registry binding."""
+    approved = {
+        "artifact_sha256": "a" * 64,
+        "projection_version": 1,
+        "input_path": "record.raw_payload.text",
+        "output_key": "classification",
+    }
+    candidate = {
+        "step": "classify",
+        "type": "algorithm",
+        "input_from": ["source"],
+        "capability_id": "fixture.algorithm.classify",
+        "capability_version": "1.0.0",
+        "capability_binding": approved,
+    }
+    step = PipelineStep.model_validate(candidate)
+    assert step.model_dump(mode="json").get("capability_binding") == approved
+    with pytest.raises(ValidationError):
+        PipelineStep.model_validate(
+            {
+                **candidate,
+                "capability_binding": {
+                    **approved,
+                    "input_path": "record.authz",
+                },
+            }
+        )
+    with pytest.raises(ValidationError):
+        PipelineStep.model_validate(
+            {
+                **candidate,
+                "capability_binding": {**approved, "permissions": ["admin"]},
+            }
+        )
