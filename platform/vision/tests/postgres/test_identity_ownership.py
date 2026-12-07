@@ -189,5 +189,52 @@ async def test_identity_result_is_visible_only_after_fenced_commit(
         assert await cursor.fetchall() == [(_OUTPUT,)]
 
 
+@pytest.mark.anyio
+async def test_reclaimed_command_cannot_write_until_old_worker_leaves(
+    postgres_dsn: str,
+) -> None:
+    """An old SQL session holds ownership while its current claim is fenced."""
+    async with (
+        await AsyncConnection.connect(postgres_dsn) as admin,
+        await AsyncConnection.connect(postgres_dsn) as owner,
+        await AsyncConnection.connect(postgres_dsn) as replacement,
+    ):
+        await _apply_schema(admin)
+        previous = await _seed(admin, "tenant-a", _REVISIONS[0])
+        await admin.commit()
+
+        await _bind(owner, "tenant-a")
+        assert await _enter(owner, previous)
+
+        # As in a Rust controller restart, ownership of the execution row can
+        # advance without waiting for a worker that's still inside the solver.
+        key, _, tenant, revision, attempt, admission = previous
+        next_token = uuid4()
+        await admin.execute(
+            "UPDATE public.pipeline_executions SET lease_token = %s "
+            "WHERE idempotency_key = %s",
+            (next_token, key),
+        )
+        await admin.commit()
+        current = (key, next_token, tenant, revision, attempt, admission)
+
+        async with replacement.transaction():
+            await _bind(replacement, "tenant-a")
+            assert not await _enter(replacement, current)
+
+        assert not await _finish(owner, previous)
+        await owner.close()
+
+        async with replacement.transaction():
+            await _bind(replacement, "tenant-a")
+            assert await _enter(replacement, current)
+            assert await _finish(replacement, current)
+
+        cursor = await admin.execute(
+            "SELECT output_wire FROM public.identity_execution_outcomes"
+        )
+        assert await cursor.fetchall() == [(_OUTPUT,)]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
