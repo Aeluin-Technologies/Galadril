@@ -103,6 +103,12 @@ def test_durable_cpu_fixture_uses_three_roles_and_isolates_ray_journals() -> (
         ] * 3
 
         if mode is VisionCpuMode.PYTHON:
+            for service in ("vision-cpu-worker", "vision-cpu-command-worker"):
+                environment = require_mapping(
+                    services[service]["environment"],
+                    "legacy worker environment",
+                )
+                assert environment["RAY_METRICS_EXPORT_PORT"] == ""
             assert services["vision-cpu-command-worker"]["command"] == [
                 "--bootstrap-config",
                 "/e2e/connectors.yaml",

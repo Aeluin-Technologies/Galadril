@@ -310,6 +310,9 @@ def vision_cpu_configuration(
             "environment": environment,
         }
         if mode is VisionCpuMode.PYTHON:
+            if durable_workload and role != "ingress":
+                # Both Ray heads share the proxy network namespace.
+                environment["RAY_METRICS_EXPORT_PORT"] = ""
             common["command"] = [
                 "--bootstrap-config",
                 "/e2e/connectors.yaml",
