@@ -70,6 +70,7 @@ from galadril_pipeline.telemetry_contract import (
     VisionPhase,
 )
 from pydantic import JsonValue, TypeAdapter
+from vision_cpu_fixture import VisionCpuMode, vision_cpu_configuration
 
 E2E_COMPOSE = Path(__file__).parent / "environment" / "compose.yaml"
 E2E_CONNECTORS = Path(__file__).parent / "fixtures" / "connectors.yaml"
@@ -1774,6 +1775,32 @@ def test_compose_startup_includes_cold_image_pull_budget(
 
     asyncio.run(ComposeEnvironment().start_core())
     assert deadlines == [1200.0, 1200.0]
+
+
+def test_cpu_vision_provisions_input_and_result_topics_before_starting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Starts the fixture independently of implicit Kafka topic creation."""
+    commands: list[tuple[str, ...]] = []
+
+    async def record_run(command: tuple[str, ...], **_kwargs: object) -> str:
+        commands.append(command)
+        return ""
+
+    monkeypatch.setattr(e2e_environment, "_run", record_run)
+    monkeypatch.setattr(e2e_environment, "runfile", Path)
+    settings = vision_cpu_configuration(
+        VisionCpuMode.PYTHON, "tenant", "pipeline", "a" * 32
+    )
+
+    asyncio.run(ComposeEnvironment().start_cpu_vision(settings))
+
+    _, create_topics, startup = commands
+    assert "e2e.raw" in create_topics
+    assert "pipeline.commands.gpu.v1" in create_topics
+    assert "pipeline.results.v1" in create_topics
+    assert "pipeline.lineage.v1" in create_topics
+    assert startup[-2:] == ("vision-cpu-ingress", "vision-cpu-worker")
 
 
 @pytest.mark.parametrize("state", ["restarting 1", "exited 0", "running 1"])

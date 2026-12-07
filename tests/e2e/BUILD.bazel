@@ -530,6 +530,7 @@ py_test(
         ":e2e_clients",
         ":e2e_environment",
         ":pipeline_ingestion",
+        ":vision_cpu_fixture",
         "//platform/pipeline/src/galadril_pipeline",
         "@pip//pydantic",
         "@pip//pytest",
