@@ -40,6 +40,27 @@ fn wire() -> Value {
 }
 
 #[test]
+fn command_decoder_enforces_the_frame_size_at_the_wire_boundary()
+-> Result<(), Box<dyn Error>> {
+    const ONE_MIB: usize = 1_048_576;
+    let mut bytes = serde_json::to_vec(&wire())?;
+    bytes.resize(ONE_MIB, b' ');
+    let decoded = PipelineCommand::decode(&bytes)?;
+    assert_eq!(
+        decoded.event_id(),
+        "51bfe5cd-5d50-4490-bb92-4ecfe01d0d83".parse::<Uuid>()?
+    );
+
+    bytes.push(b' ');
+    assert!(matches!(
+        PipelineCommand::decode(&bytes),
+        Err(AdmissionError::InvalidCommand)
+    ));
+
+    Ok(())
+}
+
+#[test]
 fn kafka_headers_have_exactly_one_valid_value_each()
 -> Result<(), Box<dyn Error>> {
     let headers: [(&str, Option<&[u8]>); 4] = [

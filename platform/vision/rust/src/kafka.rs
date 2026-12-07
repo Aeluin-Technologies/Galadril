@@ -22,13 +22,13 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 
 use crate::admission::{
-    AdmissionError, PIPELINE_HEADER, PipelineCommand, REVISION_HEADER,
-    TENANT_HEADER, parse_publication_headers,
+    AdmissionError, MAX_PIPELINE_MESSAGE_BYTES, PIPELINE_HEADER,
+    PipelineCommand, REVISION_HEADER, TENANT_HEADER,
+    parse_publication_headers,
 };
 use crate::command_dispatch::PartitionDelivery;
 use crate::publication::{PublicationId, ResourceClass};
 
-const MESSAGE_BYTES: usize = 1_048_576;
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Broker destinations owned by the pipeline contract.
@@ -119,7 +119,7 @@ impl CommandDelivery<'_> {
             .message
             .payload()
             .ok_or(AdmissionError::InvalidCommand)?;
-        if payload.len() > MESSAGE_BYTES {
+        if payload.len() > MAX_PIPELINE_MESSAGE_BYTES {
             return Err(BrokerError::Oversize);
         }
 
@@ -291,7 +291,7 @@ impl KafkaPublisher {
     ) -> Result<(), BrokerError> {
         let payload =
             serde_json::to_vec(payload).map_err(|_| BrokerError::Encoding)?;
-        if payload.len() > MESSAGE_BYTES {
+        if payload.len() > MAX_PIPELINE_MESSAGE_BYTES {
             return Err(BrokerError::Oversize);
         }
 

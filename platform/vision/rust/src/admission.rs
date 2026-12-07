@@ -18,6 +18,8 @@ pub const PIPELINE_HEADER: &str = "galadril-pipeline-id";
 /// Header pinning the immutable Registry revision selected by Intake.
 pub const REVISION_HEADER: &str = "galadril-pipeline-revision";
 
+pub(crate) const MAX_PIPELINE_MESSAGE_BYTES: usize = 1_048_576;
+
 /// Safe categories for transport rejections.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum AdmissionError {
@@ -176,10 +178,15 @@ impl PipelineCommand {
     ///
     /// # Errors
     ///
-    /// Rejects invalid JSON, an unsupported schema version, missing durable
-    /// IDs, invalid tenant or execution identity, invalid opaque tokens, or an
-    /// attempt that cannot be represented in the execution ledger.
+    /// Rejects bodies larger than 1 MiB before parsing. Rejects invalid JSON,
+    /// an unsupported schema version, missing durable IDs, invalid tenant or
+    /// execution identity, invalid opaque tokens, or an attempt that cannot
+    /// be represented in the execution ledger.
     pub fn decode(bytes: &[u8]) -> Result<Self, AdmissionError> {
+        if bytes.len() > MAX_PIPELINE_MESSAGE_BYTES {
+            return Err(AdmissionError::InvalidCommand);
+        }
+
         let wire: WireCommand = serde_json::from_slice(bytes)
             .map_err(|_| AdmissionError::InvalidCommand)?;
         let identity = PublicationId::parse(&wire.pipeline)
