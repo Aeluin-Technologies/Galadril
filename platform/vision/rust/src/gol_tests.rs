@@ -412,3 +412,27 @@ async fn restored_checkpoint_authorizes_release_only()
     assert_eq!(gateway.remaining()?, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn native_completion_stops_on_a_gateway_scope_denial()
+-> Result<(), GolError> {
+    let source = source()?;
+    let admission = Admission::parse(ADMISSION)?;
+    let calculation = Calculation {
+        resource: &source.resource,
+        admission: &admission,
+        context_id: "context",
+        generation_id: "generation",
+    };
+    let (rpc, expected, _) = finish(true);
+    let gateway =
+        Script::new([(rpc, expected, Err(GolError::Denied)), finish(true)]);
+
+    assert!(matches!(
+        recover_native_completion(&gateway, &calculation, "permit").await,
+        Err(GolError::Denied)
+    ));
+    assert_eq!(gateway.remaining()?, 1);
+
+    Ok(())
+}

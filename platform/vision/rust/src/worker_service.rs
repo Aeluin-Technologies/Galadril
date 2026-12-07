@@ -1186,12 +1186,11 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         self.ledger.renew(&lease).await?;
         let command = native.admitted.command();
         let event = lineage_event(command, "running", command.attempt(), None);
-        let authorization = self
-            .gate
-            .publish_native_running(&gol, native.request, || {
+        let publication =
+            self.gate.publish_native_running(&gol, native.request, || {
                 self.publisher.publish(command.identity(), event)
-            })
-            .await?;
+            });
+        let authorization = self.while_leased(&lease, publication).await??;
         let started = Instant::now();
         let output = native.binding.execute(command.payload()).await?;
         let result =
@@ -1432,6 +1431,25 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         }
     }
 
+    async fn while_leased<T>(
+        &self,
+        lease: &ExecutionLease,
+        work: impl Future<Output = T>,
+    ) -> Result<T, LedgerError> {
+        let renew = async {
+            loop {
+                sleep(self.renew_every).await;
+                if let Err(error) = self.ledger.renew(lease).await {
+                    break error;
+                }
+            }
+        };
+        tokio::select! {
+            output = work => Ok(output),
+            error = renew => Err(error),
+        }
+    }
+
     async fn run_scientific(
         &self,
         delivery: &Delivery<'_>,
@@ -1450,16 +1468,7 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             binding.step.clone(),
             input,
         );
-        tokio::pin!(execution);
-
-        let output = loop {
-            tokio::select! {
-                result = &mut execution => break result,
-                () = sleep(self.renew_every) => {
-                    self.ledger.renew(lease).await?;
-                }
-            }
-        };
+        let output = self.while_leased(lease, execution).await?;
 
         match output {
             Ok(object) => {

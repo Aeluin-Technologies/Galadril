@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::json;
@@ -38,6 +38,7 @@ struct State {
     native_authorization: Option<String>,
     native_permit: bool,
     native_completion: Option<Value>,
+    renewals_after_native_ack: usize,
     token: Option<Uuid>,
     sink_effect_committed: bool,
     effect_result: Option<Map<String, Value>>,
@@ -57,7 +58,7 @@ struct Fixture {
     reject_scheduled: AtomicBool,
     lose_issue: AtomicBool,
     lose_native_confirmation: AtomicBool,
-    lose_next_native_confirmation: AtomicBool,
+    unavailable_native_completions: AtomicUsize,
     native_delivery_unconfirmed: AtomicBool,
     busy_native_claim: AtomicBool,
     gateway_restarted: AtomicBool,
@@ -69,6 +70,14 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn drop_native_completion_reply(&self) -> bool {
+        self.unavailable_native_completions
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_sub(1)
+            })
+            .is_ok()
+    }
+
     fn state(&self) -> Result<MutexGuard<'_, State>, LedgerError> {
         self.state.lock().map_err(|_| LedgerError::Storage)
     }
@@ -242,6 +251,9 @@ impl Fixture {
             if !state.permit {
                 assert_eq!(state.native_completion.as_ref(), Some(request));
                 state.calls.push("replay_native_completion");
+                if self.drop_native_completion_reply() {
+                    return Ok(Value::Null);
+                }
                 if self.lose_native_confirmation.load(Ordering::Relaxed) {
                     return Ok(json!({"allowed":true}));
                 }
@@ -258,10 +270,7 @@ impl Fixture {
                 if self.lose_native_confirmation.load(Ordering::Relaxed) {
                     return Ok(json!({"allowed":true}));
                 }
-                if self
-                    .lose_next_native_confirmation
-                    .swap(false, Ordering::Relaxed)
-                {
+                if self.drop_native_completion_reply() {
                     return Ok(Value::Null);
                 }
                 return Ok(
@@ -536,9 +545,14 @@ impl ExecutionLedger for &Fixture {
         }))
     }
 
-    async fn renew(&self, _: &ExecutionLease) -> Result<(), LedgerError> {
+    async fn renew(&self, lease: &ExecutionLease) -> Result<(), LedgerError> {
         if self.runtime_queued.load(Ordering::Relaxed) {
             return Err(LedgerError::LeaseLost);
+        }
+        let mut state = self.state()?;
+        assert_eq!(state.token, Some(lease.dispatch_token()));
+        if state.native_completion.is_some() && state.prepared.is_none() {
+            state.renewals_after_native_ack += 1;
         }
         Ok(())
     }
@@ -1211,12 +1225,12 @@ async fn authenticated_native_retry_reuses_exact_prepared_wire()
 }
 
 #[tokio::test]
-async fn lost_native_completion_reply_replays_the_same_settled_permit()
+async fn unavailable_gateway_recovers_the_same_settled_native_permit()
 -> Result<(), TestError> {
     let fixture = Fixture::default();
     fixture
-        .lose_next_native_confirmation
-        .store(true, Ordering::Relaxed);
+        .unavailable_native_completions
+        .store(3, Ordering::Relaxed);
     with_test_gateway(&fixture, |gate| async {
         let (catalogue, binding, wire) = native_forward_fixture()?;
         let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
@@ -1227,7 +1241,7 @@ async fn lost_native_completion_reply_replays_the_same_settled_permit()
             &fixture,
             gate,
             LeaseDuration::new(Duration::from_secs(30))?,
-            Duration::from_secs(5),
+            Duration::from_millis(50),
         )?;
         let outcome = service
             .handle(&catalogue, ResourceClass::Cpu, command, &binding)
@@ -1242,8 +1256,16 @@ async fn lost_native_completion_reply_replays_the_same_settled_permit()
                 .count(),
             1
         );
-        assert!(state.calls.contains(&"replay_native_completion"));
+        assert_eq!(
+            state
+                .calls
+                .iter()
+                .filter(|&&call| call == "replay_native_completion")
+                .count(),
+            3
+        );
         assert!(state.completed.is_some());
+        assert!(state.renewals_after_native_ack > 0);
         assert_eq!(
             state.published,
             [
@@ -1289,13 +1311,13 @@ async fn native_running_without_confirmed_authorization_stages_no_candidate()
         assert!(state.prepared.is_none());
         assert!(state.native_authorization.is_none());
         assert!(!state.calls.contains(&"seal_native"));
-        assert_eq!(
+        assert!(
             state
                 .calls
                 .iter()
                 .filter(|call| **call == "replay_native_completion")
-                .count(),
-            1
+                .count() >
+                1
         );
         assert_eq!(state.published, [WorkerDestination::Lineage]);
         Ok(())

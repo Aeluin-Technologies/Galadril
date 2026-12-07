@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tokio::time::{Instant, sleep_until, timeout_at};
 use uuid::Uuid;
 
 use crate::command_input::CommandInputDigest;
@@ -33,6 +34,10 @@ mod tests;
 
 const MAX_LINEAGE_BYTES: usize = 65_536;
 const MAX_PERMIT_BYTES: usize = 4_096;
+const NATIVE_COMPLETION_BUDGET: Duration = Duration::from_secs(12);
+const NATIVE_COMPLETION_ATTEMPT: Duration = Duration::from_secs(2);
+const NATIVE_COMPLETION_FIRST_BACKOFF: Duration = Duration::from_millis(100);
+const NATIVE_COMPLETION_MAX_BACKOFF: Duration = Duration::from_secs(1);
 
 /// A payload-free error at the GOL workload boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -841,14 +846,12 @@ where
     };
     match send(proof).await {
         Ok(value) => {
-            let completion = finish(gateway, &calculation, permit, true).await;
-            // Only confirmed Native sends have a replayable completion.
-            let completion = if expects_native_authorization &&
-                matches!(completion, Ok(None) | Err(GolError::Unavailable))
-            {
-                finish(gateway, &calculation, permit, true).await
+            let completion = if expects_native_authorization {
+                recover_native_completion(gateway, &calculation, permit)
+                    .await
+                    .map(Some)
             } else {
-                completion
+                finish(gateway, &calculation, permit, true).await
             };
             completion
                 .map(|authorization| (value, authorization))
@@ -863,6 +866,30 @@ where
             Err(GolPublishError::Broker { error, completion })
         },
     }
+}
+
+async fn recover_native_completion(
+    gateway: &impl Transport,
+    calculation: &Calculation<'_>,
+    permit: &str,
+) -> Result<NativeAuthorization, GolError> {
+    let deadline = Instant::now() + NATIVE_COMPLETION_BUDGET;
+    let mut backoff = NATIVE_COMPLETION_FIRST_BACKOFF;
+    while Instant::now() < deadline {
+        let attempt = deadline.min(Instant::now() + NATIVE_COMPLETION_ATTEMPT);
+        match timeout_at(attempt, finish(gateway, calculation, permit, true))
+            .await
+        {
+            Ok(Ok(Some(proof))) => return Ok(proof),
+            Ok(Ok(None) | Err(GolError::Unavailable)) | Err(_) => {},
+            Ok(Err(error)) => return Err(error),
+        }
+
+        sleep_until(deadline.min(Instant::now() + backoff)).await;
+        backoff = (backoff * 2).min(NATIVE_COMPLETION_MAX_BACKOFF);
+    }
+
+    Err(GolError::Unavailable)
 }
 
 fn take_receipt(
@@ -912,5 +939,5 @@ async fn finish(
         .native_authorization
         .map(NativeAuthorization::parse)
         .transpose()
-        .map_err(|_| GolError::Unavailable)
+        .map_err(|_| GolError::Denied)
 }
