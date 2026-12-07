@@ -36,6 +36,7 @@ py_binary(
         "@pip//licorne",  # keep: loaded dynamically only in resolving actors
 
         ":galadril_vision",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:embedding",  # keep: model discovery
         "//platform/vision/src/galadril_vision/common",
         "//platform/registry/python/galadril_registry_api",
         "//platform/vision/src/galadril_vision/streaming",
