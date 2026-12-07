@@ -27,6 +27,7 @@ use crate::admission::{
     parse_publication_headers,
 };
 use crate::command_dispatch::PartitionDelivery;
+use crate::gol::BrokerDeliveryError;
 use crate::publication::{PublicationId, ResourceClass};
 
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -86,6 +87,12 @@ pub enum BrokerError {
     /// The consumer could not record an acknowledged command.
     #[error("Kafka command acknowledgement failed")]
     Commit,
+}
+
+impl BrokerDeliveryError for BrokerError {
+    fn is_confirmed_rejection(&self) -> bool {
+        matches!(self, Self::Encoding | Self::Payload(_) | Self::Oversize)
+    }
 }
 
 #[cfg(test)]

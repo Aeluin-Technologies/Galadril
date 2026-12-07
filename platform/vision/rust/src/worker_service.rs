@@ -19,9 +19,10 @@ use crate::admission::{
 };
 use crate::command_input::CommandInputDigest;
 use crate::gol::{
-    AdmittedGolCommand, CheckpointCommand, CommandAdmission, GolError,
-    GolExecutionContract, GolHandoff, GolPublicationGate, GolPublishError,
-    GolTransferScope, NativeRecoveryRequest,
+    AdmittedGolCommand, BrokerDeliveryError, CheckpointCommand,
+    CommandAdmission, GolError, GolExecutionContract, GolHandoff,
+    GolPublicationGate, GolPublishError, GolTransferScope,
+    NativeRecoveryRequest,
 };
 use crate::ingress::DispatchError;
 use crate::ledger::{
@@ -598,6 +599,12 @@ pub enum BrokerFailure {
     /// The broker did not confirm delivery before the configured deadline.
     #[error("worker event delivery is unconfirmed")]
     Unconfirmed,
+}
+
+impl BrokerDeliveryError for BrokerFailure {
+    fn is_confirmed_rejection(&self) -> bool {
+        *self == Self::Rejected
+    }
 }
 
 /// Host-owned publication port. Implementations retain the broker send
@@ -1181,12 +1188,9 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         let event = lineage_event(command, "running", command.attempt(), None);
         let authorization = self
             .gate
-            .publish_native_running(
-                &gol,
-                native.request,
-                || self.publisher.publish(command.identity(), event),
-                |failure| *failure == BrokerFailure::Rejected,
-            )
+            .publish_native_running(&gol, native.request, || {
+                self.publisher.publish(command.identity(), event)
+            })
             .await?;
         let started = Instant::now();
         let output = native.binding.execute(command.payload()).await?;

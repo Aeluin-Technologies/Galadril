@@ -52,6 +52,7 @@ struct State {
 struct Fixture {
     state: Mutex<State>,
     reject_result: AtomicBool,
+    result_delivery_unconfirmed: AtomicBool,
     reject_lookup: AtomicBool,
     reject_scheduled: AtomicBool,
     lose_issue: AtomicBool,
@@ -733,6 +734,12 @@ impl CommandPublisher for &Fixture {
         match event.destination {
             WorkerDestination::Results => {
                 assert!(state.completed.is_some());
+                if self
+                    .result_delivery_unconfirmed
+                    .swap(false, Ordering::Relaxed)
+                {
+                    return Err(BrokerFailure::Unconfirmed);
+                }
                 if self.reject_result.swap(false, Ordering::Relaxed) {
                     return Err(BrokerFailure::Rejected);
                 }
@@ -843,6 +850,56 @@ async fn broker_rejection_replays_the_committed_result_without_redispatch()
             ]
         );
         assert!(!state.permit);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unconfirmed_result_retains_the_gateway_hold() -> Result<(), TestError>
+{
+    let fixture = Fixture::default();
+    fixture
+        .result_delivery_unconfirmed
+        .store(true, Ordering::Relaxed);
+    with_test_gateway(&fixture, |gate| async {
+        let catalogue = published_catalogue()
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let command =
+            command().map_err(|error| io::Error::other(error.to_string()))?;
+        let binding = ScientificBinding::new(
+            command.identity().clone(),
+            RuntimeName::try_from("embed")?,
+            RuntimeName::try_from("approved-profile")?,
+            Requirements::try_from(
+                vision_orchestration::wire::ResourceVector::new(
+                    1_000, 1_024, 0, 0,
+                ),
+            )?,
+        );
+        let service = WorkerService::new(
+            &fixture,
+            &fixture,
+            &fixture,
+            gate,
+            LeaseDuration::new(Duration::from_secs(30))?,
+            Duration::from_secs(5),
+        )?;
+
+        let outcome = service
+            .handle(&catalogue, ResourceClass::Gpu, command, &binding)
+            .await;
+        assert!(matches!(
+            outcome,
+            Err(WorkerServiceError::Publish(GolPublishError::Broker {
+                error: BrokerFailure::Unconfirmed,
+                completion: None,
+            }))
+        ));
+        let state = fixture.state()?;
+        assert!(state.completed.is_some());
+        assert!(state.permit);
+        assert_eq!(state.published, [WorkerDestination::Lineage]);
         Ok(())
     })
     .await

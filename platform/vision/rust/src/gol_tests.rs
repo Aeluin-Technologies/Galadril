@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::worker_service::BrokerFailure;
 
 type Exchange = (Rpc, Value, Result<Value, GolError>);
 
@@ -206,7 +207,7 @@ async fn broker_send_occurs_between_fresh_permit_and_completion()
                 proof.as_ref().map(GolLineage::as_str),
                 Some("signed-handoff")
             );
-            Ok::<_, GolError>(42)
+            Ok::<_, BrokerFailure>(42)
         },
     )
     .await;
@@ -232,7 +233,7 @@ async fn missing_signed_handoff_finishes_failed_without_touching_broker()
         &gateway,
         &command,
         Some(GolHandoff::new(&sink, command_id)),
-        |_| async { Err::<(), _>("broker called") },
+        |_| async { Err::<(), _>(BrokerFailure::Rejected) },
     )
     .await;
 
@@ -292,7 +293,7 @@ async fn revoked_replayed_command_cannot_publish() -> Result<(), GolError> {
         Script::new([open(), (Rpc::Open, json!({}), Err(GolError::Denied))]);
     let command = authorize(&gateway, source()?, AUTH).await?;
     let result = publish(&gateway, &command, None, |_| async {
-        Err::<(), _>("broker called")
+        Err::<(), _>(BrokerFailure::Rejected)
     })
     .await;
     assert!(matches!(
@@ -323,7 +324,7 @@ async fn delivery_ack_and_completion_failure_remain_distinct()
         &gateway,
         &command,
         Some(GolHandoff::new(&sink, command_id)),
-        |_| async { Ok::<_, GolError>(42) },
+        |_| async { Ok::<_, BrokerFailure>(42) },
     )
     .await;
     assert!(matches!(
@@ -352,8 +353,8 @@ async fn unconfirmed_delivery_cancellation_leaves_the_host_permit_held()
             &command,
             Some(GolHandoff::new(&sink, command_id)),
             |_| async {
-                sending.send(()).map_err(|_| GolError::Unavailable)?;
-                std::future::pending::<Result<(), GolError>>().await
+                sending.send(()).map_err(|_| BrokerFailure::Rejected)?;
+                std::future::pending::<Result<(), BrokerFailure>>().await
             },
         );
         tokio::pin!(operation);

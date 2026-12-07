@@ -17,7 +17,9 @@ use galadril_vision::admission::PipelineCommand;
 use galadril_vision::command_dispatch::{
     PartitionDelivery as _, dispatch_commands,
 };
-use galadril_vision::gol::{GatewayGolClient, GolPublicationGate};
+use galadril_vision::gol::{
+    BrokerDeliveryError as _, GatewayGolClient, GolPublicationGate,
+};
 use galadril_vision::ingress_kafka::{IngressKafka, TrustedSchemas};
 use galadril_vision::kafka::{
     BrokerError, BrokerTarget, CommandDelivery, KafkaPublisher, VisionKafka,
@@ -292,9 +294,12 @@ impl CommandPublisher for WorkerPublisher {
                 &event.payload,
             )
             .await
-            .map_err(|error| match error {
-                BrokerError::DeliveryUnconfirmed => BrokerFailure::Unconfirmed,
-                _ => BrokerFailure::Rejected,
+            .map_err(|error| {
+                if error.is_confirmed_rejection() {
+                    BrokerFailure::Rejected
+                } else {
+                    BrokerFailure::Unconfirmed
+                }
             })
     }
 }

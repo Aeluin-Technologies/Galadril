@@ -48,6 +48,12 @@ pub enum GolError {
     Unavailable,
 }
 
+/// A broker adapter's knowledge of whether a send could have taken effect.
+pub trait BrokerDeliveryError {
+    /// Returns true only when the send is known to have had no effect.
+    fn is_confirmed_rejection(&self) -> bool;
+}
+
 /// A publication failure distinguishes broker delivery from GOL completion.
 #[derive(Debug, thiserror::Error)]
 pub enum GolPublishError<E> {
@@ -327,15 +333,15 @@ impl GolPublicationGate {
     ///
     /// The owning task must supervise the operation through delivery and
     /// permit completion. Dropping this future leaves completion to the
-    /// Gateway expiry boundary, and conveys no successful publication. The
-    /// broker must bound its delivery deadline by the host permit
+    /// Gateway expiry boundary. An unconfirmed broker error also retains the
+    /// hold. The broker must bound its delivery deadline by the host permit
     /// lifetime.
     ///
     /// # Errors
     ///
     /// Reports admission or permit denial before invoking the sender. Reports
     /// delivery and completion failures separately for durable replay.
-    pub async fn publish<T, E, SendFuture>(
+    pub async fn publish<T, E: BrokerDeliveryError, SendFuture>(
         &self,
         command: &AdmittedGolCommand,
         handoff: Option<GolHandoff<'_>>,
@@ -347,12 +353,15 @@ impl GolPublicationGate {
         publish(&self.gateway, command, handoff, send).await
     }
 
-    pub(crate) async fn publish_native_running<T, E, SendFuture>(
+    pub(crate) async fn publish_native_running<
+        T,
+        E: BrokerDeliveryError,
+        SendFuture,
+    >(
         &self,
         command: &AdmittedGolCommand,
         request: NativeRecoveryRequest<'_>,
         send: impl FnOnce() -> SendFuture,
-        failure_is_confirmed: impl FnOnce(&E) -> bool,
     ) -> Result<NativeAuthorization, GolPublishError<E>>
     where
         SendFuture: Future<Output = Result<T, E>>,
@@ -363,7 +372,6 @@ impl GolPublicationGate {
             None,
             Some(request.running()),
             |_| send(),
-            failure_is_confirmed,
         )
         .await?;
         authorization.ok_or(GolPublishError::Completion(GolError::Unavailable))
@@ -742,7 +750,7 @@ async fn open(
     Ok(lease)
 }
 
-async fn publish<T, E, SendFuture>(
+async fn publish<T, E: BrokerDeliveryError, SendFuture>(
     gateway: &impl Transport,
     command: &AdmittedGolCommand,
     handoff: Option<GolHandoff<'_>>,
@@ -751,18 +759,17 @@ async fn publish<T, E, SendFuture>(
 where
     SendFuture: Future<Output = Result<T, E>>,
 {
-    publish_scoped(gateway, command, handoff, None, send, |_| true)
+    publish_scoped(gateway, command, handoff, None, send)
         .await
         .map(|(value, _)| value)
 }
 
-async fn publish_scoped<T, E, SendFuture>(
+async fn publish_scoped<T, E: BrokerDeliveryError, SendFuture>(
     gateway: &impl Transport,
     command: &AdmittedGolCommand,
     handoff: Option<GolHandoff<'_>>,
     native_running: Option<checkpoint::NativeRunning<'_>>,
     send: impl FnOnce(Option<GolLineage>) -> SendFuture,
-    failure_is_confirmed: impl FnOnce(&E) -> bool,
 ) -> Result<(T, Option<NativeAuthorization>), GolPublishError<E>>
 where
     SendFuture: Future<Output = Result<T, E>>,
@@ -848,7 +855,7 @@ where
                 .map_err(GolPublishError::Completion)
         },
         Err(error) => {
-            let completion = if failure_is_confirmed(&error) {
+            let completion = if error.is_confirmed_rejection() {
                 finish(gateway, &calculation, permit, false).await.err()
             } else {
                 None
