@@ -10,6 +10,11 @@ isolated-plugin --layout /run/vision-plugin-layout --artifact-sha256 <hex> \
   --parent-pid <Vision PID> -- <operator-defined plugin arguments>
 ```
 
+The opt-in test image `//platform/vision/rust:plugin_local_amd64` installs
+the trusted launcher as `/usr/local/bin/isolated-plugin`. It reuses the
+native Vision controller and leaves test artifacts in a separate layout.
+Vision Local supplies an empty environment to the launcher.
+
 The operator provisions a local OCI image layout. The Registry approval and
 the controller's deployment configuration must agree on the lowercase SHA-256
 of the OCI 1.1 manifest. The launcher verifies that exact manifest from
