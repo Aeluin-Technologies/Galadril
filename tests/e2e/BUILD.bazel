@@ -689,6 +689,7 @@ py_library(
     srcs = ["vision_kafka_input.py"],
     data = ["//schemas:avro_schema"],
     imports = ["."],
+    visibility = ["//tests/e2e/fixtures:__pkg__"],
     deps = [
         ":e2e_assertions",
         ":e2e_clients",
@@ -734,6 +735,7 @@ py_library(
         "@vision_bench_siglip2_vision//file",
     ],
     imports = ["."],
+    visibility = ["//tests/e2e/fixtures:__pkg__"],
     deps = [
         ":vision_kafka_input",
         "@pip//aioboto3",  # keep

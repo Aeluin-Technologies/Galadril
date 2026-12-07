@@ -167,3 +167,27 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "vision_siglip2_cpu_test",
+    size = "large",
+    srcs = [
+        "e2e_inference_model.py",
+        "test_vision_siglip2_cpu.py",
+        "vision_kafka_siglip2.py",
+        "vision_sitecustomize.py",
+    ],
+    imports = ["."],
+    legacy_create_init = False,
+    main = "test_vision_siglip2_cpu.py",
+    tags = ["manual"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/core",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding",
+        "//tests/e2e:vision_kafka_artifacts",
+        "//tests/e2e:vision_kafka_input",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)

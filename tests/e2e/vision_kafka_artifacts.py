@@ -32,7 +32,8 @@ class _RunfilesModule(Protocol):
     def Create(self) -> object: ...
 
 
-def _model_files() -> dict[str, Path]:
+def pinned_model_files() -> dict[str, Path]:
+    """Resolve the same Bazel-verified artifact files used by the Kafka fixture."""
     module = import_module("python.runfiles.runfiles")
     if not isinstance(module, _RunfilesModule):
         raise RuntimeError("Bazel runfiles library unavailable")
@@ -77,7 +78,7 @@ class _S3Module(Protocol):
 
 async def stage_kafka_model() -> None:
     """Publish the same locally verified weights to the isolated S3 model store."""
-    files = _model_files()
+    files = pinned_model_files()
     module = import_module("aioboto3")
     if not isinstance(module, _S3Module):
         raise RuntimeError("S3 model staging client unavailable")
