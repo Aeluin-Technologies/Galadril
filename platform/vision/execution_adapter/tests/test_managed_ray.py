@@ -36,6 +36,8 @@ from pydantic import JsonValue
 _FIXTURE = "--run-managed-ray"
 _SINGLE_FIXTURE = "--run-managed-single-ray"
 _DISTRIBUTED_FIXTURE = "--run-distributed-ray"
+_REDUCED_DISTRIBUTED_FIXTURE = "--run-reduced-distributed-ray"
+_RETRY_DRAIN_MODEL = "fixture.retry-drain"
 
 
 class FixtureWorker:
@@ -74,7 +76,9 @@ class FixtureWorker:
         return result
 
     def drain(self) -> None:
-        self._model = None
+        model, self._model = self._model, None
+        if model == _RETRY_DRAIN_MODEL:
+            raise RuntimeError("The first drain is unavailable")
 
 
 def _requests(operations: list[Operation]) -> bytes:
@@ -178,20 +182,30 @@ class ExternalRayReconciliationTest(unittest.TestCase):
                 cpu_millis=100, memory_bytes=1024, gpu_millis=0, vram_bytes=0
             ),
         )
-        load = Load(type="load", worker=worker, model="model.v1")
-        create = self.exchange(address, [start, load])
-        self.assertEqual(len(create), 2)
-        identity = next(
-            (
-                outcome.identity
-                for outcome in create
-                if isinstance(outcome, IdentityResult)
-            ),
-            None,
+        load = Load(type="load", worker=worker, model=_RETRY_DRAIN_MODEL)
+        peer = StartRecoverable(
+            type="start_recoverable",
+            worker=str(uuid4()),
+            nonce=str(uuid4()),
+            profile=start.profile,
+            resources=start.resources,
         )
-        if identity is None:
-            self.fail(f"recoverable actor did not report identity: {create!r}")
-        self.assertIn(Ack(), create)
+        first, loaded, second = self.exchange(address, [start, load, peer])
+        if not isinstance(first, IdentityResult) or not isinstance(
+            second, IdentityResult
+        ):
+            self.fail(
+                f"actors did not report identities: {first!r}, {second!r}"
+            )
+        self.assertEqual(loaded, Ack())
+        identity = first.identity
+        self.assertNotEqual(second.identity, identity)
+        retire_peer = Reconcile(
+            type="reconcile",
+            worker=peer.worker,
+            nonce=peer.nonce,
+            identity=second.identity,
+        )
 
         inspect = Inspect(type="inspect", worker=worker, nonce=nonce)
         wrong_nonce = Inspect(type="inspect", worker=worker, nonce=str(uuid4()))
@@ -207,11 +221,22 @@ class ExternalRayReconciliationTest(unittest.TestCase):
         self.assertEqual(
             self.exchange(
                 address,
-                [wrong_nonce, inspect, reconcile, wrong_generation, reconcile],
+                [
+                    wrong_nonce,
+                    inspect,
+                    reconcile,
+                    retire_peer,
+                    reconcile,
+                    wrong_generation,
+                    reconcile,
+                ],
+                reduced_capacity=True,
             ),
             [
                 Error(code="unavailable"),
                 IdentityResult(identity=identity),
+                Error(code="termination_unconfirmed"),
+                Ack(),
                 Ack(),
                 Error(code="termination_unconfirmed"),
                 Ack(),
@@ -223,7 +248,11 @@ class ExternalRayReconciliationTest(unittest.TestCase):
         )
 
     def exchange(
-        self, address: str, operations: list[Operation]
+        self,
+        address: str,
+        operations: list[Operation],
+        *,
+        reduced_capacity: bool = False,
     ) -> list[Outcome]:
         environment = dict(os.environ)
         environment.update(PYTHONPATH=os.pathsep.join(sys.path))
@@ -231,7 +260,9 @@ class ExternalRayReconciliationTest(unittest.TestCase):
             [
                 sys.executable,
                 str(Path(__file__).resolve()),
-                _DISTRIBUTED_FIXTURE,
+                _REDUCED_DISTRIBUTED_FIXTURE
+                if reduced_capacity
+                else _DISTRIBUTED_FIXTURE,
                 address,
             ],
             input=_requests(operations),
@@ -258,13 +289,18 @@ if __name__ == "__main__":
             ),
             {"fixture": FixtureWorker},
         )
-    elif len(sys.argv) == 3 and sys.argv[1] == _DISTRIBUTED_FIXTURE:
+    elif len(sys.argv) == 3 and sys.argv[1] in (
+        _DISTRIBUTED_FIXTURE,
+        _REDUCED_DISTRIBUTED_FIXTURE,
+    ):
         run_ray_bridge(
             RaySettings(
                 mode="distributed",
                 address=sys.argv[2],
                 call_timeout_seconds=20,
-                max_workers=2,
+                max_workers=1
+                if sys.argv[1] == _REDUCED_DISTRIBUTED_FIXTURE
+                else 2,
             ),
             {"fixture": FixtureWorker},
         )

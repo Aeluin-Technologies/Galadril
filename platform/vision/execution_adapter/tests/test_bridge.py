@@ -9,6 +9,7 @@ from galadril_execution_adapter.ray_backend import (
     ActorLocator,
     BackendUnavailable,
     RayBridge,
+    TerminationEvidence,
 )
 from galadril_execution_adapter.wire import (
     Ack,
@@ -47,6 +48,8 @@ class FakeActor:
     def __init__(self) -> None:
         self.started = True
         self.completed = True
+        self.drain_available = True
+        self.identity = _IDENTITY
         self.outcome_unknown = False
         self.stopped = False
         self.terminate_calls = 0
@@ -58,7 +61,7 @@ class FakeActor:
         return self.started
 
     def identify(self, nonce: str) -> RayActorIdentity | None:
-        return _IDENTITY if nonce == self.nonce else None
+        return self.identity if nonce == self.nonce else None
 
     def load(self, model: str) -> None:
         self.models.append(model)
@@ -80,10 +83,14 @@ class FakeActor:
         self.pending = None
         return self.execute(entrypoint, payload)
 
-    def terminate(self) -> bool:
+    def terminate(self) -> TerminationEvidence:
         self.terminate_calls += 1
+        if not self.drain_available:
+            return TerminationEvidence.DRAIN_UNCONFIRMED
         self.stopped = self.completed
-        return self.stopped
+        if self.stopped:
+            return TerminationEvidence.STOP_CONFIRMED
+        return TerminationEvidence.STOP_UNCONFIRMED
 
 
 class FakeFactory:
@@ -446,6 +453,49 @@ class RayBridgeTest(unittest.TestCase):
         self.assertEqual(peer.terminate_calls, 0)
         self.assertEqual(self.bridge.dispatch(original), Ack())
 
+    def test_unreachable_orphan_drain_does_not_block_independent_retirement(
+        self,
+    ) -> None:
+        unavailable = self.factory.actor
+        unavailable.nonce = "nonce-1"
+        unavailable.drain_available = False
+        unavailable.completed = False
+        self.factory.locator = ActorLocator("orphan-1", unavailable.nonce)
+        first = Reconcile(
+            type="reconcile",
+            worker="orphan-1",
+            nonce=unavailable.nonce,
+            identity=unavailable.identity,
+        )
+        self.assertEqual(
+            self.bridge.dispatch(first), Error(code="termination_unconfirmed")
+        )
+
+        peer = FakeActor()
+        peer.nonce = "nonce-2"
+        peer.identity = RayActorIdentity(
+            session="session-a", job="job-b", actor="actor-b"
+        )
+        self.factory.actor = peer
+        self.factory.locator = ActorLocator("orphan-2", peer.nonce)
+        self.assertEqual(
+            self.bridge.dispatch(
+                Reconcile(
+                    type="reconcile",
+                    worker="orphan-2",
+                    nonce=peer.nonce,
+                    identity=peer.identity,
+                )
+            ),
+            Ack(),
+        )
+        self.assertTrue(peer.stopped)
+        self.assertFalse(unavailable.stopped)
+        self.assertEqual(
+            self.bridge.dispatch(first), Error(code="termination_unconfirmed")
+        )
+        self.assertEqual(unavailable.terminate_calls, 1)
+
     def test_restart_retires_only_the_original_generation(self) -> None:
         start = StartRecoverable(
             type="start_recoverable",
@@ -507,6 +557,9 @@ class RayBridgeTest(unittest.TestCase):
             ),
             Error(code="invalid_state"),
         )
+        # A submitted stop must keep its exact reference even if the actor
+        # can no longer be found by name.
+        self.factory.locator = None
         self.factory.actor.completed = True
         self.assertEqual(replacement.dispatch(retire), Ack())
         self.assertEqual(replacement.dispatch(retire), Ack())

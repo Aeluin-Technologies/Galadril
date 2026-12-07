@@ -63,6 +63,14 @@ class ActorLocator:
         return f"vision-worker-{self.worker}"
 
 
+class TerminationEvidence(Enum):
+    """What the driver could establish during an exact actor retirement."""
+
+    DRAIN_UNCONFIRMED = "drain_unconfirmed"
+    STOP_UNCONFIRMED = "stop_unconfirmed"
+    STOP_CONFIRMED = "stop_confirmed"
+
+
 class Actor(Protocol):
     """Transport for one actor owned by this Ray driver."""
 
@@ -92,8 +100,8 @@ class Actor(Protocol):
         """Return the execution result once it is ready."""
         ...
 
-    def terminate(self) -> bool:
-        """Return true only after a worker drain and confirmed termination."""
+    def terminate(self) -> TerminationEvidence:
+        """Distinguish drain uncertainty from a possibly submitted stop."""
         ...
 
 
@@ -276,7 +284,6 @@ class RayBridge:
             return Error(code="termination_unconfirmed")
 
         retiring = _Slot(actor, _State.TERMINATING, locator, identity)
-        self._slots[operation.worker] = retiring
         return self._destroy(operation.worker, retiring)
 
     @staticmethod
@@ -344,14 +351,26 @@ class RayBridge:
             return Error(code="unknown_worker")
 
         slot.state = _State.TERMINATING
-        if slot.actor is not None and slot.actor.terminate():
-            del self._slots[worker]
-            self._confirmed_stops[worker] = (slot.locator, slot.identity)
-            if len(self._confirmed_stops) > self._max_workers:
-                del self._confirmed_stops[next(iter(self._confirmed_stops))]
-            return Ack()
+        if slot.actor is None:
+            return Error(code="termination_unconfirmed")
 
-        return Error(code="termination_unconfirmed")
+        evidence = slot.actor.terminate()
+        if evidence is not TerminationEvidence.STOP_CONFIRMED:
+            # A recovered actor can be reattached by its exact locator until
+            # stop is attempted. After that, retain its stop reference even
+            # if the actor has already disappeared from named lookup.
+            if (
+                evidence is TerminationEvidence.STOP_UNCONFIRMED
+                or worker in self._slots
+            ):
+                self._slots[worker] = slot
+            return Error(code="termination_unconfirmed")
+
+        self._slots.pop(worker, None)
+        self._confirmed_stops[worker] = (slot.locator, slot.identity)
+        if len(self._confirmed_stops) > self._max_workers:
+            del self._confirmed_stops[next(iter(self._confirmed_stops))]
+        return Ack()
 
     @staticmethod
     def _status(slot: _Slot | None) -> StatusResult:
@@ -597,17 +616,19 @@ class _RayActor:
         self._execution_ref = None
         return Result.model_validate({"output": output}).output
 
-    def terminate(self) -> bool:
+    def terminate(self) -> TerminationEvidence:
         """Drain first, then wait for the public stop call's actor-death signal."""
         if not self._drained:
             try:
                 self._drained = self._record_identity(self._call("drain"))
             except (BackendUnavailable, WorkerFailure):
-                return False
+                return TerminationEvidence.DRAIN_UNCONFIRMED
             if not self._drained:
-                return False
+                return TerminationEvidence.DRAIN_UNCONFIRMED
 
-        return self._confirm_exit()
+        if self._confirm_exit():
+            return TerminationEvidence.STOP_CONFIRMED
+        return TerminationEvidence.STOP_UNCONFIRMED
 
     def _confirm_exit(self) -> bool:
         try:
