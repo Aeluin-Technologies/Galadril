@@ -19,6 +19,9 @@ pub struct TenantState {
     #[serde(default)]
     /// Pipeline block bindings keyed by an internal composite identity.
     pub bindings: BTreeMap<String, GolBindingRecord>,
+    #[serde(default)]
+    pub(crate) capability_activations:
+        crate::capability_service::CapabilityActivations,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

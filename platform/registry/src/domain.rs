@@ -578,12 +578,29 @@ where
             pending.extend(crate::composition::references(&child.definition)?);
             definitions.insert(key, child.definition);
         }
-        crate::composition::compile(
+        let compiled = crate::composition::compile(
             pipeline_id,
             revision_id,
             definition,
             &definitions,
-        )
+        )?;
+        let has_executable_binding = compiled
+            .get("pipeline")
+            .and_then(Value::as_array)
+            .is_some_and(|steps| {
+                steps.iter().any(|step| {
+                    step.get("capability_binding")
+                        .is_some_and(|binding| !binding.is_null())
+                })
+            });
+        if validation != PipelineValidation::Draft && has_executable_binding {
+            let current = self.store.load(tenant_id, None).await?;
+            self.executable_capabilities.verify_activation(
+                &compiled,
+                &current.state.capability_activations,
+            )?;
+        }
+        Ok(compiled)
     }
 
     /// Resolves production pipelines to their immutable published revisions.

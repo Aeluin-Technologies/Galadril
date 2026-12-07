@@ -1,6 +1,6 @@
 //! Operator-approved executable bindings for proposal-producing algorithms.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -15,13 +15,17 @@ const MAX_CAPABILITIES: usize = 256;
 /// configuration can populate this catalog.
 #[derive(Default)]
 pub struct ExecutableCapabilityCatalog {
-    approvals: BTreeMap<String, BTreeMap<String, CapabilityBinding>>,
+    pub(crate) approvals:
+        BTreeMap<String, BTreeMap<String, CapabilityBinding>>,
+    pub(crate) legacy: BTreeMap<String, BTreeSet<Option<String>>>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CatalogDocument {
     capabilities: Vec<Approval>,
+    #[serde(default)]
+    legacy_capabilities: Vec<LegacyApproval>,
 }
 
 #[derive(Deserialize)]
@@ -32,13 +36,20 @@ struct Approval {
     capability_binding: CapabilityBinding,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CapabilityBinding {
-    artifact_sha256: String,
-    projection_version: u8,
-    input_path: String,
-    output_key: String,
+struct LegacyApproval {
+    capability_id: String,
+    capability_version: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CapabilityBinding {
+    pub(crate) artifact_sha256: String,
+    pub(crate) projection_version: u8,
+    pub(crate) input_path: String,
+    pub(crate) output_key: String,
 }
 
 fn field_name(name: &str) -> bool {
@@ -79,6 +90,31 @@ impl CapabilityBinding {
     }
 }
 
+pub(crate) fn valid_capability_id(id: &str) -> bool {
+    id.len() <= 128 &&
+        id.split('.').count() >= 2 &&
+        id.split('.').all(|segment| {
+            segment
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_lowercase) &&
+                segment.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() ||
+                        byte.is_ascii_digit() ||
+                        matches!(byte, b'-' | b'_')
+                })
+        })
+}
+
+pub(crate) fn valid_capability_version(version: &str) -> bool {
+    !version.is_empty() &&
+        version.len() <= 64 &&
+        version.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() ||
+                matches!(byte, b'.' | b'-' | b'+' | b'_')
+        })
+}
+
 impl ExecutableCapabilityCatalog {
     /// Parses the deployment's bounded, explicit executable approvals.
     ///
@@ -94,31 +130,15 @@ impl ExecutableCapabilityCatalog {
         let document: CatalogDocument = serde_json::from_slice(bytes)
             .context("Invalid executable capability catalog")?;
         ensure!(
-            document.capabilities.len() <= MAX_CAPABILITIES,
+            document.capabilities.len() + document.legacy_capabilities.len() <=
+                MAX_CAPABILITIES,
             "Executable capability catalog exceeds approval limit"
         );
         let mut catalog = Self::default();
         for entry in document.capabilities {
             ensure!(
-                entry.capability_id.len() <= 192 &&
-                    entry.capability_id.split('.').count() >= 2 &&
-                    entry.capability_id.split('.').all(|segment| {
-                        segment
-                            .as_bytes()
-                            .first()
-                            .is_some_and(u8::is_ascii_lowercase) &&
-                            segment.bytes().all(|byte| {
-                                byte.is_ascii_lowercase() ||
-                                    byte.is_ascii_digit() ||
-                                    matches!(byte, b'-' | b'_')
-                            })
-                    }) &&
-                    !entry.capability_version.is_empty() &&
-                    entry.capability_version.len() <= 64 &&
-                    entry.capability_version.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() ||
-                            matches!(byte, b'.' | b'-' | b'+' | b'_')
-                    }),
+                valid_capability_id(&entry.capability_id) &&
+                    valid_capability_version(&entry.capability_version),
                 "Invalid executable capability identity"
             );
             entry.capability_binding.validate()?;
@@ -130,6 +150,25 @@ impl ExecutableCapabilityCatalog {
                     .insert(entry.capability_version, entry.capability_binding)
                     .is_none(),
                 "Repeated executable capability approval"
+            );
+        }
+        for entry in document.legacy_capabilities {
+            ensure!(
+                valid_capability_id(&entry.capability_id) &&
+                    entry
+                        .capability_version
+                        .as_deref()
+                        .is_none_or(valid_capability_version) &&
+                    !catalog.approvals.contains_key(&entry.capability_id),
+                "Invalid or ambiguous legacy capability approval"
+            );
+            ensure!(
+                catalog
+                    .legacy
+                    .entry(entry.capability_id)
+                    .or_default()
+                    .insert(entry.capability_version),
+                "Repeated legacy capability approval"
             );
         }
         Ok(catalog)

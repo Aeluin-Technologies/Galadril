@@ -139,8 +139,33 @@ async fn plugin_binding_cannot_publish_without_an_independent_catalogue()
 #[tokio::test]
 async fn published_algorithm_preserves_the_registry_binding_through_a_transfer()
 -> Result<()> {
-    let registry = Registry::new(MemoryStore::default())
-        .with_executable_capability_catalog(approved_catalog()?);
+    use galadril_registry::grpc::RegistryGrpc;
+    use galadril_registry::proto::registry_server::Registry as RegistryRpc;
+    use galadril_registry::proto::{
+        ExecutableCapabilityState, SetExecutableCapabilityActivationRequest,
+    };
+
+    let registry = Arc::new(
+        Registry::new(MemoryStore::default())
+            .with_executable_capability_catalog(approved_catalog()?),
+    );
+    let service = RegistryGrpc::new(Arc::clone(&registry))
+        .with_gateway_key(&[7u8; 32])?;
+    let transition = |to: ExecutableCapabilityState, expected| -> Result<_> {
+        let mut request =
+            tonic::Request::new(SetExecutableCapabilityActivationRequest {
+                tenant_id: "tenant_a".into(),
+                capability_id: CAPABILITY_ID.into(),
+                capability_version: CAPABILITY_VERSION.into(),
+                desired_state: to.into(),
+                expected_activation_revision: expected,
+                actor_id: "owner".into(),
+            });
+        request
+            .metadata_mut()
+            .insert("x-galadril-registry-key", "07".repeat(32).parse()?);
+        Ok(request)
+    };
     let mut tampered = plugin_definition();
     let mut pin = approved_binding();
     pin["artifact_sha256"] = json!("b".repeat(64));
@@ -165,6 +190,35 @@ async fn published_algorithm_preserves_the_registry_binding_through_a_transfer()
             .pointer("/pipeline/0/capability_binding") ==
             Some(&approved_binding())
     );
+    ensure!(
+        registry
+            .publish_pipeline("tenant_a", "notes", &child.head_revision_id)
+            .await
+            .is_err(),
+        "A deployment requires a live tenant activation"
+    );
+    let activation = service
+        .set_executable_capability_activation(transition(
+            ExecutableCapabilityState::Active,
+            None,
+        )?)
+        .await?
+        .into_inner();
+    // Activation changes the tenant head. Save a newly pinned candidate.
+    let now = registry.current_pipeline("tenant_a", "notes").await?;
+    let child = registry
+        .put_pipeline(PutPipeline {
+            tenant_id: "tenant_a",
+            pipeline_id: "notes",
+            name: "Notes",
+            owner_id: "owner",
+            definition: plugin_definition(),
+            author: "owner",
+            message: "Authorize exact plugin",
+            expected_revision_id: Some(&now.head_revision_id),
+            create_only: false,
+        })
+        .await?;
     registry
         .publish_pipeline("tenant_a", "notes", &child.head_revision_id)
         .await?;
@@ -190,6 +244,19 @@ async fn published_algorithm_preserves_the_registry_binding_through_a_transfer()
                 .definition
                 .pointer("/pipeline/1/origin/revision_id") ==
                 Some(&json!(child.head_revision_id))
+    );
+    service
+        .set_executable_capability_activation(transition(
+            ExecutableCapabilityState::Revoked,
+            activation.activation_revision,
+        )?)
+        .await?;
+    ensure!(
+        registry
+            .runtime_pipeline("tenant_a", "root", &root.head_revision_id)
+            .await
+            .is_err(),
+        "A linked immutable revision cannot retain a revoked tenant's execution authority"
     );
     Ok(())
 }

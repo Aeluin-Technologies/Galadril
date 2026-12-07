@@ -442,6 +442,151 @@ pub struct GetGolBindingRequest {
     #[prost(string, tag = "4")]
     pub block_id: ::prost::alloc::string::String,
 }
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AlgorithmProposalBinding {
+    #[prost(string, tag = "1")]
+    pub artifact_sha256: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "2")]
+    pub projection_version: u32,
+    #[prost(string, tag = "3")]
+    pub input_path: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub output_key: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ExecutableCapabilityRelease {
+    #[prost(string, tag = "1")]
+    pub capability_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub capability_version: ::prost::alloc::string::String,
+    #[prost(oneof = "executable_capability_release::Binding", tags = "3")]
+    pub binding:
+        ::core::option::Option<executable_capability_release::Binding>,
+}
+/// Nested message and enum types in `ExecutableCapabilityRelease`.
+pub mod executable_capability_release {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Binding {
+        #[prost(message, tag = "3")]
+        AlgorithmProposal(super::AlgorithmProposalBinding),
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ExecutableCapabilityResolution {
+    #[prost(string, tag = "1")]
+    pub capability_id: ::prost::alloc::string::String,
+    #[prost(string, optional, tag = "2")]
+    pub capability_version:
+        ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(enumeration = "ExecutableCapabilityState", tag = "3")]
+    pub state: i32,
+    /// Only an active selection has executable material.
+    #[prost(message, optional, tag = "4")]
+    pub release: ::core::option::Option<ExecutableCapabilityRelease>,
+    /// Opaque CAS identity survives revocation. Absent before any transition.
+    #[prost(string, optional, tag = "5")]
+    pub activation_revision:
+        ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListExecutableCapabilitiesRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "2")]
+    pub limit: u32,
+    #[prost(string, optional, tag = "3")]
+    pub page_token: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListExecutableCapabilitiesResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub capabilities: ::prost::alloc::vec::Vec<ExecutableCapabilityResolution>,
+    #[prost(string, optional, tag = "2")]
+    pub next_page_token:
+        ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ResolveExecutableCapabilityRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub capability_id: ::prost::alloc::string::String,
+    #[prost(string, optional, tag = "3")]
+    pub capability_version:
+        ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetExecutableCapabilityActivationRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub capability_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub capability_version: ::prost::alloc::string::String,
+    /// Only ACTIVE and REVOKED are valid mutation requests.
+    #[prost(enumeration = "ExecutableCapabilityState", tag = "4")]
+    pub desired_state: i32,
+    #[prost(string, optional, tag = "5")]
+    pub expected_activation_revision:
+        ::core::option::Option<::prost::alloc::string::String>,
+    /// Gateway-authenticated and authorized human actor.
+    #[prost(string, tag = "6")]
+    pub actor_id: ::prost::alloc::string::String,
+}
+/// Registry decisions carry release metadata only while the activation is
+/// valid.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    ::prost::Enumeration,
+)]
+#[repr(i32)]
+pub enum ExecutableCapabilityState {
+    Unspecified = 0,
+    Unmanaged = 1,
+    Inactive = 2,
+    Active = 3,
+    Revoked = 4,
+    Unapproved = 5,
+}
+impl ExecutableCapabilityState {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered
+    /// stable (if the ProtoBuf definition does not change) and safe for
+    /// programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "EXECUTABLE_CAPABILITY_STATE_UNSPECIFIED",
+            Self::Unmanaged => "EXECUTABLE_CAPABILITY_STATE_UNMANAGED",
+            Self::Inactive => "EXECUTABLE_CAPABILITY_STATE_INACTIVE",
+            Self::Active => "EXECUTABLE_CAPABILITY_STATE_ACTIVE",
+            Self::Revoked => "EXECUTABLE_CAPABILITY_STATE_REVOKED",
+            Self::Unapproved => "EXECUTABLE_CAPABILITY_STATE_UNAPPROVED",
+        }
+    }
+
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "EXECUTABLE_CAPABILITY_STATE_UNSPECIFIED" => {
+                Some(Self::Unspecified)
+            },
+            "EXECUTABLE_CAPABILITY_STATE_UNMANAGED" => Some(Self::Unmanaged),
+            "EXECUTABLE_CAPABILITY_STATE_INACTIVE" => Some(Self::Inactive),
+            "EXECUTABLE_CAPABILITY_STATE_ACTIVE" => Some(Self::Active),
+            "EXECUTABLE_CAPABILITY_STATE_REVOKED" => Some(Self::Revoked),
+            "EXECUTABLE_CAPABILITY_STATE_UNAPPROVED" => Some(Self::Unapproved),
+            _ => None,
+        }
+    }
+}
 /// Generated client implementations.
 pub mod registry_client {
     #![allow(
@@ -505,7 +650,7 @@ pub mod registry_client {
             <T as tonic::codegen::Service<
                 http::Request<tonic::body::Body>,
             >>::Error: Into<StdError> + std::marker::Send + std::marker::Sync,
-        {
+{
             RegistryClient::new(InterceptedService::new(inner, interceptor))
         }
 
@@ -841,6 +986,93 @@ pub mod registry_client {
             req.extensions_mut().insert(GrpcMethod::new(
                 "galadril.registry.v1.Registry",
                 "GetRuntimePipeline",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
+        /// The Gateway authorizes tenant inventory and passes its source
+        /// credential.
+        pub async fn list_executable_capabilities(
+            &mut self,
+            request: impl tonic::IntoRequest<
+                super::ListExecutableCapabilitiesRequest,
+            >,
+        ) -> std::result::Result<
+            tonic::Response<super::ListExecutableCapabilitiesResponse>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/ListExecutableCapabilities",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ListExecutableCapabilities",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
+        /// Resolves a managed exact version or explicitly recognized legacy
+        /// selection.
+        pub async fn resolve_executable_capability(
+            &mut self,
+            request: impl tonic::IntoRequest<
+                super::ResolveExecutableCapabilityRequest,
+            >,
+        ) -> std::result::Result<
+            tonic::Response<super::ExecutableCapabilityResolution>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/ResolveExecutableCapability",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ResolveExecutableCapability",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
+        /// Requires the Gateway source credential and an authorized tenant
+        /// actor.
+        pub async fn set_executable_capability_activation(
+            &mut self,
+            request: impl tonic::IntoRequest<
+                super::SetExecutableCapabilityActivationRequest,
+            >,
+        ) -> std::result::Result<
+            tonic::Response<super::ExecutableCapabilityResolution>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/SetExecutableCapabilityActivation",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "SetExecutableCapabilityActivation",
             ));
             self.inner.unary(req, path, codec).await
         }
@@ -1189,6 +1421,35 @@ pub mod registry_server {
             &self,
             request: tonic::Request<super::GetRuntimePipelineRequest>,
         ) -> std::result::Result<tonic::Response<super::Pipeline>, tonic::Status>;
+        /// The Gateway authorizes tenant inventory and passes its source
+        /// credential.
+        async fn list_executable_capabilities(
+            &self,
+            request: tonic::Request<super::ListExecutableCapabilitiesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListExecutableCapabilitiesResponse>,
+            tonic::Status,
+        >;
+        /// Resolves a managed exact version or explicitly recognized legacy
+        /// selection.
+        async fn resolve_executable_capability(
+            &self,
+            request: tonic::Request<super::ResolveExecutableCapabilityRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ExecutableCapabilityResolution>,
+            tonic::Status,
+        >;
+        /// Requires the Gateway source credential and an authorized tenant
+        /// actor.
+        async fn set_executable_capability_activation(
+            &self,
+            request: tonic::Request<
+                super::SetExecutableCapabilityActivationRequest,
+            >,
+        ) -> std::result::Result<
+            tonic::Response<super::ExecutableCapabilityResolution>,
+            tonic::Status,
+        >;
         async fn save_gol_ontology(
             &self,
             request: tonic::Request<super::SaveGolOntologyRequest>,
@@ -1986,6 +2247,186 @@ pub mod registry_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetRuntimePipelineSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/ListExecutableCapabilities" =>
+                {
+                    #[allow(non_camel_case_types)]
+                    struct ListExecutableCapabilitiesSvc<T: Registry>(
+                        pub Arc<T>,
+                    );
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::ListExecutableCapabilitiesRequest,
+                        > for ListExecutableCapabilitiesSvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response =
+                            super::ListExecutableCapabilitiesResponse;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ListExecutableCapabilitiesRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::list_executable_capabilities(
+                                    &inner, request,
+                                )
+                                .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListExecutableCapabilitiesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/ResolveExecutableCapability" =>
+                {
+                    #[allow(non_camel_case_types)]
+                    struct ResolveExecutableCapabilitySvc<T: Registry>(
+                        pub Arc<T>,
+                    );
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::ResolveExecutableCapabilityRequest,
+                        > for ResolveExecutableCapabilitySvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response = super::ExecutableCapabilityResolution;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ResolveExecutableCapabilityRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::resolve_executable_capability(
+                                    &inner, request,
+                                )
+                                .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ResolveExecutableCapabilitySvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/SetExecutableCapabilityActivation" =>
+                {
+                    #[allow(non_camel_case_types)]
+                    struct SetExecutableCapabilityActivationSvc<T: Registry>(
+                        pub Arc<T>,
+                    );
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::SetExecutableCapabilityActivationRequest,
+                        > for SetExecutableCapabilityActivationSvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response = super::ExecutableCapabilityResolution;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::SetExecutableCapabilityActivationRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::set_executable_capability_activation(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method =
+                            SetExecutableCapabilityActivationSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

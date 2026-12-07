@@ -11,6 +11,10 @@ use subtle::ConstantTimeEq;
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Response, Status};
 
+use crate::capability_service::{
+    ActivationConflict, CapabilityResolution, CapabilityState,
+    SetCapabilityActivation,
+};
 use crate::domain::{PipelineView, PutPipeline, Registry, TenantView};
 use crate::gol::{GolDiagnostic, GolFile};
 use crate::gol_service::{
@@ -471,6 +475,95 @@ where
         })?))
     }
 
+    async fn list_executable_capabilities(
+        &self,
+        request: Request<proto::ListExecutableCapabilitiesRequest>,
+    ) -> Result<Response<proto::ListExecutableCapabilitiesResponse>, Status>
+    {
+        let request = self.checked_gateway_request(request)?;
+        let page = self
+            .registry
+            .list_executable_capabilities(
+                &request.tenant_id,
+                if request.limit == 0 {
+                    100
+                } else {
+                    request.limit
+                },
+                request.page_token.as_deref(),
+            )
+            .await
+            .map_err(domain_status)?;
+        Ok(Response::new(proto::ListExecutableCapabilitiesResponse {
+            capabilities: page
+                .capabilities
+                .into_iter()
+                .map(capability_message)
+                .collect(),
+            next_page_token: page.next_page_token,
+        }))
+    }
+
+    async fn resolve_executable_capability(
+        &self,
+        request: Request<proto::ResolveExecutableCapabilityRequest>,
+    ) -> Result<Response<proto::ExecutableCapabilityResolution>, Status> {
+        let request = self.checked_gateway_request(request)?;
+        let decision = self
+            .registry
+            .resolve_executable_capability(
+                &request.tenant_id,
+                &request.capability_id,
+                request.capability_version.as_deref(),
+            )
+            .await
+            .map_err(domain_status)?;
+        Ok(Response::new(capability_message(decision)))
+    }
+
+    async fn set_executable_capability_activation(
+        &self,
+        request: Request<proto::SetExecutableCapabilityActivationRequest>,
+    ) -> Result<Response<proto::ExecutableCapabilityResolution>, Status> {
+        let request = self.checked_gateway_request(request)?;
+        let active = match proto::ExecutableCapabilityState::try_from(
+            request.desired_state,
+        ) {
+            Ok(proto::ExecutableCapabilityState::Active) => true,
+            Ok(proto::ExecutableCapabilityState::Revoked) => false,
+            _ => {
+                return Err(Status::invalid_argument(
+                    "Invalid executable capability transition",
+                ));
+            },
+        };
+        let expected_revision = request
+            .expected_activation_revision
+            .as_deref()
+            .map(|value| {
+                uuid::Uuid::parse_str(value)
+                    .ok()
+                    .filter(|revision| revision.to_string() == value)
+                    .ok_or_else(|| {
+                        Status::invalid_argument("Invalid activation revision")
+                    })
+            })
+            .transpose()?;
+        let decision = self
+            .registry
+            .set_executable_capability_activation(SetCapabilityActivation {
+                tenant: &request.tenant_id,
+                capability_id: &request.capability_id,
+                version: &request.capability_version,
+                active,
+                expected_revision,
+                actor: &request.actor_id,
+            })
+            .await
+            .map_err(domain_status)?;
+        Ok(Response::new(capability_message(decision)))
+    }
+
     async fn save_gol_ontology(
         &self,
         request: Request<proto::SaveGolOntologyRequest>,
@@ -834,6 +927,47 @@ fn pipeline_message(view: PipelineView) -> Result<proto::Pipeline, Status> {
     })
 }
 
+fn capability_message(
+    resolution: CapabilityResolution,
+) -> proto::ExecutableCapabilityResolution {
+    let state = match resolution.state {
+        CapabilityState::Unmanaged => {
+            proto::ExecutableCapabilityState::Unmanaged
+        },
+        CapabilityState::Inactive => {
+            proto::ExecutableCapabilityState::Inactive
+        },
+        CapabilityState::Active => proto::ExecutableCapabilityState::Active,
+        CapabilityState::Revoked => proto::ExecutableCapabilityState::Revoked,
+        CapabilityState::Unapproved => {
+            proto::ExecutableCapabilityState::Unapproved
+        },
+    };
+    let release = resolution.binding.zip(resolution.version.as_ref()).map(|(binding, version)| {
+        proto::ExecutableCapabilityRelease {
+            capability_id: resolution.capability_id.clone(),
+            capability_version: version.clone(),
+            binding: Some(proto::executable_capability_release::Binding::AlgorithmProposal(
+                proto::AlgorithmProposalBinding {
+                    artifact_sha256: binding.artifact_sha256,
+                    projection_version: u32::from(binding.projection_version),
+                    input_path: binding.input_path,
+                    output_key: binding.output_key,
+                }
+            )),
+        }
+    });
+    proto::ExecutableCapabilityResolution {
+        capability_id: resolution.capability_id,
+        capability_version: resolution.version,
+        state: state.into(),
+        release,
+        activation_revision: resolution
+            .revision
+            .map(|revision| revision.to_string()),
+    }
+}
+
 fn json_from_bytes(payload: &[u8]) -> Result<Value, Status> {
     if payload.len() > 16 * 1024 * 1024 {
         return Err(Status::invalid_argument(
@@ -848,6 +982,9 @@ fn json_bytes(value: &Value) -> Result<Vec<u8>, Status> {
 }
 
 fn domain_status(error: anyhow::Error) -> Status {
+    if error.is::<ActivationConflict>() {
+        return Status::aborted(error.to_string());
+    }
     if error.is::<crate::gol_service::PublicationCycle>() {
         return Status::failed_precondition(error.to_string());
     }

@@ -25,6 +25,16 @@ service Registry {
       returns (ListPipelinesResponse);
   rpc GetRuntimePipeline(GetRuntimePipelineRequest) returns (Pipeline);
 
+  // The Gateway authorizes tenant inventory and passes its source credential.
+  rpc ListExecutableCapabilities(ListExecutableCapabilitiesRequest)
+      returns (ListExecutableCapabilitiesResponse);
+  // Resolves a managed exact version or explicitly recognized legacy selection.
+  rpc ResolveExecutableCapability(ResolveExecutableCapabilityRequest)
+      returns (ExecutableCapabilityResolution);
+  // Requires the Gateway source credential and an authorized tenant actor.
+  rpc SetExecutableCapabilityActivation(SetExecutableCapabilityActivationRequest)
+      returns (ExecutableCapabilityResolution);
+
   rpc SaveGolOntology(SaveGolOntologyRequest) returns (GolWorkspace);
   rpc GetGolWorkspace(GetGolWorkspaceRequest) returns (GolWorkspace);
   // Syntax-only import planning; only Gateway may approve source owners.
@@ -276,4 +286,68 @@ message GetGolBindingRequest {
   string pipeline_revision_id = 3;
   // A step ID from the compiled composition, including generated IDs.
   string block_id = 4;
+}
+
+
+// Registry decisions carry release metadata only while the activation is valid.
+enum ExecutableCapabilityState {
+  EXECUTABLE_CAPABILITY_STATE_UNSPECIFIED = 0;
+  EXECUTABLE_CAPABILITY_STATE_UNMANAGED = 1;
+  EXECUTABLE_CAPABILITY_STATE_INACTIVE = 2;
+  EXECUTABLE_CAPABILITY_STATE_ACTIVE = 3;
+  EXECUTABLE_CAPABILITY_STATE_REVOKED = 4;
+  EXECUTABLE_CAPABILITY_STATE_UNAPPROVED = 5;
+}
+
+message AlgorithmProposalBinding {
+  string artifact_sha256 = 1;
+  uint32 projection_version = 2;
+  string input_path = 3;
+  string output_key = 4;
+}
+
+message ExecutableCapabilityRelease {
+  string capability_id = 1;
+  string capability_version = 2;
+  oneof binding {
+    AlgorithmProposalBinding algorithm_proposal = 3;
+  }
+}
+
+message ExecutableCapabilityResolution {
+  string capability_id = 1;
+  optional string capability_version = 2;
+  ExecutableCapabilityState state = 3;
+  // Only an active selection has executable material.
+  ExecutableCapabilityRelease release = 4;
+  // Opaque CAS identity survives revocation. Absent before any transition.
+  optional string activation_revision = 5;
+}
+
+message ListExecutableCapabilitiesRequest {
+  string tenant_id = 1;
+  uint32 limit = 2;
+  optional string page_token = 3;
+}
+
+message ListExecutableCapabilitiesResponse {
+  repeated ExecutableCapabilityResolution capabilities = 1;
+  optional string next_page_token = 2;
+}
+
+message ResolveExecutableCapabilityRequest {
+  string tenant_id = 1;
+  string capability_id = 2;
+  optional string capability_version = 3;
+}
+
+message SetExecutableCapabilityActivationRequest {
+  string tenant_id = 1;
+  string capability_id = 2;
+  string capability_version = 3;
+  // Only ACTIVE and REVOKED are valid mutation requests.
+  ExecutableCapabilityState desired_state = 4;
+  optional string expected_activation_revision = 5;
+  // Gateway-authenticated and authorized human actor.
+  string actor_id = 6;
 }

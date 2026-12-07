@@ -118,3 +118,205 @@ async fn dependency_preview_does_not_open_an_unapproved_import() -> Result<()>
     assert!(preview.dependencies.is_empty());
     Ok(())
 }
+
+fn gateway_request<T>(message: T) -> Result<Request<T>> {
+    let mut request = Request::new(message);
+    request
+        .metadata_mut()
+        .insert("x-galadril-registry-key", "07".repeat(32).parse()?);
+    Ok(request)
+}
+
+#[tokio::test]
+async fn executable_activation_requires_gateway_and_is_tenant_version_fenced()
+-> Result<()> {
+    use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+    use proto::ExecutableCapabilityState as State;
+
+    const ID: &str = "test.algorithm.reduce";
+    let config = serde_json::json!({
+        "capabilities": [{
+            "capability_id": ID,
+            "capability_version": "1.0.0+build",
+            "capability_binding": {
+                "artifact_sha256": "a".repeat(64), "projection_version": 1,
+                "input_path": "data", "output_key": "summary"
+            }
+        }],
+        "legacy_capabilities": [{"capability_id": "test.algorithm.zlegacy"}]
+    });
+    for (size, accepted) in [(128, true), (129, false)] {
+        let wire = serde_json::json!({"capabilities": [], "legacy_capabilities": [{
+            "capability_id": format!("f.{}", "a".repeat(size - 2)),
+            "capability_version": "1.0.0+build",
+        }]});
+        assert_eq!(
+            ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&wire)?)
+                .is_ok(),
+            accepted
+        );
+    }
+    let registry = Registry::new(memory::MemoryStore::default())
+        .with_executable_capability_catalog(
+            ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&config)?)?,
+        );
+    registry.put_tenant("tenant_a").await?;
+    registry.put_tenant("tenant_b").await?;
+    let service =
+        RegistryGrpc::new(Arc::new(registry)).with_gateway_key(&[7u8; 32])?;
+
+    let selection = |tenant: &str, id: &str, version: Option<&str>| {
+        proto::ResolveExecutableCapabilityRequest {
+            tenant_id: tenant.into(),
+            capability_id: id.into(),
+            capability_version: version.map(str::to_owned),
+        }
+    };
+    let mutation = |desired: State, expected| {
+        proto::SetExecutableCapabilityActivationRequest {
+            tenant_id: "tenant_a".into(),
+            capability_id: ID.into(),
+            capability_version: "1.0.0+build".into(),
+            desired_state: desired.into(),
+            expected_activation_revision: expected,
+            actor_id: "authorized-user".into(),
+        }
+    };
+    assert_eq!(
+        service
+            .set_executable_capability_activation(Request::new(mutation(
+                State::Active,
+                None
+            )),)
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::PermissionDenied)
+    );
+    assert_eq!(
+        service
+            .resolve_executable_capability(Request::new(selection(
+                "tenant_a",
+                ID,
+                Some("1.0.0+build")
+            )),)
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::PermissionDenied)
+    );
+    let permitted = service
+        .set_executable_capability_activation(gateway_request(mutation(
+            State::Active,
+            None,
+        ))?)
+        .await?
+        .into_inner();
+    assert_eq!(permitted.state, State::Active as i32);
+    assert!(permitted.release.is_some());
+    let repeated = service
+        .set_executable_capability_activation(gateway_request(mutation(
+            State::Active,
+            permitted.activation_revision.clone(),
+        ))?)
+        .await?
+        .into_inner();
+    assert_eq!(repeated, permitted);
+    let other = service
+        .resolve_executable_capability(gateway_request(selection(
+            "tenant_b",
+            ID,
+            Some("1.0.0+build"),
+        ))?)
+        .await?
+        .into_inner();
+    assert_eq!(other.state, State::Inactive as i32);
+    assert!(other.release.is_none());
+    for (id, version, expected) in [
+        (ID, None, State::Unapproved),
+        (ID, Some("9.0.0"), State::Unapproved),
+        ("test.algorithm.unknown", None, State::Unapproved),
+        ("test.algorithm.zlegacy", None, State::Unmanaged),
+        (
+            "test.algorithm.zlegacy",
+            Some("1.0.0+build"),
+            State::Unapproved,
+        ),
+    ] {
+        let decision = service
+            .resolve_executable_capability(gateway_request(selection(
+                "tenant_a", id, version,
+            ))?)
+            .await?
+            .into_inner();
+        assert_eq!(decision.state, expected as i32);
+        assert!(decision.release.is_none());
+    }
+    assert_eq!(
+        service
+            .set_executable_capability_activation(gateway_request(mutation(
+                State::Revoked,
+                None
+            ))?)
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::Aborted),
+    );
+    let revoked = service
+        .set_executable_capability_activation(gateway_request(mutation(
+            State::Revoked,
+            permitted.activation_revision.clone(),
+        ))?)
+        .await?
+        .into_inner();
+    assert_ne!(revoked.activation_revision, permitted.activation_revision);
+    assert_eq!(revoked.state, State::Revoked as i32);
+    assert!(revoked.release.is_none());
+
+    let list = |page_token| proto::ListExecutableCapabilitiesRequest {
+        tenant_id: "tenant_a".into(),
+        limit: 1,
+        page_token,
+    };
+    assert_eq!(
+        service
+            .list_executable_capabilities(Request::new(list(None)))
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::PermissionDenied)
+    );
+    let first = service
+        .list_executable_capabilities(gateway_request(list(None))?)
+        .await?
+        .into_inner();
+    assert!(first.next_page_token.is_some());
+    assert_eq!(first.capabilities, vec![revoked.clone()]);
+    let second = service
+        .list_executable_capabilities(gateway_request(list(
+            first.next_page_token,
+        ))?)
+        .await?
+        .into_inner();
+    assert!(second.next_page_token.is_none());
+    assert_eq!(
+        second.capabilities.first().map(|entry| entry.state),
+        Some(State::Unmanaged as i32)
+    );
+    let reactivated = service
+        .set_executable_capability_activation(gateway_request(mutation(
+            State::Active,
+            revoked.activation_revision.clone(),
+        ))?)
+        .await?
+        .into_inner();
+    assert_eq!(reactivated.state, State::Active as i32);
+    assert_eq!(reactivated.release, permitted.release);
+    assert_ne!(
+        reactivated.activation_revision,
+        permitted.activation_revision
+    );
+    assert_ne!(reactivated.activation_revision, revoked.activation_revision);
+    Ok(())
+}

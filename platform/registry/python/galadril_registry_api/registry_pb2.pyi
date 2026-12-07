@@ -1,10 +1,26 @@
 from google.protobuf.internal import containers as _containers
+from google.protobuf.internal import enum_type_wrapper as _enum_type_wrapper
 from google.protobuf import descriptor as _descriptor
 from google.protobuf import message as _message
 from collections.abc import Iterable as _Iterable, Mapping as _Mapping
 from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
+
+class ExecutableCapabilityState(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    EXECUTABLE_CAPABILITY_STATE_UNSPECIFIED: _ClassVar[ExecutableCapabilityState]
+    EXECUTABLE_CAPABILITY_STATE_UNMANAGED: _ClassVar[ExecutableCapabilityState]
+    EXECUTABLE_CAPABILITY_STATE_INACTIVE: _ClassVar[ExecutableCapabilityState]
+    EXECUTABLE_CAPABILITY_STATE_ACTIVE: _ClassVar[ExecutableCapabilityState]
+    EXECUTABLE_CAPABILITY_STATE_REVOKED: _ClassVar[ExecutableCapabilityState]
+    EXECUTABLE_CAPABILITY_STATE_UNAPPROVED: _ClassVar[ExecutableCapabilityState]
+EXECUTABLE_CAPABILITY_STATE_UNSPECIFIED: ExecutableCapabilityState
+EXECUTABLE_CAPABILITY_STATE_UNMANAGED: ExecutableCapabilityState
+EXECUTABLE_CAPABILITY_STATE_INACTIVE: ExecutableCapabilityState
+EXECUTABLE_CAPABILITY_STATE_ACTIVE: ExecutableCapabilityState
+EXECUTABLE_CAPABILITY_STATE_REVOKED: ExecutableCapabilityState
+EXECUTABLE_CAPABILITY_STATE_UNAPPROVED: ExecutableCapabilityState
 
 class Tenant(_message.Message):
     __slots__ = ("tenant_id", "head_revision_id")
@@ -467,3 +483,83 @@ class GetGolBindingRequest(_message.Message):
     pipeline_revision_id: str
     block_id: str
     def __init__(self, tenant_id: _Optional[str] = ..., pipeline_id: _Optional[str] = ..., pipeline_revision_id: _Optional[str] = ..., block_id: _Optional[str] = ...) -> None: ...
+
+class AlgorithmProposalBinding(_message.Message):
+    __slots__ = ("artifact_sha256", "projection_version", "input_path", "output_key")
+    ARTIFACT_SHA256_FIELD_NUMBER: _ClassVar[int]
+    PROJECTION_VERSION_FIELD_NUMBER: _ClassVar[int]
+    INPUT_PATH_FIELD_NUMBER: _ClassVar[int]
+    OUTPUT_KEY_FIELD_NUMBER: _ClassVar[int]
+    artifact_sha256: str
+    projection_version: int
+    input_path: str
+    output_key: str
+    def __init__(self, artifact_sha256: _Optional[str] = ..., projection_version: _Optional[int] = ..., input_path: _Optional[str] = ..., output_key: _Optional[str] = ...) -> None: ...
+
+class ExecutableCapabilityRelease(_message.Message):
+    __slots__ = ("capability_id", "capability_version", "algorithm_proposal")
+    CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
+    ALGORITHM_PROPOSAL_FIELD_NUMBER: _ClassVar[int]
+    capability_id: str
+    capability_version: str
+    algorithm_proposal: AlgorithmProposalBinding
+    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., algorithm_proposal: _Optional[_Union[AlgorithmProposalBinding, _Mapping]] = ...) -> None: ...
+
+class ExecutableCapabilityResolution(_message.Message):
+    __slots__ = ("capability_id", "capability_version", "state", "release", "activation_revision")
+    CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    RELEASE_FIELD_NUMBER: _ClassVar[int]
+    ACTIVATION_REVISION_FIELD_NUMBER: _ClassVar[int]
+    capability_id: str
+    capability_version: str
+    state: ExecutableCapabilityState
+    release: ExecutableCapabilityRelease
+    activation_revision: str
+    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., state: _Optional[_Union[ExecutableCapabilityState, str]] = ..., release: _Optional[_Union[ExecutableCapabilityRelease, _Mapping]] = ..., activation_revision: _Optional[str] = ...) -> None: ...
+
+class ListExecutableCapabilitiesRequest(_message.Message):
+    __slots__ = ("tenant_id", "limit", "page_token")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    LIMIT_FIELD_NUMBER: _ClassVar[int]
+    PAGE_TOKEN_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    limit: int
+    page_token: str
+    def __init__(self, tenant_id: _Optional[str] = ..., limit: _Optional[int] = ..., page_token: _Optional[str] = ...) -> None: ...
+
+class ListExecutableCapabilitiesResponse(_message.Message):
+    __slots__ = ("capabilities", "next_page_token")
+    CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
+    NEXT_PAGE_TOKEN_FIELD_NUMBER: _ClassVar[int]
+    capabilities: _containers.RepeatedCompositeFieldContainer[ExecutableCapabilityResolution]
+    next_page_token: str
+    def __init__(self, capabilities: _Optional[_Iterable[_Union[ExecutableCapabilityResolution, _Mapping]]] = ..., next_page_token: _Optional[str] = ...) -> None: ...
+
+class ResolveExecutableCapabilityRequest(_message.Message):
+    __slots__ = ("tenant_id", "capability_id", "capability_version")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    capability_id: str
+    capability_version: str
+    def __init__(self, tenant_id: _Optional[str] = ..., capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ...) -> None: ...
+
+class SetExecutableCapabilityActivationRequest(_message.Message):
+    __slots__ = ("tenant_id", "capability_id", "capability_version", "desired_state", "expected_activation_revision", "actor_id")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
+    DESIRED_STATE_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_ACTIVATION_REVISION_FIELD_NUMBER: _ClassVar[int]
+    ACTOR_ID_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    capability_id: str
+    capability_version: str
+    desired_state: ExecutableCapabilityState
+    expected_activation_revision: str
+    actor_id: str
+    def __init__(self, tenant_id: _Optional[str] = ..., capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., desired_state: _Optional[_Union[ExecutableCapabilityState, str]] = ..., expected_activation_revision: _Optional[str] = ..., actor_id: _Optional[str] = ...) -> None: ...

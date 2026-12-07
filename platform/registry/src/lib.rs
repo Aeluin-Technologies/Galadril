@@ -15,6 +15,7 @@ documented_modules! {
     pub mod authoring;
     mod authoring_service;
     pub mod capabilities;
+    mod capability_service;
     pub mod composition;
     pub mod deployment_file;
     pub mod domain;
