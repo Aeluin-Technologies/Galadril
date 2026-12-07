@@ -156,6 +156,9 @@ spec:
         - /galadril.registry.v1.Registry/PutBinding
         - /galadril.registry.v1.Registry/ListBindings
         - /galadril.registry.v1.Registry/GetGolBinding
+        - /galadril.registry.v1.Registry/ListExecutableCapabilities
+        - /galadril.registry.v1.Registry/ResolveExecutableCapability
+        - /galadril.registry.v1.Registry/SetExecutableCapabilityActivation
         - /galadril.registry.v1.Registry/ValidateGolOntology
         - /galadril.registry.v1.Registry/PreviewGolDependencies
         - /grpc.health.v1.Health/Check

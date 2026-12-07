@@ -457,6 +457,15 @@ static_resources:
                                   exact: /galadril.registry.v1.Registry/GetGolBinding
                             - url_path:
                                 path:
+                                  exact: /galadril.registry.v1.Registry/ListExecutableCapabilities
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ResolveExecutableCapability
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/SetExecutableCapabilityActivation
+                            - url_path:
+                                path:
                                   exact: /galadril.registry.v1.Registry/ValidateGolOntology
                             - url_path:
                                 path:
@@ -678,6 +687,15 @@ static_resources:
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/GetGolBinding
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ListExecutableCapabilities
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ResolveExecutableCapability
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/SetExecutableCapabilityActivation
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/ValidateGolOntology

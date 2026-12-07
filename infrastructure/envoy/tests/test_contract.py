@@ -20,6 +20,14 @@ _MAPPING = TypeAdapter(dict[str, object])
 _MAPPINGS = TypeAdapter(list[dict[str, object]])
 _SEQUENCE = TypeAdapter(list[object])
 _STRINGS = TypeAdapter(list[str])
+_EXECUTABLE_CAPABILITY_RPCS = {
+    f"/galadril.registry.v1.Registry/{method}"
+    for method in (
+        "ListExecutableCapabilities",
+        "ResolveExecutableCapability",
+        "SetExecutableCapabilityActivation",
+    )
+}
 
 
 def mapping(value: object) -> dict[str, object]:
@@ -150,6 +158,127 @@ class TrustBoundaryTest(unittest.TestCase):
                 )
             )
             self.assertNotIn("GetOntologySlice", (ROOT / filename).read_text())
+
+    def test_executable_capability_rpc_routes_are_exact_and_gateway_scoped(
+        self,
+    ) -> None:
+        gateway: list[dict[str, object]] = [
+            {
+                "authenticated": {
+                    "principal_name": {"exact": "spiffe://galadril/gateway"}
+                }
+            }
+        ]
+        for filename, authenticated_listener in (
+            ("local.yaml", "registry_tls"),
+            ("registry.yaml", "internal"),
+        ):
+            with self.subTest(configuration=filename):
+                expected: dict[str, list[dict[str, object]]] = {
+                    authenticated_listener: gateway,
+                }
+                if filename == "local.yaml":
+                    expected["local_registry"] = [{"any": True}]
+                seen: set[str] = set()
+                for listener, policy in listener_rbac_policies(
+                    load_yaml(ROOT / filename)
+                ):
+                    name = str(listener["name"])
+                    if (
+                        name not in expected
+                        and "/galadril.registry.v1.Registry/"
+                        not in json.dumps(policy)
+                    ):
+                        continue
+                    (permission,) = mappings(policy["permissions"])
+                    guards = mappings(
+                        configuration_at(permission, "and_rules", "rules")
+                    )
+                    paths = {
+                        configuration_at(rule, "url_path", "path", "exact")
+                        for guard in guards
+                        if "or_rules" in guard
+                        for rule in mappings(
+                            configuration_at(guard, "or_rules", "rules")
+                        )
+                    }
+                    if not _EXECUTABLE_CAPABILITY_RPCS.intersection(paths):
+                        continue
+                    self.assertNotIn(name, seen)
+                    self.assertEqual(policy["principals"], expected.get(name))
+                    self.assertCountEqual(
+                        guards,
+                        [
+                            {
+                                "header": {
+                                    "name": ":method",
+                                    "string_match": {"exact": "POST"},
+                                }
+                            },
+                            next(
+                                guard for guard in guards if "or_rules" in guard
+                            ),
+                        ],
+                    )
+                    if name == "local_registry":
+                        self.assertEqual(
+                            configuration_at(
+                                listener, "address", "socket_address"
+                            ),
+                            {"address": "127.0.0.1", "port_value": 50054},
+                        )
+                    self.assertTrue(_EXECUTABLE_CAPABILITY_RPCS <= paths)
+                    seen.add(name)
+                self.assertEqual(seen, set(expected))
+
+    def test_only_ambient_gateway_can_call_executable_capability_rpcs(
+        self,
+    ) -> None:
+        grants = []
+        for document in load_yaml_documents(
+            ROOT.parent / "kubernetes/security.yaml"
+        ):
+            if document["kind"] != "AuthorizationPolicy":
+                continue
+            for rule in mappings(mapping(document["spec"]).get("rules", [])):
+                for target in mappings(rule.get("to", [])):
+                    operation = mapping(target["operation"])
+                    paths = _STRINGS.validate_python(
+                        operation.get("paths", []), strict=True
+                    )
+                    if "50053" in _STRINGS.validate_python(
+                        operation.get("ports", []), strict=True
+                    ):
+                        self.assertTrue(paths)
+                        self.assertTrue(
+                            all(
+                                "*" not in path and "{" not in path
+                                for path in paths
+                            )
+                        )
+                    if not _EXECUTABLE_CAPABILITY_RPCS.intersection(paths):
+                        continue
+                    self.assertEqual(
+                        mapping(document["metadata"])["name"], "api-requests"
+                    )
+                    self.assertEqual(
+                        rule["from"],
+                        [
+                            {
+                                "source": {
+                                    "principals": [
+                                        "cluster.local/ns/galadril/sa/gateway"
+                                    ]
+                                }
+                            }
+                        ],
+                    )
+                    self.assertEqual(operation["methods"], ["POST"])
+                    self.assertEqual(operation["ports"], ["50053"])
+                    grants.append(
+                        _EXECUTABLE_CAPABILITY_RPCS.intersection(paths)
+                    )
+        self.assertEqual(grants, [_EXECUTABLE_CAPABILITY_RPCS])
 
     def test_workspace_oauth_cannot_authenticate_graphql_or_the_native_grant_route(
         self,
