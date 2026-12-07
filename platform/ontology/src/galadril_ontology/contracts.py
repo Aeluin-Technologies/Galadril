@@ -168,6 +168,16 @@ class GolHandoff(Transport):
     command_id: UUID = Field(alias="commandId")
 
 
+class GolMailAttachment(Transport):
+    """Select one immutable attachment already bound into the admitted mail."""
+
+    index: int = Field(strict=True, ge=0, le=31)
+    source_key: str = Field(
+        alias="sourceKey", min_length=1, max_length=1024, repr=False
+    )
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
+
+
 class GolEffect(Transport):
     """An effect description conveys no authority until the host retains its permit."""
 
@@ -184,6 +194,27 @@ class GolEffect(Transport):
     read_fields: tuple[str, ...] | None = Field(
         default=None, alias="readFields", min_length=1, max_length=128
     )
+
+    mail_attachment: GolMailAttachment | None = Field(
+        default=None, alias="mailAttachment", repr=False
+    )
+
+    @model_validator(mode="after")
+    def mail_attachment_transfer(self) -> GolEffect:
+        """This selector cannot add authority to another kind of effect."""
+        if self.mail_attachment is not None and (
+            self.operation != "transfer"
+            or self.target != "documents.attachments::Attachment"
+            or self.destination != "llm"
+            or self.purpose != "extraction"
+            or self.instance_id is not None
+            or self.proposal is not None
+            or self.receipt is not None
+            or self.handoff is not None
+            or self.read_fields is not None
+        ):
+            raise ValueError("Invalid mail attachment transfer")
+        return self
 
     @field_validator("target")
     @classmethod

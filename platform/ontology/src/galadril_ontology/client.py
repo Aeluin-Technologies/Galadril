@@ -309,6 +309,10 @@ class GatewayGolClient:
                 else GolEffect.model_validate(effect)
                 for effect in effects
             )
+            if remote_effect is None and any(
+                effect.mail_attachment is not None for effect in checked
+            ):
+                raise GolDenied("Mail attachment requires remote completion")
             for effect in checked:
                 if effect.operation in {"write", "execute"} and (
                     effect.proposal is None or not effect.instance_id

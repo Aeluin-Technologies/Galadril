@@ -216,6 +216,29 @@ pub(super) enum EffectSubject<'a> {
     SourceTransfer,
 }
 
+/// Correlates a scoped transfer with a single attachment in the admitted mail.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct MailAttachmentRequest {
+    pub index: usize,
+    pub source_key: String,
+    pub sha256: String,
+}
+
+impl MailAttachmentRequest {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.index < 32 &&
+                (1..=1024).contains(&self.source_key.len()) &&
+                self.sha256.len() == 64 &&
+                self.sha256.bytes().all(|byte| byte.is_ascii_digit() ||
+                    (b'a'..=b'f').contains(&byte)),
+            RuntimeError::Invalid
+        );
+        Ok(())
+    }
+}
+
 /// Every operation in a transaction is checked before any effect begins.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -229,6 +252,7 @@ pub(crate) struct RequestedEffect {
     pub receipt: Option<String>,
     pub(super) handoff: Option<CommandHandoff>,
     pub(super) read_fields: Option<Vec<String>>,
+    pub(super) mail_attachment: Option<MailAttachmentRequest>,
 }
 
 impl RequestedEffect {
@@ -240,6 +264,21 @@ impl RequestedEffect {
             (None, EffectOperation::Transfer) => EffectSubject::SourceTransfer,
             (None, _) => anyhow::bail!("GOL concrete instance is required"),
         };
+
+        if let Some(attachment) = &self.mail_attachment {
+            attachment.validate()?;
+            ensure!(
+                matches!(subject, EffectSubject::SourceTransfer) &&
+                    self.target == "documents.attachments::Attachment" &&
+                    self.destination == "llm" &&
+                    self.purpose == "extraction" &&
+                    self.proposal.is_none() &&
+                    self.receipt.is_none() &&
+                    self.handoff.is_none() &&
+                    self.read_fields.is_none(),
+                RuntimeError::Invalid
+            );
+        }
 
         if let Some(handoff) = &self.handoff {
             ensure!(
@@ -276,7 +315,8 @@ impl RequestedEffect {
             self.instance_id.is_none() &&
             self.proposal.is_none() &&
             self.receipt.is_none() &&
-            self.read_fields.is_none()
+            self.read_fields.is_none() &&
+            self.mail_attachment.is_none()
     }
 
     /// Selects fields only after the caller treats the whole proposal as
@@ -356,6 +396,13 @@ impl BeginEffects {
         &self,
         authority: EffectAuthority,
     ) -> Result<()> {
+        if authority != EffectAuthority::Worker &&
+            self.effects
+                .iter()
+                .any(|effect| effect.mail_attachment.is_some())
+        {
+            return Err(RuntimeError::Denied.into());
+        }
         if self.input_handoffs().any(|handoff| {
             authority != EffectAuthority::BrokerIssuer ||
                 self.effects.len() != 1 ||
@@ -384,6 +431,16 @@ impl BeginEffects {
                 }),
             "GOL read selection requires signed values"
         );
+        if self
+            .effects
+            .iter()
+            .any(|effect| effect.mail_attachment.is_some())
+        {
+            let [effect] = self.effects.as_slice() else {
+                anyhow::bail!(RuntimeError::Invalid);
+            };
+            effect.subject()?;
+        }
         Ok(())
     }
 }
@@ -791,6 +848,87 @@ mod tests {
             assert!(!rejected.is_checkpoint_release("example::Observation"));
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn mail_attachment_requires_one_exact_transfer_without_discretionary_authority()
+    -> Result<()> {
+        let wire = json!({
+            "tenantId": "tenant", "pipelineId": "pipeline",
+            "pipelineRevisionId": "revision", "blockId": "block",
+            "sourceObjectId": "raw:tenant/raw/email/trigger", "admission": "admission",
+            "contextId": "context", "generationId": "generation",
+            "effects": [{
+                "operation": "transfer", "target": "documents.attachments::Attachment",
+                "destination": "llm", "purpose": "extraction",
+                "mailAttachment": {
+                    "index": 0, "sourceKey": "tenant/raw/email/attachment",
+                    "sha256": "a".repeat(64),
+                }
+            }]
+        });
+        let accepted: BeginEffects = serde_json::from_value(wire.clone())?;
+        accepted.validate()?;
+        accepted.require_handoff_issuer(EffectAuthority::Worker)?;
+        assert!(
+            accepted
+                .require_handoff_issuer(EffectAuthority::BrokerIssuer)
+                .is_err()
+        );
+        let (first, _) =
+            accepted.effects.split_first().context("missing effect")?;
+        assert!(first.subject().is_ok());
+        assert!(
+            !first.is_checkpoint_release("documents.attachments::Attachment")
+        );
+
+        for altered in [
+            json!({"operation":"read"}),
+            json!({"destination":"kafka"}),
+            json!({"purpose":"pipeline_dispatch"}),
+            json!({"target":"communication.mail::Message"}),
+            json!({"instanceId":"caller-resource"}),
+            json!({"proposal":{"private":"field"}}),
+            json!({"receipt":"extraneous-proof"}),
+            json!({"readFields":["name"]}),
+            json!({"mailAttachment":{"index":32,"sourceKey":"invalid","sha256":"a".repeat(64)}}),
+            json!({"mailAttachment":{"index":1,"sourceKey":"invalid","sha256":"z".repeat(64)}}),
+        ] {
+            let mut effect = wire
+                .get("effects")
+                .and_then(Value::as_array)
+                .and_then(|values| values.first())
+                .cloned()
+                .context("missing fixture")?;
+            effect
+                .as_object_mut()
+                .context("invalid effect fixture")?
+                .extend(
+                    altered.as_object().context("invalid change")?.clone(),
+                );
+            let mut request = wire.clone();
+            *request.get_mut("effects").context("missing array")? =
+                json!([effect]);
+            let checked: BeginEffects = serde_json::from_value(request)?;
+            assert!(
+                checked.validate().is_err(),
+                "accepted an unsupported attachment effect"
+            );
+        }
+        let mut duplicate = wire;
+        let effects = duplicate
+            .get_mut("effects")
+            .and_then(Value::as_array_mut)
+            .context("missing mutable fixture effects")?;
+        effects.push(
+            effects
+                .first()
+                .cloned()
+                .context("missing original effect")?,
+        );
+        let invalid: BeginEffects = serde_json::from_value(duplicate)?;
+        assert!(invalid.validate().is_err());
         Ok(())
     }
 

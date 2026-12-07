@@ -2,6 +2,7 @@
 
 mod business;
 mod checkpoint;
+mod mail_attachment;
 mod native_authorization;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,6 +78,7 @@ struct EffectBatch<'a> {
     current: RemoteArchive,
     archives: BTreeMap<String, RemoteArchive>,
     rechecked: BTreeSet<Dependency>,
+    source_override: Option<Dependency>,
 }
 
 enum CheckedArchive {
@@ -1620,6 +1622,7 @@ impl GolService {
             current,
             archives,
             rechecked,
+            source_override: None,
         };
         let (receipts, allowed_reads) = if request.select_readable {
             let selected = self
@@ -1769,11 +1772,33 @@ impl GolService {
         phase: &mut &'static str,
         relationships: &DecisionProvider<'_>,
     ) -> Result<Vec<Option<String>>> {
+        batch.source_override = if effects
+            .iter()
+            .any(|effect| effect.mail_attachment.is_some())
+        {
+            let [effect] = effects else {
+                anyhow::bail!(RuntimeError::Invalid);
+            };
+            effect.subject()?;
+            ensure!(
+                batch.lease.targets.contains(&effect.target),
+                RuntimeError::Denied
+            );
+            let requested = effect
+                .mail_attachment
+                .as_ref()
+                .context(RuntimeError::Invalid)?;
+            *phase = "mail_attachment";
+            Some(self.admit_mail_attachment(requested, batch).await?)
+        } else {
+            None
+        };
         let backend = self.backend()?;
         let EffectBatch {
             worker,
             lease,
             actor,
+            ref source_override,
             ..
         } = *batch;
         let current = &batch.current;
@@ -1795,6 +1820,15 @@ impl GolService {
         };
         let mut checked = Vec::with_capacity(effects.len());
         let mut root_indices = Vec::with_capacity(effects.len());
+        let transfer_source = source_override.as_ref().map_or(
+            worker.admission.input.source_object_id.as_ref(),
+            |dependent| dependent.instance_id.as_str(),
+        );
+        let transfer_revision = source_override
+            .as_ref()
+            .map_or(worker.admission.input.revision.as_ref(), |dependent| {
+                dependent.revision.as_str()
+            });
         let mut source_digest = None;
         let mut outcome = worker.admission.context.current_label()?;
         for effect in effects {
@@ -1818,13 +1852,7 @@ impl GolService {
                     ))?;
                     let source_digest =
                         source_digest.get_or_insert_with(|| {
-                            Sha256::digest(
-                                worker
-                                    .admission
-                                    .input
-                                    .source_object_id
-                                    .as_bytes(),
-                            )
+                            Sha256::digest(transfer_source.as_bytes())
                         });
                     format!(
                         "gol:{:x}:{:x}",
@@ -1930,7 +1958,7 @@ impl GolService {
                     .provider
                     .ensure_source_instance(
                         &access.instance,
-                        &worker.admission.input.source_object_id,
+                        transfer_source,
                         &actor.subject_id,
                         &lease.ontology,
                     )
@@ -1970,7 +1998,7 @@ impl GolService {
                     context_flow: &backend.profile.context_floor,
                 },
                 snapshot::DataSnapshotEvidence::new(
-                    &worker.admission.input.revision,
+                    transfer_revision,
                     receipt_flow.as_ref(),
                 )?,
             )
@@ -2239,6 +2267,17 @@ impl GolService {
             )
             .await?;
         }
+        if let [effect] = effects &&
+            let Some(requested) = &effect.mail_attachment
+        {
+            *phase = "mail_attachment_bytes";
+            self.verify_mail_attachment_bytes(
+                requested,
+                actor,
+                transfer_revision,
+            )
+            .await?;
+        }
         *phase = "read_provenance";
         let flow = worker.admission.context.current_label()?;
         // Persist the original prerequisite routes, even if a future contract
@@ -2326,6 +2365,11 @@ impl GolService {
         };
         *phase = snapshot_phase;
         let worker = batch.worker;
+        let source_revision =
+            batch.source_override.as_ref().map_or(
+                worker.admission.input.revision.as_ref(),
+                |dependent| dependent.revision.as_str(),
+            );
         let prepared = snapshot::Snapshot::prepare_data(
             snapshot::SnapshotRequest {
                 archive,
@@ -2336,10 +2380,7 @@ impl GolService {
                 authority: &backend.authority,
                 context_flow: &backend.profile.context_floor,
             },
-            snapshot::DataSnapshotEvidence::new(
-                &worker.admission.input.revision,
-                None,
-            )?,
+            snapshot::DataSnapshotEvidence::new(source_revision, None)?,
         )
         .await?
         .at_consistency(&relationships.consistency);

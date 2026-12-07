@@ -245,6 +245,7 @@ rust_test(
         "//front/dashboard:pengolo_graphql_contract",
         "//infrastructure/gol:configuration",
         "//platform/registry:tests/support/memory.rs",
+        "//plugins:mail_ontology_source",
         "//schemas:postgres_gateway_schema",
         "//schemas/spicedb:cedar_contextual_constraints",
         "//schemas/spicedb:spicedb_contract",

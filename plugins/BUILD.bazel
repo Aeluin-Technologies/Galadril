@@ -85,5 +85,5 @@ filegroup(
 filegroup(
     name = "mail_ontology_source",
     srcs = ["src/galadril_plugins/utils/mail.gol"],
-    visibility = ["//tests/e2e:__pkg__"],
+    visibility = ["//services/gateway:__pkg__", "//tests/e2e:__pkg__"],
 )

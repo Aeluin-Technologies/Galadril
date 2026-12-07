@@ -90,6 +90,20 @@ extraction performs no embedding or indexing. With a deployed input, attachment
 uploads are finalized before their email envelope even when optional document
 ingestion is disabled.
 
+Each new email envelope records the finalized Gateway object key and SHA-256
+of every collected attachment. A private GOL transfer is limited to the exact
+attachment declared by the admitted message. Gateway verifies the immutable
+message and attachment versions, the current raw-object permissions, the
+actor's clearance and the requested transfer policy. The client keeps the
+effect open until the receiving service confirms completion. An attachment
+reference from an older envelope has no transfer authority if its finalized
+key or digest is missing.
+
+The existing thread snapshot and reply capabilities still use the email
+service. Vision Rust activation requires independently authenticated sources
+for thread membership and sibling messages and durable receipts for effects
+that can send mail.
+
 The existing explicit composition/legacy profile workflow remains available:
 
 Add **Prepare or send an email reply** on the selected branch. After publishing,

@@ -137,6 +137,75 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.worker_key_path = Path(directory.name) / "worker-key"
         self.worker_key_path.write_bytes(b"t" * 32)
 
+    async def test_mail_attachment_uses_its_exact_private_transfer_wire(
+        self,
+    ) -> None:
+        sent: list[dict[str, JsonValue]] = []
+
+        def exchange(outgoing: httpx.Request) -> httpx.Response:
+            sent.append(_WIRE_OBJECT.validate_json(outgoing.content))
+            return httpx.Response(
+                200,
+                json={"allowed": True, "permit": "held", "receipts": [None]},
+            )
+
+        reference: dict[str, JsonValue] = {
+            "index": 1,
+            "sourceKey": "tenant-a/raw/email/immutable/attachment",
+            "sha256": "a" * 64,
+        }
+        wire: dict[str, JsonValue] = {
+            "operation": "transfer",
+            "target": "documents.attachments::Attachment",
+            "destination": "llm",
+            "purpose": "extraction",
+            "mailAttachment": reference,
+        }
+        effect = GolEffect.model_validate(wire)
+        remote = RemoteEffect()
+        async with mock_gateway(
+            exchange, worker_key_path=self.worker_key_path
+        ) as client:
+            with self.assertRaises(GolDenied):
+                async with client.protected(
+                    WorkerCredential.request(),
+                    lease(),
+                    "private admission",
+                    effects=(effect,),
+                ):
+                    self.fail(
+                        "An untracked attachment cannot enter its effect scope"
+                    )
+            self.assertEqual(sent, [])
+
+            async with client.protected(
+                WorkerCredential.request(),
+                lease(),
+                "private admission",
+                effects=(effect,),
+                remote_effect=remote,
+            ) as receipts:
+                self.assertEqual(receipts, (None,))
+                (begin,) = sent
+                self.assertEqual(begin["effects"], [wire])
+                proof = remote.request_headers(
+                    asyncio.get_running_loop().time() + 10
+                )
+                remote.confirm([proof[EFFECT_REQUEST_HEADER]])
+            self.assertEqual(len(sent), 2)
+            self.assertEqual(sent[-1]["completion"], "held")
+
+        for invalid in (
+            {**wire, "target": "communication.mail::Message"},
+            {**wire, "destination": "kafka"},
+            {**wire, "purpose": "pipeline_dispatch"},
+            {**wire, "receipt": "some-other-value"},
+            {**wire, "mailAttachment": {**reference, "index": True}},
+            {**wire, "mailAttachment": {**reference, "sha256": "f" * 63}},
+        ):
+            with self.assertRaises(ValidationError):
+                GolEffect.model_validate(invalid)
+
     async def test_lost_remote_response_keeps_gateway_permit_unfinished(
         self,
     ) -> None:
