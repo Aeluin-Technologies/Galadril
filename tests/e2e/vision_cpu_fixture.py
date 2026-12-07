@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TypedDict
+from typing import Literal, TypedDict
 from uuid import uuid4
 
 from assertions import require_mapping, require_sequence
@@ -87,10 +87,20 @@ class VisionCpuConfiguration:
     compose: dict[str, dict[str, dict[str, JsonValue]]]
     native: NativeCpuFiles | None
     ray_journal: RayJournalFixture | None
+    execution_slots: Literal[1, 2] = 1
+
+    @property
+    def command_partitions(self) -> Literal[1, 2]:
+        """Use one independent command partition per execution slot."""
+        return self.execution_slots
 
 
 def _native_cpu_files(
-    mode: VisionCpuMode, tenant: str, pipeline: str, revision: str
+    mode: VisionCpuMode,
+    tenant: str,
+    pipeline: str,
+    revision: str,
+    execution_slots: Literal[1, 2],
 ) -> NativeCpuFiles:
     endpoint: dict[str, JsonValue] = {
         "registry_endpoint": _REGISTRY,
@@ -132,6 +142,11 @@ def _native_cpu_files(
         "schema_directory": "/schemas/avro",
         "schema_capacity": 16,
     }
+    capacity = dict(
+        resources,
+        cpu_millis=1000 * execution_slots,
+        memory_bytes=(1 << 30) * execution_slots,
+    )
     runtime: dict[str, JsonValue] = {
         "mode": mode.value.removeprefix("rust-"),
         "program": "/app",
@@ -142,10 +157,10 @@ def _native_cpu_files(
             "/e2e/connectors.yaml",
         ],
         "environment": child_env,
-        "capacity": resources,
-        "tenant_capacity": resources,
-        "worker_limit": 1,
-        "queue_capacity": 1,
+        "capacity": capacity,
+        "tenant_capacity": capacity,
+        "worker_limit": execution_slots,
+        "queue_capacity": execution_slots,
         "idle_seconds": 300,
         "lifecycle_seconds": 60,
         "execution_seconds": 60,
@@ -158,6 +173,7 @@ def _native_cpu_files(
         "consumer_group": VISION_CPU_GROUPS[1],
         "lane": "gpu",
         "database_connections": 2,
+        "command_concurrency": execution_slots,
         "lease_seconds": 120,
         "renew_seconds": 30,
         "publications": [
@@ -187,11 +203,18 @@ def _native_cpu_files(
 
 
 def vision_cpu_configuration(
-    mode: VisionCpuMode, tenant: str, pipeline: str, revision: str
+    mode: VisionCpuMode,
+    tenant: str,
+    pipeline: str,
+    revision: str,
+    *,
+    execution_slots: Literal[1, 2] = 1,
 ) -> VisionCpuConfiguration:
     """Use one producer and one worker with identical limits in all modes."""
     if re.fullmatch(r"[A-Za-z0-9_-]{20,128}", revision) is None:
         raise ValueError("CPU qualification requires an immutable publication")
+    if mode is VisionCpuMode.PYTHON and execution_slots != 1:
+        raise ValueError("The legacy CPU fixture requires one execution slot")
 
     services: dict[str, dict[str, JsonValue]] = {}
     for service, role in zip(
@@ -235,10 +258,13 @@ def vision_cpu_configuration(
     native = (
         None
         if mode is VisionCpuMode.PYTHON
-        else _native_cpu_files(mode, tenant, pipeline, revision)
+        else _native_cpu_files(
+            mode, tenant, pipeline, revision, execution_slots
+        )
     )
     return VisionCpuConfiguration(
         {"services": services},
         native,
         RayJournalFixture() if mode is VisionCpuMode.RAY else None,
+        execution_slots,
     )

@@ -12,6 +12,7 @@ import httpx
 import psycopg
 from assertions import require_mapping
 from confluent_kafka import Consumer, TopicPartition
+from confluent_kafka.admin import AdminClient
 from empirical_data import RetailRow
 from galadril_pipeline.events import EventStatus, StepResult
 from pydantic import BaseModel
@@ -19,6 +20,8 @@ from pydantic import BaseModel
 CPU_LOAD_CONCURRENCY = 24
 CPU_LOAD_REQUESTS = 144
 _CPU_LOAD_SECONDS = 480.0
+_BROKERS = "127.0.0.1:19092"
+_COMMAND_TOPIC = "pipeline.commands.gpu.v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +91,7 @@ class CpuLoadResults:
 async def _collect_results(matcher: CpuLoadResults, count: int) -> None:
     consumer = Consumer(
         {
-            "bootstrap.servers": "127.0.0.1:19092",
+            "bootstrap.servers": _BROKERS,
             "group.id": f"galadril-e2e-load-{uuid4()}",
             "enable.auto.commit": False,
             "enable.auto.offset.store": False,
@@ -226,6 +229,29 @@ async def _assert_durable_results(
     assert set(rows) == expected
 
 
+def _verify_topic_partitions(command_partitions: int) -> None:
+    admin = AdminClient(
+        {"bootstrap.servers": _BROKERS, "allow.auto.create.topics": False}
+    )
+    metadata = admin.list_topics(timeout=5.0)
+    commands = metadata.topics.get(_COMMAND_TOPIC)
+    results = metadata.topics.get("pipeline.results.v1")
+    if (
+        commands is None
+        or commands.error is not None
+        or len(commands.partitions) != command_partitions
+    ):
+        raise ValueError(
+            "CPU load command topic does not have the requested partition count"
+        )
+    if (
+        results is None
+        or results.error is not None
+        or set(results.partitions) != {0}
+    ):
+        raise ValueError("CPU load requires a single isolated result partition")
+
+
 async def exercise_cpu_load(
     rows: Sequence[RetailRow],
     *,
@@ -234,6 +260,8 @@ async def exercise_cpu_load(
     pipeline: str,
     dsn: str,
     containers: tuple[str, ...],
+    execution_slots: int,
+    command_partitions: int,
     upload: Callable[[RetailRow, int], Awaitable[str]],
     verify: Callable[[StepResult, RetailRow, str], None],
     report: Callable[[dict[str, object]], None],
@@ -245,6 +273,7 @@ async def exercise_cpu_load(
         raise ValueError(
             "CPU load requires the full set of distinct fixture rows"
         )
+    await asyncio.to_thread(_verify_topic_partitions, command_partitions)
     matcher = CpuLoadResults(tenant, pipeline, CPU_LOAD_CONCURRENCY)
     workload = iter(enumerate(rows))
     observations: list[CpuLoadObservation] = []
@@ -327,8 +356,8 @@ async def exercise_cpu_load(
                         "cpus": 3,
                         "memory_bytes": 4 * (1 << 30),
                     },
-                    "execution_slots": 1,
-                    "command_partitions": 1,
+                    "execution_slots": execution_slots,
+                    "command_partitions": command_partitions,
                     "client_concurrency": CPU_LOAD_CONCURRENCY,
                     "requested": CPU_LOAD_REQUESTS,
                     "promoted": promoted,

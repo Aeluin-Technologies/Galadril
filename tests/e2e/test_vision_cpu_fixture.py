@@ -52,5 +52,37 @@ def test_cpu_modes_keep_equal_limits_and_pin_the_native_worker() -> None:
             assert runtime["mode"] == mode.value.removeprefix("rust-")
 
 
+@pytest.mark.parametrize("mode", (VisionCpuMode.LOCAL, VisionCpuMode.RAY))
+def test_native_cpu_load_has_two_equal_execution_slots(
+    mode: VisionCpuMode,
+) -> None:
+    configuration = vision_cpu_configuration(
+        mode, "tenant", "pipeline", "a" * 32, execution_slots=2
+    )
+    assert configuration.execution_slots == 2
+    assert configuration.command_partitions == 2
+    assert configuration.native is not None
+    worker = configuration.native.worker
+    assert worker["command_concurrency"] == 2
+    runtime = require_mapping(worker["runtime"], "runtime")
+    assert runtime["worker_limit"] == runtime["queue_capacity"] == 2
+    capacity = require_mapping(runtime["capacity"], "total resource budget")
+    assert capacity == runtime["tenant_capacity"]
+    assert capacity["cpu_millis"] == 2000
+    assert capacity["memory_bytes"] == 2 << 30
+    assert configuration.compose["services"]["vision-cpu-worker"]["cpus"] == 3
+
+
+def test_legacy_cpu_load_requires_its_existing_single_slot() -> None:
+    with pytest.raises(ValueError, match="requires one execution slot"):
+        vision_cpu_configuration(
+            VisionCpuMode.PYTHON,
+            "tenant",
+            "pipeline",
+            "a" * 32,
+            execution_slots=2,
+        )
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))

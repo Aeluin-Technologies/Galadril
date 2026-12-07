@@ -63,10 +63,19 @@ def vision_cpu_e2e_tests():
         ("rust-local", ["vision_native_ingress", "vision_native_local"]),
         ("rust-ray-managed", ["vision_native_ingress", "vision_native_ray_cpu"]),
     ]:
-        for prefix, environment in [
+        scenarios = [
             ("vision_cpu_", {}),
             ("vision_cpu_load_", {"GALADRIL_E2E_VISION_CPU_LOAD": "1"}),
-        ]:
+        ]
+        if mode != "python":
+            scenarios.append((
+                "vision_cpu_load_two_slots_",
+                {
+                    "GALADRIL_E2E_VISION_CPU_LOAD": "1",
+                    "GALADRIL_E2E_VISION_NATIVE_SLOTS": "2",
+                },
+            ))
+        for prefix, environment in scenarios:
             pipeline_e2e_test(
                 name = prefix + mode.replace("-", "_"),
                 src = "test_vision_cpu_lifecycle.py",

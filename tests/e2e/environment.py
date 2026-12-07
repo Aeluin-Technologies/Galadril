@@ -765,27 +765,15 @@ class ComposeEnvironment:
             ),
             environment=self._environment,
         )
-        await _run(
-            (
-                *self._command,
-                "exec",
-                "--no-TTY",
-                "redpanda",
-                "rpk",
-                "topic",
-                "create",
-                "e2e.raw",
-                "pipeline.commands.gpu.v1",
-                "pipeline.results.v1",
-                "pipeline.lineage.v1",
-                "--if-not-exists",
-                "--partitions",
-                "1",
-                "--replicas",
-                "1",
-            ),
-            environment=self._environment,
-        )
+        topics = ("e2e.raw", "pipeline.results.v1", "pipeline.lineage.v1")
+        command_topic = ("pipeline.commands.gpu.v1",)
+        if settings.command_partitions == 1:
+            topics += command_topic
+        else:
+            await self._create_cpu_topics(
+                command_topic, settings.command_partitions
+            )
+        await self._create_cpu_topics(topics, 1)
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -818,6 +806,28 @@ class ComposeEnvironment:
                 environment=self._environment,
             )
         return started
+
+    async def _create_cpu_topics(
+        self, topics: tuple[str, ...], partitions: int
+    ) -> None:
+        await _run(
+            (
+                *self._command,
+                "exec",
+                "--no-TTY",
+                "redpanda",
+                "rpk",
+                "topic",
+                "create",
+                *topics,
+                "--if-not-exists",
+                "--partitions",
+                str(partitions),
+                "--replicas",
+                "1",
+            ),
+            environment=self._environment,
+        )
 
     async def _install_native_cpu_configuration(
         self, root: Path, native: NativeCpuFiles
@@ -853,7 +863,7 @@ class ComposeEnvironment:
 
     async def cpu_vision_container_ids(self) -> tuple[str, ...]:
         """Resolve only the two container IDs owned by this CPU fixture."""
-        containers = []
+        containers: list[str] = []
         for service in VISION_CPU_SERVICES:
             result = await _run(
                 (*self._command, "ps", "--all", "--quiet", service),

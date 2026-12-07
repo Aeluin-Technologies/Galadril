@@ -9,6 +9,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from time import monotonic
+from typing import Literal
 
 import psycopg
 import pytest
@@ -192,13 +193,16 @@ async def test_cpu_vision_published_inference() -> None:
     """Verify equivalent released results on each selected Vision engine."""
     mode = VisionCpuMode(os.environ["GALADRIL_E2E_VISION_CPU_MODE"])
     load = os.environ.get("GALADRIL_E2E_VISION_CPU_LOAD") == "1"
+    slots: Literal[1, 2] = (
+        2 if os.environ.get("GALADRIL_E2E_VISION_NATIVE_SLOTS") == "2" else 1
+    )
     count = CPU_LOAD_REQUESTS if load else 1 + _WARMUP + _MEASURED
     rows = load_retail_rows()[:count]
     assert len(rows) == count
     if load:
         print(
             f"Vision CPU load: {mode.value}, {count} requests, "
-            f"{CPU_LOAD_CONCURRENCY} concurrent clients, one execution slot",
+            f"{CPU_LOAD_CONCURRENCY} concurrent clients, {slots} execution slots",
             flush=True,
         )
 
@@ -207,7 +211,11 @@ async def test_cpu_vision_published_inference() -> None:
             scenario, dict(cpu_pipeline_fixture(TENANT_ID, PIPELINE_ID))
         )
         settings = vision_cpu_configuration(
-            mode, TENANT_ID, PIPELINE_ID, publication.revision
+            mode,
+            TENANT_ID,
+            PIPELINE_ID,
+            publication.revision,
+            execution_slots=slots,
         )
         if settings.ray_journal is not None:
             await _prepare_ray_database(settings.ray_journal)
@@ -232,7 +240,7 @@ async def test_cpu_vision_published_inference() -> None:
                     scenario, content, f"e2e-record-{index % 100:02}.txt"
                 )
 
-            def report(sample: dict[str, object]) -> None:
+            def report_load(sample: dict[str, object]) -> None:
                 sample["startup_seconds"] = startup_seconds
                 body = json.dumps(sample, sort_keys=True)
                 print(f"Vision CPU load qualification: {body}", flush=True)
@@ -248,9 +256,11 @@ async def test_cpu_vision_published_inference() -> None:
                 pipeline=pipeline,
                 dsn=POSTGRES_DSN,
                 containers=await scenario.environment.cpu_vision_container_ids(),
+                execution_slots=settings.execution_slots,
+                command_partitions=settings.command_partitions,
                 upload=upload,
                 verify=_assert_model_output,
-                report=report,
+                report=report_load,
             )
             await scenario.environment.assert_cpu_vision_stable()
             return
