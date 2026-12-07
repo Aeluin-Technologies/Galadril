@@ -467,6 +467,14 @@ fn binding(
                 resources,
             )?
         },
+        StepKind::Causal if step.capability_id().is_none() => {
+            ScientificBinding::causal(
+                identity.clone(),
+                config.step,
+                profile.clone(),
+                resources,
+            )
+        },
         StepKind::Algorithm => ScientificBinding::official_algorithm(
             publication,
             config.step,

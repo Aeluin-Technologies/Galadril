@@ -114,7 +114,11 @@ commands to a controller when it supports every step assigned to that consumer.
 The Rust bindings cover inference, native forwarding, filters and metadata routing,
 regex and SLM classification with Rust-validated successors, the approved
 versioned email and legal dossier algorithms, the fenced built-in sink,
-HippoRAG2 indexing and built-in vector resolution. Fenced Scribe calls require
+HippoRAG2 indexing, built-in vector resolution and causal execution. Causal
+work journals the result with its exact effects and verifies scheduled command
+identity and authority before consulting the execution ledger. The transaction
+fits up to 63 causal links and one cache write in the current GOL permit.
+Fenced Scribe calls require
 a correlated terminal response. Losing the response withholds Gateway effect
 completion. Scribe retains its native work reservation until settlement. Built-in `resolve` uses fenced LI-ESKG
 by default and checks the database contract before subscribing. Specify
