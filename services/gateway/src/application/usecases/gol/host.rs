@@ -2880,8 +2880,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn native_reservation_requires_the_full_original_worker_window()
+    #[tokio::test]
+    async fn native_reservation_requires_the_full_original_worker_window()
     -> Result<()> {
         let (_, _, worker) =
             runtime_fixture(Arc::new(IdentityProbe::default()))?;
