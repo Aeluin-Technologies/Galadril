@@ -117,3 +117,20 @@ py_test(
         "@pip//torch",
     ],
 )
+
+py_test(
+    name = "test_worker_cli",
+    srcs = [
+        "galadril_scientific_worker/__main__.py",
+        "galadril_scientific_worker/local_cli.py",
+        "tests/test_worker_cli.py",
+    ],
+    legacy_create_init = False,
+    main = "tests/test_worker_cli.py",
+    deps = [
+        ":worker_lib",
+        "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
+        "//platform/vision/execution_adapter/galadril_execution_adapter:ray_backend",
+        "@pip//pytest",
+    ],
+)
