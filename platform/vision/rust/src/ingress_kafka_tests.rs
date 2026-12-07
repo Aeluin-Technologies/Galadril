@@ -144,3 +144,106 @@ fn unchanged_topics_do_not_require_a_new_subscription() {
         &BTreeSet::new()
     ));
 }
+
+fn with_schema_mount(
+    check: impl FnOnce(&Path, &Path) -> Result<(), Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    let fixture =
+        std::env::temp_dir().join(format!("vision-avro-{}", Uuid::new_v4()));
+    std::fs::create_dir(&fixture)?;
+    let result = (|| {
+        let mount = fixture.join("avro");
+        std::fs::create_dir(&mount)?;
+        for name in PACKAGED_AVRO {
+            std::fs::write(mount.join(name), TEXT)?;
+        }
+        check(&fixture, &mount)
+    })();
+    let cleanup = std::fs::remove_dir_all(fixture);
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[test]
+fn operator_mounted_plugin_avro_is_available_to_its_published_source()
+-> Result<(), Box<dyn Error>> {
+    with_schema_mount(|_, mount| {
+        std::fs::write(
+            mount.join("finance.avsc"),
+            br#"{"type":"record","name":"Entry","namespace":"plugin.finance","fields":[]}"#,
+        )?;
+        std::fs::write(mount.join("nullable.avsc"), br#"["null","long"]"#)?;
+        let schemas = TrustedSchemas::packaged(mount)?;
+        let artifact = json!({
+            "sources":[{"id":"finance","topic":"raw.finance","schema_path":"schemas/avro/finance.avsc"}],
+            "pipeline":[{"step":"store","type":"sink","input_from":["finance"]}]
+        });
+        let identity = PublicationId::new("tenant", "ledger", REVISION)?;
+        let publication = Publication::from_runtime_definition(
+            identity,
+            artifact.to_string().as_bytes(),
+        )?;
+        assert_eq!(
+            select_source(
+                &publication,
+                &schemas,
+                "raw.finance",
+                "plugin.finance.Entry",
+                None
+            ),
+            Some("finance")
+        );
+        assert_eq!(
+            select_source(
+                &publication,
+                &schemas,
+                "raw",
+                "plugin.finance.Entry",
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            select_source(
+                &publication,
+                &schemas,
+                "raw.finance",
+                "other.finance.Entry",
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            schemas.records.get("finance.avsc").map(String::as_str),
+            Some("plugin.finance.Entry")
+        );
+        assert!(!schemas.records.contains_key("nullable.avsc"));
+        Ok(())
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn operator_mount_accepts_projected_files_only_inside_its_root()
+-> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::symlink;
+
+    with_schema_mount(|fixture, mount| {
+        let version = mount.join("..data");
+        std::fs::create_dir(&version)?;
+        std::fs::write(version.join("finance.avsc"), TEXT)?;
+        symlink("..data/finance.avsc", mount.join("finance.avsc"))?;
+        let schemas = TrustedSchemas::packaged(mount)?;
+        assert!(schemas.records.contains_key("finance.avsc"));
+
+        let outside = fixture.join("external.avsc");
+        std::fs::write(&outside, TEXT)?;
+        symlink(&outside, mount.join("external.avsc"))?;
+        assert!(matches!(
+            TrustedSchemas::packaged(mount),
+            Err(IngressError::Configuration)
+        ));
+        Ok(())
+    })
+}

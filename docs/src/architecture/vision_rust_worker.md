@@ -55,8 +55,10 @@ and `consumer_group`. The Gateway key stays on the trusted service mount.
 
 Ingress also takes `schema_registry`, `schema_directory`,
 `schema_capacity` and an optional `tenants` array. The packaged schema
-directory contains the approved Avro schemas used by Intake. Ingress reloads
-immutable Registry publications every five seconds and only updates its
+directory contains the approved Avro schemas used by Intake. Mount custom
+record schemas directly in that directory. A published source can bind
+`finance.avsc` or `schemas/avro/finance.avsc` to the mounted file. Ingress
+reloads immutable Registry publications every five seconds and only updates its
 Kafka subscription when topics change. A receipt authorizes every command
 release. Kafka offsets advance after all required sends are acknowledged.
 

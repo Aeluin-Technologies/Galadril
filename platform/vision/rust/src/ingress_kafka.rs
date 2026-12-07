@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
+use std::io::Read;
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,7 +20,7 @@ use rdkafka::{ClientConfig, TopicPartitionList};
 use schema_registry_converter::async_impl::avro::AvroDecoder;
 use schema_registry_converter::async_impl::schema_registry::SrSettings;
 use schema_registry_converter::avro_common::AvroSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value};
 use thiserror::Error;
 use tracing::Instrument;
@@ -42,6 +44,7 @@ use crate::publication::{
 };
 
 const MAX_RECORD_BYTES: usize = 1_048_576;
+const MAX_SCHEMA_BYTES: usize = 1_048_576;
 const SCHEMA_TIMEOUT: Duration = Duration::from_secs(5);
 const PACKAGED_AVRO: &[&str] = &[
     "audio.avsc",
@@ -127,24 +130,47 @@ pub struct TrustedSchemas {
 }
 
 impl TrustedSchemas {
-    /// Loads the built-in Intake record schemas from a trusted runtime mount.
+    /// Loads the built-in and custom Intake records from one trusted mount.
     ///
-    /// The configured mount supplies only operator-selected files. A published
-    /// artifact may reference a registered locator, but never selects a file
-    /// to open on the host.
+    /// The mount supplies filename and schemas/avro aliases. A publication
+    /// selects those aliases without opening a path on the host. Projected
+    /// files may resolve through symlinks contained in the mount.
     ///
     /// # Errors
     ///
-    /// Returns a configuration error for absent files or malformed schemas.
+    /// Rejects missing built-in record schemas, invalid documents, and paths
+    /// that do not resolve to bounded regular files inside the mount.
     pub fn packaged(directory: &Path) -> Result<Self, IngressError> {
+        let root = directory
+            .canonicalize()
+            .map_err(|_| IngressError::Configuration)?;
+        let entries =
+            root.read_dir().map_err(|_| IngressError::Configuration)?;
         let mut schemas = Self::default();
-        for name in PACKAGED_AVRO {
-            let bytes = std::fs::read(directory.join(name))
-                .map_err(|_| IngressError::Configuration)?;
-            schemas.register(name, &bytes)?;
-            schemas.register(&format!("schemas/avro/{name}"), &bytes)?;
+        for entry in entries {
+            let path = entry.map_err(|_| IngressError::Configuration)?.path();
+            if path.extension().and_then(OsStr::to_str) != Some("avsc") {
+                continue;
+            }
+
+            let bytes = read_mounted_schema(&root, &path)?;
+            let Some(name) = record_name(&bytes)? else {
+                continue;
+            };
+            let filename = path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .ok_or(IngressError::Configuration)?;
+            schemas.insert_name(filename, name.clone())?;
+            schemas.insert_name(&format!("schemas/avro/{filename}"), name)?;
         }
 
+        if PACKAGED_AVRO
+            .iter()
+            .any(|name| !schemas.records.contains_key(*name))
+        {
+            return Err(IngressError::Configuration);
+        }
         Ok(schemas)
     }
 
@@ -158,34 +184,70 @@ impl TrustedSchemas {
         locator: &str,
         json: &[u8],
     ) -> Result<(), IngressError> {
-        #[derive(Deserialize)]
-        struct RootSchema<'a> {
-            #[serde(rename = "type")]
-            kind: &'a str,
-            name: &'a str,
-            namespace: Option<&'a str>,
-        }
-        let root: RootSchema<'_> = serde_json::from_slice(json)
-            .map_err(|_| IngressError::Configuration)?;
-        if locator.is_empty() ||
-            root.kind != "record" ||
-            root.name.is_empty() ||
-            self.records.contains_key(locator)
-        {
+        let name = record_name(json)?.ok_or(IngressError::Configuration)?;
+        self.insert_name(locator, name)
+    }
+
+    fn insert_name(
+        &mut self,
+        locator: &str,
+        name: String,
+    ) -> Result<(), IngressError> {
+        if locator.is_empty() || self.records.contains_key(locator) {
             return Err(IngressError::Configuration);
         }
-        let name = match root.namespace {
-            Some(namespace)
-                if !namespace.is_empty() && !root.name.contains('.') =>
-            {
-                format!("{namespace}.{}", root.name)
-            },
-            _ => root.name.to_owned(),
-        };
 
         self.records.insert(locator.to_owned(), name);
         Ok(())
     }
+}
+
+fn read_mounted_schema(
+    root: &Path,
+    path: &Path,
+) -> Result<Vec<u8>, IngressError> {
+    let path = path
+        .canonicalize()
+        .map_err(|_| IngressError::Configuration)?;
+    if !path.starts_with(root) || !path.is_file() {
+        return Err(IngressError::Configuration);
+    }
+    let file =
+        std::fs::File::open(path).map_err(|_| IngressError::Configuration)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SCHEMA_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| IngressError::Configuration)?;
+    if bytes.len() > MAX_SCHEMA_BYTES {
+        return Err(IngressError::Configuration);
+    }
+
+    Ok(bytes)
+}
+
+fn record_name(bytes: &[u8]) -> Result<Option<String>, IngressError> {
+    let document: Value = serde_json::from_slice(bytes)
+        .map_err(|_| IngressError::Configuration)?;
+    if document.get("type").and_then(Value::as_str) != Some("record") {
+        return Ok(None);
+    }
+
+    let name = document
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .ok_or(IngressError::Configuration)?;
+    let qualified = match document.get("namespace") {
+        Some(Value::String(namespace))
+            if !namespace.is_empty() && !name.contains('.') =>
+        {
+            format!("{namespace}.{name}")
+        },
+        Some(Value::String(_) | Value::Null) | None => name.to_owned(),
+        Some(_) => return Err(IngressError::Configuration),
+    };
+
+    Ok(Some(qualified))
 }
 
 struct CachedSchema {
