@@ -42,6 +42,7 @@ py_library(
     name = "vision_native_siglip_fixture",
     testonly = True,
     srcs = [
+        "e2e_inference_model.py",
         "native_scientific/sitecustomize.py",
         "native_scientific/vision_native_fixture_probe.py",
         "vision_kafka_siglip2.py",
@@ -52,7 +53,9 @@ py_library(
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/core",
+        "//machine-learning/galadril-inference/src/galadril_inference/models",
         "//machine-learning/galadril-inference/src/galadril_inference/models/embedding",
+        "@pip//pydantic",
     ],
 )
 

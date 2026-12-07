@@ -41,7 +41,6 @@ from galadril_pipeline.telemetry_contract import (
 from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 from vision_cpu_fixture import (
     VISION_CPU_SERVICES,
-    NativeCpuFiles,
     VisionCpuConfiguration,
 )
 
@@ -649,7 +648,7 @@ class ComposeEnvironment:
             input_bytes=configuration_archive(
                 streaming=any(
                     service in self._images
-                    for service in ("vision", "vision_postgres_admin", "intake")
+                    for service in ("vision_postgres_admin", "intake")
                 )
             ),
         )
@@ -785,52 +784,11 @@ class ComposeEnvironment:
         )
         return True if studio.get("status") == "ok" else None
 
-    async def start_vision(self) -> None:
-        """Starts Vision before provisioning to exercise publication waiting."""
-        if "vision" not in self._images:
-            raise AssertionError("Vision must be declared in the Bazel runtime")
-        print("E2E stage: starting Vision", flush=True)
-        await _run(
-            (*self._command, "up", "--detach", "vision"),
-            environment=self._environment,
-        )
-
-    async def assert_vision_did_not_restart(self) -> None:
-        """Rejects recovery through a restart that would mask cold-start failures."""
-        container_id = await _run(
-            (*self._command, "ps", "--all", "--quiet", "vision"),
-            environment=self._environment,
-        )
-        state = await _run(
-            (
-                "docker",
-                "inspect",
-                "--format",
-                "{{.State.Status}} {{.RestartCount}}",
-                container_id.strip(),
-            )
-        )
-        assert state.strip() == "running 0", (
-            f"Vision restarted or exited: {state}"
-        )
-
-    async def start_cpu_vision(self, settings: VisionCpuConfiguration) -> float:
-        """Prepare the common schema and start only the selected CPU services.
-
-        Returns the monotonic startup instant after configuration setup.
-        """
-        if settings.native is not None:
-            if "vision_postgres_admin" not in self._images:
-                raise AssertionError(
-                    "Vision PostgreSQL admin must be declared in Bazel"
-                )
-            provision = ("vision-postgres-admin",)
-        else:
-            provision = (
-                "vision",
-                "--bootstrap-config",
-                "/e2e/connectors.yaml",
-                "--prepare-database-only",
+    async def prepare_vision_database(self) -> None:
+        """Apply the same technical PostgreSQL initialization used by Rust roles."""
+        if "vision_postgres_admin" not in self._images:
+            raise AssertionError(
+                "Vision PostgreSQL admin must be declared in Bazel"
             )
         await _run(
             (
@@ -839,10 +797,69 @@ class ComposeEnvironment:
                 "--rm",
                 "--no-deps",
                 "--no-TTY",
-                *provision,
+                "vision-postgres-admin",
             ),
             environment=self._environment,
         )
+
+    async def start_streaming_vision_ingress(
+        self, ingress: dict[str, JsonValue]
+    ) -> None:
+        """Start source ingress before the tenant's publication becomes available."""
+        await self.prepare_vision_database()
+        await self._create_cpu_topics(
+            (
+                "e2e.raw",
+                "pipeline.commands.cpu.v1",
+                "pipeline.commands.gpu.v1",
+                "pipeline.commands.causal.v1",
+                "pipeline.results.v1",
+                "pipeline.lineage.v1",
+                "pipeline.dead-letter.v1",
+            ),
+            1,
+        )
+        await self._install_native_cpu_configuration(
+            {"vision-cpu-ingress.json": ingress}
+        )
+        print("E2E stage: starting Vision ingress", flush=True)
+        await _run(
+            (*self._command, "up", "--detach", "vision-cpu-ingress"),
+            environment=self._environment,
+        )
+
+    async def streaming_vision_ingress_ready(self) -> bool | None:
+        """Observe the Rust ingress after its first Registry snapshot."""
+        await self._assert_cpu_services_stable(("vision-cpu-ingress",), None)
+        with TemporaryDirectory() as temporary:
+            log_path = Path(temporary) / "otlp.jsonl"
+            if await self._copy_collector_log(log_path):
+                with log_path.open(encoding="utf-8") as logs:
+                    for line in logs:
+                        for record in _collector_log_records(line):
+                            if record.get(
+                                "eventName"
+                            ) == "service.ready" and record.get("body") == {
+                                "stringValue": "Vision source ingress ready"
+                            }:
+                                return True
+        return None
+
+    async def start_streaming_vision_workers(
+        self, settings: VisionCpuConfiguration
+    ) -> None:
+        """Start workers for the exact published revision without replacing ingress."""
+        await self._start_cpu_services(settings, skip_ingress=True)
+
+    async def assert_streaming_vision_stable(
+        self, settings: VisionCpuConfiguration
+    ) -> None:
+        """Verify that ingress and all configured worker lanes remain live."""
+        await self.assert_cpu_vision_stable(settings)
+
+    async def start_cpu_vision(self, settings: VisionCpuConfiguration) -> float:
+        """Prepare the common schema and start only the selected CPU services."""
+        await self.prepare_vision_database()
         topics = ("e2e.raw", "pipeline.results.v1", "pipeline.lineage.v1")
         if settings.cpu_command_topic:
             topics += ("pipeline.commands.cpu.v1",)
@@ -854,14 +871,29 @@ class ComposeEnvironment:
                 command_topic, settings.command_partitions
             )
         await self._create_cpu_topics(topics, 1)
+        return await self._start_cpu_services(settings, skip_ingress=False)
+
+    async def _start_cpu_services(
+        self, settings: VisionCpuConfiguration, *, skip_ingress: bool
+    ) -> float:
+        native = settings.native
+        if native is None:
+            raise AssertionError(
+                "The CPU scenario requires a Rust configuration"
+            )
+        files = {
+            "vision-cpu-worker.json": native.worker,
+            "vision-cpu-profiles.json": native.profiles,
+        }
+        if not skip_ingress:
+            files["vision-cpu-ingress.json"] = native.ingress
+        if native.command_worker is not None:
+            files["vision-cpu-command-worker.json"] = native.command_worker
+        await self._install_native_cpu_configuration(files)
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
             compose = deepcopy(settings.compose)
-            if settings.native is not None:
-                await self._install_native_cpu_configuration(
-                    root, settings.native
-                )
             if settings.ray_journal is not None:
                 journal_env = root / "vision-journal.env"
                 journal_env.write_text(
@@ -875,8 +907,12 @@ class ComposeEnvironment:
                         ]
             override_path = root / "vision-cpu-compose.json"
             override_path.write_text(json.dumps(compose), encoding="utf-8")
-            services = settings.services
-            if settings.cpu_command_topic and settings.native is not None:
+            services = tuple(
+                service
+                for service in settings.services
+                if not skip_ingress or service != "vision-cpu-ingress"
+            )
+            if settings.cpu_command_topic:
                 services += ("vision-authz-relay",)
             started = monotonic()
             await _run(
@@ -915,21 +951,16 @@ class ComposeEnvironment:
         )
 
     async def _install_native_cpu_configuration(
-        self, root: Path, native: NativeCpuFiles
+        self, files: dict[str, dict[str, JsonValue]]
     ) -> None:
         output = io.BytesIO()
-        files = {
-            "vision-cpu-ingress.json": native.ingress,
-            "vision-cpu-worker.json": native.worker,
-            "vision-cpu-profiles.json": native.profiles,
-        }
-        if native.command_worker is not None:
-            files["vision-cpu-command-worker.json"] = native.command_worker
         with tarfile.open(fileobj=output, mode="w") as archive:
             for name, value in files.items():
-                source = root / name
-                source.write_text(json.dumps(value), encoding="utf-8")
-                _add_archive_file(archive, source, name)
+                content = json.dumps(value).encode("utf-8")
+                entry = tarfile.TarInfo(name)
+                entry.size = len(content)
+                entry.mode = 0o644
+                archive.addfile(entry, io.BytesIO(content))
 
         await _run(
             (
@@ -976,6 +1007,11 @@ class ComposeEnvironment:
         services = (
             VISION_CPU_SERVICES if settings is None else settings.services
         )
+        await self._assert_cpu_services_stable(services, settings)
+
+    async def _assert_cpu_services_stable(
+        self, services: tuple[str, ...], settings: VisionCpuConfiguration | None
+    ) -> None:
         containers = await self.cpu_vision_container_ids(services)
         for service, container in zip(services, containers, strict=True):
             actual = await _run(
@@ -994,29 +1030,13 @@ class ComposeEnvironment:
                 f"Unexpected CPU qualification runtime state for {service}: {actual}"
             )
 
-    async def vision_waiting_for_publication(self) -> bool | None:
-        """Observes the worker waiting without depending on the collector tail."""
-        await self.assert_vision_did_not_restart()
-        logs = await _run(
-            (*self._command, "logs", "--no-color", "--tail", "50", "vision"),
-            environment=self._environment,
-        )
-        event = '{"event.name":"pipeline.publication.pending"}'
-        return next(
-            (
-                True
-                for line in logs.splitlines()
-                if line.partition("|")[2].strip() == event
-            ),
-            None,
-        )
-
     async def logs(self) -> str:
         """Returns bounded service state and logs for a failed test."""
         vision_services = (
-            VISION_CPU_SERVICES
-            if os.environ.get("GALADRIL_E2E_VISION_CPU_MODE")
-            else ("vision",)
+            *VISION_CPU_SERVICES,
+            "vision-cpu-command-worker",
+            "vision-cpu-causal-worker",
+            "vision-authz-relay",
         )
         state = await _run(
             (*self._command, "ps", "--all"),
@@ -1206,22 +1226,25 @@ class ComposeEnvironment:
             f"\nIntake and Vision consumer offsets:\n{consumer_offsets}"
         )
 
+    async def _copy_collector_log(self, log_path: Path) -> bool:
+        await _run(
+            (
+                *self._command,
+                "cp",
+                "otel-collector:/tmp/galadril-e2e-logs.jsonl",
+                str(log_path),
+            ),
+            environment=self._environment,
+            check=False,
+            timeout_seconds=90.0,
+        )
+        return log_path.is_file()
+
     async def pipeline_failure_events(self) -> list[PipelineFailureEvent]:
         """Reads the bounded Collector file for correlated pipeline events."""
         with TemporaryDirectory() as temporary:
             log_path = Path(temporary) / "otlp.jsonl"
-            await _run(
-                (
-                    *self._command,
-                    "cp",
-                    "otel-collector:/tmp/galadril-e2e-logs.jsonl",
-                    str(log_path),
-                ),
-                environment=self._environment,
-                check=False,
-                timeout_seconds=90.0,
-            )
-            if log_path.is_file():
+            if await self._copy_collector_log(log_path):
                 with log_path.open(encoding="utf-8") as logs:
                     return _pipeline_failure_events(logs)
         return []

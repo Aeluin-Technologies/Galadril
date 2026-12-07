@@ -139,18 +139,6 @@ platform_transition_filegroup(
 )
 
 platform_transition_filegroup(
-    name = "vision_image_amd64",
-    srcs = ["//platform/vision/src/galadril_vision:linux"],
-    target_platform = "//:linux_amd64",
-)
-
-platform_transition_filegroup(
-    name = "vision_image_arm64",
-    srcs = ["//platform/vision/src/galadril_vision:linux"],
-    target_platform = "//:linux_arm64",
-)
-
-platform_transition_filegroup(
     name = "scribe_image_amd64",
     srcs = ["//tests/e2e/fixtures:scribe_linux"],
     target_platform = "//:linux_amd64",
@@ -241,16 +229,6 @@ oci_load(
         "//conditions:default": ":registry_image_amd64",
     }),
     repo_tags = ["local/galadril-registry:e2e"],
-)
-
-oci_load(
-    name = "load_vision",
-    image = select({
-        "@platforms//cpu:arm64": ":vision_image_arm64",
-        "@platforms//cpu:x86_64": ":vision_image_amd64",
-        "//conditions:default": ":vision_image_amd64",
-    }),
-    repo_tags = ["local/galadril-vision:e2e"],
 )
 
 py_library(
@@ -782,7 +760,7 @@ pipeline_e2e_test(
     name = "intake_vision_smoke",
     src = "test_intake_vision_smoke.py",
     intake = True,
-    vision = True,
+    vision_database = True,
     extra_images = ["vision_native_ingress", "vision_native_local"],
     environment = {"GALADRIL_E2E_VISION_CPU_MODE": "rust-local"},
     tags = ["manual"],

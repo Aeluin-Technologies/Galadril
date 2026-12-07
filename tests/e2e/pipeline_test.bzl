@@ -10,8 +10,8 @@ def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False
     if intake:
         images.append("intake")
     if vision:
-        images.append("vision")
-    if vision_database:
+        images += ["vision_native_ingress", "vision_native_local_fixture", "vision_authz_relay"]
+    if vision or vision_database:
         images.append("vision_postgres_admin")
     if scribe:
         images += ["scribe", "mcp", "chat_model"]
@@ -72,7 +72,6 @@ def vision_cpu_e2e_tests():
         )
 
     for mode, extras in [
-        ("python", []),
         ("rust-local", ["vision_native_ingress", "vision_native_local"]),
         ("rust-ray-managed", ["vision_native_ingress", "vision_native_ray_cpu"]),
     ]:
@@ -80,21 +79,19 @@ def vision_cpu_e2e_tests():
             ("vision_cpu_", {}),
             ("vision_cpu_load_", {"GALADRIL_E2E_VISION_CPU_LOAD": "1"}),
         ]
-        if mode != "python":
-            scenarios.append((
-                "vision_cpu_load_two_slots_",
-                {
-                    "GALADRIL_E2E_VISION_CPU_LOAD": "1",
-                    "GALADRIL_E2E_VISION_NATIVE_SLOTS": "2",
-                },
-            ))
+        scenarios.append((
+            "vision_cpu_load_two_slots_",
+            {
+                "GALADRIL_E2E_VISION_CPU_LOAD": "1",
+                "GALADRIL_E2E_VISION_NATIVE_SLOTS": "2",
+            },
+        ))
         for prefix, environment in scenarios:
             pipeline_e2e_test(
                 name = prefix + mode.replace("-", "_"),
                 src = "test_vision_cpu_lifecycle.py",
                 intake = True,
-                vision = mode == "python",
-                vision_database = mode != "python",
+                vision_database = True,
                 extra_images = extras,
                 data = ["//platform/vision/rust:sql/ray_runtime_journal.sql"] if mode == "rust-ray-managed" else [],
                 environment = dict(environment, GALADRIL_E2E_VISION_CPU_MODE = mode),
@@ -127,7 +124,6 @@ def vision_kafka_smoke_tests():
 
     local_images = ["vision_native_ingress", "vision_native_local_fixture", "vision_authz_relay"]
     for mode, extras, workload in [
-        ("python", [], False),
         ("rust-local", local_images, False),
         ("rust-ray-managed", ["vision_native_ingress", "vision_native_ray_cpu_fixture", "vision_authz_relay"], False),
         ("rust-local", local_images, True),
@@ -141,8 +137,7 @@ def vision_kafka_smoke_tests():
         pipeline_e2e_test(
             name = ("vision_kafka_load_" if workload else "vision_kafka_smoke_") + mode.replace("-", "_"),
             src = "test_vision_kafka_smoke.py",
-            vision = mode == "python",
-            vision_database = mode != "python",
+            vision_database = True,
             extra_images = extras,
             data = ["//tests/e2e/fixtures:vision_kafka_siglip2.py"] + (
                 ["//platform/vision/rust:sql/ray_runtime_journal.sql"] if mode == "rust-ray-managed" else []

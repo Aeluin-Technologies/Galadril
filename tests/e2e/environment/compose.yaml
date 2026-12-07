@@ -1,5 +1,47 @@
 name: ${COMPOSE_PROJECT_NAME:-galadril-e2e}
 
+x-vision-runtime: &vision-runtime
+  pull_policy: never
+  network_mode: service:api-proxy
+  cpus: 3
+  mem_limit: 4g
+  environment:
+    GOL_WORKER_KEY_PATH: /run/gol-worker-secrets/worker-key
+    PYTHONUNBUFFERED: "1"
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    OTEL_EXPORTER_OTLP_PROTOCOL: grpc
+    OTEL_EXPORTER_OTLP_INSECURE: "true"
+    OTEL_TRACES_SAMPLER: always_on
+    DEPLOYMENT_ENVIRONMENT: test
+  entrypoint: ["/usr/local/bin/worker"]
+  volumes:
+    - type: volume
+      source: e2e-worker-secrets
+      target: /run/gol-worker-secrets
+      read_only: true
+    - type: volume
+      source: e2e-application
+      target: /e2e
+      read_only: true
+    - type: volume
+      source: e2e-application
+      target: /schemas
+      read_only: true
+  depends_on:
+    registry:
+      condition: service_started
+    redpanda:
+      condition: service_healthy
+    rustfs-init:
+      condition: service_completed_successfully
+    postgres:
+      condition: service_healthy
+    spicedb:
+      condition: service_healthy
+    otel-collector:
+      condition: service_started
+  restart: "no"
+
 services:
   hydra-migrate:
     extends:
@@ -486,80 +528,25 @@ services:
         condition: service_started
     restart: on-failure
 
-  vision:
-    extends:
-      file: ../../../infrastructure/docker/streaming.yaml
-      service: vision
-    container_name: !reset null
-    image: local/galadril-vision:e2e
-    pull_policy: never
-    shm_size: "6gb"
-    network_mode: service:api-proxy
-    environment:
-      GOL_WORKER_KEY_PATH: /run/gol-worker-secrets/worker-key
-      APP_ENV: development
-      LOG_LEVEL: INFO
-      VISION_BOOTSTRAP_PATH: /e2e/connectors.yaml
-      VISION_TENANT_ID: debug_tenant
-      VISION_PIPELINE_ID: e2e_pipeline
-      GRPC_DNS_RESOLVER: native
-      PYTHONUNBUFFERED: "1"
-      PYTHONPATH: /e2e/site-packages
-      # The E2E DAG has no dynamic runtime environments. Keeping the raylet
-      # alive also makes amd64 images deterministic under arm64 emulation.
-      RAY_enable_agent_fate_share: "0"
-      RAY_memory_usage_threshold: "0.99"
-      RAY_raylet_start_wait_time_s: "60"
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-      OTEL_EXPORTER_OTLP_PROTOCOL: grpc
-      OTEL_EXPORTER_OTLP_INSECURE: "true"
-      OTEL_TRACES_SAMPLER: always_on
-      DEPLOYMENT_ENVIRONMENT: test
-    entrypoint: ["/app"]
-    command:
-      - --bootstrap-config
-      - /e2e/connectors.yaml
-      - --role
-      - all
-    volumes: !override
-      - type: volume
-        source: e2e-worker-secrets
-        target: /run/gol-worker-secrets
-        read_only: true
-      - type: volume
-        source: e2e-application
-        target: /e2e
-        read_only: true
-      - type: volume
-        source: e2e-application
-        target: /schemas
-        read_only: true
-    depends_on:
-      registry:
-        condition: service_started
-      redpanda:
-        condition: service_healthy
-      rustfs-init:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      spicedb:
-        condition: service_healthy
-      otel-collector:
-        condition: service_started
-    restart: on-failure
-
   vision-cpu-ingress:
-    extends:
-      service: vision
+    <<: *vision-runtime
+    image: local/galadril-vision-native-ingress:e2e
+    command: ["/e2e/vision-cpu-ingress.json"]
 
   vision-cpu-worker:
-    extends:
-      service: vision
+    <<: *vision-runtime
+    image: local/galadril-vision-native-local-fixture:e2e
+    command: ["/e2e/vision-cpu-worker.json"]
 
   vision-cpu-command-worker:
-    extends:
-      service: vision
+    <<: *vision-runtime
+    image: local/galadril-vision-native-local-fixture:e2e
+    command: ["/e2e/vision-cpu-command-worker.json"]
+
+  vision-cpu-causal-worker:
+    <<: *vision-runtime
+    image: local/galadril-vision-native-local-fixture:e2e
+    command: ["/e2e/vision-cpu-causal-worker.json"]
 
   vision-postgres-admin:
     image: local/galadril-vision-postgres-admin:e2e

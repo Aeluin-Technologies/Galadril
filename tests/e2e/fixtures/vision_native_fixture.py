@@ -4,6 +4,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 
+from e2e_inference_model import E2EDeterministicModel as E2EDeterministicModel
 from vision_kafka_siglip2 import E2ESigLIP2Model as E2ESigLIP2Model
 
 
