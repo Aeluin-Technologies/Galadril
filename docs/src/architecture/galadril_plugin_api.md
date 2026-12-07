@@ -24,6 +24,21 @@ authorization for each new effect, including during replay. Settlement of an
 already accepted effect follows its original permit, fence and termination
 rules.
 
+The [Registry v1 protobuf](../../../schemas/registry/v1/registry.proto) defines
+`ListExecutableCapabilities`, `ResolveExecutableCapability` and
+`SetExecutableCapabilityActivation`. The first executable release binding is
+`AlgorithmProposalBinding`, which carries the artifact digest, projection
+version, input path and output key. The author selects a capability ID and
+version. Registry records the operator-approved binding in the revision.
+
+Registry requires the authenticated Gateway source for inventory and mutation.
+Gateway derives the tenant and actor from the authorized request. Activation
+changes compare the expected activation revision. Revoked records retain an
+activation revision for conflict checks. Reactivation produces a fresh
+revision, and new effects must use the epoch that authorized their invocation.
+The current operator catalogue is loaded from a read-only mount at Registry
+startup. Activation and revocation update tenant state without recompilation.
+
 ## Extension contracts
 
 | Extension | Host boundary |
