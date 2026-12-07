@@ -5,6 +5,7 @@ mod checkpoint;
 pub(super) mod document_delivery;
 mod mail_attachment;
 mod native_authorization;
+mod resource_resolver;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -27,6 +28,7 @@ use galadril_ontology::export::{
 };
 use galadril_ontology::{Name, Reference};
 use galadril_registry::proto::{GetGolBindingRequest, GolBinding};
+use resource_resolver::ResourceResolverPin;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
@@ -57,6 +59,7 @@ struct Lease {
     block: String,
     binding_pipeline: String,
     binding_block: String,
+    resource_resolver: Option<ResourceResolverPin>,
     ontology: String,
     source_revision: String,
     archive: RemoteArchive,
@@ -74,7 +77,11 @@ impl Lease {
             binding.ontology_id == self.ontology &&
             binding.generation == self.archive.generation().to_string() &&
             binding.source_revision == self.source_revision &&
-            binding.symbols.iter().eq(self.targets.iter())
+            binding.symbols.iter().eq(self.targets.iter()) &&
+            ResourceResolverPin::matches(
+                self.resource_resolver.as_ref(),
+                &binding,
+            )
     }
 }
 
@@ -693,6 +700,8 @@ impl GolService {
             ensure!(lease.matches_binding(binding), "GOL binding changed");
             (id, lease)
         } else {
+            let resource_resolver =
+                ResourceResolverPin::capture(&request, &binding)?;
             let archive = self
                 .backend()?
                 .open(
@@ -742,6 +751,7 @@ impl GolService {
                 block: request.block_id,
                 binding_pipeline: binding.pipeline_id,
                 binding_block: binding.block_id,
+                resource_resolver,
                 ontology: binding.ontology_id,
                 source_revision: binding.source_revision,
                 targets,
@@ -996,6 +1006,7 @@ impl GolService {
             block: lease.block.clone(),
             binding_pipeline: lease.binding_pipeline.clone(),
             binding_block: lease.binding_block.clone(),
+            resource_resolver: lease.resource_resolver.clone(),
             ontology: lease.ontology.clone(),
             source_revision: lease.source_revision.clone(),
             archive,

@@ -531,12 +531,47 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
         block: BLOCK.into(),
         binding_pipeline: PIPELINE.into(),
         binding_block: BLOCK.into(),
+        resource_resolver: None,
         ontology: PACKAGE.into(),
         source_revision: publication.source_revision,
         archive,
         targets: BTreeSet::from([target.clone()]),
         execution_metadata_opened: AtomicBool::new(false),
     });
+    let mut substituted = service
+        .registry
+        .clone()
+        .get_gol_binding(GetGolBindingRequest {
+            tenant_id: TENANT.into(),
+            pipeline_id: PIPELINE.into(),
+            pipeline_revision_id: revision.clone(),
+            block_id: BLOCK.into(),
+        })
+        .await?
+        .into_inner();
+    assert!(lease.matches_binding(substituted.clone()));
+    substituted.resource_resolver =
+        Some(galadril_registry::proto::PublishedResourceResolver {
+            tenant_id: TENANT.into(),
+            pipeline_id: PIPELINE.into(),
+            pipeline_revision_id: revision.clone(),
+            block_id: BLOCK.into(),
+            capability_id: "fixture.algorithm.find".into(),
+            capability_version: "1.0.0".into(),
+            activation_revision: Uuid::new_v4().to_string(),
+            publication_sha256: "a".repeat(64),
+            release: Some(galadril_registry::proto::ResourceResolverBinding {
+                artifact_sha256: "b".repeat(64),
+                workload_alias: "fixture-resolver".into(),
+                transfer_symbol: target.clone(),
+                projection_version: 1,
+            }),
+        });
+    assert!(
+        !lease.matches_binding(substituted),
+        "A live GOL scope must reject a role substituted after lease creation"
+    );
+
     let (admission, worker) = open_fixture_worker(
         &service,
         Actor {
@@ -860,6 +895,7 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
         block: BLOCK.into(),
         binding_pipeline: PIPELINE.into(),
         binding_block: BLOCK.into(),
+        resource_resolver: None,
         ontology: MAIL_PACKAGE.into(),
         source_revision: publication.source_revision,
         archive: backend
