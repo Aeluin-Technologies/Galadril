@@ -1,0 +1,42 @@
+# gazelle:ignore
+
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+
+rust_binary(
+    name = "isolated_plugin",
+    srcs = glob(["src/*.rs"]),
+    crate_root = "src/main.rs",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "@crates//:anyhow",
+        "@crates//:landlock",
+        "@crates//:nix",
+        "@crates//:seccompiler",
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:sha2",
+    ],
+    visibility = ["//platform/vision/rust:__pkg__", "//tests/e2e:__subpackages__"],
+)
+
+cc_binary(
+    name = "kernel_probe",
+    testonly = True,
+    srcs = ["tests/kernel_probe.c"],
+    linkopts = ["-static", "-no-pie"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+py_test(
+    name = "launcher_test",
+    srcs = ["tests/test_launcher.py"],
+    main = "tests/test_launcher.py",
+    data = [":isolated_plugin", ":kernel_probe"],
+    exec_properties = {
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+)
