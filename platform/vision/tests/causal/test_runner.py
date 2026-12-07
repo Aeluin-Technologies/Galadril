@@ -38,8 +38,11 @@ _LEASE = GolLease(
 
 
 class _Cursor:
-    def __init__(self, rows: list[tuple[object, ...]] | None = None) -> None:
+    def __init__(
+        self, rows: list[tuple[object, ...]] | None = None, *, rowcount: int = 1
+    ) -> None:
         self.rows = rows or []
+        self.rowcount = rowcount
 
     async def fetchone(self) -> tuple[object, ...] | None:
         return None
@@ -644,6 +647,7 @@ async def test_causal_runner_records_native_outcome(
     marker = AsyncMock()
     commits: list[str] = []
     fenced_transactions: list[str] = []
+    committed_cache_writes: list[tuple[object, ...]] = []
     if fenced:
         fence = Mock(
             spec=ExecutionFence, tenant_id="tenant-a", record_result=marker
@@ -663,6 +667,7 @@ async def test_causal_runner_records_native_outcome(
             assert execution_fence is fence
             assert effect_deadline is not None
             fenced_transactions.append(tenant_id)
+            transaction_start = client.connection.statements
             try:
                 yield client.connection
             except RuntimeError:
@@ -670,6 +675,13 @@ async def test_causal_runner_records_native_outcome(
                 raise
             else:
                 marker.assert_awaited_once()
+                committed_cache_writes.extend(
+                    parameters
+                    for query, parameters in client.connection.calls[
+                        transaction_start:
+                    ]
+                    if "INSERT INTO causal_runs" in query
+                )
                 commits.append("committed")
 
         client.pg = Mock(
@@ -765,10 +777,13 @@ async def test_causal_runner_records_native_outcome(
             assert len(writes) == 1
         upsert_link.assert_not_awaited()
         marker.assert_not_awaited()
-        assert not any(
-            "INSERT INTO causal_runs" in query
+        attempts = [
+            query
             for query, _ in client.connection.calls
-        )
+            if "INSERT INTO causal_runs" in query
+        ]
+        assert len(attempts) == int(rollback)
+        assert committed_cache_writes == []
         return
     (write,) = (
         parameters
@@ -788,6 +803,7 @@ async def test_causal_runner_records_native_outcome(
 
     if fenced:
         assert commits == ["committed"]
+        assert committed_cache_writes == [write]
         marker.assert_awaited_once_with(
             client.connection, {"status": status, "cache_key": cache_key}
         )
@@ -1236,6 +1252,154 @@ async def test_fenced_skip_persists_exact_result_in_one_authorized_transaction()
         if "INSERT INTO causal_runs" in query
     )
     assert write[4] == datetime(2026, 6, 1, 12, tzinfo=UTC)
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize(
+    ("analysis_fails", "revoked"),
+    [(False, False), (True, False), (False, True)],
+)
+async def test_lost_causal_cache_race_rolls_back_before_reusing_signed_success(
+    analysis_fails: bool, revoked: bool
+) -> None:
+    """A competing winner keeps its graph and requires fresh read authority."""
+    transactions: list[str] = []
+    read_permits: list[GolEffect] = []
+    graph_write = AsyncMock()
+    marker = AsyncMock()
+    fence: ExecutionFence = Mock(
+        spec=ExecutionFence, tenant_id="tenant-a", record_result=marker
+    )
+    client = _Client()
+    winning_key: str | None = None
+
+    class Connection(_Connection):
+        async def execute(
+            self, query: str, parameters: tuple[object, ...]
+        ) -> _Cursor:
+            nonlocal winning_key
+            result = await super().execute(query, parameters)
+            if "INSERT INTO causal_runs" in query:
+                key = parameters[1]
+                assert isinstance(key, str)
+                winning_key = key
+                if "WHERE causal_runs.status <> 'success'" in query:
+                    return _Cursor(rowcount=0)
+            if "FROM causal_runs" in query and winning_key is not None:
+                assert transactions == ["rollback"]
+                signed = {
+                    "gol_symbol_key": "test::CausalRun",
+                    "gol_id": "winner",
+                    "gol_receipt": "winner-receipt",
+                    "gol_value": {
+                        "cache_key": winning_key,
+                        "target": "entity:one",
+                        "status": "success",
+                    },
+                }
+                return Mock(
+                    spec=_Cursor, fetchone=AsyncMock(return_value=(signed,))
+                )
+            return result
+
+    client.connection = Connection()
+
+    @asynccontextmanager
+    async def tenant_connection(
+        tenant_id: str,
+        *,
+        execution_fence: ExecutionFence | None = None,
+        effect_deadline: float | None = None,
+    ) -> AsyncGenerator[_Connection]:
+        assert tenant_id == "tenant-a"
+        if execution_fence is None:
+            yield client.connection
+            return
+        assert execution_fence is fence
+        assert effect_deadline is not None
+        try:
+            yield client.connection
+        except Exception:
+            marker.assert_not_awaited()
+            transactions.append("rollback")
+            raise
+        else:
+            transactions.append("commit")
+
+    @asynccontextmanager
+    async def protected(
+        effects: Sequence[GolEffect], *, tenant_id: str | None = None
+    ) -> AsyncGenerator[tuple[str | None, ...]]:
+        for effect in effects:
+            if effect.operation == "read":
+                assert transactions == ["rollback"]
+                read_permits.append(effect)
+                if revoked and len(read_permits) == 2:
+                    raise GolDenied("Causal cache authorization was revoked")
+        async with _unit_effects(effects, tenant_id=tenant_id) as receipts:
+            yield receipts
+
+    client.pg = Mock(spec=PostgresClient, tenant_connection=tenant_connection)
+    graph: GraphStore = Mock(spec=GraphStore, write_causal_links=graph_write)
+    runner = _causal_runner(client, graph=graph, k_max=2)
+    at = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    graph_window = (
+        ("one",),
+        ("event",),
+        ((at, "State", {"confidence": 0.9}, "one", "event"),),
+        (),
+        (),
+        (),
+    )
+    link = CausalLink(
+        source_feature="source",
+        target_feature="target",
+        confidence_score=0.9,
+        time_lag_seconds=1.0,
+        lag_steps=1,
+        effect_size=2.0,
+        stability=0.95,
+        method="granger",
+        source_node_ids=("one",),
+        target_node_ids=("one",),
+    )
+    analyze = Mock(
+        return_value={
+            "causal_links": (link,),
+            "causal_effects": (),
+            "metadata": {"samples_processed": 1, "counterfactual_ready": False},
+        },
+        side_effect=ValueError("native failure") if analysis_fails else None,
+    )
+    with (
+        patch.object(runner, "_graph_window", return_value=graph_window),
+        patch(
+            "galadril_vision.causal.runner.AmarthRouter",
+            return_value=SimpleNamespace(analyze_observation_window=analyze),
+        ),
+        patch(
+            "galadril_vision.causal.runner.protected_gol_effects", new=protected
+        ),
+    ):
+        if revoked:
+            with pytest.raises(GolDenied, match="authorization was revoked"):
+                await runner.run(at=at, execution_fence=fence)
+            marker.assert_not_awaited()
+            assert transactions == ["rollback"]
+        else:
+            result = await runner.run(at=at, execution_fence=fence)
+            assert result == {
+                "status": "skipped",
+                "cache_key": winning_key,
+                "reason": "cache_hit",
+            }
+            marker.assert_awaited_once_with(client.connection, result)
+            assert transactions == ["rollback", "commit"]
+
+    assert len(read_permits) == 2
+    assert all(effect.receipt == "winner-receipt" for effect in read_permits)
+    graph_write.assert_not_awaited()
 
 
 if __name__ == "__main__":

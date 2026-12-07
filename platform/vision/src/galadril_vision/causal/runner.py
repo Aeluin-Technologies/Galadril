@@ -231,6 +231,10 @@ def _causal_run_value(summary: Mapping[str, object]) -> dict[str, JsonValue]:
     return typed
 
 
+class _CacheAlreadyCommitted(Exception):
+    """Abort the losing fence before reauthorizing the winning cache entry."""
+
+
 @dataclass(frozen=True, slots=True)
 class _CausalCacheWrite:
     cache_key: str
@@ -263,10 +267,11 @@ class _CausalCacheWrite:
         tenant_id: str,
         effect: GolEffect,
         receipt: str | None,
-    ) -> None:
+    ) -> bool:
+        """Reserve this key for the transaction unless success has committed."""
         if not receipt or effect.proposal is None:
             raise GolDenied("Causal cache receipt unavailable")
-        await connection.execute(
+        cursor = await connection.execute(
             """
             INSERT INTO causal_runs (
                 tenant_id, cache_key, target, window_start, window_end,
@@ -280,6 +285,7 @@ class _CausalCacheWrite:
                 window_start = EXCLUDED.window_start,
                 window_end = EXCLUDED.window_end,
                 target = EXCLUDED.target
+            WHERE causal_runs.status <> 'success'
             """,
             (
                 tenant_id,
@@ -298,6 +304,8 @@ class _CausalCacheWrite:
                 ).decode(),
             ),
         )
+
+        return cursor.rowcount == 1
 
 
 @asynccontextmanager
@@ -791,6 +799,8 @@ class AmarthCausalRunner:
 
         The Rust worker supplies an immutable occurrence and its private fence.
         Cache updates, graph mutations and the replay outcome commit together.
+        A committed success owns its cache key. Reusing its result requires
+        a fresh Gateway read permit for the contender's execution fence.
         """
         effective_spec = spec or self.spec
         effective_outcome = target_outcome or self.target_outcome
@@ -842,17 +852,9 @@ class AmarthCausalRunner:
             self._pg, self._tenant_id, cache_key, effective_spec.target
         )
         if cached is not None:
-            cache_hit: dict[str, JsonValue] = {
-                "status": "skipped",
-                "reason": "cache_hit",
-                "cache_key": cache_key,
-            }
-            if execution_fence is not None:
-                async with _causal_transaction(
-                    self._pg, self._tenant_id, (cached,), execution_fence
-                ) as (connection, _):
-                    await execution_fence.record_result(connection, cache_hit)
-            return cache_hit
+            return await self._report_cache_hit(
+                cached, cache_key, execution_fence
+            )
 
         entity_id = _parse_entity_target(effective_spec.target)
         if not entity_id:
@@ -929,7 +931,7 @@ class AmarthCausalRunner:
             await _drain_owned(analysis)
             raise
         except (ValueError, TypeError, RuntimeError):
-            await self._write_run(
+            outcome = await self._write_run(
                 _CausalCacheWrite(
                     cache_key,
                     effective_spec.target,
@@ -941,6 +943,8 @@ class AmarthCausalRunner:
                 {"status": "failed", "cache_key": cache_key},
                 execution_fence,
             )
+            if outcome["status"] == "skipped":
+                return outcome
             raise CausalJobError("Causal analysis unavailable") from None
 
         links = result["causal_links"]
@@ -995,7 +999,7 @@ class AmarthCausalRunner:
             "status": "success",
             "cache_key": cache_key,
         }
-        await self._write_run(
+        return await self._write_run(
             _CausalCacheWrite(
                 cache_key,
                 effective_spec.target,
@@ -1008,7 +1012,6 @@ class AmarthCausalRunner:
             execution_fence,
             graph_writes=graph_writes,
         )
-        return output
 
     async def _write_run(
         self,
@@ -1017,24 +1020,52 @@ class AmarthCausalRunner:
         fence: ExecutionFence | None,
         *,
         graph_writes: Sequence[CausalLinkWrite] = (),
-    ) -> None:
+    ) -> dict[str, JsonValue]:
         effect = cache.effect(self._tenant_id)
         effects = (effect, *(link.effect() for link in graph_writes))
-        async with _causal_transaction(
-            self._pg, self._tenant_id, effects, fence
-        ) as (connection, receipts):
-            cache_receipt, *graph_receipts = receipts
-            if graph_writes:
-                await self._graph.write_causal_links(
-                    connection,
-                    self._tenant_id,
-                    tuple(zip(graph_writes, graph_receipts, strict=True)),
-                )
-            await cache.write(
-                connection, self._tenant_id, effect, cache_receipt
+        try:
+            async with _causal_transaction(
+                self._pg, self._tenant_id, effects, fence
+            ) as (connection, receipts):
+                cache_receipt, *graph_receipts = receipts
+                if not await cache.write(
+                    connection, self._tenant_id, effect, cache_receipt
+                ):
+                    raise _CacheAlreadyCommitted()
+
+                if graph_writes:
+                    await self._graph.write_causal_links(
+                        connection,
+                        self._tenant_id,
+                        tuple(zip(graph_writes, graph_receipts, strict=True)),
+                    )
+                if fence is not None:
+                    await fence.record_result(connection, result)
+        except _CacheAlreadyCommitted:
+            cached = await _successful_run(
+                self._pg, self._tenant_id, cache.cache_key, cache.target
             )
-            if fence is not None:
+            if cached is None:
+                raise GolDenied(
+                    "Committed causal evidence unavailable"
+                ) from None
+            return await self._report_cache_hit(cached, cache.cache_key, fence)
+        return result
+
+    async def _report_cache_hit(
+        self, cached: GolEffect, cache_key: str, fence: ExecutionFence | None
+    ) -> dict[str, JsonValue]:
+        result: dict[str, JsonValue] = {
+            "status": "skipped",
+            "reason": "cache_hit",
+            "cache_key": cache_key,
+        }
+        if fence is not None:
+            async with _causal_transaction(
+                self._pg, self._tenant_id, (cached,), fence
+            ) as (connection, _):
                 await fence.record_result(connection, result)
+        return result
 
     async def _graph_window(
         self,
@@ -1152,7 +1183,7 @@ class AmarthCausalRunner:
             "reason": reason,
             "cache_key": cache_key,
         }
-        await self._write_run(
+        return await self._write_run(
             _CausalCacheWrite(
                 cache_key,
                 spec.target,
@@ -1164,7 +1195,6 @@ class AmarthCausalRunner:
             result,
             fence,
         )
-        return result
 
     @staticmethod
     def _causal_properties(
