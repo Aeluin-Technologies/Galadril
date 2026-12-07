@@ -4,9 +4,10 @@ import asyncio
 import json
 import os
 import tempfile
+import threading
 import unittest
 from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from time import tzset
 from unittest.mock import AsyncMock, patch
@@ -19,9 +20,11 @@ from galadril_pipeline.telemetry_contract import VisionResourceClass
 from galadril_plugins import PluginScope
 from galadril_plugins.utils.mime import compose_reply, parse_message
 from galadril_plugins.utils.models import (
+    Attachment,
     ConnectionInput,
     Credentials,
     DraftInput,
+    MailMessage,
     Principal,
     ResponseProfile,
 )
@@ -708,6 +711,165 @@ class History(unittest.TestCase):
             self.assertFalse(
                 self.store.messages(self.owner, self.account)[0]["ingested"]
             )
+
+        asyncio.run(run())
+
+    def test_context_attaches_evidence_from_the_same_authorized_message(
+        self,
+    ) -> None:
+        original = MailStore.message
+        reads: list[str] = []
+
+        def read(
+            store: MailStore, actor: Principal, account: str, message: str
+        ) -> MailMessage:
+            reads.append(message)
+            return original(store, actor, account, message)
+
+        async def run() -> None:
+            service = MailService(
+                self.store, MailTransport(), "k" * 48, "http://scribe", {}
+            )
+            with patch.object(MailStore, "message", read):
+                result = await service.context_snapshot(
+                    self.owner,
+                    self.account,
+                    self.message_id,
+                    include_thread=False,
+                    include_attachments=True,
+                )
+            self.assertEqual(reads, [self.message_id])
+            self.assertEqual(
+                json_at(result, "messages", 0, "body", expected=str), "Question"
+            )
+            self.assertIn(
+                "Private attachment",
+                json_at(
+                    result,
+                    "messages",
+                    0,
+                    "attachments",
+                    0,
+                    "text",
+                    expected=str,
+                ),
+            )
+
+        asyncio.run(run())
+
+    def test_revoked_mailbox_cannot_transfer_a_previously_read_attachment(
+        self,
+    ) -> None:
+        reader = Principal(tenant="one", user="reader")
+        self.store.grant(self.owner, self.account, reader.user, ("read",))
+        source = self.store.record_message(
+            self.owner,
+            self.account,
+            "INBOX",
+            1,
+            2,
+            self.message.model_copy(
+                update={
+                    "message_id": "<revoked@example.org>",
+                    "attachments": (
+                        Attachment(
+                            name="source.pdf",
+                            content_type="application/pdf",
+                            content="AA==",
+                        ),
+                    ),
+                }
+            ),
+        )
+        original = MailStore.message
+
+        def read(
+            store: MailStore, actor: Principal, account: str, message: str
+        ) -> MailMessage:
+            bound = original(store, actor, account, message)
+            store.grant(self.owner, self.account, reader.user, ())
+            return bound
+
+        def reject_http(_: httpx.Request) -> httpx.Response:
+            raise AssertionError(
+                "A revoked mailbox transferred attachment data"
+            )
+
+        async def run() -> None:
+            service = MailService(
+                self.store, MailTransport(), "k" * 48, "http://scribe", {}
+            )
+            with patch.object(MailStore, "message", read):
+                async with _history_http(reject_http):
+                    with self.assertRaises(MailError):
+                        await service.context_snapshot(
+                            reader,
+                            self.account,
+                            source,
+                            include_thread=False,
+                            include_attachments=True,
+                        )
+
+        asyncio.run(run())
+
+    def test_cancelled_thread_snapshot_keeps_its_admission_until_sql_quiesces(
+        self,
+    ) -> None:
+        original = MailStore.thread
+        release_sql = threading.Event()
+
+        async def run() -> None:
+            loop = asyncio.get_running_loop()
+            in_sql = asyncio.Event()
+            competitor_admitted = asyncio.Event()
+            service = MailService(
+                self.store, MailTransport(), "k" * 48, "http://scribe", {}
+            )
+
+            def hold_sql(
+                store: MailStore, actor: Principal, account: str, message: str
+            ) -> dict[str, JsonValue]:
+                loop.call_soon_threadsafe(in_sql.set)
+                if not release_sql.wait(timeout=3):
+                    raise AssertionError(
+                        "The test did not release its SQL work"
+                    )
+                return original(store, actor, account, message)
+
+            async def snapshot() -> None:
+                async with service.pipeline_budget(2):
+                    await service.context_snapshot(
+                        self.owner, self.account, self.message_id
+                    )
+
+            async def compete() -> None:
+                async with service.pipeline_budget(2):
+                    competitor_admitted.set()
+
+            async with AsyncExitStack() as occupied:
+                for _ in range(7):
+                    await occupied.enter_async_context(
+                        service.pipeline_budget(2)
+                    )
+                with patch.object(MailStore, "thread", hold_sql):
+                    owned = asyncio.create_task(snapshot())
+                    waiter: asyncio.Task[None] | None = None
+                    try:
+                        await asyncio.wait_for(in_sql.wait(), 1)
+                        owned.cancel()
+                        await asyncio.sleep(0)
+                        owned.cancel()
+                        waiter = asyncio.create_task(compete())
+                        await asyncio.sleep(0)
+                        self.assertFalse(owned.done())
+                        self.assertFalse(competitor_admitted.is_set())
+                    finally:
+                        release_sql.set()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await owned
+                        if waiter is not None:
+                            await waiter
+                    self.assertTrue(competitor_admitted.is_set())
 
         asyncio.run(run())
 

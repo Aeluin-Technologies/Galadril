@@ -9,7 +9,7 @@ import hashlib
 import hmac
 import json
 import time
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -371,6 +371,29 @@ def _verify_attachment_source(
         != {"account": request.account_id, "message": request.email_id}
     ):
         raise MailError("Reply source identity conflict")
+
+
+async def _read_context_state[**Args, Result](
+    operation: Callable[Args, Result], *args: Args.args, **kwargs: Args.kwargs
+) -> Result:
+    """Hold the request's capacity until its SQLite transaction really ends."""
+    work = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        while not work.done():
+            try:
+                await asyncio.wait((work,))
+            except asyncio.CancelledError:
+                continue
+        if not work.cancelled() and isinstance(
+            error := work.exception(), Exception
+        ):
+            logger.warning(
+                "utils.email.context_store_failed_after_cancellation",
+                error_type=type(error).__name__,
+            )
+        raise
 
 
 def _context_selection(
@@ -1416,7 +1439,7 @@ class MailService:
         reply_sender: str | None = None,
     ) -> dict[str, JsonValue]:
         """Bounds evidence before it enters a durable pipeline payload or a model prompt."""
-        thread = await asyncio.to_thread(
+        thread = await _read_context_state(
             self.store.thread, actor, account, message_id
         )
         selected, partial = _context_selection(
@@ -1428,7 +1451,7 @@ class MailService:
         if partial:
             warnings.append("partial_thread")
         for key in selected:
-            message = await asyncio.to_thread(
+            message = await _read_context_state(
                 self.store.message, actor, account, key
             )
             # Thread headers are sender-controlled and cannot authorize disclosure.
@@ -1442,8 +1465,13 @@ class MailService:
                     if remaining == 0:
                         warnings.append("context_truncated")
                         break
-                    evidence = await self.attachment_text(
-                        actor, account, key, index
+                    evidence = await self._attachment_excerpt(
+                        actor,
+                        account,
+                        key,
+                        index,
+                        message.attachments[index],
+                        0,
                     )
                     value = evidence.get("text")
                     if isinstance(value, str):
@@ -1468,7 +1496,9 @@ class MailService:
                     and len(attachments) < len(message.attachments),
                 }
             )
-        await asyncio.to_thread(self.store.connection, actor, account, "read")
+        await _read_context_state(
+            self.store.require_account_right, actor, account, "read"
+        )
         snapshot: dict[str, JsonValue] = {
             "account_id": account,
             "email_id": message_id,
@@ -1510,12 +1540,33 @@ class MailService:
         offset: int = 0,
     ) -> dict[str, JsonValue]:
         """Reads only authorized evidence; parsing never publishes or embeds mailbox content."""
-        message = await asyncio.to_thread(
+        message = await _read_context_state(
             self.store.message, actor, account, message_id
         )
         if not 0 <= index < len(message.attachments):
             raise MailError("Attachment unavailable")
-        attachment = message.attachments[index]
+        return await self._attachment_excerpt(
+            actor,
+            account,
+            message_id,
+            index,
+            message.attachments[index],
+            offset,
+        )
+
+    async def _attachment_excerpt(
+        self,
+        actor: Principal,
+        account: str,
+        message_id: str,
+        index: int,
+        attachment: Attachment,
+        offset: int,
+    ) -> dict[str, JsonValue]:
+        # Use the same authorized message version that supplied the snapshot body.
+        await _read_context_state(
+            self.store.require_account_right, actor, account, "read"
+        )
         content = base64.b64decode(attachment.content, validate=True)
         warnings: list[JsonValue] = []
         if attachment.content_type in {"text/plain", "text/csv"}:
@@ -1556,7 +1607,9 @@ class MailService:
         else:
             text = ""
             warnings = ["unsupported_format"]
-        await asyncio.to_thread(self.store.connection, actor, account, "read")
+        await _read_context_state(
+            self.store.require_account_right, actor, account, "read"
+        )
         end = min(offset + 16384, len(text))
         return {
             "name": attachment.name,
