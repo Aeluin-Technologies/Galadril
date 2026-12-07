@@ -124,6 +124,10 @@ This recovery applies to forwarding, filters and metadata routes issued from
 attested ingress records. Recovery requires the Gateway confirmation in the
 staged candidate. An unconfirmed transfer retains its original hold.
 
+After Kafka confirms the protected write, the worker can retry a lost Gateway
+completion reply once. The same live owner retains the exact signed receipt for
+60 seconds after settlement. Staging still requires the active PostgreSQL fence.
+
 The `runtime` object declares `mode`, the absolute `program` path,
 `args`, an explicit `environment` map, `capacity`, `tenant_capacity`,
 `worker_limit`, `queue_capacity`, `idle_seconds`, `lifecycle_seconds` and
