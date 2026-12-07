@@ -4,11 +4,10 @@
 //! Start the pinned `redpanda` service from
 //! `tests/e2e/environment/compose.yaml` with the existing E2E fixture
 //! environment and without topic provisioning.
-//! Set `VISION_TEST_KAFKA_BROKERS=127.0.0.1:19092` and pass
-//! `kafka_releases_fresh_gol_outputs_before_acknowledging_inference --ignored`
-//! to the `galadril-vision` library test binary. This test provisions its own
-//! topics and requires fresh broker state for each run. Its Gateway, ledger
-//! and read-only CPU inference are the in-process flow fixtures.
+//! Set `VISION_TEST_KAFKA_BROKERS=127.0.0.1:19092` and pass one test name
+//! with `--ignored` to the `galadril-vision` library test binary. Each test
+//! provisions its own topics and requires fresh broker state. The inference
+//! test uses in-process Gateway, ledger and read-only CPU inference fixtures.
 
 use std::net::SocketAddr;
 
@@ -19,6 +18,7 @@ use rdkafka::{ClientConfig, Message as _, Offset, TopicPartitionList};
 use tokio::time::{sleep, timeout};
 
 use super::*;
+use crate::admission::AdmissionError;
 use crate::kafka::{
     BrokerError, BrokerTarget, CommandDelivery, KafkaPublisher, VisionKafka,
 };
@@ -94,6 +94,40 @@ async fn kafka_releases_fresh_gol_outputs_before_acknowledging_inference()
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh loopback Redpanda fixture configured by VISION_TEST_KAFKA_BROKERS"]
+async fn kafka_rejects_command_with_mismatched_tenant_scope()
+-> Result<(), TestError> {
+    let broker = IsolatedKafka::connect().await?;
+    let template =
+        command().map_err(|error| io::Error::other(error.to_string()))?;
+    let scope = PublicationId::new(
+        "other-tenant",
+        template.identity().pipeline_id(),
+        template.identity().revision_id(),
+    )?;
+    let producer = KafkaPublisher::connect(&broker.brokers)?;
+    producer
+        .publish_scoped(
+            &scope,
+            INPUT,
+            template.event_id(),
+            template.correlation_id(),
+            &template,
+        )
+        .await?;
+    let delivery =
+        timeout(BROKER_DEADLINE, broker.consumer.receive()).await??;
+
+    assert!(matches!(
+        delivery.decode(),
+        Err(BrokerError::Payload(AdmissionError::InvalidHeaders))
+    ));
+    assert_eq!(broker.committed_offset().await?, Offset::Invalid);
+    broker.assert_no_outputs().await?;
+    Ok(())
 }
 
 struct IsolatedKafka {
@@ -218,6 +252,27 @@ impl IsolatedKafka {
             .set("enable.auto.commit", "false")
             .set("enable.auto.offset.store", "false");
         config
+    }
+
+    async fn assert_no_outputs(&self) -> Result<(), TestError> {
+        let observer: BaseConsumer = self
+            .consumer_config(&format!("{}-outputs", self.group))
+            .create()?;
+        tokio::task::spawn_blocking(move || {
+            for target in
+                [BrokerTarget::Result, SUCCESSOR, BrokerTarget::Lineage]
+            {
+                let topic = target.topic();
+                let offsets = observer.fetch_watermarks(
+                    topic,
+                    PARTITION,
+                    BROKER_DEADLINE,
+                )?;
+                assert_eq!(offsets, (0, 0), "Unexpected output on {topic}");
+            }
+            Ok(())
+        })
+        .await?
     }
 
     async fn assert_outputs(
