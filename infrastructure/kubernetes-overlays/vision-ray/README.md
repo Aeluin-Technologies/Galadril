@@ -213,6 +213,23 @@ cluster-lifecycle cases passed. The local Docker socket was unavailable, so
 the isolated k3d fixture could not exercise the controller, operator, or
 network runtime. [KubeRay CRD][kuberay-crd], [Kubernetes OpenAPI][kubernetes-openapi].
 
+A separate disposable BuildBuddy run used the published source revision
+`0b68be24353fa22c9bcf2107ea5ced5cd6e923b1`. Its Linux 5.15 Firecracker guest
+provided cgroup v2 and 12.3 GiB of RAM. Docker recorded exit code 1 and
+`OOMKilled=false` for K3s v1.37.1. The kubelet reported that
+`/proc/sys/kernel/keys/root_maxkeys` and `root_maxbytes` were missing when
+starting its container manager. The job removed the container before Helm
+installation. [BuildBuddy invocation][kuberay-bootstrap], [Kubelet source][kubelet-kernel-tunables].
+
+Run the live qualification on a disposable Linux runner that exposes both
+kernel keyring sysctls and supports the node's cgroup and CNI requirements.
+Verify the API readiness endpoint and a schedulable Ready node before
+installing KubeRay. BuildBuddy's published Linux 5.15 guest configuration
+disables `CONFIG_KEYS`. Its published Linux 6.18 configuration enables it.
+Verify the kernel and sysctls on the assigned worker before using that runner
+for qualification. [BuildBuddy kernel support][buildbuddy-kernel-support],
+[Linux 5.15 config][buildbuddy-kernel-5-15], [Linux 6.18 config][buildbuddy-kernel-6-18].
+
 These commands validate configuration without starting a cluster. The
 previous combined OCI invocation exhausted the BuildBuddy command runner's
 disk while fetching the Linux arm64 Torch and CUDA closure. Build
@@ -288,3 +305,9 @@ deployment.
 [ray-amd64-build]: https://app.buildbuddy.io/invocation/59b45584-519f-4b22-a86b-690828cd0510
 [local-arm64-build]: https://app.buildbuddy.io/invocation/8507b869-c5a1-4e04-b3d9-a55d0e4d7b7e
 [ray-arm64-build]: https://app.buildbuddy.io/invocation/66096a35-b1d5-45c9-95b1-b6164da32f7a
+
+[kuberay-bootstrap]: https://app.buildbuddy.io/invocation/79d00f9d-e2d3-4192-94d6-4a54c0df818e
+[kubelet-kernel-tunables]: https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubelet/cm/container_manager_linux.go
+[buildbuddy-kernel-support]: https://github.com/buildbuddy-io/buildbuddy/issues/13523
+[buildbuddy-kernel-5-15]: https://github.com/buildbuddy-io/buildbuddy/blob/90aac2865273fa6a83068f2b42aa1b028a092cff/enterprise/vmsupport/kernel/microvm-kernel-x86_64-v5.15.config
+[buildbuddy-kernel-6-18]: https://github.com/buildbuddy-io/buildbuddy/blob/90aac2865273fa6a83068f2b42aa1b028a092cff/enterprise/vmsupport/kernel/microvm-kernel-x86_64-v6.18.config
