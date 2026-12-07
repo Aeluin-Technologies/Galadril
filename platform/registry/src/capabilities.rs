@@ -8,7 +8,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::mcp_capability::McpToolBinding;
-use crate::resource_capability::ResourceResolverBinding;
+use crate::resource_capability::{
+    ResourceResolverBinding, ResourceResolverSelection,
+};
 use crate::source_release::SourceRelease;
 
 const MAX_CATALOG_BYTES: usize = 256 * 1024;
@@ -320,6 +322,23 @@ impl ExecutableCapabilityCatalog {
         step: &Value,
     ) -> Option<&BTreeMap<String, ApprovedRelease>> {
         self.approvals.get(step.get("capability_id")?.as_str()?)
+    }
+
+    pub(crate) fn resource_resolver(
+        &self,
+        selection: &ResourceResolverSelection,
+    ) -> Result<&ResourceResolverBinding> {
+        let binding = self
+            .approvals
+            .get(&selection.capability_id)
+            .and_then(|versions| versions.get(&selection.capability_version))
+            .map(|release| &release.binding);
+        match binding {
+            Some(ExecutableBinding::ResourceResolver(resolver)) => {
+                Ok(resolver)
+            },
+            _ => anyhow::bail!("Resource resolver release is not approved"),
+        }
     }
 
     pub(crate) fn source_selection<'a>(

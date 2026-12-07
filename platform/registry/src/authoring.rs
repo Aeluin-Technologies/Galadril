@@ -222,6 +222,10 @@ pub fn validate_draft(definition: &Value) -> Result<()> {
     let mut ids = BTreeSet::new();
     for (nodes, key) in [(sources, "id"), (steps, "step")] {
         for node in nodes {
+            crate::resource_capability::check_resource_resolver_role(
+                node,
+                key == "step",
+            )?;
             let id = node
                 .get(key)
                 .and_then(Value::as_str)

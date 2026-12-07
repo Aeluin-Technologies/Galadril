@@ -266,6 +266,20 @@ message GolBinding {
   repeated string symbols = 6;
   int64 updated_at_ms = 7;
   string head_revision_id = 8;
+  // Only authenticated GetGolBinding sets this field for a deployed role.
+  PublishedResourceResolver resource_resolver = 9;
+}
+
+message PublishedResourceResolver {
+  string tenant_id = 1;
+  string pipeline_id = 2;
+  string pipeline_revision_id = 3;
+  string block_id = 4;
+  string capability_id = 5;
+  string capability_version = 6;
+  string activation_revision = 7;
+  string publication_sha256 = 8;
+  ResourceResolverBinding release = 9;
 }
 message PutBindingRequest {
   string tenant_id = 1;

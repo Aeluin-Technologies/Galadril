@@ -8,6 +8,7 @@ use crate::capabilities::{ExecutableCapabilityCatalog, SourcePins};
 use crate::capability_service::{
     CapabilityActivations, PipelineReleaseRetired,
 };
+use crate::resource_capability::RESOURCE_RESOLVER_FIELD;
 use crate::semantics::{
     PipelineBinding, validate_pipeline, validate_pipeline_structure,
 };
@@ -665,7 +666,8 @@ where
             .is_some_and(|steps| {
                 steps.iter().any(|step| {
                     step.get("capability_binding")
-                        .is_some_and(|binding| !binding.is_null())
+                        .is_some_and(|binding| !binding.is_null()) ||
+                        step.get(RESOURCE_RESOLVER_FIELD).is_some()
                 })
             });
         if validation != PipelineValidation::Draft &&
@@ -779,6 +781,13 @@ where
         }
         if validation == PipelineValidation::Release {
             self.check_active_gol_bindings(tenant, pins).await?;
+            self.check_published_resource_resolvers(
+                tenant,
+                state,
+                pipeline_id,
+                definition,
+            )
+            .await?;
         }
         Ok(())
     }

@@ -13,6 +13,7 @@ use crate::capabilities::{
     valid_capability_id, valid_capability_version,
 };
 use crate::domain::Registry;
+use crate::resource_capability::ResourceResolverSelection;
 use crate::storage::{RevisionStore, valid_tenant};
 
 const MAX_ACTIVATIONS: usize = 1024;
@@ -165,18 +166,21 @@ impl ExecutableCapabilityCatalog {
         linked: &BTreeMap<String, CapabilityActivations>,
         current: &CapabilityActivations,
     ) -> Result<()> {
-        let algorithms = definition
+        let steps = definition
             .get("pipeline")
             .and_then(Value::as_array)
             .into_iter()
-            .flatten()
-            .filter(|step| {
-                step.get("capability_binding")
-                    .is_some_and(|binding| !binding.is_null())
-            });
+            .flatten();
         // A retired epoch cannot mask another invalid binding in the graph.
         let mut retired = false;
-        for node in algorithms {
+        for node in steps {
+            let resource = ResourceResolverSelection::from_step(node)?;
+            let uses_algorithm = node
+                .get("capability_binding")
+                .is_some_and(|binding| !binding.is_null());
+            if !uses_algorithm && resource.is_none() {
+                continue;
+            }
             let origins = match node
                 .pointer("/origin/revision_id")
                 .and_then(Value::as_str)
@@ -186,7 +190,19 @@ impl ExecutableCapabilityCatalog {
                 )?,
                 None => pinned,
             };
-            retired |= self.release_retired(node, origins, current)?;
+            if uses_algorithm {
+                retired |=
+                    self.node_release_retired(node, origins, current)?;
+            }
+            if let Some(selected) = resource {
+                self.resource_resolver(&selected)?;
+                retired |= self.release_retired(
+                    &selected.capability_id,
+                    &selected.capability_version,
+                    origins,
+                    current,
+                )?;
+            }
         }
         for source in definition
             .get("sources")
@@ -195,7 +211,8 @@ impl ExecutableCapabilityCatalog {
             .flatten()
         {
             if self.source_selection(source)?.is_some() {
-                retired |= self.release_retired(source, pinned, current)?;
+                retired |=
+                    self.node_release_retired(source, pinned, current)?;
             }
         }
         if retired {
@@ -204,7 +221,7 @@ impl ExecutableCapabilityCatalog {
         Ok(())
     }
 
-    fn release_retired(
+    fn node_release_retired(
         &self,
         node: &Value,
         pinned: &CapabilityActivations,
@@ -218,30 +235,62 @@ impl ExecutableCapabilityCatalog {
             .get("capability_version")
             .and_then(Value::as_str)
             .context("Executable capability version is required")?;
+        self.release_retired(id, version, pinned, current)
+    }
+
+    fn release_retired(
+        &self,
+        id: &str,
+        version: &str,
+        pinned: &CapabilityActivations,
+        current: &CapabilityActivations,
+    ) -> Result<bool> {
+        let activation = self.matching_activation(id, version, current)?;
+        let origin = self.matching_activation(id, version, pinned)?;
+        ensure!(
+            origin.active,
+            "Published executable capability activation is invalid"
+        );
+        Ok(!activation.active || activation.revision != origin.revision)
+    }
+
+    fn matching_activation<'a>(
+        &self,
+        id: &str,
+        version: &str,
+        activations: &'a CapabilityActivations,
+    ) -> Result<&'a CapabilityActivation> {
         let approved = self
             .approvals
             .get(id)
             .and_then(|versions| versions.get(version))
             .context("Executable capability is not approved")?;
-        let activation = current
+        let activation = activations
             .get(id)
             .and_then(|versions| versions.get(version))
-            .context("Executable capability is inactive in this tenant")?;
+            .context("Executable capability activation is missing")?;
         ensure!(
             activation.binding.matches(approved),
             "Executable capability activation does not match the approved release"
         );
-        let origin = pinned
-            .get(id)
-            .and_then(|versions| versions.get(version))
-            .context(
-                "Published executable capability activation is missing",
-            )?;
+        Ok(activation)
+    }
+
+    pub(crate) fn resource_resolver_epoch(
+        &self,
+        selection: &ResourceResolverSelection,
+        pinned: &CapabilityActivations,
+    ) -> Result<Uuid> {
+        let activation = self.matching_activation(
+            &selection.capability_id,
+            &selection.capability_version,
+            pinned,
+        )?;
         ensure!(
-            origin.active && origin.binding.matches(approved),
-            "Published executable capability activation is invalid"
+            activation.active,
+            "Published resource resolver activation is invalid"
         );
-        Ok(!activation.active || activation.revision != origin.revision)
+        Ok(activation.revision)
     }
 }
 

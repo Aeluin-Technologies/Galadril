@@ -438,7 +438,7 @@ class ListGolOntologiesResponse(_message.Message):
     def __init__(self, ontologies: _Optional[_Iterable[_Union[GolSummary, _Mapping]]] = ...) -> None: ...
 
 class GolBinding(_message.Message):
-    __slots__ = ("pipeline_id", "block_id", "ontology_id", "generation", "source_revision", "symbols", "updated_at_ms", "head_revision_id")
+    __slots__ = ("pipeline_id", "block_id", "ontology_id", "generation", "source_revision", "symbols", "updated_at_ms", "head_revision_id", "resource_resolver")
     PIPELINE_ID_FIELD_NUMBER: _ClassVar[int]
     BLOCK_ID_FIELD_NUMBER: _ClassVar[int]
     ONTOLOGY_ID_FIELD_NUMBER: _ClassVar[int]
@@ -447,6 +447,7 @@ class GolBinding(_message.Message):
     SYMBOLS_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_MS_FIELD_NUMBER: _ClassVar[int]
     HEAD_REVISION_ID_FIELD_NUMBER: _ClassVar[int]
+    RESOURCE_RESOLVER_FIELD_NUMBER: _ClassVar[int]
     pipeline_id: str
     block_id: str
     ontology_id: str
@@ -455,7 +456,30 @@ class GolBinding(_message.Message):
     symbols: _containers.RepeatedScalarFieldContainer[str]
     updated_at_ms: int
     head_revision_id: str
-    def __init__(self, pipeline_id: _Optional[str] = ..., block_id: _Optional[str] = ..., ontology_id: _Optional[str] = ..., generation: _Optional[str] = ..., source_revision: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., updated_at_ms: _Optional[int] = ..., head_revision_id: _Optional[str] = ...) -> None: ...
+    resource_resolver: PublishedResourceResolver
+    def __init__(self, pipeline_id: _Optional[str] = ..., block_id: _Optional[str] = ..., ontology_id: _Optional[str] = ..., generation: _Optional[str] = ..., source_revision: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., updated_at_ms: _Optional[int] = ..., head_revision_id: _Optional[str] = ..., resource_resolver: _Optional[_Union[PublishedResourceResolver, _Mapping]] = ...) -> None: ...
+
+class PublishedResourceResolver(_message.Message):
+    __slots__ = ("tenant_id", "pipeline_id", "pipeline_revision_id", "block_id", "capability_id", "capability_version", "activation_revision", "publication_sha256", "release")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    PIPELINE_ID_FIELD_NUMBER: _ClassVar[int]
+    PIPELINE_REVISION_ID_FIELD_NUMBER: _ClassVar[int]
+    BLOCK_ID_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
+    ACTIVATION_REVISION_FIELD_NUMBER: _ClassVar[int]
+    PUBLICATION_SHA256_FIELD_NUMBER: _ClassVar[int]
+    RELEASE_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    pipeline_id: str
+    pipeline_revision_id: str
+    block_id: str
+    capability_id: str
+    capability_version: str
+    activation_revision: str
+    publication_sha256: str
+    release: ResourceResolverBinding
+    def __init__(self, tenant_id: _Optional[str] = ..., pipeline_id: _Optional[str] = ..., pipeline_revision_id: _Optional[str] = ..., block_id: _Optional[str] = ..., capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., activation_revision: _Optional[str] = ..., publication_sha256: _Optional[str] = ..., release: _Optional[_Union[ResourceResolverBinding, _Mapping]] = ...) -> None: ...
 
 class PutBindingRequest(_message.Message):
     __slots__ = ("tenant_id", "binding", "expected_revision_id")

@@ -403,6 +403,30 @@ pub struct GolBinding {
     pub updated_at_ms: i64,
     #[prost(string, tag = "8")]
     pub head_revision_id: ::prost::alloc::string::String,
+    /// Only authenticated GetGolBinding sets this field for a deployed role.
+    #[prost(message, optional, tag = "9")]
+    pub resource_resolver: ::core::option::Option<PublishedResourceResolver>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PublishedResourceResolver {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub pipeline_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub pipeline_revision_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub block_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "5")]
+    pub capability_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "6")]
+    pub capability_version: ::prost::alloc::string::String,
+    #[prost(string, tag = "7")]
+    pub activation_revision: ::prost::alloc::string::String,
+    #[prost(string, tag = "8")]
+    pub publication_sha256: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "9")]
+    pub release: ::core::option::Option<ResourceResolverBinding>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PutBindingRequest {

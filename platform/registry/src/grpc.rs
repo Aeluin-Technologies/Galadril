@@ -752,6 +752,11 @@ where
         let binding = request.binding.ok_or_else(|| {
             Status::invalid_argument("GOL binding is required")
         })?;
+        if binding.resource_resolver.is_some() {
+            return Err(Status::invalid_argument(
+                "Resource resolver approval is a runtime projection",
+            ));
+        }
         let input = GolBindingRecord {
             pipeline_id: binding.pipeline_id,
             block_id: binding.block_id,
@@ -810,9 +815,9 @@ where
         request: Request<proto::GetGolBindingRequest>,
     ) -> Result<Response<proto::GolBinding>, Status> {
         let request = self.checked_gateway_request(request)?;
-        let binding = self
+        let runtime = self
             .registry
-            .gol_binding(
+            .runtime_gol_binding(
                 &request.tenant_id,
                 &request.pipeline_id,
                 &request.pipeline_revision_id,
@@ -820,10 +825,25 @@ where
             )
             .await
             .map_err(domain_status)?;
-        Ok(Response::new(binding_message(
-            binding,
-            &request.pipeline_revision_id,
-        )))
+        let mut response =
+            binding_message(runtime.binding, &request.pipeline_revision_id);
+        if let Some(resolver) = runtime.resource_resolver {
+            response.resource_resolver =
+                Some(proto::PublishedResourceResolver {
+                    tenant_id: request.tenant_id,
+                    pipeline_id: request.pipeline_id,
+                    pipeline_revision_id: request.pipeline_revision_id,
+                    block_id: request.block_id,
+                    capability_id: resolver.selected.capability_id,
+                    capability_version: resolver.selected.capability_version,
+                    activation_revision: resolver
+                        .activation_revision
+                        .to_string(),
+                    publication_sha256: resolver.publication_sha256,
+                    release: Some(resource_resolver_message(resolver.release)),
+                });
+        }
+        Ok(Response::new(response))
     }
 }
 
@@ -899,6 +919,7 @@ fn binding_message(
         symbols: binding.symbols,
         updated_at_ms: binding.updated_at_ms,
         head_revision_id: revision.into(),
+        resource_resolver: None,
     }
 }
 
@@ -1012,14 +1033,9 @@ fn capability_message(
                     })
                 },
                 ExecutableBinding::ResourceResolver(binding) => {
-                    Binding::ResourceResolver(proto::ResourceResolverBinding {
-                        artifact_sha256: binding.artifact_sha256.clone(),
-                        workload_alias: binding.workload_alias.clone(),
-                        transfer_symbol: binding.transfer_symbol.clone(),
-                        projection_version: u32::from(
-                            binding.projection_version,
-                        ),
-                    })
+                    Binding::ResourceResolver(resource_resolver_message(
+                        binding,
+                    ))
                 },
             };
             Ok::<_, Status>(proto::ExecutableCapabilityRelease {
@@ -1039,6 +1055,17 @@ fn capability_message(
             .revision
             .map(|revision| revision.to_string()),
     })
+}
+
+fn resource_resolver_message(
+    binding: &crate::resource_capability::ResourceResolverBinding,
+) -> proto::ResourceResolverBinding {
+    proto::ResourceResolverBinding {
+        artifact_sha256: binding.artifact_sha256.clone(),
+        workload_alias: binding.workload_alias.clone(),
+        transfer_symbol: binding.transfer_symbol.clone(),
+        projection_version: u32::from(binding.projection_version),
+    }
 }
 
 fn json_from_bytes(payload: &[u8]) -> Result<Value, Status> {

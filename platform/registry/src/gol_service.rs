@@ -11,6 +11,7 @@ use galadril_ontology::archive::remote::{
 use galadril_ontology::archive::{
     ArchiveError, CompiledArchive, compile_archive,
 };
+use galadril_ontology::authorization::{Operation, Route};
 use galadril_ontology::semantic::Environment;
 use galadril_ontology::syntax::{Declaration, ImportKind, parse_source};
 use galadril_ontology::{
@@ -20,15 +21,31 @@ use moka::future::Cache;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::domain::{Registry, validate_identity};
 use crate::gol::{
     GolAuthorityConfig, GolDiagnostic, GolFile, analyze_files, validate_files,
 };
+use crate::resource_capability::{
+    ResourceResolverBinding, ResourceResolverSelection,
+};
 use crate::state::{GolBindingRecord, GolSourceRecord, TenantState};
 use crate::storage::{RevisionStore, valid_revision};
 
 const MAX_GOL_DEPENDENCIES: usize = 31;
+
+pub(crate) struct RuntimeResourceResolver<'a> {
+    pub(crate) selected: ResourceResolverSelection,
+    pub(crate) release: &'a ResourceResolverBinding,
+    pub(crate) activation_revision: Uuid,
+    pub(crate) publication_sha256: String,
+}
+
+pub(crate) struct RuntimeGolBinding<'a> {
+    pub(crate) binding: GolBindingRecord,
+    pub(crate) resource_resolver: Option<RuntimeResourceResolver<'a>>,
+}
 
 /// Trusted artifact dependencies, separate from authored source payloads.
 /// Cloning copies the deployment approvals and external type descriptors.
@@ -1463,6 +1480,84 @@ impl<S: RevisionStore> Registry<S> {
         Ok(())
     }
 
+    pub(crate) async fn check_published_resource_resolvers(
+        &self,
+        tenant: &str,
+        state: &TenantState,
+        pipeline: &str,
+        definition: &Value,
+    ) -> Result<()> {
+        for step in definition
+            .get("pipeline")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(selected) = ResourceResolverSelection::from_step(step)?
+            {
+                let block = step
+                    .get("step")
+                    .and_then(Value::as_str)
+                    .context("Resource resolver block identity unavailable")?;
+                let binding = state.bindings.get(&TenantState::binding_key(pipeline, block))
+                    .context("Resource resolver requires an exact GOL block binding")?;
+                let release = self
+                    .executable_capabilities
+                    .resource_resolver(&selected)?;
+                self.check_resource_resolver_transfer(
+                    tenant, binding, release,
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn check_resource_resolver_transfer(
+        &self,
+        tenant: &str,
+        binding: &GolBindingRecord,
+        release: &ResourceResolverBinding,
+    ) -> Result<()> {
+        ensure!(
+            binding.symbols.contains(&release.transfer_symbol),
+            "Resource resolver transfer symbol is outside the block binding"
+        );
+        let config = self
+            .gol
+            .as_ref()
+            .context("approved GOL publication configuration unavailable")?;
+        let archive = config
+            .store(tenant, &binding.ontology_id)
+            .await?
+            .open_generation(binding.generation.parse()?)
+            .await
+            .context("Resource resolver GOL generation unavailable")?;
+        let provenance = archive
+            .provenance()
+            .context("Resource resolver GOL provenance unavailable")?;
+        ensure!(
+            provenance.source_revision.as_ref() == binding.source_revision,
+            "Resource resolver GOL source revision mismatch"
+        );
+        let target = provenance.candidates.iter()
+            .find(|candidate| symbol_key(candidate) == release.transfer_symbol)
+            .context("Resource resolver transfer symbol is unavailable in the pinned archive")?;
+        let route = Route::new(target.clone(), Operation::Transfer);
+        let requirements = archive
+            .requirements(&route)
+            .await
+            .context("Resource resolver requires a compiled Transfer route")?;
+        ensure!(
+            requirements.get(&route).is_some_and(|descriptor| descriptor
+                .local_permissions()
+                .len() >
+                0),
+            "Resource resolver requires explicit compiled Transfer permissions"
+        );
+        Ok(())
+    }
+
     /// Atomically stores the selected immutable generation with pipeline
     /// state.
     ///
@@ -1560,6 +1655,19 @@ impl<S: RevisionStore> Registry<S> {
         revision: &str,
         block: &str,
     ) -> Result<GolBindingRecord> {
+        Ok(self
+            .runtime_gol_binding(tenant, pipeline, revision, block)
+            .await?
+            .binding)
+    }
+
+    pub(crate) async fn runtime_gol_binding(
+        &self,
+        tenant: &str,
+        pipeline: &str,
+        revision: &str,
+        block: &str,
+    ) -> Result<RuntimeGolBinding<'_>> {
         let compiled =
             self.runtime_pipeline(tenant, pipeline, revision).await?;
         let step = compiled
@@ -1589,11 +1697,39 @@ impl<S: RevisionStore> Registry<S> {
             },
         };
         let mut snapshot = self.store.load(tenant, Some(revision)).await?;
-        snapshot
+        let binding = snapshot
             .state
             .bindings
             .remove(&TenantState::binding_key(pipeline, block))
-            .context("GOL binding unavailable")
+            .context("GOL binding unavailable")?;
+        let resource_resolver = if let Some(selected) =
+            ResourceResolverSelection::from_step(step)?
+        {
+            let release =
+                self.executable_capabilities.resource_resolver(&selected)?;
+            let activation_revision =
+                self.executable_capabilities.resource_resolver_epoch(
+                    &selected,
+                    &snapshot.state.capability_activations,
+                )?;
+            self.check_resource_resolver_transfer(tenant, &binding, release)
+                .await?;
+            Some(RuntimeResourceResolver {
+                selected,
+                release,
+                activation_revision,
+                publication_sha256: format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&compiled.definition)?)
+                ),
+            })
+        } else {
+            None
+        };
+        Ok(RuntimeGolBinding {
+            binding,
+            resource_resolver,
+        })
     }
 }
 
