@@ -803,6 +803,9 @@ class ComposeEnvironment:
                         ]
             override_path = root / "vision-cpu-compose.json"
             override_path.write_text(json.dumps(compose), encoding="utf-8")
+            services = settings.services
+            if settings.cpu_command_topic and settings.native is not None:
+                services += ("vision-authz-relay",)
             started = monotonic()
             await _run(
                 (
@@ -811,7 +814,7 @@ class ComposeEnvironment:
                     str(override_path),
                     "up",
                     "--detach",
-                    *settings.services,
+                    *services,
                 ),
                 environment=self._environment,
             )

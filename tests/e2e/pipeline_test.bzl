@@ -98,3 +98,48 @@ def vision_cpu_e2e_tests():
                     "@pip//psycopg",
                 ],
             )
+
+def vision_kafka_smoke_tests():
+    """Verify one authorized observation and one durable sink in each runtime."""
+    oci_load(
+        name = "load_vision_authz_relay",
+        image = select({
+            "@platforms//cpu:arm64": "//platform/vision/src/galadril_vision/connectors/authz:relay_arm64",
+            "@platforms//cpu:x86_64": "//platform/vision/src/galadril_vision/connectors/authz:relay_amd64",
+            "//conditions:default": "//platform/vision/src/galadril_vision/connectors/authz:relay_amd64",
+        }),
+        repo_tags = ["local/galadril-vision-authz-relay:e2e"],
+    )
+
+    for mode, extras in [
+        ("python", []),
+        ("rust-local", ["vision_native_ingress", "vision_native_local", "vision_authz_relay"]),
+        ("rust-ray-managed", ["vision_native_ingress", "vision_native_ray_cpu", "vision_authz_relay"]),
+    ]:
+        pipeline_e2e_test(
+            name = "vision_kafka_smoke_" + mode.replace("-", "_"),
+            src = "test_vision_kafka_smoke.py",
+            vision = True,
+            extra_images = extras,
+            data = ["//tests/e2e/fixtures:vision_kafka_siglip2.py"] + (
+                ["//platform/vision/rust:sql/ray_runtime_journal.sql"] if mode == "rust-ray-managed" else []
+            ),
+            environment = {
+                "GALADRIL_E2E_VISION_CPU_MODE": mode,
+                "GALADRIL_E2E_VISION_SIGLIP": "1",
+            },
+            tags = ["manual"],
+            deps = [
+                ":e2e_assertions",
+                ":e2e_clients",
+                ":empirical_data_support",
+                ":gateway_scenario",
+                ":pipeline_publication",
+                ":vision_cpu_fixture",
+                ":vision_kafka_artifacts",
+                ":vision_kafka_input",
+                "//platform/pipeline/src/galadril_pipeline",
+                "@pip//psycopg",
+                "@pip//pydantic",
+            ],
+        )

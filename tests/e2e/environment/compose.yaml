@@ -561,6 +561,23 @@ services:
     extends:
       service: vision
 
+  vision-authz-relay:
+    image: local/galadril-vision-authz-relay:e2e
+    pull_policy: never
+    command: ["--config", "/e2e/connectors.yaml"]
+    volumes:
+      - type: volume
+        source: e2e-application
+        target: /e2e
+        read_only: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      spicedb:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+
   api-proxy:
     extends:
       file: ../../../infrastructure/docker/proxy.yaml

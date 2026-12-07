@@ -61,6 +61,7 @@ from galadril_pipeline.events import (
 )
 from galadril_registry_api import registry_pb2
 from google.protobuf.message import Message
+from psycopg import sql
 from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 
 from infrastructure.envoy.testing import identity_files
@@ -575,6 +576,35 @@ async def _fetch_probe_rows(
 ) -> Sequence[tuple[object, ...]]:
     """Treat driver values as opaque until the query's result is checked."""
     return await cursor.fetchall()
+
+
+async def prepare_ray_journal(
+    *, database: str, owner: str, password: str, schema: bytes
+) -> None:
+    """Install the isolated controller-only Ray journal for a Vision test."""
+    async with await psycopg.AsyncConnection.connect(
+        POSTGRES_DSN, autocommit=True
+    ) as host:
+        await host.execute(
+            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                sql.Identifier(owner), sql.Literal(password)
+            )
+        )
+        await host.execute(
+            sql.SQL("CREATE DATABASE {} OWNER {}").format(
+                sql.Identifier(database), sql.Identifier(owner)
+            )
+        )
+        await host.execute(
+            sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(
+                sql.Identifier(database)
+            )
+        )
+
+    async with await psycopg.AsyncConnection.connect(
+        POSTGRES_DSN, user=owner, password=password, dbname=database
+    ) as connection:
+        await connection.execute(schema, prepare=False)
 
 
 async def read_pipeline_state() -> DerivedPipelineState | None:
@@ -1327,7 +1357,7 @@ def _observe_cpu_notification(
 
 
 def _consume_cpu_result(
-    offset: int, pipeline: str, source_key: str, stopped: Event
+    offset: int, pipeline: str, source_key: str, step: str, stopped: Event
 ) -> tuple[int, StepResult]:
     consumer = Consumer(
         {
@@ -1359,14 +1389,14 @@ def _consume_cpu_result(
             if (
                 result.tenant_id != TENANT_ID
                 or result.pipeline != pipeline
-                or result.step != "infer"
+                or result.step != step
             ):
                 raise PipelineExecutionError(
                     "Unexpected CPU fixture publication"
                 )
             return position + 1, result
         error = PipelineExecutionError(
-            "CPU fixture did not publish its inference result"
+            f"CPU fixture did not publish its {step} result"
         )
         if not stopped.is_set():
             offsets = cpu_topic_offsets(consumer)
@@ -1389,12 +1419,12 @@ def _consume_cpu_result(
 
 
 async def consume_cpu_result(
-    offset: int, pipeline: str, source_key: str
+    offset: int, pipeline: str, source_key: str, *, step: str = "infer"
 ) -> tuple[int, StepResult]:
     """Starts at the exact next offset without waiting for a group rebalance."""
     return await _run_kafka_consumer(
         lambda stopped: _consume_cpu_result(
-            offset, pipeline, source_key, stopped
+            offset, pipeline, source_key, step, stopped
         )
     )
 

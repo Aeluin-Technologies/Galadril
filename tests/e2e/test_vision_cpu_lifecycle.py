@@ -25,6 +25,7 @@ from clients import (
     TENANT_ID,
     consume_cpu_result,
     consume_lineage,
+    prepare_ray_journal,
     read_tempo_trace,
     vision_runtime_ready,
 )
@@ -35,10 +36,8 @@ from galadril_pipeline.telemetry_contract import SPAN_VISION_STEP_EXECUTE
 from gateway_scenario import GatewayScenario, gateway_scenario
 from pipeline_ingestion import upload_fixture_text
 from pipeline_publication import publish_fixture_pipeline
-from psycopg import sql
 from vision_cpu_fixture import (
     VISION_CPU_GROUPS,
-    RayJournalFixture,
     VisionCpuMode,
     cpu_pipeline_fixture,
     vision_cpu_configuration,
@@ -52,38 +51,6 @@ from vision_cpu_load import (
 pytestmark = pytest.mark.anyio
 _WARMUP = 4
 _MEASURED = 32
-
-
-async def _prepare_ray_database(journal: RayJournalFixture) -> None:
-    schema = runfile(
-        "platform/vision/rust/sql/ray_runtime_journal.sql"
-    ).read_bytes()
-    async with await psycopg.AsyncConnection.connect(
-        POSTGRES_DSN, autocommit=True
-    ) as host:
-        await host.execute(
-            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
-                sql.Identifier(journal.owner), sql.Literal(journal.password)
-            )
-        )
-        await host.execute(
-            sql.SQL("CREATE DATABASE {} OWNER {}").format(
-                sql.Identifier(journal.database), sql.Identifier(journal.owner)
-            )
-        )
-        await host.execute(
-            sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(
-                sql.Identifier(journal.database)
-            )
-        )
-
-    async with await psycopg.AsyncConnection.connect(
-        POSTGRES_DSN,
-        user=journal.owner,
-        password=journal.password,
-        dbname=journal.database,
-    ) as owner:
-        await owner.execute(schema, prepare=False)
 
 
 @pytest.fixture
@@ -217,8 +184,15 @@ async def test_cpu_vision_published_inference() -> None:
             publication.revision,
             execution_slots=slots,
         )
-        if settings.ray_journal is not None:
-            await _prepare_ray_database(settings.ray_journal)
+        if (journal := settings.ray_journal) is not None:
+            await prepare_ray_journal(
+                database=journal.database,
+                owner=journal.owner,
+                password=journal.password,
+                schema=runfile(
+                    "platform/vision/rust/sql/ray_runtime_journal.sql"
+                ).read_bytes(),
+            )
         started = await scenario.environment.start_cpu_vision(settings)
         await eventually(
             lambda: vision_runtime_ready(VISION_CPU_GROUPS),
