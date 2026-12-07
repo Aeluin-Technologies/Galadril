@@ -1,6 +1,7 @@
 # gazelle:ignore
 # gazelle:exclude fixtures
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
 py_library(
     name = "json_assertions",
@@ -109,6 +110,21 @@ py_test(
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
         "//plugins:galadril_plugins",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "proposal_image_test",
+    srcs = ["test_proposal_image.py"],
+    main = "test_proposal_image.py",
+    data = ["//plugins:load_proposal_linux", "//plugins:proposal_linux"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    legacy_create_init = False,
+    tags = ["exclusive-if-local", "integration", "manual", "no-cache", "no-sandbox", "requires-docker"],
+    timeout = "long",
+    deps = [
         "@pip//pydantic",
         "@pip//pytest",
     ],

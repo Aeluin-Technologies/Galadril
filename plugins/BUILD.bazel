@@ -3,7 +3,7 @@
 load("@rules_python//python:defs.bzl", "py_library", native_py_binary = "py_binary")
 load("@aspect_rules_py//py:defs.bzl", "py_binary", "py_image_layer")
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
-load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_push")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_load", "oci_push")
 
 py_library(
     name = "galadril_plugins",
@@ -49,6 +49,68 @@ native_py_binary(
     precompile = "disabled",
     visibility = ["//visibility:public"],
     deps = [":proposal_worker_lib"],
+)
+
+# Files reachable by the isolated proposals. Legacy mailbox and service
+# adapters stay in the separate service bundle.
+py_library(
+    name = "proposal_image_lib",
+    srcs = [
+        "src/galadril_plugins/__init__.py",
+        "src/galadril_plugins/law/dossier.py",
+        "src/galadril_plugins/ontologies.py",
+        "src/galadril_plugins/registry.py",
+        "src/galadril_plugins/utils/models.py",
+        "src/galadril_plugins/utils/observations.py",
+        "src/galadril_plugins/validation.py",
+    ],
+    data = [
+        "src/galadril_plugins/law/plugin.json",
+        "src/galadril_plugins/utils/plugin.json",
+    ],
+    imports = ["src"],
+    precompile = "disabled",
+    deps = [
+        "//platform/mcp:galadril_mcp_core",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "@pip//jsonschema",
+        "@pip//opentelemetry_api",
+        "@pip//pydantic",
+        "@pip//structlog",
+    ],
+)
+
+py_binary(
+    name = "proposal_container_worker",
+    srcs = ["src/galadril_plugins/proposal_worker.py"],
+    main = "src/galadril_plugins/proposal_worker.py",
+    deps = [
+        ":proposal_image_lib",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
+        "@pip//pydantic",
+    ],
+)
+
+py_image_layer(name = "proposal_layers", binary = ":proposal_container_worker")
+
+oci_image(
+    name = "proposal_linux",
+    base = "@bristroless_python",
+    entrypoint = ["/app"],
+    env = {"PYTHONPATH": "/site-packages", "PYTHONDONTWRITEBYTECODE": "1"},
+    tars = [":proposal_layers"],
+    user = "65532:65532",
+    visibility = ["//plugins/tests:__pkg__"],
+)
+
+oci_load(
+    name = "load_proposal_linux",
+    image = ":proposal_linux",
+    repo_tags = ["local/galadril-proposal:qualification"],
+    testonly = True,
+    visibility = ["//plugins/tests:__pkg__"],
 )
 
 py_binary(
