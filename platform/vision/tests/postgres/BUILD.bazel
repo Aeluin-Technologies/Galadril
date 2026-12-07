@@ -94,3 +94,24 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "test_identity_ownership",
+    size = "large",
+    srcs = ["test_identity_ownership.py"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    legacy_create_init = False,
+    tags = [
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        "//platform/vision/src/galadril_vision/connectors/postgres",
+        "@pip//anyio",  # keep: pytest plugin loaded at runtime
+        "@pip//psycopg",
+        "@pip//pytest",
+        "@pip//testcontainers",
+    ],
+)

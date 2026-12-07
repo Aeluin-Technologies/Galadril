@@ -47,6 +47,7 @@ from galadril_vision.identity.licorne import LicorneActorRuntime
 
 if TYPE_CHECKING:
     from galadril_vision.connectors.postgres.fence import ExecutionFence
+    from galadril_vision.connectors.postgres.vector import IdentityWork
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
@@ -136,13 +137,15 @@ class BuiltinStepAdapter:
         *,
         execution_fence: ExecutionFence | None = None,
     ) -> dict[str, JsonValue]:
-        """Run an admitted step, with the Rust fence for native sink writes."""
+        """Run an admitted step, with the Rust fence for durable native writes."""
         config = self._config
         match step.type:
             case StepType.INFERENCE:
                 return await self._process_inference(command, step, config)
             case StepType.RESOLVE:
-                return await self._process_resolve(command, step, config)
+                return await self._process_resolve(
+                    command, step, config, execution_fence
+                )
             case StepType.SINK:
                 return await self._process_sink(
                     command, step, config, execution_fence
@@ -322,6 +325,7 @@ class BuiltinStepAdapter:
         command: PipelineCommand,
         step: PipelineStep,
         config: VisionConfig,
+        execution_fence: ExecutionFence | None,
     ) -> dict[str, JsonValue]:
         """Resolves a single inference result using the actor-local vector pool."""
         record = _required_object(command.payload, "record")
@@ -336,24 +340,38 @@ class BuiltinStepAdapter:
 
         if identity_config.enabled and self._identity_state.runtime is None:
             self._identity_state.runtime = LicorneActorRuntime(identity_config)
-        resolved = await resolve_entities_batch(
-            state=self._postgres_state,
-            postgres_config=config.postgres,
-            inference_results=[inference],
-            tenant_ids=[command.tenant_id],
-            modality=str(params.get("modality") or "data"),
-            threshold=identity_config.vector_similarity_midpoint
-            if threshold is None
-            else float(threshold),
-            resolver=self._identity_state.runtime
-            if identity_config.enabled
-            else None,
-            records=[record],
-            candidate_top_k=int(
-                params.get("candidate_top_k") or identity_config.candidate_top_k
-            ),
+
+        async def resolve(
+            identity_work: IdentityWork | None,
+        ) -> dict[str, JsonValue]:
+            resolved = await resolve_entities_batch(
+                state=self._postgres_state,
+                postgres_config=config.postgres,
+                inference_results=[inference],
+                tenant_ids=[command.tenant_id],
+                modality=str(params.get("modality") or "data"),
+                threshold=identity_config.vector_similarity_midpoint
+                if threshold is None
+                else float(threshold),
+                resolver=self._identity_state.runtime
+                if identity_config.enabled
+                else None,
+                records=[record],
+                identity_work=identity_work,
+                candidate_top_k=int(
+                    params.get("candidate_top_k")
+                    or identity_config.candidate_top_k
+                ),
+            )
+            return _json_object({"record": record, "data": resolved[0]})
+
+        if execution_fence is None or not identity_config.enabled:
+            return await resolve(None)
+
+        _, vector_store, _ = await get_pg_stores(
+            config.postgres, self._postgres_state
         )
-        return _json_object({"record": record, "data": resolved[0]})
+        return await vector_store.run_identity_work(execution_fence, resolve)
 
     async def _process_sink(
         self,

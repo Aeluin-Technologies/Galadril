@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from itertools import repeat
 from typing import (
     TYPE_CHECKING,
@@ -73,6 +75,7 @@ from galadril_vision.identity.contracts import (
 
 if TYPE_CHECKING:
     from galadril_vision.connectors.postgres.fence import ExecutionFence
+    from galadril_vision.connectors.postgres.vector import IdentityWork
 
 logger = get_logger(__name__)
 _GOL_VALUE = TypeAdapter(dict[str, JsonValue])
@@ -170,10 +173,12 @@ async def _resolve_and_confirm_identity(
     top_k: int,
     timeout_seconds: float,
     request_for: Callable[[Sequence[IdentityCandidate]], ResolutionRequest],
+    identity_work: IdentityWork | None,
 ) -> ResolutionDecision:
     """Resolve outside the lock and publish only against a confirmed snapshot.
 
-    The tenant transaction covers confirmation and prototype publication.
+    The owned transaction also includes discovery and scientific execution.
+    The modality lock covers confirmation and prototype publication.
     The resolver can be called again when the catalogue changes before the lock
     was acquired, so inference must have no durable side effects.
 
@@ -189,6 +194,9 @@ async def _resolve_and_confirm_identity(
                     modality=modality,
                     tenant_id=tenant_id,
                     top_k=top_k,
+                    connection=identity_work.connection
+                    if identity_work
+                    else None,
                 ),
                 timeout=timeout_seconds,
             )
@@ -208,9 +216,17 @@ async def _resolve_and_confirm_identity(
         request = request_for(snapshot.candidates)
         decision = await resolver.resolve(request)
 
-        async with vector_store.resolution_transaction(
-            tenant_id, modality
-        ) as connection:
+        confirmation = (
+            vector_store.resolution_transaction(tenant_id, modality)
+            if identity_work is None
+            else nullcontext(identity_work.connection)
+        )
+        async with confirmation as connection:
+            if identity_work is not None:
+                await vector_store.lock_resolution_catalogue(
+                    connection, tenant_id, modality
+                )
+
             if not await vector_store.confirm_resolution_candidates(
                 connection, tenant_id, modality, snapshot
             ):
@@ -224,7 +240,12 @@ async def _resolve_and_confirm_identity(
                     for candidate in snapshot.candidates
                 )
             ):
-                await vector_store.store_identity_prototype_on_connection(
+                publish = vector_store.store_identity_prototype_on_connection
+                if identity_work is not None:
+                    publish = partial(
+                        publish, effects=identity_work.prototype_effects
+                    )
+                await publish(
                     connection,
                     tenant_id=tenant_id,
                     modality=modality,
@@ -259,6 +280,7 @@ async def _resolve_item(
     resolver: IdentityResolver | None,
     threshold: float,
     candidate_top_k: int,
+    identity_work: IdentityWork | None,
 ) -> None:
     """Resolve one worker-owned envelope and attach the decision for the sink."""
     item, tenant_id_val, modality_key, record, ordinal = pending
@@ -309,6 +331,7 @@ async def _resolve_item(
             top_k=candidate_top_k,
             timeout_seconds=vector_search_timeout_seconds(postgres_config),
             request_for=request_for,
+            identity_work=identity_work,
         )
     else:
         try:
@@ -389,6 +412,7 @@ async def resolve_entities_batch(
     resolver: IdentityResolver | None = None,
     records: Sequence[Mapping[str, object]] | None = None,
     candidate_top_k: int = 8,
+    identity_work: IdentityWork | None = None,
 ) -> list[list[dict[str, object]]]:
     """Resolve inference results against their admitted tenant and evidence.
 
@@ -402,6 +426,7 @@ async def resolve_entities_batch(
         resolver: Native identity resolver when enabled for the pipeline.
         records: Optional read-only source evidence aligned with the results.
         candidate_top_k: Maximum candidates retained per model result.
+        identity_work: Transaction exclusively owned by an admitted Rust claim.
 
     Returns:
         Resolved items in input order, including empty results. Resolution
@@ -421,13 +446,25 @@ async def resolve_entities_batch(
     if not 1 <= candidate_top_k <= 256:
         raise ValueError("candidate_top_k must be within [1, 256]")
 
+    if identity_work is not None and (
+        resolver is None
+        or any(tenant_id != identity_work.tenant_id for tenant_id in tenant_ids)
+    ):
+        raise TenantIsolationError(
+            "Identity work requires the native resolver and its transaction tenant"
+        )
+
     resolved_batch, pending_resolutions = _prepare_resolution_inputs(
         inference_results, tenant_ids, records, modality
     )
     if pending_resolutions:
         _, vector_store, _ = await get_pg_stores(postgres_config, state)
-        worker_limit = _vector_concurrency_limit(
-            postgres_config, len(pending_resolutions)
+        worker_limit = (
+            1
+            if identity_work is not None
+            else _vector_concurrency_limit(
+                postgres_config, len(pending_resolutions)
+            )
         )
         logger.info(
             "identity.batch.started",
@@ -447,7 +484,15 @@ async def resolve_entities_batch(
                     resolver=resolver,
                     threshold=threshold,
                     candidate_top_k=candidate_top_k,
+                    identity_work=identity_work,
                 )
+
+        if identity_work is not None:
+            await run_worker()
+            logger.info(
+                "identity.batch.completed", items=len(pending_resolutions)
+            )
+            return resolved_batch
 
         workers: list[asyncio.Task[None]] = []
         try:

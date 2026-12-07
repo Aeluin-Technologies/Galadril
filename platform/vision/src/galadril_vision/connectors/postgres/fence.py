@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from hashlib import sha256
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, LiteralString
 
 from psycopg.types.json import Jsonb
 
@@ -94,9 +94,47 @@ class ExecutionFence:
         Raises:
             ExecutionFenceLost: The effect is stale, out of scope, or committed.
         """
-        result = await connection.execute(
+        await self._require(
+            connection,
             "SELECT public.vision_begin_sink_effect(%s, %s, %s, %s, %s, %s)",
-            self._parameters(),
+        )
+
+    async def enter_identity_work(
+        self, connection: AsyncConnection[TupleRow]
+    ) -> None:
+        """Acquire tenant-wide ownership on the worker's open transaction.
+
+        Raises:
+            ExecutionFenceLost: Another worker owns the state or the claim is stale.
+        """
+        await self._require(
+            connection,
+            "SELECT public.vision_enter_identity_work(%s, %s, %s, %s, %s, %s)",
+        )
+
+    async def finish_identity_work(
+        self, connection: AsyncConnection[TupleRow], output_wire: str
+    ) -> None:
+        """Stage the exact outcome and fence all preceding prototype writes.
+
+        Raises:
+            ExecutionFenceLost: This transaction no longer owns the claim.
+        """
+        await self._require(
+            connection,
+            "SELECT public.vision_finish_identity_work(%s, %s, %s, %s, %s, %s, %s)",
+            (output_wire,),
+        )
+
+    async def _require(
+        self,
+        connection: AsyncConnection[TupleRow],
+        statement: LiteralString,
+        arguments: tuple[str, ...] = (),
+    ) -> None:
+        result = await connection.execute(
+            statement,
+            (*self._parameters(), *arguments),
         )
         if await result.fetchone() != (True,):
             raise ExecutionFenceLost()

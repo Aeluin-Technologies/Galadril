@@ -28,10 +28,15 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-async def _limit_effect_transaction(
+async def limit_effect_transaction(
     conn: AsyncConnection[TupleRow], deadline: float
 ) -> None:
-    """Apply the remaining monotonic time budget before attempting any write."""
+    """Apply the remaining monotonic time budget to a fenced transaction.
+
+    Raises:
+        TimeoutError: The retained effect budget has already expired.
+        RuntimeError: PostgreSQL cannot bound both the lock and transaction.
+    """
     remaining_ms = int((deadline - asyncio.get_running_loop().time()) * 1000)
     if remaining_ms <= 0:
         raise TimeoutError("Sink effect deadline exceeded")
@@ -221,7 +226,7 @@ class PostgresClient:
         try:
             async with self._pool.connection() as conn, conn.transaction():
                 if effect_deadline is not None:
-                    await _limit_effect_transaction(conn, effect_deadline)
+                    await limit_effect_transaction(conn, effect_deadline)
                 await conn.execute(
                     "SELECT set_config('app.tenant_id', %s, true)",
                     (tenant_id_val,),
