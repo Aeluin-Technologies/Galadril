@@ -151,6 +151,11 @@ def test_durable_cpu_fixture_uses_three_roles_and_isolates_ray_journals() -> (
         gpu_runtime = require_mapping(
             settings.native.worker["runtime"], "inference runtime"
         )
+        for bound_runtime in (runtime, gpu_runtime):
+            environment = require_mapping(
+                bound_runtime["environment"], "child environment"
+            )
+            assert "PYTHONPATH" not in environment
         if mode is VisionCpuMode.RAY:
             assert runtime["journal_scope"] != gpu_runtime["journal_scope"]
 

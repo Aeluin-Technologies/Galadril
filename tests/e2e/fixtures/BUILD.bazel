@@ -20,8 +20,13 @@ exports_files([
 py_library(
     name = "vision_native_siglip_fixture",
     testonly = True,
-    srcs = ["vision_kafka_siglip2.py", "vision_native_fixture.py"],
-    imports = ["."],
+    srcs = [
+        "native_scientific/sitecustomize.py",
+        "native_scientific/vision_native_fixture_probe.py",
+        "vision_kafka_siglip2.py",
+        "vision_native_fixture.py",
+    ],
+    imports = [".", "native_scientific"],
     visibility = ["//platform/vision/scientific_worker:__pkg__"],
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/common",

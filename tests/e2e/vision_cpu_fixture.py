@@ -156,7 +156,6 @@ def _native_cpu_files(
         "GOL_GATEWAY_ENDPOINT": _GATEWAY,
         "GOL_WORKER_KEY_PATH": _KEY_FILE,
         "GRPC_DNS_RESOLVER": "native",
-        "PYTHONPATH": "/e2e/site-packages",
         "PYTHONUNBUFFERED": "1",
         "CUDA_VISIBLE_DEVICES": "",
         "RAY_USAGE_STATS_ENABLED": "0",
@@ -164,6 +163,8 @@ def _native_cpu_files(
     }
     if durable_workload:
         child_env.update(_MODEL_ENV)
+    else:
+        child_env["PYTHONPATH"] = "/e2e/site-packages"
     if mode is VisionCpuMode.RAY:
         child_env.update(
             RAY_AUTH_MODE="token",
