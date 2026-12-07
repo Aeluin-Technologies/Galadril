@@ -8,7 +8,10 @@ rust_library(
     name = "vision",
     srcs = glob(["src/*.rs"], exclude = ["src/main.rs", "src/worker_config.rs", "src/worker_config_tests.rs"]),
     aliases = aliases(),
-    compile_data = ["//platform/vision/src/galadril_vision/connectors/postgres:sql/005_execution_lease_fence.sql"],
+    compile_data = [
+        "sql/ray_runtime_journal.sql",
+        "//platform/vision/src/galadril_vision/connectors/postgres:sql/005_execution_lease_fence.sql",
+    ],
     crate_name = "galadril_vision",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     visibility = ["//platform/vision:__subpackages__"],
@@ -63,6 +66,31 @@ rust_test(
         normal = True,
         normal_dev = True,
     ),
+)
+
+rust_test(
+    name = "ray_runtime_journal_test",
+    size = "large",
+    srcs = ["tests/ray_runtime_journal.rs"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    tags = [
+        "integration",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        ":vision",
+        "//platform/vision/orchestration",
+    ] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+exports_files(
+    ["sql/ray_runtime_journal.sql"],
+    visibility = ["//tests/e2e:__pkg__"],
 )
 
 engineering_rust_docs(["vision", "worker"])

@@ -24,6 +24,7 @@ use galadril_vision::publication::{
     RoutingStrategy, StepKind,
 };
 use galadril_vision::publication_registry::RegistryPublications;
+use galadril_vision::runtime_journal::PgRayJournal;
 use galadril_vision::worker_service::{
     BrokerFailure, CommandPublisher, NativeBinding, RuntimeDispatchError,
     ScientificBinding, ScientificRuntime, WorkerBinding, WorkerDestination,
@@ -39,8 +40,9 @@ use vision_orchestration::supervisor::{Affinity, LifecycleError, Supervisor};
 use vision_orchestration::wire::{Requirements, RuntimeName};
 
 use crate::worker_config::{
-    ConfigurationError, IngressConfig, PublicationConfig, RuntimeConfig,
-    RuntimeMode, VisionConfig, WorkerConfig,
+    ConfigurationError, IngressConfig, PublicationConfig,
+    RAY_JOURNAL_DATABASE_ENV, RuntimeBackend, RuntimeConfig, VisionConfig,
+    WorkerConfig,
 };
 
 type RunResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -137,7 +139,8 @@ async fn run_worker(settings: WorkerConfig) -> RunResult {
         Runtime::start(
             settings.runtime.ok_or(ConfigurationError::Runtime)?,
             profiles,
-        )?
+        )
+        .await?
     };
     let service =
         WorkerService::new(ledger, runtime, publisher, gate, lease, renew)?;
@@ -378,35 +381,44 @@ enum Runtime {
 }
 
 impl Runtime {
-    fn start(
+    async fn start(
         settings: RuntimeConfig,
         names: HashSet<RuntimeName>,
     ) -> RunResult<Self> {
-        let mode = settings.mode;
-        let (profile, policy, limits) = settings.profile()?;
-        let ray_mode = match mode {
-            RuntimeMode::Local => {
+        let (backend, profile, policy, limits) = settings.profile()?;
+        match backend {
+            RuntimeBackend::Local => {
                 let supervisor = Supervisor::new(
                     limits.capacity,
                     limits.tenant_capacity,
                     limits.worker_limit,
                 );
-                return Ok(Self::Local(LocalOrchestrator::start(
+                Ok(Self::Local(LocalOrchestrator::start(
                     supervisor,
                     names
                         .into_iter()
                         .map(|name| (name, profile.clone()))
                         .collect(),
                     policy,
-                )?));
+                )?))
             },
-            RuntimeMode::RayManaged => "managed",
-            RuntimeMode::Distributed => "distributed",
-        };
-        let mut command = profile.command();
-        command.args(["--mode", ray_mode]);
+            RuntimeBackend::Ray { mode, scope } => {
+                let mut command = profile.command();
+                command.args(["--mode", mode]);
 
-        Ok(Self::Ray(RayOrchestrator::spawn(command, limits)?))
+                let database_url = env::var(RAY_JOURNAL_DATABASE_ENV)
+                    .map_err(|_| ConfigurationError::JournalCredential)?;
+                let journal =
+                    PgRayJournal::connect(&database_url, scope).await?;
+                let runtime = RayOrchestrator::spawn_recoverable(
+                    command,
+                    limits,
+                    Box::new(journal),
+                )
+                .await?;
+                Ok(Self::Ray(runtime))
+            },
+        }
     }
 
     async fn shutdown(&mut self) -> RunResult {

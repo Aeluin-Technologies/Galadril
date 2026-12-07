@@ -23,7 +23,7 @@ fn accepts_text_flags_and_passes_only_configured_child_environment()
         "lifecycle_seconds": 30,
         "execution_seconds": 60
     }))?;
-    let (profile, _, _) = config.profile()?;
+    let (_, profile, _, _) = config.profile()?;
     let command = profile.command();
     let command = command.as_std();
 
@@ -90,5 +90,37 @@ fn selects_each_step_in_the_same_lane_without_selecting_other_tenants()
         let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
         assert_eq!(bindings.get(&command).is_some(), expected);
     }
+    Ok(())
+}
+
+#[test]
+fn requires_a_scope_for_ray_and_keeps_controller_credentials_out_of_children()
+-> Result<(), Box<dyn Error>> {
+    let limits = json!({
+        "cpu_millis": 1000, "memory_bytes": 1073741824, "gpu_millis": 0, "vram_bytes": 0
+    });
+    let mut config = json!({
+        "mode": "ray-managed", "program": "/usr/bin/python3", "args": [],
+        "environment": {}, "capacity": limits, "tenant_capacity": limits,
+        "worker_limit": 1, "queue_capacity": 1, "idle_seconds": 10,
+        "lifecycle_seconds": 30, "execution_seconds": 60
+    });
+    let configuration = |value| serde_json::from_value::<RuntimeConfig>(value);
+    let missing_scope = configuration(config.clone())?;
+    assert!(matches!(
+        missing_scope.profile(),
+        Err(super::ConfigurationError::JournalScope)
+    ));
+    config["journal_scope"] = json!("managed-fixture");
+    assert!(configuration(config.clone())?.profile().is_ok());
+    config["mode"] = json!("distributed");
+    assert!(configuration(config.clone())?.profile().is_ok());
+    config["environment"]["VISION_RAY_JOURNAL_DATABASE_URL"] =
+        json!("not-a-worker-setting");
+    assert!(matches!(
+        configuration(config)?.profile(),
+        Err(super::ConfigurationError::JournalCredentialInChild)
+    ));
+
     Ok(())
 }

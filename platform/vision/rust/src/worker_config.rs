@@ -15,6 +15,8 @@ use vision_orchestration::ray::RayLimits;
 use vision_orchestration::wire::{Requirements, ResourceVector, RuntimeName};
 
 const CONFIGURATION_BYTES: u64 = 65_536;
+pub(crate) const RAY_JOURNAL_DATABASE_ENV: &str =
+    "VISION_RAY_JOURNAL_DATABASE_URL";
 const EXECUTION_FRAME_BYTES: usize = 1_048_576;
 
 #[derive(Deserialize)]
@@ -91,7 +93,8 @@ impl PublicationConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuntimeConfig {
-    pub(crate) mode: RuntimeMode,
+    mode: RuntimeMode,
+    journal_scope: Option<RuntimeName>,
     program: PathBuf,
     args: Vec<String>,
     environment: BTreeMap<String, String>,
@@ -107,8 +110,26 @@ pub(crate) struct RuntimeConfig {
 impl RuntimeConfig {
     pub(crate) fn profile(
         self,
-    ) -> Result<(LocalProfile, LocalPolicy, RayLimits), ConfigurationError>
-    {
+    ) -> Result<
+        (RuntimeBackend, LocalProfile, LocalPolicy, RayLimits),
+        ConfigurationError,
+    > {
+        if self.environment.contains_key(RAY_JOURNAL_DATABASE_ENV) {
+            return Err(ConfigurationError::JournalCredentialInChild);
+        }
+        let backend = match (self.mode, self.journal_scope) {
+            (RuntimeMode::Local, None) => RuntimeBackend::Local,
+            (RuntimeMode::RayManaged, Some(scope)) => RuntimeBackend::Ray {
+                mode: "managed",
+                scope,
+            },
+            (RuntimeMode::Distributed, Some(scope)) => RuntimeBackend::Ray {
+                mode: "distributed",
+                scope,
+            },
+            _ => return Err(ConfigurationError::JournalScope),
+        };
+
         let policy = LocalPolicy {
             queue_capacity: self.queue_capacity,
             max_frame_bytes: NonZeroUsize::new(EXECUTION_FRAME_BYTES)
@@ -139,13 +160,21 @@ impl RuntimeConfig {
             .map(|(key, value)| (key.into(), value.into()))
             .collect();
         let profile = LocalProfile::new(self.program, args, environment)?;
-        Ok((profile, policy, limits))
+        Ok((backend, profile, policy, limits))
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+pub(crate) enum RuntimeBackend {
+    Local,
+    Ray {
+        mode: &'static str,
+        scope: RuntimeName,
+    },
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum RuntimeMode {
+enum RuntimeMode {
     Local,
     RayManaged,
     Distributed,
@@ -161,6 +190,14 @@ pub(crate) enum ConfigurationError {
     Document,
     #[error("VISION_DATABASE_URL is missing or not UTF-8")]
     DatabaseCredential,
+    #[error("Ray requires a journal scope and Local must omit it")]
+    JournalScope,
+    #[error("the Ray journal database credential is missing or not UTF-8")]
+    JournalCredential,
+    #[error(
+        "the Ray journal database credential cannot be configured in a child"
+    )]
+    JournalCredentialInChild,
     #[error(
         "the configured Registry revision or supported step is not published"
     )]

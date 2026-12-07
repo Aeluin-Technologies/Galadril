@@ -95,12 +95,19 @@ a coordinated change. Install the same approved connector path on the
 distributed worker Pods through the `vision-ray-science` Secret. Provision
 controller database, Gateway and Ray client credentials separately. Provision
 the Ray runtime journal schema from `platform/vision/rust/sql/ray_runtime_journal.sql`
-for Ray Managed and External Ray and supply its dedicated database URL through
-`vision-native-ray-journal`. Keep `runtime.journal_scope` stable across restarts
-of one logical controller and distinct across independent controllers. The
-journal credential is controller-only. Local execution uses no Ray journal. Use the
-external patch's certificate paths for both a KubeRay cluster and a separately
-managed Ray cluster, with the site's private address in the latter case.
+for Ray Managed and External Ray in a dedicated database, using the
+controller role to create the schema. Supply the direct PostgreSQL URL
+through `vision-native-ray-journal`. The connection must stay on one
+PostgreSQL session. Keep `runtime.journal_scope` stable across restarts of one
+logical controller and distinct across independent controllers. Local uses
+no Ray journal. Use the external patch's certificate paths for both a KubeRay
+cluster and a separately managed Ray cluster, with the site's private address
+in the latter case.
+
+The controller keeps each unresolved Ray generation in the resource budget
+until it receives positive cessation evidence. A replacement head cannot
+prove that an actor from another Ray session stopped. Preserve the journal
+and investigate the previous session when a replacement remains quarantined.
 
 Qualify on isolated topics and database state. Changing the consumer group
 alone still allows both implementations to consume the same events. For a
