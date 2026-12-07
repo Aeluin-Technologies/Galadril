@@ -1,6 +1,7 @@
 //! UTC scheduling of immutable, Gateway-authorized causal commands.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use croner::Cron;
@@ -30,6 +31,9 @@ pub use proofs::ScheduledProofFile;
 mod worker_admission;
 
 pub(crate) use worker_admission::verify_scheduled_command;
+
+const INITIAL_RETRY_SECONDS: u32 = 2;
+const MAX_RETRY_SECONDS: u32 = 30;
 
 /// Errors reported without exposing authored targets or authorization proofs.
 #[derive(Debug, Error)]
@@ -324,7 +328,38 @@ impl CausalScheduler {
 
     /// Returns the next UTC wake-up, including pending retries and targets.
     pub fn next_wake(&self) -> Option<DateTime<Utc>> {
-        self.cursors.iter().filter_map(|cursor| cursor.next).min()
+        self.cursors.iter().filter_map(Cursor::ready_at).min()
+    }
+
+    async fn dispatch_next(
+        &mut self,
+        now: DateTime<Utc>,
+        dispatch: impl AsyncFnOnce(
+            &ScheduledOccurrence<'_>,
+        )
+            -> Result<ScheduledDispatch, ScheduleError>,
+    ) -> Result<ScheduledDispatch, ScheduleError> {
+        let Some((index, due)) = self.select_due(now)? else {
+            return Ok(ScheduledDispatch::Idle);
+        };
+        let started = Instant::now();
+        match dispatch(&due).await {
+            Ok(outcome) => {
+                self.advance(index)?;
+                Ok(outcome)
+            },
+            Err(error) => {
+                let settled_at = TimeDelta::from_std(started.elapsed())
+                    .ok()
+                    .and_then(|elapsed| now.checked_add_signed(elapsed))
+                    .ok_or(ScheduleError::InvalidSchedule)?;
+                self.cursors
+                    .get_mut(index)
+                    .ok_or(ScheduleError::InvalidSchedule)?
+                    .defer(settled_at)?;
+                Err(error)
+            },
+        }
     }
 
     fn select_due(
@@ -338,6 +373,7 @@ impl CausalScheduler {
             if cursor.next.is_some_and(|next| next < oldest) {
                 cursor.next = next_time(&cursor.cron, oldest, true)?;
                 cursor.target = 0;
+                cursor.retry = None;
             }
         }
         let selected = self
@@ -345,13 +381,12 @@ impl CausalScheduler {
             .iter()
             .enumerate()
             .filter_map(|(index, cursor)| {
-                cursor
-                    .next
-                    .filter(|next| *next <= now)
-                    .map(|next| (index, cursor, next))
+                let ready = cursor.ready_at()?;
+                let due = cursor.next?;
+                (ready <= now).then_some((index, cursor, due, ready))
             })
-            .min_by_key(|(_, _, instant)| *instant);
-        let Some((index, cursor, time)) = selected else {
+            .min_by_key(|(_, _, _, ready)| *ready);
+        let Some((index, cursor, time, _)) = selected else {
             return Ok(None);
         };
         let target = cursor
@@ -381,9 +416,16 @@ impl CausalScheduler {
             cursor.next = next_time(&cursor.cron, current, false)?;
             cursor.target = 0;
         }
+        cursor.retry = None;
 
         Ok(())
     }
+}
+
+#[derive(Clone, Copy)]
+struct DispatchRetry {
+    ready_at: DateTime<Utc>,
+    delay_seconds: u32,
 }
 
 #[derive(Clone)]
@@ -394,6 +436,7 @@ struct Cursor {
     targets: Vec<Option<String>>,
     next: Option<DateTime<Utc>>,
     target: usize,
+    retry: Option<DispatchRetry>,
 }
 
 impl Cursor {
@@ -413,7 +456,29 @@ impl Cursor {
             targets,
             next,
             target: 0,
+            retry: None,
         })
+    }
+
+    fn ready_at(&self) -> Option<DateTime<Utc>> {
+        self.next.map(|next| {
+            self.retry.map_or(next, |retry| next.max(retry.ready_at))
+        })
+    }
+
+    fn defer(&mut self, now: DateTime<Utc>) -> Result<(), ScheduleError> {
+        let delay_seconds =
+            self.retry.map_or(INITIAL_RETRY_SECONDS, |retry| {
+                retry.delay_seconds.saturating_mul(2).min(MAX_RETRY_SECONDS)
+            });
+        let ready_at = now
+            .checked_add_signed(TimeDelta::seconds(i64::from(delay_seconds)))
+            .ok_or(ScheduleError::InvalidSchedule)?;
+        self.retry = Some(DispatchRetry {
+            ready_at,
+            delay_seconds,
+        });
+        Ok(())
     }
 
     fn key(&self) -> (&str, &str, &str, &str) {

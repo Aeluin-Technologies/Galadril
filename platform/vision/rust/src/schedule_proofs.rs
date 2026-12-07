@@ -24,6 +24,9 @@ use crate::publication::{PublicationId, valid_event_string};
 /// obtained each exact handoff from Gateway through an already authorized
 /// release. The file grants no authority by itself. Dispatch asks Gateway to
 /// verify the signature, exact handoff, current actor, source and publication.
+/// A missing entry conveys no decision and remains eligible for bounded
+/// replay. Unattended issuance requires a separately revocable Gateway grant
+/// bound to the actor, immutable source, publication, targets and replay slot.
 pub struct ScheduledProofFile {
     proofs: HashMap<Uuid, ExactProof>,
 }
@@ -131,7 +134,11 @@ impl ScheduledAdmissionProvider for ScheduledProofFile {
                 storage_uri: proof.storage_uri.clone(),
                 lineage: proof.lineage.clone(),
             });
-        ready(Ok(selected))
+        ready(
+            selected
+                .map(Some)
+                .ok_or(ScheduleError::AuthorizationUnavailable),
+        )
     }
 }
 

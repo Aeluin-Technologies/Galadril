@@ -13,7 +13,18 @@ fn catalogue(
     expression: &str,
     targets: Value,
 ) -> Result<PublicationCatalog, Box<dyn Error>> {
-    let identity = PublicationId::new("tenant", "causes", revision)?;
+    Ok(PublicationCatalog::new([publication(
+        "tenant", revision, expression, targets,
+    )?])?)
+}
+
+fn publication(
+    tenant: &str,
+    revision: &str,
+    expression: &str,
+    targets: Value,
+) -> Result<Publication, Box<dyn Error>> {
+    let identity = PublicationId::new(tenant, "causes", revision)?;
     let document = json!({
         "sources": [],
         "pipeline": [
@@ -27,11 +38,10 @@ fn catalogue(
             }
         ]
     });
-    let runtime = Publication::from_runtime_definition(
+    Ok(Publication::from_runtime_definition(
         identity,
         document.to_string().as_bytes(),
-    )?;
-    Ok(PublicationCatalog::new([runtime])?)
+    )?)
 }
 
 fn date(value: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
@@ -108,6 +118,98 @@ fn failed_send_reuses_same_occurrence_and_old_backlog_expires()
     let (_, next) = scheduler.select_due(now)?.ok_or("no next target")?;
     assert_eq!(next.target(), Some("entity:two"));
     assert_ne!(next.event_id(), first_id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unresolved_authority_does_not_pin_other_publications()
+-> Result<(), Box<dyn Error>> {
+    let catalogue = PublicationCatalog::new([
+        publication("tenant-a", REVISION, "@hourly", json!(["entity:one"]))?,
+        publication("tenant-b", REVISION, "@hourly", json!(["entity:two"]))?,
+    ])?;
+    let due = date("2026-12-07T10:00:00Z")?;
+    let mut scheduler = CausalScheduler::new(
+        &catalogue,
+        due - TimeDelta::minutes(1),
+        TimeDelta::minutes(2),
+    )?;
+    let (_, occurrence) = scheduler.select_due(due)?.ok_or("no occurrence")?;
+    let original = occurrence.event_id();
+
+    let denied = scheduler
+        .dispatch_next(due, async |selected| {
+            assert_eq!(selected.event_id(), original);
+            Err(ScheduleError::Gateway(GolError::Denied))
+        })
+        .await;
+    assert!(matches!(
+        denied,
+        Err(ScheduleError::Gateway(GolError::Denied))
+    ));
+
+    let unrelated = scheduler
+        .dispatch_next(due, async |selected| {
+            assert_eq!(selected.publication().tenant_id(), "tenant-b");
+            Ok(ScheduledDispatch::Published)
+        })
+        .await?;
+    assert_eq!(unrelated, ScheduledDispatch::Published);
+
+    assert_eq!(
+        scheduler
+            .dispatch_next(due, async |_| {
+                Err(ScheduleError::InvalidSchedule)
+            })
+            .await?,
+        ScheduledDispatch::Idle
+    );
+
+    let retry = scheduler.next_wake().ok_or("missing retry")?;
+    assert!(retry >= due + TimeDelta::seconds(2));
+    assert_ne!(retry, due + TimeDelta::hours(1));
+    let published = scheduler
+        .dispatch_next(retry, async |selected| {
+            assert_eq!(selected.event_id(), original);
+            assert_eq!(selected.target(), Some("entity:one"));
+            assert_eq!(selected.scheduled_for(), due);
+            Ok(ScheduledDispatch::Published)
+        })
+        .await?;
+    assert_eq!(published, ScheduledDispatch::Published);
+    assert_eq!(scheduler.next_wake(), Some(due + TimeDelta::hours(1)));
+    Ok(())
+}
+
+#[test]
+fn scheduled_retry_has_a_capped_delay_and_expires_with_its_occurrence()
+-> Result<(), Box<dyn Error>> {
+    let catalogue = catalogue(REVISION, "@hourly", json!(["entity:one"]))?;
+    let due = date("2026-12-07T10:00:00Z")?;
+    let mut scheduler = CausalScheduler::new(
+        &catalogue,
+        due - TimeDelta::minutes(1),
+        TimeDelta::minutes(2),
+    )?;
+    let (index, initial) =
+        scheduler.select_due(due)?.ok_or("no occurrence")?;
+    let first_id = initial.event_id();
+    let cursor = scheduler.cursors.get_mut(index).ok_or("missing cursor")?;
+    let mut attempt = due;
+    for delay in [2, 4, 8, 16, 30, 30] {
+        cursor.defer(attempt)?;
+        attempt += TimeDelta::seconds(delay);
+        assert_eq!(cursor.ready_at(), Some(attempt));
+    }
+
+    assert!(scheduler.select_due(due + TimeDelta::minutes(3))?.is_none());
+    let future = due + TimeDelta::hours(1);
+    assert_eq!(scheduler.next_wake(), Some(future));
+    let (_, resumed) = scheduler
+        .select_due(future)?
+        .ok_or("missing next occurrence")?;
+    assert_eq!(resumed.scheduled_for(), future);
+    assert_ne!(resumed.event_id(), first_id);
     Ok(())
 }
 

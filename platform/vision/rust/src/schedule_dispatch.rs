@@ -51,8 +51,9 @@ impl CausalScheduler {
     /// The caller owns this future until both protected effects settle.
     /// A confirmed denial advances the occurrence without touching Kafka.
     /// A transient authorization, broker or permit failure retains the
-    /// occurrence and delivers the same command identity on retry. Pace
-    /// retries and shutdown in the owning loop.
+    /// occurrence and delivers the same command identity on a bounded retry.
+    /// The retry delays only this publication and block cursor. Retain the
+    /// result until settlement and pace shutdown in the owning loop.
     ///
     /// # Errors
     ///
@@ -66,17 +67,14 @@ impl CausalScheduler {
         gate: &GolPublicationGate,
         publisher: &KafkaPublisher,
     ) -> Result<ScheduledDispatch, ScheduleError> {
-        let Some((index, due)) = self.select_due(now)? else {
-            return Ok(ScheduledDispatch::Idle);
-        };
-        let Some(authority) = admissions.admission(&due).await? else {
-            self.advance(index)?;
-            return Ok(ScheduledDispatch::Denied);
-        };
-        publish(&due, authority, catalogue, gate, publisher, now).await?;
-        self.advance(index)?;
-
-        Ok(ScheduledDispatch::Published)
+        self.dispatch_next(now, async |due| {
+            let Some(authority) = admissions.admission(due).await? else {
+                return Ok(ScheduledDispatch::Denied);
+            };
+            publish(due, authority, catalogue, gate, publisher, now).await?;
+            Ok(ScheduledDispatch::Published)
+        })
+        .await
     }
 }
 
