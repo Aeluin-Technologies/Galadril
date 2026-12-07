@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from hashlib import sha256
-from importlib.resources import files
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -77,7 +77,14 @@ async def _apply_schema(connection: AsyncConnection[TupleRow]) -> None:
         END $role$;
         """
     )
-    resource_root = files("galadril_vision.connectors.postgres").joinpath("sql")
+    resource_root = (
+        Path(__file__).parents[2]
+        / "src"
+        / "galadril_vision"
+        / "connectors"
+        / "postgres"
+        / "sql"
+    )
     ledger = resource_root.joinpath("005_execution_lease_fence.sql")
     await connection.execute(ledger.read_text(encoding="utf-8"))
     ownership = resource_root.joinpath("007_identity_runtime_fence.sql")

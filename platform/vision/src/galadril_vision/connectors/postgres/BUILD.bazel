@@ -5,7 +5,10 @@ exports_files(
         "sql/005_execution_lease_fence.sql",
         "sql/007_identity_runtime_fence.sql",
     ],
-    visibility = ["//platform/vision/rust:__pkg__"],
+    visibility = [
+        "//platform/vision/rust:__pkg__",
+        "//platform/vision/tests/postgres:__pkg__",
+    ],
 )
 
 py_library(
