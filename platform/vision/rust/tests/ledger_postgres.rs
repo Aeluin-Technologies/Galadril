@@ -63,6 +63,20 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
         .await,
         Err(LedgerError::UnsafeDatabaseRole)
     ));
+    sqlx::query(
+        "ALTER TABLE public.pipeline_executions
+         DROP COLUMN prepared_native_authorization",
+    )
+    .execute(&migration)
+    .await?;
+    assert!(matches!(
+        PostgresExecutionLedger::connect(&app_url, pool_size, lease_duration)
+            .await,
+        Err(LedgerError::NativeRecoverySchemaUnprovisioned)
+    ));
+    sqlx::raw_sql(EXECUTION_SCHEMA_SQL)
+        .execute(&migration)
+        .await?;
     let ledger =
         PostgresExecutionLedger::connect(&app_url, pool_size, lease_duration)
             .await?;

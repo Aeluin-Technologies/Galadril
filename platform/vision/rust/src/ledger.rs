@@ -47,6 +47,9 @@ pub enum LedgerError {
     /// A database role cannot satisfy the table's row security policy.
     #[error("execution ledger requires an RLS subject")]
     UnsafeDatabaseRole,
+    /// The native recovery column is missing, invalid or unavailable.
+    #[error("native execution recovery schema is missing or inaccessible")]
+    NativeRecoverySchemaUnprovisioned,
     /// LI-ESKG catalogue, RLS or ownership migration is missing or unsafe.
     #[error("identity ownership schema is missing or unsafe")]
     IdentitySchemaUnprovisioned,

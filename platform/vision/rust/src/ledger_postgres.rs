@@ -88,15 +88,28 @@ impl PostgresExecutionLedger {
             .max_connections(max_connections.get())
             .connect(database_url)
             .await?;
-        let enforces_rls: bool = sqlx::query_scalar(
-            "SELECT pg_catalog.row_security_active(
-                 'public.pipeline_executions'::regclass
-             )",
+        let (enforces_rls, has_native_recovery): (bool, bool) = sqlx::query_as(
+            "SELECT pg_catalog.row_security_active(ledger.relation),
+                    EXISTS (
+                        SELECT FROM pg_catalog.pg_attribute AS attribute
+                        WHERE attribute.attrelid = ledger.relation
+                          AND attribute.attname = 'prepared_native_authorization'
+                          AND attribute.atttypid = 'pg_catalog.text'::regtype
+                          AND attribute.attnum > 0 AND NOT attribute.attisdropped
+                          AND pg_catalog.has_column_privilege(
+                              attribute.attrelid, attribute.attnum, 'SELECT')
+                          AND pg_catalog.has_column_privilege(
+                              attribute.attrelid, attribute.attnum, 'UPDATE')
+                    )
+             FROM (VALUES ('public.pipeline_executions'::regclass)) AS ledger(relation)",
         )
         .fetch_one(&pool)
         .await?;
         if !enforces_rls {
             return Err(LedgerError::UnsafeDatabaseRole);
+        }
+        if !has_native_recovery {
+            return Err(LedgerError::NativeRecoverySchemaUnprovisioned);
         }
 
         Ok(Self {
