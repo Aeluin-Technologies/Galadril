@@ -613,7 +613,11 @@ async def test_causal_runner_records_skips_without_starting_analysis(
 )
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_causal_runner_records_native_outcome(
-    fails: bool, target_node: str, fenced: bool, rollback: bool, over_budget: bool
+    fails: bool,
+    target_node: str,
+    fenced: bool,
+    rollback: bool,
+    over_budget: bool,
 ) -> None:
 
     upsert_link = AsyncMock()
@@ -1185,6 +1189,7 @@ async def test_malformed_relational_state_is_rejected_before_authorization() -> 
     analyze.assert_not_called()
     assert client.connection.statements == 2
 
+
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_fenced_skip_persists_exact_result_in_one_authorized_transaction() -> (
@@ -1231,6 +1236,7 @@ async def test_fenced_skip_persists_exact_result_in_one_authorized_transaction()
         if "INSERT INTO causal_runs" in query
     )
     assert write[4] == datetime(2026, 6, 1, 12, tzinfo=UTC)
+
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
