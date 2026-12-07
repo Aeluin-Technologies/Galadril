@@ -131,6 +131,13 @@ def test_durable_cpu_fixture_uses_three_roles_and_isolates_ray_journals() -> (
             "cpu-sink",
         }
         runtime = require_mapping(worker["runtime"], "command runtime")
+        assert runtime["worker_limit"] == 2
+        assert runtime["queue_capacity"] == 1
+        capacity = require_mapping(
+            runtime["capacity"], "distinct resident profiles"
+        )
+        assert capacity["cpu_millis"] == 2000
+        assert capacity["memory_bytes"] == 2 << 30
         gpu_runtime = require_mapping(
             settings.native.worker["runtime"], "inference runtime"
         )

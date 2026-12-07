@@ -232,11 +232,16 @@ def _native_cpu_files(
     command_worker: dict[str, JsonValue] | None = None
     if durable_workload:
         steps.update({"cpu-resolve": "resolve", "cpu-sink": "sink"})
+        # Resolve and sink have distinct capabilities and can both stay warm.
+        # The Kafka lane still owns a single serial command execution.
+        command_capacity = dict(
+            resources, cpu_millis=2000, memory_bytes=2 * _CPU_GIB
+        )
         command_runtime = dict(
             runtime,
-            capacity=resources,
-            tenant_capacity=resources,
-            worker_limit=1,
+            capacity=command_capacity,
+            tenant_capacity=command_capacity,
+            worker_limit=2,
             queue_capacity=1,
         )
         if mode is VisionCpuMode.RAY:
