@@ -47,8 +47,8 @@ use vision_orchestration::wire::{Requirements, RuntimeName};
 
 use crate::worker_config::{
     CommandConcurrency, ConfigurationError, IngressConfig, PublicationConfig,
-    RAY_JOURNAL_DATABASE_ENV, RuntimeBackend, RuntimeConfig, VisionConfig,
-    WorkerConfig,
+    RAY_JOURNAL_DATABASE_ENV, ResolutionMode, RuntimeBackend, RuntimeConfig,
+    VisionConfig, WorkerConfig,
 };
 
 type RunResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -131,6 +131,9 @@ async fn run_worker(settings: WorkerConfig) -> RunResult {
         lease,
     )
     .await?;
+    if bindings.requires_identity_schema() {
+        ledger.verify_identity_ownership_schema().await?;
+    }
     let broker = VisionKafka::connect(
         &settings.brokers,
         &settings.consumer_group,
@@ -335,6 +338,15 @@ impl Bindings {
             .map(ConfiguredBinding::as_ref)
     }
 
+    fn requires_identity_schema(&self) -> bool {
+        self.0.values().flat_map(HashMap::values).any(|binding| {
+            matches!(
+                binding,
+                ConfiguredBinding::Scientific { identity: true, .. }
+            )
+        })
+    }
+
     fn scientific_profiles(&self) -> HashSet<RuntimeName> {
         self.0
             .values()
@@ -354,6 +366,7 @@ enum ConfiguredBinding {
     Scientific {
         profile: RuntimeName,
         binding: ScientificBinding,
+        identity: bool,
     },
 }
 
@@ -377,6 +390,9 @@ fn binding(
         .ok_or(ConfigurationError::Publication)?;
     let kind = step.kind();
     let lane = kind.resource_class();
+    if config.resolution_mode.is_some() && kind != StepKind::Resolve {
+        return Err(ConfigurationError::Publication.into());
+    }
     if matches!(kind, StepKind::Forward | StepKind::Filter) ||
         (kind == StepKind::Route &&
             step.routing() == Some(RoutingStrategy::Metadata))
@@ -388,11 +404,25 @@ fn binding(
 
     let profile = config.profile.ok_or(ConfigurationError::Runtime)?;
     let resources = config.resources.ok_or(ConfigurationError::Runtime)?;
-    let identity = publication.identity().clone();
+    let identity = publication.identity();
+    let identity_enabled = matches!(
+        config.resolution_mode.unwrap_or_default(),
+        ResolutionMode::Identity
+    ) && kind == StepKind::Resolve;
     let binding = match kind {
         StepKind::Inference if step.model().is_some() => {
             ScientificBinding::new(
-                identity,
+                identity.clone(),
+                config.step,
+                profile.clone(),
+                resources,
+            )
+        },
+        StepKind::Resolve
+            if step.capability_id().is_none() && identity_enabled =>
+        {
+            ScientificBinding::identity_resolution(
+                identity.clone(),
                 config.step,
                 profile.clone(),
                 resources,
@@ -400,7 +430,7 @@ fn binding(
         },
         StepKind::Resolve if step.capability_id().is_none() => {
             ScientificBinding::read_only_resolution(
-                identity,
+                identity.clone(),
                 config.step,
                 profile.clone(),
                 resources,
@@ -408,7 +438,7 @@ fn binding(
         },
         StepKind::Sink if step.capability_id().is_none() => {
             ScientificBinding::transactional_sink(
-                identity,
+                identity.clone(),
                 config.step,
                 profile.clone(),
                 resources,
@@ -422,10 +452,23 @@ fn binding(
                 resources,
             )?
         },
+        StepKind::Algorithm => ScientificBinding::official_algorithm(
+            publication,
+            config.step,
+            profile.clone(),
+            resources,
+        )?,
         _ => return Err(ConfigurationError::Publication.into()),
     };
 
-    Ok((ConfiguredBinding::Scientific { profile, binding }, lane))
+    Ok((
+        ConfiguredBinding::Scientific {
+            profile,
+            binding,
+            identity: identity_enabled,
+        },
+        lane,
+    ))
 }
 
 enum Runtime {

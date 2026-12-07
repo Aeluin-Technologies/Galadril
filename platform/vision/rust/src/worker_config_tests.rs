@@ -124,3 +124,56 @@ fn requires_a_scope_for_ray_and_keeps_controller_credentials_out_of_children()
 
     Ok(())
 }
+
+#[test]
+fn validates_the_combined_command_limit() -> Result<(), Box<dyn Error>> {
+    use super::CommandConcurrency;
+
+    assert!(serde_json::from_value::<CommandConcurrency>(json!(0)).is_err());
+    assert!(serde_json::from_value::<CommandConcurrency>(json!(65)).is_err());
+    assert_eq!(
+        serde_json::from_value::<CommandConcurrency>(json!(4))?
+            .get()
+            .get(),
+        4
+    );
+    Ok(())
+}
+
+#[test]
+fn fenced_resolve_is_the_default_and_read_only_is_explicit()
+-> Result<(), Box<dyn Error + Send + Sync>> {
+    use galadril_vision::publication::{
+        Publication, PublicationCatalog, PublicationId, ResourceClass,
+    };
+
+    const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let publication = Publication::from_runtime_definition(
+        PublicationId::new("tenant", "mail", REVISION)?,
+        &serde_json::to_vec(&json!({
+            "name": "mail",
+            "sources": [{"id": "raw", "topic": "mail.raw", "schema_path": "mail.avsc"}],
+            "pipeline": [{"step": "resolve", "type": "resolve", "input_from": ["raw"]}],
+        }))?,
+    )?;
+    let catalogue = PublicationCatalog::new([publication])?;
+    let mut config = json!({
+        "tenant": "tenant", "pipeline": "mail", "revision": REVISION,
+        "step": "resolve", "profile": "local-cpu",
+        "resources": { "cpu_millis": 1000, "memory_bytes": 1024, "gpu_millis": 0, "vram_bytes": 0 },
+    });
+    let fenced = crate::Bindings::new(
+        &catalogue,
+        ResourceClass::Cpu,
+        vec![serde_json::from_value(config.clone())?],
+    )?;
+    assert!(fenced.requires_identity_schema());
+    config["resolution_mode"] = json!("read-only");
+    let read_only = crate::Bindings::new(
+        &catalogue,
+        ResourceClass::Cpu,
+        vec![serde_json::from_value(config)?],
+    )?;
+    assert!(!read_only.requires_identity_schema());
+    Ok(())
+}

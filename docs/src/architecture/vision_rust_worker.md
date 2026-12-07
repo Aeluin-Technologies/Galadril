@@ -110,10 +110,14 @@ The Rust entry point is staged alongside the existing deployment. Only assign
 commands to a controller when it supports every step assigned to that consumer.
 The Rust bindings cover inference, native forwarding, filters and metadata routing,
 trusted regex classification with Rust-validated successors,
-built-in vector resolution with LI-ESKG disabled, and the fenced built-in
-sink. Native bindings require no runtime process. The existing deployment
-continues to serve the Python orchestration path pending parity, including
-the scheduler, causal writes, LI-ESKG and plugin-specific runtime paths.
+the approved versioned email and legal dossier algorithms, the fenced built-in
+sink and built-in vector resolution. Built-in `resolve` uses fenced LI-ESKG
+by default and checks the database contract before subscribing. Specify
+`resolution_mode: "read-only"` for a profile whose trusted scientific
+connector disables identity effects. Native bindings require no runtime
+process. The existing Python deployment continues to serve active pipelines
+while the remaining causal and plugin paths and the integrated topologies
+are qualified.
 
 ## Verification
 

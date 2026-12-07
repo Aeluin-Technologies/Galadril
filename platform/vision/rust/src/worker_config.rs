@@ -115,6 +115,15 @@ pub(crate) struct PublicationConfig {
     pub(crate) step: RuntimeName,
     pub(crate) profile: Option<RuntimeName>,
     pub(crate) resources: Option<Requirements>,
+    pub(crate) resolution_mode: Option<ResolutionMode>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ResolutionMode {
+    #[default]
+    Identity,
+    ReadOnly,
 }
 
 impl PublicationConfig {
