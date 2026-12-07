@@ -19,7 +19,11 @@ from galadril_vision.causal.runner import (
     build_slice_spec_from_step_params,
 )
 from galadril_vision.connectors.postgres.client import PostgresClient
-from galadril_vision.connectors.postgres.graph import GraphStore
+from galadril_vision.connectors.postgres.fence import ExecutionFence
+from galadril_vision.connectors.postgres.graph import (
+    CausalLinkWrite,
+    GraphStore,
+)
 from pydantic import JsonValue, TypeAdapter
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
@@ -504,9 +508,12 @@ async def _unit_effects(
     yield tuple("unit-receipt" for _ in effects)
 
 
-def _unit_state_effect(*, tenant_id: str, **kwargs: object) -> GolEffect:
+def _unit_state_effect(
+    *, tenant_id: str, derived: bool = False, **kwargs: object
+) -> GolEffect:
     assert tenant_id == "tenant-a"
-    return GolEffect.model_validate({**kwargs, "target": "test::CausalRun"})
+    target = "test::CausalLink" if derived else "test::CausalRun"
+    return GolEffect.model_validate({**kwargs, "target": target})
 
 
 @pytest.fixture
@@ -531,6 +538,14 @@ def admitted_sql_transport() -> Iterator[None]:
         patch(
             "galadril_vision.causal.runner.protected_gol_effects",
             new=_unit_effects,
+        ),
+        patch(
+            "galadril_vision.connectors.postgres.graph.scoped_instance_id",
+            side_effect=str,
+        ),
+        patch(
+            "galadril_vision.connectors.postgres.graph.make_gol_state_effect",
+            new=_unit_state_effect,
         ),
     ):
         yield
@@ -585,16 +600,74 @@ async def test_causal_runner_records_skips_without_starting_analysis(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("fails", "target_node"), [(False, "one"), (False, "other"), (True, "one")]
+    ("fails", "target_node", "fenced", "rollback"),
+    [
+        (False, "one", False, False),
+        (False, "other", False, False),
+        (True, "one", False, False),
+        (False, "one", True, False),
+        (True, "one", True, False),
+        (False, "one", True, True),
+    ],
 )
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_causal_runner_records_native_outcome(
-    fails: bool, target_node: str
+    fails: bool, target_node: str, fenced: bool, rollback: bool
 ) -> None:
 
     upsert_link = AsyncMock()
-    graph: GraphStore = Mock(spec=GraphStore, upsert_causal_link=upsert_link)
+    writes: list[
+        tuple[_Connection, str, tuple[tuple[CausalLinkWrite, str | None], ...]]
+    ] = []
+
+    async def write_links(
+        conn: _Connection,
+        tenant_id: str,
+        links: tuple[tuple[CausalLinkWrite, str | None], ...],
+    ) -> None:
+        writes.append((conn, tenant_id, links))
+        if rollback:
+            raise RuntimeError("AGE unavailable")
+
+    graph: GraphStore = Mock(
+        spec=GraphStore,
+        upsert_causal_link=upsert_link,
+        write_causal_links=write_links,
+    )
     client = _Client()
+    fence: ExecutionFence | None = None
+    marker = AsyncMock()
+    commits: list[str] = []
+    if fenced:
+        fence = Mock(
+            spec=ExecutionFence, tenant_id="tenant-a", record_result=marker
+        )
+
+        @asynccontextmanager
+        async def tenant_connection(
+            tenant_id: str,
+            *,
+            execution_fence: ExecutionFence | None = None,
+            effect_deadline: float | None = None,
+        ) -> AsyncGenerator[_Connection]:
+            assert tenant_id == "tenant-a"
+            if execution_fence is None:
+                yield client.connection
+                return
+            assert execution_fence is fence
+            assert effect_deadline is not None
+            try:
+                yield client.connection
+            except RuntimeError:
+                commits.append("rolled back")
+                raise
+            else:
+                marker.assert_awaited_once()
+                commits.append("committed")
+
+        client.pg = Mock(
+            spec=PostgresClient, tenant_connection=tenant_connection
+        )
     runner = AmarthCausalRunner(
         pg=client.pg,
         graph=graph,
@@ -650,21 +723,36 @@ async def test_causal_runner_records_native_outcome(
             return_value=SimpleNamespace(analyze_observation_window=analyze),
         ),
     ):
-        if fails:
+        occurred_at = datetime(2026, 6, 1, 12, tzinfo=UTC) if fenced else None
+        if rollback:
+            with pytest.raises(RuntimeError, match="AGE unavailable"):
+                await runner.run(at=occurred_at, execution_fence=fence)
+        elif fails:
             with pytest.raises(
                 CausalJobError, match="Causal analysis unavailable"
             ):
-                await runner.run()
+                await runner.run(at=occurred_at, execution_fence=fence)
         else:
-            assert (await runner.run())["status"] == "success"
+            output = await runner.run(at=occurred_at, execution_fence=fence)
+            assert output["status"] == "success"
 
     analyze.assert_called_once()
+    if rollback:
+        assert commits == ["rolled back"]
+        assert len(writes) == 1
+        upsert_link.assert_not_awaited()
+        marker.assert_not_awaited()
+        assert not any(
+            "INSERT INTO causal_runs" in query
+            for query, _ in client.connection.calls
+        )
+        return
     (write,) = (
         parameters
         for query, parameters in client.connection.calls
         if "INSERT INTO causal_runs" in query
     )
-    tenant, _, target, _, _, status, stored = write
+    tenant, cache_key, target, _, _, status, stored = write
     assert tenant == "tenant-a"
     assert target == "entity:one"
     assert isinstance(stored, str)
@@ -675,26 +763,46 @@ async def test_causal_runner_records_native_outcome(
     assert "private-source" not in str(value)
     assert "root_estimates" not in value
 
+    if fenced:
+        assert commits == ["committed"]
+        marker.assert_awaited_once_with(
+            client.connection, {"status": status, "cache_key": cache_key}
+        )
+        upsert_link.assert_not_awaited()
+    else:
+        assert writes == []
+
     if fails:
         upsert_link.assert_not_awaited()
+        assert writes == []
         assert status == "failed"
         assert value["error"] == "causal_analysis_failed"
         assert "private native detail" not in str(value)
     else:
-        upsert_link.assert_awaited_once()
-        assert upsert_link.await_args is not None
-        assert upsert_link.await_args.kwargs["tenant_id"] == "tenant-a"
-        assert (
-            upsert_link.await_args.kwargs["source_feature"]
-            == "private-source::signal"
-        )
-        assert upsert_link.await_args.kwargs["target_feature"] == "target"
-        assert (
-            upsert_link.await_args.kwargs["properties"][
-                "average_treatment_effect"
-            ]
-            == 2.5
-        )
+        if fenced:
+            ((connection, scope, links),) = writes
+            assert connection is client.connection
+            assert scope == "tenant-a"
+            ((edge, receipt),) = links
+            assert receipt == "unit-receipt"
+            assert edge.proposal["source_feature"] == "private-source::signal"
+            assert edge.proposal["target_feature"] == "target"
+            assert edge.proposal["average_treatment_effect"] == 2.5
+        else:
+            upsert_link.assert_awaited_once()
+            assert upsert_link.await_args is not None
+            assert upsert_link.await_args.kwargs["tenant_id"] == "tenant-a"
+            assert (
+                upsert_link.await_args.kwargs["source_feature"]
+                == "private-source::signal"
+            )
+            assert upsert_link.await_args.kwargs["target_feature"] == "target"
+            assert (
+                upsert_link.await_args.kwargs["properties"][
+                    "average_treatment_effect"
+                ]
+                == 2.5
+            )
         assert status == "success"
         assert value["effect_sizes"] == ([2.0] if target_node == "one" else [])
         assert value["p_values"] == ([None] if target_node == "one" else [])
@@ -1058,6 +1166,52 @@ async def test_malformed_relational_state_is_rejected_before_authorization() -> 
     analyze.assert_not_called()
     assert client.connection.statements == 2
 
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_fenced_skip_persists_exact_result_in_one_authorized_transaction() -> (
+    None
+):
+    """Use the trigger time and persist cache plus replay data under one lease."""
+    client = _Client()
+    record_result = AsyncMock()
+    fence: ExecutionFence = Mock(
+        spec=ExecutionFence, tenant_id="tenant-a", record_result=record_result
+    )
+    transaction_events: list[str] = []
+
+    @asynccontextmanager
+    async def tenant_connection(
+        tenant_id: str,
+        *,
+        execution_fence: object | None = None,
+        effect_deadline: float | None = None,
+    ) -> AsyncGenerator[_Connection]:
+        assert tenant_id == "tenant-a"
+        if execution_fence is None:
+            yield client.connection
+            return
+        assert execution_fence is fence
+        assert effect_deadline is not None
+        transaction_events.append("fence")
+        yield client.connection
+        record_result.assert_awaited_once()
+        transaction_events.append("commit")
+
+    client.pg = Mock(spec=PostgresClient, tenant_connection=tenant_connection)
+    runner = _causal_runner(client)
+    scheduled_at = datetime(2026, 6, 1, 12, 0, 0, 123, tzinfo=UTC)
+    result = await runner.run(at=scheduled_at, execution_fence=fence)
+
+    assert result["status"] == "skipped"
+    assert result["reason"] == "empty_slice"
+    assert transaction_events == ["fence", "commit"]
+    record_result.assert_awaited_once_with(client.connection, result)
+    (write,) = (
+        parameters
+        for query, parameters in client.connection.calls
+        if "INSERT INTO causal_runs" in query
+    )
+    assert write[4] == datetime(2026, 6, 1, 12, tzinfo=UTC)
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
