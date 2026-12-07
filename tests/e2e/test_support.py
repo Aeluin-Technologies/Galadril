@@ -2512,6 +2512,7 @@ def test_configuration_archive_contains_required_runfiles() -> None:
         "observability/tempo.yaml",
         "application/site-packages/e2e_inference_model.py",
         "application/site-packages/sitecustomize.py",
+        "application/avro/email.avsc",
         "application/spicedb/schema.zed",
         "database/003-install-extensions.sh",
         "database/004-create-galadril-app.sh",
