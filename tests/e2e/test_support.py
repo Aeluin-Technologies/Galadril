@@ -1971,40 +1971,102 @@ def test_cpu_intake_failure_reasons_drop_log_text_and_object_identifiers() -> (
 
 
 @pytest.mark.parametrize("state", ["restarting 1", "exited 0", "running 1"])
-def test_vision_startup_rejects_restarts(
+def test_vision_ingress_startup_rejects_restarts(
     monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
-    async def record_run(command: tuple[str, ...], **_kwargs: object) -> str:
-        return state if command[:2] == ("docker", "inspect") else "vision-id"
-
-    monkeypatch.setattr(e2e_environment, "_run", record_run)
-    with pytest.raises(AssertionError, match="Vision restarted or exited"):
-        asyncio.run(ComposeEnvironment().assert_vision_did_not_restart())
-
-
-def test_vision_pending_reads_the_container_startup_event(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    logs = "vision-1 | warning that mentions pipeline.publication.pending"
+    container = "a" * 12
 
     async def record_run(command: tuple[str, ...], **_kwargs: object) -> str:
         if command[:2] == ("docker", "inspect"):
-            return "running 0"
-        if "logs" in command:
-            assert command[-1] == "vision"
-            return logs
-        return "vision-id"
+            assert command[-1] == container
+            return f"{state} 3000000000 4294967296"
+        assert command[-4:] == ("ps", "--all", "--quiet", "vision-cpu-ingress")
+        return container
+
+    monkeypatch.setattr(e2e_environment, "_run", record_run)
+    with pytest.raises(
+        AssertionError, match="runtime state for vision-cpu-ingress"
+    ):
+        asyncio.run(ComposeEnvironment().streaming_vision_ingress_ready())
+
+
+def test_vision_ingress_ready_requires_the_structured_startup_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = "a" * 12
+    body = {"stringValue": "Vision source ingress ready"}
+    records = [
+        {"eventName": "unexpected", "body": body},
+        {
+            "eventName": "service.ready",
+            "body": {"stringValue": "Another service ready"},
+        },
+    ]
+
+    async def record_run(command: tuple[str, ...], **_kwargs: object) -> str:
+        if command[:2] == ("docker", "inspect"):
+            assert command[-1] == container
+            return "running 0 3000000000 4294967296"
+        if command[-3] == "cp":
+            assert command[-2] == "otel-collector:/tmp/galadril-e2e-logs.jsonl"
+            Path(command[-1]).write_text(
+                "service.ready Vision source ingress ready\n"
+                + json.dumps(
+                    {"resourceLogs": [{"scopeLogs": [{"logRecords": records}]}]}
+                ),
+                encoding="utf-8",
+            )
+            return ""
+        assert command[-4:] == ("ps", "--all", "--quiet", "vision-cpu-ingress")
+        return container
 
     monkeypatch.setattr(e2e_environment, "_run", record_run)
 
     async def exercise() -> None:
-        nonlocal logs
         environment = ComposeEnvironment()
-        assert not await environment.vision_waiting_for_publication()
-        logs = 'vision-1 | {"event.name":"pipeline.publication.pending"}'
-        assert await environment.vision_waiting_for_publication()
+        assert await environment.streaming_vision_ingress_ready() is None
+        records.append({"eventName": "service.ready", "body": body})
+        assert await environment.streaming_vision_ingress_ready() is True
 
     asyncio.run(exercise())
+
+
+def test_streaming_vision_workers_preserve_the_started_ingress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commands: list[tuple[str, ...]] = []
+    revision = "a" * 32
+
+    async def record_run(command: tuple[str, ...], **kwargs: object) -> str:
+        commands.append(command)
+        if command[:2] == ("docker", "run"):
+            payload = kwargs.get("input_bytes")
+            assert isinstance(payload, bytes)
+            with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
+                assert set(archive.getnames()) == {
+                    "vision-cpu-worker.json",
+                    "vision-cpu-profiles.json",
+                }
+                profile_file = archive.extractfile("vision-cpu-profiles.json")
+                assert profile_file is not None
+                profiles = _json_object(
+                    profile_file.read(), "scientific profiles"
+                )
+                profile = require_mapping(
+                    profiles["cpu-inference"], "inference profile"
+                )
+                assert profile["revision_id"] == revision
+        return ""
+
+    monkeypatch.setattr(e2e_environment, "_run", record_run)
+    settings = vision_cpu_configuration(
+        VisionCpuMode.LOCAL, "tenant", "pipeline", revision
+    )
+    asyncio.run(ComposeEnvironment().start_streaming_vision_workers(settings))
+
+    install, startup = commands
+    assert install[:2] == ("docker", "run")
+    assert startup[-3:] == ("up", "--detach", "vision-cpu-worker")
 
 
 def test_compose_diagnostics_and_cleanup_have_recovery_budget(

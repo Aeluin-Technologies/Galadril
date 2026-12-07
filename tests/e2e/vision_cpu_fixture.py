@@ -199,8 +199,6 @@ def _native_cpu_files(
     }
     if durable_workload:
         child_env.update(_MODEL_ENV)
-    else:
-        child_env["PYTHONPATH"] = "/e2e/site-packages"
     if mode is VisionCpuMode.RAY:
         child_env.update(
             RAY_AUTH_MODE="token",
@@ -368,18 +366,18 @@ def vision_cpu_configuration(
         image_profile = (
             "ingress"
             if role == "ingress"
-            else "local"
+            else "local-fixture"
             if mode is VisionCpuMode.LOCAL
-            else "ray-cpu"
+            else "ray-cpu-fixture"
         )
-        if durable_workload and role != "ingress":
-            image_profile += "-fixture"
         common.update(
             image=f"local/galadril-vision-native-{image_profile}:e2e",
             entrypoint=["/usr/local/bin/worker"],
             command=[f"/e2e/{service}.json"],
         )
         if role != "ingress":
+            if mode is VisionCpuMode.RAY:
+                common["shm_size"] = "6gb"
             environment["VISION_DATABASE_URL"] = (
                 "postgresql://galadril_app:galadril_app@postgres:5432/galadril_dev"
             )

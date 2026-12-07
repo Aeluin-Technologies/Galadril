@@ -39,6 +39,20 @@ def test_cpu_modes_keep_equal_limits_and_pin_the_native_worker() -> None:
             config.compose["services"]["vision-cpu-ingress"]["mem_limit"]
             == "4g"
         )
+        services = config.compose["services"]
+        assert "shm_size" not in services["vision-cpu-ingress"]
+        service = services["vision-cpu-worker"]
+        expected_image = (
+            "ray-cpu-fixture" if mode is VisionCpuMode.RAY else "local-fixture"
+        )
+        assert (
+            service["image"]
+            == f"local/galadril-vision-native-{expected_image}:e2e"
+        )
+        if mode is VisionCpuMode.RAY:
+            assert service["shm_size"] == "6gb"
+        else:
+            assert "shm_size" not in service
         worker = config.native.worker
         [publication] = require_sequence(worker["publications"], "publications")
         assert (
@@ -47,6 +61,13 @@ def test_cpu_modes_keep_equal_limits_and_pin_the_native_worker() -> None:
         runtime = require_mapping(worker["runtime"], "runtime")
         child = require_mapping(runtime["environment"], "child environment")
         assert "VISION_RAY_JOURNAL_DATABASE_URL" not in child
+        assert "PYTHONPATH" not in child
+        assert "GALADRIL_E2E_VISION_SIGLIP" not in child
+        assert child["GRPC_DNS_RESOLVER"] == "native"
+        if mode is VisionCpuMode.RAY:
+            assert child["RAY_enable_agent_fate_share"] == "0"
+            assert child["RAY_memory_usage_threshold"] == "0.99"
+            assert child["RAY_raylet_start_wait_time_s"] == "60"
         assert ("journal_scope" in runtime) is (mode is VisionCpuMode.RAY)
         assert (
             require_mapping(runtime["capacity"], "capacity")["gpu_millis"] == 0
@@ -127,6 +148,7 @@ def test_durable_cpu_fixture_uses_three_roles_and_isolates_ray_journals() -> (
                 bound_runtime["environment"], "child environment"
             )
             assert "PYTHONPATH" not in environment
+            assert environment["GALADRIL_E2E_VISION_SIGLIP"] == "1"
         if mode is VisionCpuMode.RAY:
             assert runtime["journal_scope"] != gpu_runtime["journal_scope"]
 
@@ -158,6 +180,20 @@ def test_compiled_cpu_profiles_pin_each_lane_without_enabling_siglip(
     assert configuration.native.ingress["tenants"] == ["tenant"]
     assert "publications" not in configuration.native.ingress
     assert VISION_CAUSAL_SERVICE in configuration.services
+    image_profile = (
+        "local-fixture" if mode is VisionCpuMode.LOCAL else "ray-cpu-fixture"
+    )
+    services = configuration.compose["services"]
+    assert (
+        services["vision-cpu-ingress"]["image"]
+        == "local/galadril-vision-native-ingress:e2e"
+    )
+    assert all(
+        services[service]["image"]
+        == f"local/galadril-vision-native-{image_profile}:e2e"
+        for service in configuration.services
+        if service != "vision-cpu-ingress"
+    )
     command = configuration.native.command_worker
     causal = configuration.native.causal_worker
     assert command is not None and causal is not None
@@ -192,7 +228,7 @@ def test_compiled_cpu_profiles_pin_each_lane_without_enabling_siglip(
             runtime["environment"], "child environment"
         )
         assert "GALADRIL_E2E_VISION_SIGLIP" not in environment
-        assert environment["PYTHONPATH"] == "/e2e/site-packages"
+        assert "PYTHONPATH" not in environment
         if mode is VisionCpuMode.RAY:
             journals.add(runtime["journal_scope"])
         else:
