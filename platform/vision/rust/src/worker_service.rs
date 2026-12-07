@@ -1079,8 +1079,8 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
                     .get("output")
                     .ok_or(WorkerServiceError::InvalidResult)?;
                 if serde_json::to_vec(expected)
-                    .map_err(|_| WorkerServiceError::InvalidResult)?
-                    != serde_json::to_vec(&output)
+                    .map_err(|_| WorkerServiceError::InvalidResult)? !=
+                    serde_json::to_vec(&output)
                         .map_err(|_| WorkerServiceError::InvalidResult)?
                 {
                     return Err(WorkerServiceError::InvalidResult);

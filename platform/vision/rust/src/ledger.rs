@@ -475,7 +475,8 @@ impl NativeAuthorization {
 pub enum NativeRecoveryCandidate {
     /// The command has no staged result.
     Missing,
-    /// The result predates signed authorization and needs the original admission.
+    /// The result predates signed authorization and needs the original
+    /// admission.
     Legacy {
         /// Whether the original worker staged a verified input fingerprint.
         input_bound: bool,
@@ -484,7 +485,8 @@ pub enum NativeRecoveryCandidate {
     Authorized(PreparedNativeRecovery),
 }
 
-/// The immutable result and authorization staged together before broker release.
+/// The immutable result and authorization staged together before broker
+/// release.
 pub struct PreparedNativeRecovery {
     pub(crate) wire: ResultWire,
     pub(crate) authorization: NativeAuthorization,
@@ -863,7 +865,8 @@ pub trait ExecutionLedger: Send + Sync {
         async { Err(LedgerError::InvalidState) }
     }
 
-    /// Reads a proof-backed candidate under exact verified input and a live fence.
+    /// Reads a proof-backed candidate under exact verified input and a live
+    /// fence.
     ///
     /// # Errors
     ///
@@ -877,7 +880,8 @@ pub trait ExecutionLedger: Send + Sync {
         async { Err(LedgerError::InvalidState) }
     }
 
-    /// Stages exact native result bytes and a confirmed Gateway baseline atomically.
+    /// Stages exact native result bytes and a confirmed Gateway baseline
+    /// atomically.
     ///
     /// # Errors
     ///
@@ -891,11 +895,13 @@ pub trait ExecutionLedger: Send + Sync {
         async { Err(LedgerError::InvalidState) }
     }
 
-    /// Completes an exact native candidate after Gateway seals its result hash.
+    /// Completes an exact native candidate after Gateway seals its result
+    /// hash.
     ///
     /// # Errors
     ///
-    /// Fails for stale ownership, different staged bytes or proof, or invalid checkpoint.
+    /// Fails for stale ownership, different staged bytes or proof, or invalid
+    /// checkpoint.
     fn complete_native_recovery(
         &self,
         _lease: ExecutionLease,

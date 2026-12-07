@@ -163,8 +163,8 @@ impl Fixture {
             Some("restore") => {
                 assert!(matches!(
                     state.calls.last(),
-                    Some(&"lookup_completed")
-                        | Some(&"complete_native_recovery")
+                    Some(&"lookup_completed") |
+                        Some(&"complete_native_recovery")
                 ));
                 assert_eq!(
                     request.get("checkpoint"),
@@ -239,9 +239,9 @@ impl Fixture {
             assert!(state.permit);
             state.permit = false;
             state.calls.push("finish");
-            if std::mem::take(&mut state.native_permit)
-                && request.get("succeeded") == Some(&json!(true))
-                && !self.lose_native_confirmation.load(Ordering::Relaxed)
+            if std::mem::take(&mut state.native_permit) &&
+                request.get("succeeded") == Some(&json!(true)) &&
+                !self.lose_native_confirmation.load(Ordering::Relaxed)
             {
                 return Ok(
                     json!({"allowed":true, "nativeAuthorization":BASELINE}),
@@ -482,9 +482,8 @@ impl ExecutionLedger for &Fixture {
         command: &ExecutionCommand,
     ) -> Result<Claim, LedgerError> {
         let mut state = self.state()?;
-        if state.calls.contains(&"strict_resume")
-            || self
-                .attested_input
+        if state.calls.contains(&"strict_resume") ||
+            self.attested_input
                 .lock()
                 .map_err(|_| LedgerError::Storage)?
                 .is_some()
@@ -702,9 +701,8 @@ impl CommandPublisher for &Fixture {
         assert_eq!(scope.tenant_id(), "tenant");
         assert!(state.permit);
         assert!(event.payload.get("admission").is_none_or(Value::is_null));
-        if state.native_permit
-            && self
-                .native_delivery_unconfirmed
+        if state.native_permit &&
+            self.native_delivery_unconfirmed
                 .swap(false, Ordering::Relaxed)
         {
             return Err(BrokerFailure::Unconfirmed);
@@ -1240,7 +1238,8 @@ async fn native_recovery_rejects_a_candidate_that_differs_from_recomputed_output
         ));
         {
             let mut state = fixture.state()?;
-            let (_, wire) = state.prepared.as_mut().ok_or("candidate required")?;
+            let (_, wire) =
+                state.prepared.as_mut().ok_or("candidate required")?;
             let mut candidate: Value = serde_json::from_str(wire)?;
             let output = candidate
                 .get_mut("output")

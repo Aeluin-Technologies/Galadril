@@ -388,20 +388,20 @@ impl GolPublicationGate {
 }
 
 fn valid_bounded_text(value: &str, max: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max
-        && !value.chars().any(char::is_control)
+    !value.is_empty() &&
+        value.len() <= max &&
+        !value.chars().any(char::is_control)
 }
 
 fn valid_tenant(tenant: &str) -> bool {
-    tenant.len() <= 128
-        && tenant
+    tenant.len() <= 128 &&
+        tenant
             .as_bytes()
             .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && tenant.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(byte, b'_' | b'.' | b':' | b'-')
+            .is_some_and(u8::is_ascii_alphanumeric) &&
+        tenant.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() ||
+                matches!(byte, b'_' | b'.' | b':' | b'-')
         })
 }
 
@@ -602,12 +602,12 @@ enum Rpc {
 impl Rpc {
     fn path(self) -> &'static str {
         match self {
-            Self::Open
-            | Self::Resume
-            | Self::CheckpointLookup
-            | Self::CheckpointIssue
-            | Self::CheckpointRestore
-            | Self::CheckpointSealNative => "/internal/gol/runtime",
+            Self::Open |
+            Self::Resume |
+            Self::CheckpointLookup |
+            Self::CheckpointIssue |
+            Self::CheckpointRestore |
+            Self::CheckpointSealNative => "/internal/gol/runtime",
             Self::Begin | Self::BeginAttested | Self::Finish => {
                 "/internal/gol/effect"
             },
@@ -616,12 +616,12 @@ impl Rpc {
 
     fn request_limit(self) -> usize {
         match self {
-            Self::Open
-            | Self::Resume
-            | Self::CheckpointLookup
-            | Self::CheckpointIssue
-            | Self::CheckpointRestore
-            | Self::CheckpointSealNative => 72 * 1024,
+            Self::Open |
+            Self::Resume |
+            Self::CheckpointLookup |
+            Self::CheckpointIssue |
+            Self::CheckpointRestore |
+            Self::CheckpointSealNative => 72 * 1024,
             Self::Begin | Self::BeginAttested | Self::Finish => 160 * 1024,
         }
     }
