@@ -4,10 +4,10 @@ Vision Rust owns admission, execution and persistence. Local supervises
 scientific processes directly. Ray Managed and Ray External use the same
 Ray backend. The External mode connects to an operator-managed Ray cluster.
 
-## Qualify the functional path first
+## Qualify Vision Local
 
-For each backend, publish the same immutable pipeline with the pinned
-SigLIP2 CPU INT8 model and a real PostgreSQL sink. The one-record fixture
+Publish the immutable pipeline with the pinned SigLIP2 CPU INT8 model and a
+real PostgreSQL sink. The one-record fixture
 uses Gateway authorization and the same Kafka and GOL contracts as the
 service. It checks the inference result, LI-ESKG resolution, the durable graph
 and vector, the drained authorization outbox, and both allowed and denied
@@ -18,15 +18,12 @@ images so every scientific interpreter keeps Python isolation.
 bazel test --config=ci --config=ci-test --config=release \
   --lockfile_mode=error --nocache_test_results \
   //tests/e2e:vision_kafka_smoke_rust_local
-bazel test --config=ci --config=ci-test --config=release \
-  --lockfile_mode=error --nocache_test_results \
-  //tests/e2e:vision_kafka_smoke_rust_ray_managed
 ```
 
-Run the service scenarios against the same candidate revision. Qualify External
-Ray separately on a private operator-managed cluster. Use separate evidence
-for CPU, GPU and distributed execution. A successful image build establishes
-packaging and target architecture.
+Run the Local service and plugin scenarios against the same candidate
+revision. Defer the KubeRay topology to its own PR. A successful image build
+establishes packaging and target architecture. CPU, GPU and distributed
+execution require separate evidence.
 
 ## Compare workloads and resources
 
@@ -69,10 +66,10 @@ every result.
 - Intake has promoted an exact Gateway-authorized raw observation through
   Redpanda to a native Vision command with durable GOL lineage.
   [BuildBuddy proof](https://app.buildbuddy.io/invocation/67d29195-36a2-4ee0-b3bd-41a36f940aca)
-- Both scientific launcher variants have loaded the SigLIP2 fixture alias in a
-  separate isolated Linux interpreter. The earlier Local service run stopped at
-  model loading. End-to-end results belong to the subsequent qualification run.
-  [Launcher tests](https://app.buildbuddy.io/invocation/8aa014ed-79dc-4388-8997-9bb51d9de5da)
+- Rust Local passed the one-record workflow on `76d6cb2f`. The result includes
+  a 768-dimensional SigLIP2 CPU embedding, completed inference, resolution and
+  sink executions, a persisted graph and vector, and verified SpiceDB access.
+  [Rust Local proof](https://app.buildbuddy.io/invocation/cf5fb919-0444-4244-861a-0ca79a85652a)
 - Real Ray CPU tests exercised generation reattachment and actor retirement
   through native GCS and Ray Client. They qualify the backend lifecycle.
   [BuildBuddy adapter tests](https://app.buildbuddy.io/invocation/9564cc28-ced7-4c81-b0c8-ab38910d48e2)
