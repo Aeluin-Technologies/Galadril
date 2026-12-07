@@ -40,5 +40,6 @@ py_binary(
 py_test(
     name = "test_admission_benchmark",
     srcs = ["test_admission_benchmark.py"],
+    legacy_create_init = False,
     deps = [":admission_benchmark_lib", "@pip//pytest"],
 )
