@@ -448,7 +448,7 @@ impl DriverOwner {
                     input,
                 })
                 .await;
-            self.deliver(worker, ticket, outcome, reply);
+            self.deliver(worker, ticket, outcome, reply).await;
         } else {
             self.submit(worker, ticket, entrypoint, input, reply).await;
         }
@@ -499,7 +499,9 @@ impl DriverOwner {
                     },
                 );
             },
-            Err(outcome) => self.deliver(worker, ticket, Err(outcome), reply),
+            Err(outcome) => {
+                self.deliver(worker, ticket, Err(outcome), reply).await
+            },
         }
     }
 
@@ -528,6 +530,8 @@ impl DriverOwner {
         let outcome = if Instant::now() >= execution.deadline {
             Err(RayError::InvocationDeadline)
         } else {
+            // The control exchange keeps its own deadline. A very short
+            // execution remainder would force-stop the shared link.
             self.call(Operation::PollExecution { worker }).await
         };
         if matches!(outcome, Ok(Outcome::Pending)) {
@@ -540,12 +544,9 @@ impl DriverOwner {
             return;
         }
 
-        let result = self.finish(
-            worker,
-            execution.ticket,
-            outcome,
-            execution.reply.is_closed(),
-        );
+        let result = self
+            .finish(worker, execution.ticket, outcome, &execution.reply)
+            .await;
         let reply = result.and_then(|payload| {
             if Instant::now() >= execution.deadline {
                 Err(RayError::DeadlineSettled)
@@ -556,23 +557,23 @@ impl DriverOwner {
         let _delivered = execution.reply.send(reply);
     }
 
-    fn deliver(
+    async fn deliver(
         &mut self,
         worker: WorkerId,
         ticket: ExecutionTicket,
         outcome: Result<Outcome, RayError>,
         reply: oneshot::Sender<Result<Payload, RayError>>,
     ) {
-        let result = self.finish(worker, ticket, outcome, reply.is_closed());
+        let result = self.finish(worker, ticket, outcome, &reply).await;
         let _delivered = reply.send(result);
     }
 
-    fn finish(
+    async fn finish(
         &mut self,
         worker: WorkerId,
         ticket: ExecutionTicket,
         outcome: Result<Outcome, RayError>,
-        cancelled: bool,
+        reply: &oneshot::Sender<Result<Payload, RayError>>,
     ) -> Result<Payload, RayError> {
         if !execution_settled(&outcome) {
             self.supervisor.quarantine(worker)?;
@@ -585,7 +586,13 @@ impl DriverOwner {
             };
         }
 
-        if cancelled {
+        if let Err(error) = self.ensure_owner().await {
+            self.supervisor.quarantine(worker)?;
+            self.schedule_retirement(worker, &error);
+            return Err(error);
+        }
+
+        if reply.is_closed() {
             self.supervisor.cancel(ticket)?;
         }
         let result_allowed = self.supervisor.finish(ticket)?;

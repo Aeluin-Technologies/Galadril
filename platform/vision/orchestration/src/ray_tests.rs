@@ -535,8 +535,10 @@ while IFS= read -r request; do
             else
                 outcome='{"type":"ack"}'
             fi ;;
-        *'"type":"load"'*) outcome='{"type":"ack"}' ;;
-        *'"type":"execute"'*) outcome='{"type":"result","output":{"position":1}}' ;;
+        *'"type":"load"'* | *'"type":"begin_execution"'*) outcome='{"type":"ack"}' ;;
+        *'"type":"execute"'* | *'"type":"poll_execution"'*)
+            if [ "$1" = "fence" ]; then : > "$2"; fi
+            outcome='{"type":"result","output":{"position":1}}' ;;
         *) exit 2 ;;
     esac
     printf '{"version":1,"id":%s,"outcome":%s}\n' "$id" "$outcome"
@@ -547,6 +549,7 @@ done
 struct TestJournal {
     claims: Arc<Mutex<Vec<RayClaim>>>,
     retirement_outage: Arc<AtomicBool>,
+    fence_marker: Option<PathBuf>,
 }
 
 impl TestJournal {
@@ -571,7 +574,13 @@ impl RayJournal for TestJournal {
     }
 
     fn ensure_owner(&mut self) -> RayJournalFuture<'_, ()> {
-        Box::pin(ready(Ok(())))
+        let owner = if self.fence_marker.as_deref().is_some_and(Path::is_file)
+        {
+            Err(RayJournalError::Fenced)
+        } else {
+            Ok(())
+        };
+        Box::pin(ready(owner))
     }
 
     fn prepare<'a>(
@@ -759,6 +768,47 @@ async fn wait_for_retirement(
         Ok::<(), RayJournalError>(())
     })
     .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn settled_results_are_withheld_when_the_journal_owner_was_fenced()
+-> Result<(), Box<dyn Error>> {
+    for worker_count in [NonZeroUsize::MIN, NonZeroUsize::try_from(2)?] {
+        let marker = Markers::new();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", JOURNALED_FIXTURE, "vision-fixture", "fence"])
+            .arg(marker.started());
+        let journal = TestJournal {
+            fence_marker: Some(marker.started()),
+            ..TestJournal::default()
+        };
+        let mut driver = RayOrchestrator::spawn_recoverable(
+            command,
+            ray_fixture_limits(worker_count)?,
+            Box::new(journal.clone()),
+        )
+        .await?;
+        let requirements =
+            Requirements::try_from(ResourceVector::new(100, 1024, 0, 0))?;
+        let result = driver
+            .execute(
+                affinity("tenant-a")?,
+                requirements,
+                RuntimeName::try_from("predict")?,
+                Map::new(),
+            )
+            .await;
+        assert!(marker.started().is_file());
+        assert!(matches!(
+            result,
+            Err(RayError::Journal(RayJournalError::Fenced))
+        ));
+        assert_eq!(journal.claims()?.len(), 1);
+        let report = driver.shutdown().await?;
+        assert_eq!(report.unconfirmed_workers().len(), 1);
+    }
     Ok(())
 }
 
