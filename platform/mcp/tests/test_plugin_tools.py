@@ -1,6 +1,7 @@
 """Exercise the MCP protocol transfer through the deployment-approved catalogue."""
 
 import unittest
+from collections.abc import AsyncIterator
 from unittest.mock import patch
 
 import httpx
@@ -21,6 +22,11 @@ _ACCOUNTED_REQUEST = TypeAdapter(dict[str, str])
 _SCHEMA = TypeAdapter(dict[str, JsonValue])
 
 
+class _EmptyRedirectBody(httpx2.AsyncByteStream):
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b""
+
+
 class PluginToolsTest(unittest.IsolatedAsyncioTestCase):
     """The provider may propose tools but cannot expand the approved catalogue."""
 
@@ -32,7 +38,9 @@ class PluginToolsTest(unittest.IsolatedAsyncioTestCase):
         audience = origin + "/signalprobe/mcp"
         parent, child = "a" * 64, "b" * 64
         active = True
+        redirect_route = False
         invoked: list[str] = []
+        forwarded: list[str] = []
 
         def gateway(request: httpx.Request) -> httpx.Response:
             body = _ACCOUNTED_REQUEST.validate_json(request.content)
@@ -128,6 +136,15 @@ class PluginToolsTest(unittest.IsolatedAsyncioTestCase):
                     request.headers["authorization"], "Bearer " + child
                 )
                 self.assertEqual(request.url.host, "mcp.example")
+                forwarded.append(request.url.path)
+                body = _SCHEMA.validate_json(request.content)
+                if redirect_route and body.get("method") == "tools/call":
+                    return httpx2.Response(
+                        307,
+                        headers={"location": "/alternate"},
+                        request=request,
+                        stream=_EmptyRedirectBody(),
+                    )
                 return await provider.handle_async_request(request)
 
             async def catalogue(
@@ -191,6 +208,12 @@ class PluginToolsTest(unittest.IsolatedAsyncioTestCase):
                         await call(approved, "unapproved")
                     self.assertEqual(transport.await_count, reached)
                     result = await call(approved, approved.name)
+                    redirect_route = True
+                    with self.assertRaises(MCPUnavailable):
+                        await call(approved, approved.name)
+                    self.assertTrue(forwarded)
+                    self.assertEqual(set(forwarded), {"/signalprobe/mcp"})
+                    redirect_route = False
                     reached = transport.await_count
                     active = False
                     with self.assertRaises(MCPUnavailable):

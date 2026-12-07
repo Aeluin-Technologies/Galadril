@@ -152,6 +152,9 @@ class _ProviderTransport(httpx2.AsyncHTTPTransport):
         self, request: httpx2.Request
     ) -> httpx2.Response:
         response = await super().handle_async_request(request)
+        if response.is_redirect:
+            await response.aclose()
+            raise MCPUnavailable("MCP provider changed its approved route")
         if any(
             encoding.lower() != "identity"
             for encoding in response.headers.get_list("content-encoding")
