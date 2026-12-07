@@ -600,19 +600,20 @@ async def test_causal_runner_records_skips_without_starting_analysis(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("fails", "target_node", "fenced", "rollback"),
+    ("fails", "target_node", "fenced", "rollback", "over_budget"),
     [
-        (False, "one", False, False),
-        (False, "other", False, False),
-        (True, "one", False, False),
-        (False, "one", True, False),
-        (True, "one", True, False),
-        (False, "one", True, True),
+        (False, "one", False, False, False),
+        (False, "other", False, False, False),
+        (True, "one", False, False, False),
+        (False, "one", True, False, False),
+        (True, "one", True, False, False),
+        (False, "one", True, True, False),
+        (False, "one", True, False, True),
     ],
 )
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_causal_runner_records_native_outcome(
-    fails: bool, target_node: str, fenced: bool, rollback: bool
+    fails: bool, target_node: str, fenced: bool, rollback: bool, over_budget: bool
 ) -> None:
 
     upsert_link = AsyncMock()
@@ -638,6 +639,7 @@ async def test_causal_runner_records_native_outcome(
     fence: ExecutionFence | None = None
     marker = AsyncMock()
     commits: list[str] = []
+    fenced_transactions: list[str] = []
     if fenced:
         fence = Mock(
             spec=ExecutionFence, tenant_id="tenant-a", record_result=marker
@@ -656,6 +658,7 @@ async def test_causal_runner_records_native_outcome(
                 return
             assert execution_fence is fence
             assert effect_deadline is not None
+            fenced_transactions.append(tenant_id)
             try:
                 yield client.connection
             except RuntimeError:
@@ -704,9 +707,19 @@ async def test_causal_runner_records_native_outcome(
         ate=2.5,
         refutation_passed=True,
     )
+    links = (
+        tuple(
+            link.model_copy(
+                update={"source_feature": f"private-source::signal-{index}"}
+            )
+            for index in range(64)
+        )
+        if over_budget
+        else (link,)
+    )
     analyze = Mock(
         return_value={
-            "causal_links": (link,),
+            "causal_links": links,
             "causal_effects": (effect,),
             "metadata": {"samples_processed": 1, "counterfactual_ready": False},
         },
@@ -724,7 +737,10 @@ async def test_causal_runner_records_native_outcome(
         ),
     ):
         occurred_at = datetime(2026, 6, 1, 12, tzinfo=UTC) if fenced else None
-        if rollback:
+        if over_budget:
+            with pytest.raises(GolDenied, match="Gateway batch limit"):
+                await runner.run(at=occurred_at, execution_fence=fence)
+        elif rollback:
             with pytest.raises(RuntimeError, match="AGE unavailable"):
                 await runner.run(at=occurred_at, execution_fence=fence)
         elif fails:
@@ -737,9 +753,12 @@ async def test_causal_runner_records_native_outcome(
             assert output["status"] == "success"
 
     analyze.assert_called_once()
-    if rollback:
-        assert commits == ["rolled back"]
-        assert len(writes) == 1
+    if rollback or over_budget:
+        if over_budget:
+            assert fenced_transactions == commits == writes == []
+        else:
+            assert commits == ["rolled back"]
+            assert len(writes) == 1
         upsert_link.assert_not_awaited()
         marker.assert_not_awaited()
         assert not any(

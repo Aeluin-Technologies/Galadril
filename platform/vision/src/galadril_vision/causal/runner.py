@@ -307,7 +307,12 @@ async def _causal_transaction(
     effects: Sequence[GolEffect],
     fence: ExecutionFence | None,
 ) -> AsyncGenerator[tuple[AsyncConnection[TupleRow], tuple[str | None, ...]]]:
-    """Keep the live effect batch around commit or rollback of the whole run."""
+    """Keep one exact Gateway permit through commit or rollback.
+
+    Gateway retains the calculation's exclusive guard while a permit is live.
+    A nested scope may reuse effects already authorized by that permit.
+    Causal graph writes and the cache write must fit in the initial batch.
+    """
     if len(effects) > _MAX_GOL_EFFECTS:
         raise GolDenied("Causal effects exceed the Gateway batch limit")
     deadline = (
