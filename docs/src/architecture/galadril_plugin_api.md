@@ -36,8 +36,11 @@ Gateway derives the tenant and actor from the authorized request. Activation
 changes compare the expected activation revision. Revoked records retain an
 activation revision for conflict checks. Reactivation produces a fresh
 revision, and new effects must use the epoch that authorized their invocation.
-The current operator catalogue is loaded from a read-only mount at Registry
-startup. Activation and revocation update tenant state without recompilation.
+Registry currently loads the approved operator catalogue from a read-only mount
+at startup. Adding an approved release requires restarting Registry with the
+updated catalogue. Activation and revocation update tenant state without
+rebuilding or restarting the host. A published revision retains the approved
+release binding for historical access under the existing policy.
 
 ## Extension contracts
 
@@ -106,5 +109,21 @@ benefit. [WIT worlds](https://component-model.bytecodealliance.org/design/worlds
   Verify that referenced historical revisions and receipts retain their
   identities and access controls.
 
-These are qualification conditions. Record runnable tests, exact revisions
-and artifact identities as their corresponding paths are integrated.
+Current qualification covers Local and plugins. The KubeRay deployment
+configuration is deferred to a separate change.
+
+The Local functional test on `76d6cb2f` ran one real Kafka observation through
+SigLIP2 2.1.0 INT8 CPU inference, LI-ESKG resolution and PostgreSQL. It checked
+positive and negative access through SpiceDB. The resulting 768-dimensional
+embedding was finite and normalized.
+[Local functional test](https://app.buildbuddy.io/invocation/cf5fb919-0444-4244-861a-0ca79a85652a)
+
+The Signalprobe launcher test ran the standalone plugin executable extracted
+from its OCI fixture on Linux. It verified the artifact digest, the sealed
+executable on the original child PID, the result of six words and exact process
+reaping. Registry activation and MCP transport have separate component proofs.
+The composed plugin pipeline, registered retrieval runtime and authorization
+through Pengolo require distinct end-to-end proofs.
+[Native executable](https://app.buildbuddy.io/invocation/80d84176-0c17-4a63-9059-3e3f9763baf1)
+[Registry persistence](https://app.buildbuddy.io/invocation/7a8ed6fc-e5b9-44dc-ab10-6eff5bb0ada9)
+[MCP transport](https://app.buildbuddy.io/invocation/d6ca1169-dc55-4580-b293-be2e486c5527)
