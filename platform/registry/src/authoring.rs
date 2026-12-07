@@ -233,7 +233,9 @@ pub fn validate_draft(definition: &Value) -> Result<()> {
                 "pipeline block identity invalid or duplicate"
             );
             ensure!(
-                node.get("origin").is_none(),
+                node.get("origin").is_none() &&
+                    node.get(crate::source_schema::SOURCE_SCHEMA_FIELD)
+                        .is_none(),
                 "reserved pipeline compiler field"
             );
         }

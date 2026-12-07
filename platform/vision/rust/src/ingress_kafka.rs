@@ -12,6 +12,9 @@ use std::time::Duration;
 use apache_avro::types::Value as AvroValue;
 use apache_avro::{Schema, from_avro_datum};
 use chrono::{DateTime, SecondsFormat, Utc};
+use galadril_registry::source_schema::{
+    MAX_SOURCE_SCHEMA_BYTES, SourceSchema,
+};
 use moka::future::Cache;
 use opentelemetry::trace::TraceContextExt;
 use rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
@@ -22,6 +25,7 @@ use schema_registry_converter::async_impl::schema_registry::SrSettings;
 use schema_registry_converter::avro_common::AvroSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tracing::Instrument;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
@@ -40,11 +44,10 @@ use crate::ingress_observation::{NormalizationError, normalize_intake};
 use crate::kafka::{BrokerError, BrokerTarget, KafkaPublisher, trace_context};
 use crate::publication::{
     Publication, PublicationCatalog, PublicationId, ResourceClass,
-    RoutingStrategy, StepKind,
+    RoutingStrategy, SourceRoute, StepKind,
 };
 
 const MAX_RECORD_BYTES: usize = 1_048_576;
-const MAX_SCHEMA_BYTES: usize = 1_048_576;
 const SCHEMA_TIMEOUT: Duration = Duration::from_secs(5);
 const PACKAGED_AVRO: &[&str] = &[
     "audio.avsc",
@@ -126,7 +129,46 @@ pub enum IngressOutcome {
 /// Root Avro record identities loaded from an operator-controlled schema set.
 #[derive(Default)]
 pub struct TrustedSchemas {
-    records: HashMap<String, String>,
+    records: HashMap<String, Arc<SchemaIdentity>>,
+}
+
+struct SchemaIdentity {
+    name: String,
+    pinned: Option<PinnedSchema>,
+}
+
+struct PinnedSchema {
+    identity: SourceSchema,
+    structure: [u8; 32],
+}
+
+impl SchemaIdentity {
+    fn new(name: String, document: &[u8], parsed: Option<&Schema>) -> Self {
+        let pinned = parsed.and_then(|parsed| {
+            let identity = SourceSchema::from_avro_json(document).ok()?;
+            let mut structure = serde_json::to_value(parsed).ok()?;
+            structure.sort_all_objects();
+            let structure =
+                Sha256::digest(serde_json::to_vec(&structure).ok()?).into();
+            Some(PinnedSchema {
+                identity,
+                structure,
+            })
+        });
+        Self { name, pinned }
+    }
+
+    fn mounted(bytes: &[u8]) -> Result<Option<Self>, IngressError> {
+        let Some(name) = record_name(bytes)? else {
+            return Ok(None);
+        };
+        // Legacy built-in roots may reference other mounted Avro documents.
+        // A pinned plugin schema must compile as a self-contained document.
+        let parsed = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|document| Schema::parse_str(document).ok());
+        Ok(Some(Self::new(name, bytes, parsed.as_ref())))
+    }
 }
 
 impl TrustedSchemas {
@@ -154,15 +196,17 @@ impl TrustedSchemas {
             }
 
             let bytes = read_mounted_schema(&root, &path)?;
-            let Some(name) = record_name(&bytes)? else {
+            let Some(schema) = SchemaIdentity::mounted(&bytes)? else {
                 continue;
             };
+            let schema = Arc::new(schema);
             let filename = path
                 .file_name()
                 .and_then(OsStr::to_str)
                 .ok_or(IngressError::Configuration)?;
-            schemas.insert_name(filename, name.clone())?;
-            schemas.insert_name(&format!("schemas/avro/{filename}"), name)?;
+            schemas.insert_schema(filename, Arc::clone(&schema))?;
+            schemas
+                .insert_schema(&format!("schemas/avro/{filename}"), schema)?;
         }
 
         if PACKAGED_AVRO
@@ -184,21 +228,35 @@ impl TrustedSchemas {
         locator: &str,
         json: &[u8],
     ) -> Result<(), IngressError> {
-        let name = record_name(json)?.ok_or(IngressError::Configuration)?;
-        self.insert_name(locator, name)
+        let schema = SchemaIdentity::mounted(json)?
+            .ok_or(IngressError::Configuration)?;
+        self.insert_schema(locator, Arc::new(schema))
     }
 
-    fn insert_name(
+    fn insert_schema(
         &mut self,
         locator: &str,
-        name: String,
+        schema: Arc<SchemaIdentity>,
     ) -> Result<(), IngressError> {
         if locator.is_empty() || self.records.contains_key(locator) {
             return Err(IngressError::Configuration);
         }
 
-        self.records.insert(locator.to_owned(), name);
+        self.records.insert(locator.to_owned(), schema);
         Ok(())
+    }
+
+    fn resolve(&self, route: &SourceRoute) -> Option<&SchemaIdentity> {
+        let mounted = self.records.get(route.schema_path())?;
+        if let Some(expected) = route.source_schema() &&
+            mounted
+                .pinned
+                .as_ref()
+                .is_none_or(|pin| pin.identity != *expected)
+        {
+            return None;
+        }
+        Some(mounted)
     }
 }
 
@@ -215,10 +273,10 @@ fn read_mounted_schema(
     let file =
         std::fs::File::open(path).map_err(|_| IngressError::Configuration)?;
     let mut bytes = Vec::new();
-    file.take(MAX_SCHEMA_BYTES as u64 + 1)
+    file.take(MAX_SOURCE_SCHEMA_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| IngressError::Configuration)?;
-    if bytes.len() > MAX_SCHEMA_BYTES {
+    if bytes.len() > MAX_SOURCE_SCHEMA_BYTES {
         return Err(IngressError::Configuration);
     }
 
@@ -252,7 +310,7 @@ fn record_name(bytes: &[u8]) -> Result<Option<String>, IngressError> {
 
 struct CachedSchema {
     schema: Arc<AvroSchema>,
-    name: String,
+    identity: SchemaIdentity,
 }
 
 struct IngressDecoder {
@@ -290,7 +348,7 @@ impl IngressDecoder {
             publication,
             &self.schemas,
             topic,
-            &schema.name,
+            &schema.identity,
             source_hint(&payload),
         )
         .ok_or(IngressError::SourceSchema)?;
@@ -337,10 +395,14 @@ impl IngressDecoder {
                 let Schema::Record(root) = &response.schema.parsed else {
                     return Err(IngressError::SourceSchema);
                 };
-                let name = root.name.fullname(None);
+                let identity = SchemaIdentity::new(
+                    root.name.fullname(None),
+                    response.schema.raw.as_bytes(),
+                    Some(&response.schema.parsed),
+                );
                 Ok(Arc::new(CachedSchema {
                     schema: response.schema,
-                    name,
+                    identity,
                 }))
             })
             .await
@@ -438,12 +500,7 @@ impl IngressKafka {
         let mut topics = BTreeSet::new();
         for publication in publications.publications() {
             for (_, source) in publication.sources() {
-                if !self
-                    .decoder
-                    .schemas
-                    .records
-                    .contains_key(source.schema_path())
-                {
+                if self.decoder.schemas.resolve(source).is_none() {
                     return Err(IngressError::Configuration);
                 }
                 topics.insert(source.topic());
@@ -735,17 +792,34 @@ fn select_source<'a>(
     publication: &'a Publication,
     schemas: &TrustedSchemas,
     topic: &str,
-    name: &str,
+    writer: &SchemaIdentity,
     hint: Option<&str>,
 ) -> Option<&'a str> {
+    let pinned_hint = hint
+        .and_then(|source| publication.source(source))
+        .is_some_and(|route| route.source_schema().is_some());
     let mut matched = publication
         .sources()
-        .filter(|(_, route)| {
-            route.topic() == topic &&
-                schemas
-                    .records
-                    .get(route.schema_path())
-                    .is_some_and(|expected| expected == name)
+        .filter(|(id, route)| {
+            if route.topic() != topic {
+                return false;
+            }
+            let Some(mounted) = schemas.resolve(route) else {
+                return false;
+            };
+            if writer.name != mounted.name {
+                return false;
+            }
+            let Some(expected) = route.source_schema() else {
+                return !pinned_hint;
+            };
+            hint == Some(*id) &&
+                mounted.pinned.as_ref().is_some_and(|mounted| {
+                    writer.pinned.as_ref().is_some_and(|actual| {
+                        actual.identity == *expected &&
+                            actual.structure == mounted.structure
+                    })
+                })
         })
         .map(|(id, _)| id);
     let first = matched.next()?;

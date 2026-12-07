@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use galadril_registry::composition::MAX_BLOCKS;
 use galadril_registry::semantics::validate_pipeline_structure;
+use galadril_registry::source_schema::SourceSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -225,6 +226,7 @@ impl StepOrigin {
 pub struct SourceRoute {
     topic: String,
     schema_path: String,
+    source_schema: Option<SourceSchema>,
     entry_steps: Vec<String>,
 }
 
@@ -237,6 +239,10 @@ impl SourceRoute {
     /// Returns the published Avro schema locator.
     pub fn schema_path(&self) -> &str {
         &self.schema_path
+    }
+
+    pub(crate) fn source_schema(&self) -> Option<&SourceSchema> {
+        self.source_schema.as_ref()
     }
 
     /// Returns ordered, deduplicated consumers of an admitted source event.
@@ -373,6 +379,7 @@ struct SourceDefinition {
     #[serde(default = "raw_topic")]
     topic: String,
     schema_path: String,
+    source_schema: Option<SourceSchema>,
 }
 
 fn raw_topic() -> String {
@@ -525,6 +532,7 @@ impl Publication {
                     SourceRoute {
                         topic: source.topic,
                         schema_path: source.schema_path,
+                        source_schema: source.source_schema,
                         entry_steps,
                     },
                 )

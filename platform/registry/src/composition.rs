@@ -64,7 +64,9 @@ pub fn references(definition: &Value) -> Result<Vec<PipelineReference>> {
             .context("Pipeline block identifier missing")?;
         ensure!(
             !id.starts_with("__linked_") &&
-                node.get("origin").is_none_or(Value::is_null),
+                node.get("origin").is_none_or(Value::is_null) &&
+                node.get(crate::source_schema::SOURCE_SCHEMA_FIELD)
+                    .is_none(),
             "Reserved compiled pipeline field"
         );
         if node.get("type").and_then(Value::as_str) == Some("pipeline") {

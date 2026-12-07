@@ -46,17 +46,13 @@ fn frame_parsing_preserves_the_avro_datum_without_copying()
 fn available_sources_are_bound_to_the_exact_topic_and_qualified_schema()
 -> Result<(), Box<dyn Error>> {
     let publication = publication()?;
+    let expected = known_schema(TEXT)?;
+    let other = SchemaIdentity::new("other.Text".to_owned(), b"", None);
     let mut schemas = TrustedSchemas::default();
     schemas.register("text.avsc", TEXT)?;
 
     assert_eq!(
-        select_source(
-            &publication,
-            &schemas,
-            "raw",
-            "com.galadril.raw.Text",
-            Some("mail")
-        ),
+        select_source(&publication, &schemas, "raw", &expected, Some("mail")),
         Some("mail")
     );
     assert_eq!(
@@ -64,29 +60,17 @@ fn available_sources_are_bound_to_the_exact_topic_and_qualified_schema()
             &publication,
             &schemas,
             "raw.archive",
-            "com.galadril.raw.Text",
+            &expected,
             Some("mail")
         ),
         Some("archive")
     );
     assert_eq!(
-        select_source(
-            &publication,
-            &schemas,
-            "raw",
-            "com.galadril.raw.Text",
-            None
-        ),
+        select_source(&publication, &schemas, "raw", &expected, None),
         None
     );
     assert_eq!(
-        select_source(
-            &publication,
-            &schemas,
-            "raw",
-            "other.Text",
-            Some("mail")
-        ),
+        select_source(&publication, &schemas, "raw", &other, Some("mail")),
         None
     );
     Ok(())
@@ -169,10 +153,11 @@ fn with_schema_mount(
 fn operator_mounted_plugin_avro_is_available_to_its_published_source()
 -> Result<(), Box<dyn Error>> {
     with_schema_mount(|_, mount| {
-        std::fs::write(
-            mount.join("finance.avsc"),
-            br#"{"type":"record","name":"Entry","namespace":"plugin.finance","fields":[]}"#,
-        )?;
+        let schema = br#"{"type":"record","name":"Entry","namespace":"plugin.finance","fields":[]}"#;
+        let expected = known_schema(schema)?;
+        let other =
+            SchemaIdentity::new("other.finance.Entry".to_owned(), b"", None);
+        std::fs::write(mount.join("finance.avsc"), schema)?;
         std::fs::write(mount.join("nullable.avsc"), br#"["null","long"]"#)?;
         let schemas = TrustedSchemas::packaged(mount)?;
         let artifact = json!({
@@ -189,33 +174,24 @@ fn operator_mounted_plugin_avro_is_available_to_its_published_source()
                 &publication,
                 &schemas,
                 "raw.finance",
-                "plugin.finance.Entry",
+                &expected,
                 None
             ),
             Some("finance")
         );
         assert_eq!(
-            select_source(
-                &publication,
-                &schemas,
-                "raw",
-                "plugin.finance.Entry",
-                None
-            ),
+            select_source(&publication, &schemas, "raw", &expected, None),
             None
         );
         assert_eq!(
-            select_source(
-                &publication,
-                &schemas,
-                "raw.finance",
-                "other.finance.Entry",
-                None
-            ),
+            select_source(&publication, &schemas, "raw.finance", &other, None),
             None
         );
         assert_eq!(
-            schemas.records.get("finance.avsc").map(String::as_str),
+            schemas
+                .records
+                .get("finance.avsc")
+                .map(|schema| schema.name.as_str()),
             Some("plugin.finance.Entry")
         );
         assert!(!schemas.records.contains_key("nullable.avsc"));
@@ -246,4 +222,107 @@ fn operator_mount_accepts_projected_files_only_inside_its_root()
         ));
         Ok(())
     })
+}
+
+#[test]
+fn published_schema_digest_never_falls_back_to_record_fullname()
+-> Result<(), Box<dyn Error>> {
+    let mut schemas = TrustedSchemas::default();
+    schemas.register("meter.avsc", TEXT)?;
+    let identity = PublicationId::new("tenant", "meter", REVISION)?;
+    let definition = json!({
+        "sources": [{
+            "id": "meter", "topic": "example.meter", "schema_path": "meter.avsc",
+            "source_schema": {
+                "fullname": "com.galadril.raw.Text",
+                "sha256": "a".repeat(64)
+            }
+        }],
+        "pipeline": [{"step":"work","type":"forward","input_from":["meter"]}]
+    });
+    let publication = Publication::from_runtime_definition(
+        identity,
+        definition.to_string().as_bytes(),
+    )?;
+
+    assert_eq!(
+        select_source(
+            &publication,
+            &schemas,
+            "example.meter",
+            &known_schema(TEXT)?,
+            Some("meter")
+        ),
+        None
+    );
+    Ok(())
+}
+
+fn known_schema(document: &[u8]) -> Result<SchemaIdentity, IngressError> {
+    SchemaIdentity::mounted(document)?.ok_or(IngressError::Configuration)
+}
+
+#[test]
+fn exact_installed_schema_is_selected_only_for_its_published_source()
+-> Result<(), Box<dyn Error>> {
+    let mut schemas = TrustedSchemas::default();
+    schemas.register("meter.avsc", TEXT)?;
+    let identity = PublicationId::new("tenant", "meter", REVISION)?;
+    let definition = json!({
+        "sources": [{
+            "id":"meter", "topic":"example.meter", "schema_path":"meter.avsc",
+            "source_schema": SourceSchema::from_avro_json(TEXT)?
+        }, {
+            "id":"legacy", "topic":"example.meter", "schema_path":"meter.avsc"
+        }],
+        "pipeline":[{"step":"work","type":"forward","input_from":["meter"]}]
+    });
+    let publication = Publication::from_runtime_definition(
+        identity,
+        definition.to_string().as_bytes(),
+    )?;
+    let exact = known_schema(TEXT)?;
+    let different_layout = br#"{"type":"record","name":"Text","namespace":"com.galadril.raw","fields":[{"name":"count","type":"int"}]}"#;
+    let other = known_schema(different_layout)?;
+    let different_structure =
+        Schema::parse_str(std::str::from_utf8(different_layout)?)?;
+    let changed_after_resolution = SchemaIdentity::new(
+        exact.name.clone(),
+        TEXT,
+        Some(&different_structure),
+    );
+    assert_eq!(other.name, exact.name);
+    assert_eq!(
+        select_source(
+            &publication,
+            &schemas,
+            "example.meter",
+            &exact,
+            Some("meter")
+        ),
+        Some("meter")
+    );
+    for writer in [&other, &changed_after_resolution] {
+        assert_eq!(
+            select_source(
+                &publication,
+                &schemas,
+                "example.meter",
+                writer,
+                Some("meter")
+            ),
+            None
+        );
+    }
+    assert_eq!(
+        select_source(
+            &publication,
+            &schemas,
+            "example.meter",
+            &exact,
+            Some("legacy")
+        ),
+        Some("legacy")
+    );
+    Ok(())
 }
