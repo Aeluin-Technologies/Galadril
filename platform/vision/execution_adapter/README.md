@@ -24,9 +24,14 @@ explicit cluster address from trusted startup settings. Both use the public
 Ray Core actor interfaces. Cluster operators provide Ray authentication, TLS,
 and worker network isolation. Tenant authorization remains with Vision.
 
-Ray receives logical CPU, RAM and GPU placement requests. These quantities
-guide scheduling. Physical memory limits belong to the runtime environment.
-The bridge rejects positive VRAM requests until the runtime can enforce them.
+Ray receives logical CPU and RAM placement requests. A GPU profile requests
+whole logical devices in multiples of 1,000 GPU milliunits. Operators must
+advertise each exclusively assigned physical GPU or hardware-isolated MIG
+instance once across the eligible Ray nodes. Operators own that mapping and
+the runtime's physical memory limits. The bridge rejects fractional requests,
+counts above Ray's per-node resource limit, and positive VRAM reservations.
+Ray's device assignment provides logical placement and visibility. Physical
+device isolation and a per-actor VRAM quota require separate runtime evidence.
 
 Ray actors have no automatic restarts or task retries. Their single pending
 call limit bounds work while a synchronous operation remains active. A

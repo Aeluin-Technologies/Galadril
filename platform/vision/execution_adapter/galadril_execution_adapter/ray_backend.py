@@ -47,6 +47,9 @@ from .wire import (
 )
 from .worker import WorkerFactory
 
+_GPU_MILLIUNITS = 1000
+# Ray 2.59 limits the logical capacity advertised by any one node.
+_MAX_RAY_GPU_QUANTITY = 100_000_000_000_000
 _PENDING_SUBMISSION_BACKOFF = (0.001, 0.004, 0.016)
 
 
@@ -206,8 +209,14 @@ class RayBridge:
         factory = self._factories.get(start.profile)
         if factory is None:
             return Error(code="unknown_profile")
-        # A logical GPU allocation is not a physical VRAM quota.
-        if start.resources.vram_bytes:
+        gpu_quantity, fractional_gpu = divmod(
+            start.resources.gpu_millis, _GPU_MILLIUNITS
+        )
+        if (
+            fractional_gpu
+            or gpu_quantity > _MAX_RAY_GPU_QUANTITY
+            or start.resources.vram_bytes
+        ):
             return Error(code="invalid_request")
         if len(self._slots) >= self._max_workers:
             return Error(code="worker_busy")
@@ -706,7 +715,7 @@ class _RayActorFactory:
         try:
             handle: object = self._actor_class.options(
                 num_cpus=resources.cpu_millis / 1000,
-                num_gpus=resources.gpu_millis / 1000,
+                num_gpus=resources.gpu_millis // _GPU_MILLIUNITS,
                 memory=resources.memory_bytes,
                 max_restarts=0,
                 max_task_retries=0,

@@ -342,6 +342,76 @@ class RayBridgeTest(unittest.TestCase):
             StatusResult(state="unknown"),
         )
 
+    def test_invalid_gpu_requirements_do_not_create_workers(self) -> None:
+        for gpu_millis, vram_bytes in (
+            (500, 0),
+            (1500, 0),
+            (1000, 1024),
+            (100_000_000_000_001_000, 0),
+            (18_446_744_073_709_551_000, 0),
+        ):
+            with self.subTest(gpu_millis=gpu_millis, vram_bytes=vram_bytes):
+                resources = Resources(
+                    cpu_millis=1000,
+                    memory_bytes=1024,
+                    gpu_millis=gpu_millis,
+                    vram_bytes=vram_bytes,
+                )
+                for operation in (
+                    Start(
+                        type="start",
+                        worker="w1",
+                        profile="cpu",
+                        resources=resources,
+                    ),
+                    StartRecoverable(
+                        type="start_recoverable",
+                        worker="w1",
+                        nonce="nonce-1",
+                        profile="cpu",
+                        resources=resources,
+                    ),
+                ):
+                    with self.subTest(operation=operation.type):
+                        factory = FakeFactory()
+                        bridge = RayBridge(
+                            factory, {"cpu": EmptyWorker}, max_workers=1
+                        )
+                        self.assertEqual(
+                            bridge.dispatch(operation),
+                            Error(code="invalid_request"),
+                        )
+                        self.assertEqual(factory.placement, [])
+                        self.assertEqual(
+                            bridge.dispatch(
+                                Start(
+                                    type="start",
+                                    worker="w1",
+                                    profile="cpu",
+                                    resources=_TEST_RESOURCES,
+                                )
+                            ),
+                            Ack(),
+                        )
+
+    def test_operator_profile_keeps_whole_device_placement(self) -> None:
+        resources = Resources(
+            cpu_millis=1000, memory_bytes=1024, gpu_millis=2000, vram_bytes=0
+        )
+        self.assertEqual(
+            self.bridge.dispatch(
+                StartRecoverable(
+                    type="start_recoverable",
+                    worker="w1",
+                    nonce="nonce-1",
+                    profile="cpu",
+                    resources=resources,
+                )
+            ),
+            IdentityResult(identity=_IDENTITY),
+        )
+        self.assertEqual(self.factory.placement, [resources])
+
     def test_deferred_execution_is_single_flight_and_reusable_only_after_settlement(
         self,
     ) -> None:
