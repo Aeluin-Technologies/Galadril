@@ -180,3 +180,9 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+filegroup(
+    name = "plugin_boundary_sources",
+    srcs = glob(["galadril_scientific_worker/*.py"]),
+    visibility = ["//tests/architecture:__pkg__"],
+)
