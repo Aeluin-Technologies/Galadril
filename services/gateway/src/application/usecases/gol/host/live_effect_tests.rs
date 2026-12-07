@@ -360,6 +360,7 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
             bucket: BUCKET.into(),
             raw_bucket: BUCKET.into(),
             worker_key: None,
+            handoff_issuer_key: None,
             signer: Some(ReceiptSigner::new(&KEY)?),
             stores: RwLock::new(BTreeMap::new()),
         }),
@@ -474,12 +475,16 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
         }))
     };
     assert!(worker.gate.try_lock().is_err());
-    let closed = service.runtime_effect(complete()?).await?;
+    let closed = service
+        .runtime_effect(complete()?, EffectAuthority::Worker)
+        .await?;
     assert!(closed.allowed);
     assert!(worker.invalid.load(Ordering::Acquire));
     assert!(worker.gate.try_lock().is_ok());
     assert!(matches!(
-        service.runtime_effect(complete()?).await,
+        service
+            .runtime_effect(complete()?, EffectAuthority::Worker)
+            .await,
         Err(RuntimeError::Denied)
     ));
 

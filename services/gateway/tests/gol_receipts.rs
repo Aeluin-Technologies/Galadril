@@ -246,6 +246,7 @@ fn durable_lineage_is_bound_to_the_source_and_exact_publication() -> Result<()>
         handoff: Some(CommandHandoff {
             block_id: "causal".into(),
             command_id: Uuid::from_u128(42),
+            input_digest: None,
         }),
     };
     let scope = ReceiptScope {
@@ -471,6 +472,7 @@ fn stage_checkpoint_binds_exact_result_and_preserves_every_dependency()
     let command = CommandHandoff {
         block_id: "extract".into(),
         command_id: Uuid::from_u128(42),
+        input_digest: None,
     };
     let origin = LineageOrigin {
         issuer: "issuer".into(),
@@ -544,6 +546,7 @@ fn stage_checkpoint_binds_exact_result_and_preserves_every_dependency()
     let other_block = CommandHandoff {
         block_id: "sink".into(),
         command_id: command.command_id,
+        input_digest: None,
     };
     for changed in [
         StageCheckpointBinding {
@@ -591,4 +594,149 @@ fn stage_checkpoint_binds_exact_result_and_preserves_every_dependency()
             .is_err()
     );
     Ok(())
+}
+
+#[test]
+fn broker_input_digest_is_required_for_exact_input_verification() -> Result<()>
+{
+    use receipts::CommandInputDigest;
+
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let tenant = "tenant_a";
+    let source = "raw:tenant_a/source";
+    let pipeline = "pipeline";
+    let revision = "rev1";
+    let block = "native";
+    let command = Uuid::from_u128(42);
+    let digest: CommandInputDigest = serde_json::from_value(
+        json!({"version": 1, "sha256": "a5".repeat(32)}),
+    )?;
+    let different: CommandInputDigest = serde_json::from_value(
+        json!({"version": 1, "sha256": "a6".repeat(32)}),
+    )?;
+    let target =
+        ModuleVersion::new("e2e.lifecycle".parse()?, Version::new(1, 0, 0))
+            .reference("ObservationState".parse()?)
+            .into();
+    let mut origin = LineageOrigin {
+        issuer: "issuer".into(),
+        subject_id: "reader".into(),
+        source_object_id: source.into(),
+        source_revision: "original_etag".into(),
+        source_marker: [1; 32],
+        pipeline_id: pipeline.into(),
+        pipeline_revision_id: revision.into(),
+        pins: Default::default(),
+        handoff: None,
+    };
+    for value in [None, Some(digest)] {
+        origin.handoff = Some(CommandHandoff {
+            block_id: block.into(),
+            command_id: command,
+            input_digest: value,
+        });
+        if value.is_none() {
+            let handoff = origin
+                .handoff
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Missing broker handoff"))?;
+            let legacy_wire =
+                format!(r#"{{"blockId":"{block}","commandId":"{command}"}}"#);
+            assert_eq!(serde_json::to_string(handoff)?, legacy_wire);
+        }
+        let token = signer.issue(
+            &ReceiptScope {
+                tenant,
+                target: &target,
+                instance_id: source,
+                generation: "abcdef0123456789abcdef0123456789",
+                source_revision: &origin.source_revision,
+                dependencies: &Default::default(),
+                lineage: Some(&origin),
+            },
+            &Flow::new(Classification::Restricted),
+            &Value::Null,
+        )?;
+        let (encoded, _) = token
+            .split_once('.')
+            .ok_or_else(|| anyhow::anyhow!("Missing signed receipt bytes"))?;
+        let bytes = URL_SAFE_NO_PAD.decode(encoded)?;
+        let body: Value = serde_json::from_slice(&bytes)?;
+        let persisted = body.pointer("/lineage/handoff/inputDigest");
+        assert_eq!(persisted.is_some(), value.is_some());
+        if let Some(persisted) = persisted {
+            assert_eq!(
+                persisted,
+                &json!({"version":1,"sha256":"a5".repeat(32)})
+            );
+        }
+
+        let verified = signer
+            .verify_lineage(&token, tenant, source, pipeline, revision)?;
+        verified.verify_command(block, command)?;
+        assert_eq!(
+            verified.verify_lookup_input(block, command, Some(digest))?,
+            value.is_some()
+        );
+        assert_eq!(
+            verified.verify_lookup_input(block, command, None).is_err(),
+            value.is_some()
+        );
+        assert_eq!(
+            verified
+                .verify_lookup_input(block, command, Some(different))
+                .is_err(),
+            value.is_some()
+        );
+        assert!(
+            verified
+                .verify_lookup_input("wrong-step", command, Some(digest))
+                .is_err()
+        );
+        assert!(
+            verified
+                .verify_lookup_input(block, Uuid::from_u128(43), Some(digest))
+                .is_err()
+        );
+        assert!(
+            signer
+                .verify_lineage(&token, "tenant_b", source, pipeline, revision)
+                .is_err()
+        );
+        assert!(
+            signer
+                .verify_lineage(
+                    &token,
+                    tenant,
+                    "raw:tenant_a/other",
+                    pipeline,
+                    revision
+                )
+                .is_err()
+        );
+        assert!(
+            signer
+                .verify_lineage(&token, tenant, source, pipeline, "rev2")
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn command_input_digest_accepts_only_the_canonical_versioned_sha256() {
+    use receipts::CommandInputDigest;
+
+    for invalid in [
+        json!({"version":2, "sha256":"a5".repeat(32)}),
+        json!({"version":1, "sha256":"A5".repeat(32)}),
+        json!({"version":1, "sha256":"a5".repeat(31)}),
+        json!({"version":1, "sha256":"ag".repeat(32)}),
+        json!({"version":1, "sha256":"a5".repeat(32), "authority":"false"}),
+        json!({"sha256":"a5".repeat(32)}),
+    ] {
+        assert!(
+            serde_json::from_value::<CommandInputDigest>(invalid).is_err()
+        );
+    }
 }

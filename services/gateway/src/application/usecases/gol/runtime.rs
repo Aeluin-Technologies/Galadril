@@ -8,7 +8,7 @@ use galadril_ontology::authorization::Operation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::receipts::CommandHandoff;
+use super::receipts::{CommandHandoff, CommandInputDigest};
 
 /// Payload-free errors prevent disclosure of private dependency metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +69,7 @@ pub(crate) struct ResumeRequest {
     pub lineage: String,
     #[serde(default)]
     pub require_exact_handoff: bool,
+    pub(super) input_digest: Option<CommandInputDigest>,
 }
 
 #[derive(Deserialize)]
@@ -126,8 +127,17 @@ pub(crate) enum StageCheckpointRequest {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum StageCheckpointResponse {
-    Lookup { allowed: bool },
-    Issue { checkpoint: String },
+    Lookup {
+        allowed: bool,
+        #[serde(
+            rename = "inputVerified",
+            skip_serializing_if = "Option::is_none"
+        )]
+        input_verified: Option<bool>,
+    },
+    Issue {
+        checkpoint: String,
+    },
     Restore(ResumeResponse),
 }
 
@@ -281,7 +291,41 @@ pub(crate) struct BeginEffects {
     pub select_readable: bool,
 }
 
+/// Authenticated workload role for private effect requests.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EffectAuthority {
+    Worker,
+    BrokerIssuer,
+}
+
 impl BeginEffects {
+    fn input_handoffs(&self) -> impl Iterator<Item = &CommandHandoff> {
+        self.effects
+            .iter()
+            .filter_map(|effect| effect.handoff.as_ref())
+            .filter(|handoff| handoff.input_digest.is_some())
+    }
+
+    pub(super) fn attests_input(&self) -> bool {
+        self.input_handoffs().next().is_some()
+    }
+
+    /// The controller can attest only the active recipient's broker input.
+    pub(super) fn require_handoff_issuer(
+        &self,
+        authority: EffectAuthority,
+    ) -> Result<()> {
+        if self.input_handoffs().any(|handoff| {
+            authority != EffectAuthority::BrokerIssuer ||
+                self.effects.len() != 1 ||
+                handoff.block_id != self.block_id
+        }) {
+            return Err(RuntimeError::Denied.into());
+        }
+
+        Ok(())
+    }
+
     /// Bounds effect admission before any lease or authorization work.
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
@@ -492,6 +536,40 @@ mod tests {
     }
 
     #[test]
+    fn exact_input_handoffs_require_an_authenticated_broker_issuer()
+    -> Result<()> {
+        let wire = json!({
+            "tenantId":"tenant_a", "pipelineId":"pipeline",
+            "pipelineRevisionId":"revision", "blockId":"stage",
+            "sourceObjectId":"raw:tenant_a/source", "admission":"admission",
+            "contextId":"context", "generationId":"generation",
+            "effects":[{
+                "operation":"transfer", "target":"example::Observation",
+                "destination":"kafka", "purpose":"pipeline_dispatch",
+                "handoff":{
+                    "blockId":"stage", "commandId":uuid::Uuid::from_u128(42),
+                    "inputDigest":{"version":1,"sha256":"a5".repeat(32)}
+                }
+            }]
+        });
+        let mut input: BeginEffects = serde_json::from_value(wire)?;
+        assert!(input.attests_input());
+        assert!(
+            input
+                .require_handoff_issuer(EffectAuthority::Worker)
+                .is_err()
+        );
+        input.require_handoff_issuer(EffectAuthority::BrokerIssuer)?;
+        input.block_id = "another-stage".into();
+        assert!(
+            input
+                .require_handoff_issuer(EffectAuthority::BrokerIssuer)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn checkpoint_actions_have_distinct_private_wire_shapes() -> Result<()> {
         let scope = || {
             json!({
@@ -516,6 +594,18 @@ mod tests {
                 StageCheckpointRequest::AuthorizeLookup(_)
             )
         ));
+        let exact_lookup = with_fields(json!({
+            "checkpointAction":"authorize_lookup",
+            "lineage":"proof",
+            "inputDigest":{"version":1,"sha256":"a5".repeat(32)}
+        }))?;
+        let RuntimeOpenRequest::Checkpoint(
+            StageCheckpointRequest::AuthorizeLookup(exact),
+        ) = serde_json::from_value::<RuntimeOpenRequest>(exact_lookup)?
+        else {
+            anyhow::bail!("Expected an exact input lookup");
+        };
+        assert!(exact.input_digest.is_some());
         let issue = with_fields(json!({
             "checkpointAction":"issue", "admission":"admission",
             "contextId":"context", "resultHash": vec![0; 32],
@@ -543,9 +633,17 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(StageCheckpointResponse::Lookup {
-                allowed: true
+                allowed: true,
+                input_verified: None,
             })?,
             json!({"allowed":true})
+        );
+        assert_eq!(
+            serde_json::to_value(StageCheckpointResponse::Lookup {
+                allowed: true,
+                input_verified: Some(true),
+            })?,
+            json!({"allowed":true,"inputVerified":true})
         );
         Ok(())
     }

@@ -9,6 +9,8 @@ mod snapshot;
 mod spicedb;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, metadata};
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -114,6 +116,7 @@ struct Backend {
     bucket: String,
     raw_bucket: String,
     worker_key: Option<ring::hmac::Key>,
+    handoff_issuer_key: Option<ring::hmac::Key>,
     signer: Option<receipts::ReceiptSigner>,
     provider: spicedb::SpiceDb,
     stores: RwLock<BTreeMap<String, BTreeMap<String, RemoteStore>>>,
@@ -186,25 +189,29 @@ impl GolService {
                     &authority,
                 )
                 .await?;
+                let worker_key = deployment_key(
+                    "GOL_WORKER_KEY_PATH",
+                    DeploymentFile::WorkerKey,
+                )?;
+                let signing_key = deployment_key(
+                    "GOL_EFFECT_KEY_PATH",
+                    DeploymentFile::EffectKey,
+                )?;
+                let handoff_issuer_key = handoff_issuer_key(
+                    worker_key.as_ref(),
+                    signing_key.as_ref(),
+                )?;
                 Some(Backend {
                     authority,
                     profile,
                     client,
                     bucket,
                     raw_bucket: storage.bucket.clone(),
-                    worker_key: deployment_key(
-                        "GOL_WORKER_KEY_PATH",
-                        DeploymentFile::WorkerKey,
-                    )?
-                    .map(|key| {
-                        ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key)
-                    }),
-                    signer: deployment_key(
-                        "GOL_EFFECT_KEY_PATH",
-                        DeploymentFile::EffectKey,
-                    )?
-                    .map(|key| receipts::ReceiptSigner::new(&key))
-                    .transpose()?,
+                    worker_key: worker_key.map(to_channel_key),
+                    handoff_issuer_key,
+                    signer: signing_key
+                        .map(|key| receipts::ReceiptSigner::new(&key))
+                        .transpose()?,
                     provider,
                     stores: RwLock::new(BTreeMap::new()),
                 })
@@ -769,4 +776,51 @@ fn deployment_key(
         .map(|path| kind.read_key(Path::new(&path)))
         .transpose()
         .context("GOL deployment credential unavailable")
+}
+
+fn to_channel_key(key: [u8; 32]) -> ring::hmac::Key {
+    ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key)
+}
+
+/// The ingress-only key is absent from scientific worker mounts.
+fn handoff_issuer_key(
+    worker: Option<&[u8; 32]>,
+    signer: Option<&[u8; 32]>,
+) -> Result<Option<ring::hmac::Key>> {
+    let Some(path) = std::env::var_os("GOL_HANDOFF_AUTHORITY_KEY_PATH") else {
+        return Ok(None);
+    };
+    let approved = Path::new("/run/gol-handoff-secrets/issuer-key");
+    ensure!(
+        path == approved.as_os_str() &&
+            metadata(approved).is_ok_and(|file| file.is_file()),
+        "GOL handoff issuer credential unavailable"
+    );
+
+    let mut file = File::open(approved)
+        .context("GOL handoff issuer credential unavailable")?;
+    let metadata = file
+        .metadata()
+        .context("GOL handoff issuer credential unavailable")?;
+    ensure!(
+        metadata.is_file() && metadata.len() == 32,
+        "GOL handoff issuer credential unavailable"
+    );
+    let mut bytes = [0; 32];
+    file.read_exact(&mut bytes)
+        .context("GOL handoff issuer credential unavailable")?;
+    let mut overflow = [0; 1];
+    ensure!(
+        file.read(&mut overflow)
+            .context("GOL handoff issuer credential unavailable")? ==
+            0,
+        "GOL handoff issuer credential exceeds its byte budget"
+    );
+    ensure!(
+        worker.is_some_and(|worker| worker != &bytes) &&
+            signer.is_some_and(|signer| signer != &bytes),
+        "GOL handoff issuer requires independent deployment authority"
+    );
+
+    Ok(Some(to_channel_key(bytes)))
 }

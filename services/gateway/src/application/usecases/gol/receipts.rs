@@ -200,12 +200,83 @@ pub(super) struct ReceiptScope<'a> {
     pub lineage: Option<&'a LineageOrigin>,
 }
 
+/// The versioned SHA-256 digest of a recipient business input.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "CommandInputDigestWire")]
+pub(super) struct CommandInputDigest([u8; 32]);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandInputDigestWire {
+    version: u8,
+    sha256: String,
+}
+
+impl TryFrom<CommandInputDigestWire> for CommandInputDigest {
+    type Error = anyhow::Error;
+
+    fn try_from(value: CommandInputDigestWire) -> Result<Self> {
+        ensure!(value.version == 1, "Unsupported GOL command digest version");
+        let bytes: &[u8; 64] = value
+            .sha256
+            .as_bytes()
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("Invalid GOL command digest"))?;
+        let (pairs, _) = bytes.as_chunks::<2>();
+        let mut digest = [0; 32];
+        for (byte, [high, low]) in digest.iter_mut().zip(pairs) {
+            let high = canonical_nibble(*high)
+                .context("Invalid GOL command digest")?;
+            let low = canonical_nibble(*low)
+                .context("Invalid GOL command digest")?;
+            *byte = (high << 4) | low;
+        }
+
+        Ok(Self(digest))
+    }
+}
+
+impl Serialize for CommandInputDigest {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        use std::fmt::Write as _;
+
+        let mut sha256 = String::with_capacity(64);
+        for byte in self.0 {
+            write!(&mut sha256, "{byte:02x}")
+                .map_err(serde::ser::Error::custom)?;
+        }
+        CommandInputDigestWire { version: 1, sha256 }.serialize(serializer)
+    }
+}
+
+impl std::fmt::Debug for CommandInputDigest {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter.write_str("CommandInputDigest")
+    }
+}
+
+fn canonical_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
 /// Binds a broker lineage proof to one already-routed command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct CommandHandoff {
     pub block_id: String,
     pub command_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_digest: Option<CommandInputDigest>,
 }
 
 /// Authenticates the origin needed to request a new calculation after restart.
@@ -267,6 +338,31 @@ impl LabelReceipt {
             );
         }
         Ok(())
+    }
+
+    /// Legacy lineage supplies no exact-input authority.
+    /// A signed digest must be verified before an upgraded lookup proceeds.
+    pub fn verify_lookup_input(
+        &self,
+        block: &str,
+        command_id: Uuid,
+        presented: Option<CommandInputDigest>,
+    ) -> Result<bool> {
+        self.verify_command(block, command_id)?;
+        let signed = self
+            .lineage
+            .as_ref()
+            .and_then(|origin| origin.handoff.as_ref())
+            .and_then(|handoff| handoff.input_digest);
+        if let Some(signed) = signed {
+            ensure!(
+                presented == Some(signed),
+                "GOL exact command input unavailable"
+            );
+            return Ok(true);
+        }
+
+        Ok(false)
     }
 }
 

@@ -36,7 +36,10 @@ impl GolService {
             StageCheckpointRequest::AuthorizeLookup(request) => self
                 .authorize_checkpoint_lookup(request)
                 .await
-                .map(|()| StageCheckpointResponse::Lookup { allowed: true }),
+                .map(|input_verified| StageCheckpointResponse::Lookup {
+                    allowed: true,
+                    input_verified: input_verified.then_some(true),
+                }),
             StageCheckpointRequest::Issue(request) => self
                 .issue_worker_checkpoint(request)
                 .await
@@ -65,8 +68,13 @@ impl GolService {
     async fn authorize_checkpoint_lookup(
         &self,
         request: ResumeRequest,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let receipt = self.command_lineage(&request)?;
+        let input_verified = receipt.verify_lookup_input(
+            &request.block_id,
+            request.command_id,
+            request.input_digest,
+        )?;
         let origin = receipt.lineage.context("GOL lineage unavailable")?;
         let command = origin
             .handoff
@@ -82,7 +90,9 @@ impl GolService {
             &receipt.dependencies,
             None,
         )
-        .await
+        .await?;
+
+        Ok(input_verified)
     }
 
     async fn issue_worker_checkpoint(
@@ -134,6 +144,7 @@ impl GolService {
         let command = CommandHandoff {
             block_id: request.block_id.clone(),
             command_id: request.command_id,
+            input_digest: None,
         };
         let mut origin =
             worker_origin(&worker, &lease, &worker.admission.actor)?;
@@ -181,6 +192,7 @@ impl GolService {
         let command = CommandHandoff {
             block_id: request.block_id,
             command_id: request.command_id,
+            input_digest: None,
         };
         let checkpoint = self
             .backend()?

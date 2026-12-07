@@ -16,7 +16,7 @@ pub(crate) use wire::enforce_content_length;
 
 use crate::adapters::inbound::graphql::server::GatewayServices;
 use crate::application::usecases::gol::runtime::{
-    EffectRequest, RuntimeError, RuntimeOpenRequest,
+    EffectAuthority, EffectRequest, RuntimeError, RuntimeOpenRequest,
 };
 
 /// Authenticates normal opens and explicit re-admission from signed lineage.
@@ -76,6 +76,14 @@ pub async fn effect(
     Extension(services): Extension<Arc<GatewayServices>>,
     request: Request<Body>,
 ) -> Response {
+    let authority =
+        if wire::authenticates_handoff_issuer(request.headers(), |key| {
+            services.gol.verify_handoff_issuer_key(key)
+        }) {
+            EffectAuthority::BrokerIssuer
+        } else {
+            EffectAuthority::Worker
+        };
     let request =
         match wire::decode::<EffectRequest>(request, 160 * 1024, |key| {
             services.gol.verify_worker_key(key)
@@ -90,7 +98,7 @@ pub async fn effect(
                 return failure.into_response();
             },
         };
-    match services.gol.runtime_effect(request).await {
+    match services.gol.runtime_effect(request, authority).await {
         Ok(decision) => {
             ([(header::CACHE_CONTROL, "no-store")], Json(decision))
                 .into_response()

@@ -35,9 +35,10 @@ use super::receipts::{
     ReceiptSigner,
 };
 use super::runtime::{
-    BeginEffects, EffectRequest, EffectResponse, EffectSubject,
-    RequestedEffect, ResumeRequest, ResumeResponse, RuntimeError,
-    RuntimeLease, RuntimeRequest, RuntimeSymbol, worker_metadata_targets,
+    BeginEffects, EffectAuthority, EffectRequest, EffectResponse,
+    EffectSubject, RequestedEffect, ResumeRequest, ResumeResponse,
+    RuntimeError, RuntimeLease, RuntimeRequest, RuntimeSymbol,
+    worker_metadata_targets,
 };
 use super::spicedb::DecisionProvider;
 use super::{GolService, owner, resolve, snapshot, symbol};
@@ -327,23 +328,26 @@ impl GolService {
     /// A dedicated deployment credential authenticates the private worker
     /// channel.
     pub(crate) fn verify_worker_key(&self, encoded: &str) -> bool {
-        let Some(key) = self
-            .backend
+        self.backend
             .as_ref()
             .and_then(|backend| backend.worker_key.as_ref())
-        else {
-            return false;
-        };
-        let Some(candidate) = parse_worker_key(encoded) else {
-            return false;
-        };
-        // Ring performs the comparison in constant time without exposing keys.
-        let proposed = ring::hmac::sign(
-            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &candidate),
-            b"galadril.gol.worker.v1",
-        );
-        ring::hmac::verify(key, b"galadril.gol.worker.v1", proposed.as_ref())
-            .is_ok()
+            .is_some_and(|key| {
+                verify_channel_key(key, encoded, b"galadril.gol.worker.v1")
+            })
+    }
+
+    /// The isolated ingress producer alone can attest exact broker input.
+    pub(crate) fn verify_handoff_issuer_key(&self, encoded: &str) -> bool {
+        self.backend
+            .as_ref()
+            .and_then(|backend| backend.handoff_issuer_key.as_ref())
+            .is_some_and(|key| {
+                verify_channel_key(
+                    key,
+                    encoded,
+                    b"galadril.gol.handoff-issuer.v1",
+                )
+            })
     }
 
     pub(crate) async fn runtime_open(
@@ -376,6 +380,10 @@ impl GolService {
         &self,
         request: ResumeRequest,
     ) -> Result<ResumeResponse, RuntimeError> {
+        if request.input_digest.is_some() {
+            return Err(RuntimeError::Invalid);
+        }
+
         let mut phase = "lineage";
         self.resume_worker(request, &mut phase)
             .await
@@ -1405,6 +1413,7 @@ impl GolService {
     pub(crate) async fn runtime_effect(
         &self,
         request: EffectRequest,
+        authority: EffectAuthority,
     ) -> Result<EffectResponse, RuntimeError> {
         match request {
             EffectRequest::Complete(request) => {
@@ -1452,6 +1461,9 @@ impl GolService {
                 })
             },
             EffectRequest::Begin(request) => {
+                request
+                    .require_handoff_issuer(authority)
+                    .map_err(|_| RuntimeError::Denied)?;
                 let mut phase = "admission";
                 self.begin_effects(request, &mut phase).await.map_err(|error| {
                     let failure = worker_runtime_failure(&error);
@@ -1479,6 +1491,10 @@ impl GolService {
             &request.tenant_id,
             &request.source_object_id,
         )?;
+        ensure!(
+            !request.attests_input() || worker.resume.is_none(),
+            RuntimeError::Denied
+        );
         let boundary = self.worker_boundary(&worker).await?;
         ensure!(
             worker
@@ -2386,6 +2402,22 @@ pub(super) fn reference_key(reference: &Reference) -> String {
     }
 }
 
+fn verify_channel_key(
+    key: &ring::hmac::Key,
+    encoded: &str,
+    domain: &[u8],
+) -> bool {
+    let Some(candidate) = parse_worker_key(encoded) else {
+        return false;
+    };
+    // Ring performs the comparison in constant time without exposing keys.
+    let proposed = ring::hmac::sign(
+        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &candidate),
+        domain,
+    );
+    ring::hmac::verify(key, domain, proposed.as_ref()).is_ok()
+}
+
 fn parse_worker_key(encoded: &str) -> Option<[u8; 32]> {
     let bytes: &[u8; 64] = encoded.as_bytes().try_into().ok()?;
     let (pairs, _) = bytes.as_chunks::<2>();
@@ -2720,6 +2752,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resumed_worker_cannot_attest_input_even_with_the_ingress_authority()
+    -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, token, _) = runtime_fixture(Arc::clone(&directory))?;
+        let effect = serde_json::from_value(serde_json::json!({
+            "tenantId": TENANT, "pipelineId": PIPELINE, "pipelineRevisionId": REVISION,
+            "blockId": BLOCK, "sourceObjectId": SOURCE, "admission": token,
+            "contextId": "fixture_context", "generationId": "fixture_generation",
+            "effects": [{
+                "operation":"transfer", "target":"fixture::Source",
+                "destination":"kafka", "purpose":"pipeline_dispatch",
+                "handoff":{
+                    "blockId":BLOCK, "commandId":Uuid::from_u128(42),
+                    "inputDigest":{"version":1,"sha256":"aa".repeat(32)}
+                }
+            }]
+        }))?;
+        assert!(matches!(
+            service
+                .runtime_effect(effect, EffectAuthority::BrokerIssuer)
+                .await,
+            Err(RuntimeError::Denied)
+        ));
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
+
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn runtime_effect_replay_stays_closed_after_calculation_invalidation()
     -> Result<()> {
         let directory = Arc::new(IdentityProbe::default());
@@ -2745,7 +2806,9 @@ mod tests {
             }))?;
 
             assert!(matches!(
-                service.runtime_effect(request).await,
+                service
+                    .runtime_effect(request, EffectAuthority::Worker)
+                    .await,
                 Err(RuntimeError::Denied)
             ));
         }
@@ -2935,6 +2998,15 @@ mod tests {
 
         assert_eq!(pins, BTreeMap::from([retained, added]));
         Ok(())
+    }
+
+    #[test]
+    fn handoff_issuer_channel_rejects_the_ordinary_worker_key() {
+        let issuer =
+            ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &[0x5b; 32]);
+        let domain = b"galadril.gol.handoff-issuer.v1";
+        assert!(verify_channel_key(&issuer, &"5b".repeat(32), domain));
+        assert!(!verify_channel_key(&issuer, &"17".repeat(32), domain));
     }
 
     #[test]

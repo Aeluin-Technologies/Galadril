@@ -19,6 +19,26 @@ struct Input {
     value: String,
 }
 
+#[test]
+fn broker_handoff_issuer_requires_its_own_exact_header()
+-> Result<(), Box<dyn std::error::Error>> {
+    let worker = "a".repeat(64);
+    let issuer = "b".repeat(64);
+    let empty = axum::http::HeaderMap::new();
+    assert!(!wire::authenticates_handoff_issuer(&empty, |_| true));
+    let mut headers = empty;
+    headers.insert("x-galadril-gol-worker-key", worker.parse()?);
+    assert!(!wire::authenticates_handoff_issuer(&headers, |_| true));
+    headers.insert("x-galadril-gol-handoff-key", worker.parse()?);
+    assert!(!wire::authenticates_handoff_issuer(&headers, |key| key == issuer));
+    headers.insert("x-galadril-gol-handoff-key", issuer.parse()?);
+    assert!(wire::authenticates_handoff_issuer(&headers, |key| key == issuer));
+    headers.append("x-galadril-gol-handoff-key", issuer.parse()?);
+    assert!(!wire::authenticates_handoff_issuer(&headers, |_| true));
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn unauthenticated_body_is_never_polled()
 -> Result<(), Box<dyn std::error::Error>> {

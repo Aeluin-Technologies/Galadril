@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
 const WORKER_HEADER: &str = "x-galadril-gol-worker-key";
+const HANDOFF_ISSUER_HEADER: &str = "x-galadril-gol-handoff-key";
 
 /// A metadata-safe rejection from the private request decoder.
 pub(crate) enum DecodeFailure {
@@ -48,7 +49,23 @@ fn authenticates_worker(
     headers: &HeaderMap,
     verify: impl FnOnce(&str) -> bool,
 ) -> bool {
-    let mut keys = headers.get_all(WORKER_HEADER).iter();
+    authenticates_key(headers, WORKER_HEADER, verify)
+}
+
+/// Independent authentication for the broker input signer.
+pub(crate) fn authenticates_handoff_issuer(
+    headers: &HeaderMap,
+    verify: impl FnOnce(&str) -> bool,
+) -> bool {
+    authenticates_key(headers, HANDOFF_ISSUER_HEADER, verify)
+}
+
+fn authenticates_key(
+    headers: &HeaderMap,
+    header: &'static str,
+    verify: impl FnOnce(&str) -> bool,
+) -> bool {
+    let mut keys = headers.get_all(header).iter();
     let key =
         keys.next()
             .and_then(|value| value.to_str().ok())
