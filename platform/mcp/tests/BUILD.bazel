@@ -11,3 +11,16 @@ py_test(
         "@pip//pydantic",
     ],
 )
+
+py_test(
+    name = "test_plugin_tools",
+    srcs = ["test_plugin_tools.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/mcp:galadril_mcp_core",
+        "@pip//httpx",
+        "@pip//httpx2",
+        "@pip//mcp",
+        "@pip//pydantic",
+    ],
+)

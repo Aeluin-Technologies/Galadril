@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from functools import partial
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -11,7 +14,7 @@ import httpx
 import httpx2
 from mcp import Client, MCPError
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import CallToolResult, RequestParamsMeta
+from mcp.types import CallToolResult, ListToolsResult, RequestParamsMeta
 from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import (
     TraceContextTextMapPropagator,
@@ -27,11 +30,43 @@ from pydantic import (
 )
 
 _MAX_RESULT_SIZE = 262144
+_MAX_PROVIDER_RESPONSE_BYTES = 1024 * 1024
+_MAX_TOOLS = 64
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
 class MCPUnavailable(RuntimeError):
     """An MCP call failed without confirming any result."""
+
+
+class McpToolContract(BaseModel):
+    """A tool identity and schema approved by the host capability binding."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, strict=True, hide_input_in_errors=True
+    )
+    name: str = Field(pattern=r"^[A-Za-z0-9._-]{1,128}$")
+    description: str = Field(min_length=1, max_length=4096)
+    input_schema: dict[str, JsonValue]
+
+    @field_validator("input_schema")
+    @classmethod
+    def bounded_object_schema(
+        cls, value: dict[str, JsonValue]
+    ) -> dict[str, JsonValue]:
+        """Accept only bounded object schemas for MCP parameters."""
+        if (
+            value.get("type") != "object"
+            or len(_canonical_schema(value)) > 16384
+        ):
+            raise ValueError("Invalid MCP tool schema")
+        return value
+
+
+def _canonical_schema(schema: dict[str, JsonValue]) -> bytes:
+    return json.dumps(
+        schema, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
 
 
 class _Grant(BaseModel):
@@ -85,6 +120,74 @@ def _public_result(result: CallToolResult) -> dict[str, JsonValue]:
     return value
 
 
+class _BoundedProviderStream(httpx2.AsyncByteStream):
+    def __init__(self, response: httpx2.Response) -> None:
+        self._response = response
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        total = 0
+        async for part in self._response.aiter_raw():
+            total += len(part)
+            if total > _MAX_PROVIDER_RESPONSE_BYTES:
+                raise MCPUnavailable("MCP provider response exceeds limit")
+            yield part
+
+    async def aclose(self) -> None:
+        await self._response.aclose()
+
+
+class _ProviderTransport(httpx2.AsyncHTTPTransport):
+    async def handle_async_request(
+        self, request: httpx2.Request
+    ) -> httpx2.Response:
+        response = await super().handle_async_request(request)
+        if any(
+            encoding.lower() != "identity"
+            for encoding in response.headers.get_list("content-encoding")
+        ):
+            await response.aclose()
+            raise MCPUnavailable("MCP provider response encoding unavailable")
+        return httpx2.Response(
+            response.status_code,
+            headers=response.headers,
+            stream=_BoundedProviderStream(response),
+            extensions=response.extensions,
+        )
+
+
+@asynccontextmanager
+async def _provider(
+    grant: _Grant, resource: str, endpoint: str, *, bounded: bool = False
+) -> AsyncGenerator[Client]:
+    """Keep the attenuated token inside the transport, outside tool arguments."""
+    connect = (
+        partial(
+            httpx2.AsyncClient, transport=_ProviderTransport(trust_env=False)
+        )
+        if bounded
+        else httpx2.AsyncClient
+    )
+    async with connect(
+        headers={
+            "authorization": "Bearer " + grant.token.get_secret_value(),
+            "host": urlsplit(resource).netloc,
+            "accept-encoding": "identity",
+        },
+        timeout=40,
+        trust_env=False,
+    ) as transport:
+        async with Client(
+            streamable_http_client(
+                endpoint,
+                http_client=transport,
+                terminate_on_close=False,
+                max_sse_event_size=_MAX_PROVIDER_RESPONSE_BYTES,
+            ),
+            read_timeout_seconds=40,
+        ) as client:
+            yield client
+
+
 async def _call(
     grant: _Grant,
     resource: str,
@@ -92,27 +195,80 @@ async def _call(
     tool: str,
     arguments: dict[str, JsonValue],
 ) -> dict[str, JsonValue]:
-    """Keep the attenuated token inside the transport, outside tool arguments."""
-    async with httpx2.AsyncClient(
-        headers={
-            "authorization": "Bearer " + grant.token.get_secret_value(),
-            "host": urlsplit(resource).netloc,
-        },
-        timeout=40,
-        trust_env=False,
-    ) as transport:
-        async with Client(
-            streamable_http_client(
-                endpoint, http_client=transport, terminate_on_close=False
-            ),
-            read_timeout_seconds=40,
-        ) as client:
-            metadata: RequestParamsMeta = {}
-            TraceContextTextMapPropagator().inject(metadata)
-            result = await client.call_tool(
-                tool, arguments, meta=metadata or None
-            )
+    async with _provider(grant, resource, endpoint) as client:
+        metadata: RequestParamsMeta = {}
+        TraceContextTextMapPropagator().inject(metadata)
+        result = await client.call_tool(tool, arguments, meta=metadata or None)
     return _public_result(result)
+
+
+async def _list_tools(
+    grant: _Grant, resource: str, endpoint: str
+) -> ListToolsResult:
+    async with _provider(grant, resource, endpoint, bounded=True) as client:
+        metadata: RequestParamsMeta = {}
+        TraceContextTextMapPropagator().inject(metadata)
+        return await client.list_tools(
+            cache_mode="bypass", meta=metadata or None
+        )
+
+
+async def delegated_tool_catalogue(
+    http: httpx.AsyncClient,
+    gateway: str,
+    generation_capability: str,
+    *,
+    capability_id: str,
+    resource: str,
+    endpoint: str,
+    approved_tools: tuple[McpToolContract, ...],
+) -> tuple[McpToolContract, ...]:
+    """Check that an authorized provider exposes the host-approved catalogue.
+
+    The endpoint, audience and approved tools come from the trusted binding.
+    Providers cannot change the approved schema, descriptions or tool names.
+    The bounded catalogue is complete in one page.
+
+    Raises:
+        MCPUnavailable: The grant is unavailable or the catalogue differs.
+    """
+    if not 1 <= len(approved_tools) <= _MAX_TOOLS or len(
+        {tool.name for tool in approved_tools}
+    ) != len(approved_tools):
+        raise MCPUnavailable("Invalid approved MCP catalogue")
+
+    async def corroborate(grant: _Grant) -> tuple[McpToolContract, ...]:
+        listing = await _list_tools(grant, resource, endpoint)
+        if (
+            listing.result_type != "complete"
+            or listing.next_cursor is not None
+            or len(listing.tools) > _MAX_TOOLS
+        ):
+            raise MCPUnavailable("MCP provider catalogue exceeds limit")
+        by_name = {item.name: item for item in listing.tools}
+        if len(by_name) != len(listing.tools):
+            raise MCPUnavailable("MCP provider catalogue is ambiguous")
+        for approved in approved_tools:
+            candidate = by_name.get(approved.name)
+            if candidate is None or _canonical_schema(
+                _JSON_OBJECT.validate_python(
+                    candidate.input_schema, strict=True
+                )
+            ) != _canonical_schema(approved.input_schema):
+                raise MCPUnavailable(
+                    "MCP provider schema does not match approval"
+                )
+        return approved_tools
+
+    return await _delegated_request(
+        http,
+        gateway,
+        generation_capability,
+        capability_id=capability_id,
+        resource=resource,
+        span_name="mcp.client.discover",
+        perform=corroborate,
+    )
 
 
 async def delegated_call(
@@ -144,12 +300,37 @@ async def delegated_call(
     Raises:
         MCPUnavailable: Delegation or MCP execution did not confirm a result.
     """
+    return await _delegated_request(
+        http,
+        gateway,
+        generation_capability,
+        capability_id=capability_id,
+        resource=resource,
+        span_name="mcp.client.call",
+        tool=tool,
+        perform=lambda grant: _call(grant, resource, endpoint, tool, arguments),
+    )
+
+
+async def _delegated_request[T](
+    http: httpx.AsyncClient,
+    gateway: str,
+    generation_capability: str,
+    *,
+    capability_id: str,
+    resource: str,
+    span_name: str,
+    perform: Callable[[_Grant], Awaitable[T]],
+    tool: str | None = None,
+) -> T:
     with trace.get_tracer("galadril.mcp").start_as_current_span(
-        "mcp.client.call",
-        attributes={"mcp.id": capability_id, "mcp.tool": tool},
+        span_name,
+        attributes={"mcp.id": capability_id},
         record_exception=False,
         set_status_on_exception=False,
     ) as span:
+        if tool is not None:
+            span.set_attribute("mcp.tool", tool)
         reason: Literal[
             "gateway_transport",
             "delegation_rejected",
@@ -198,13 +379,14 @@ async def delegated_call(
             grant = _Grant.model_validate_json(body)
 
             reason = "provider_transport"
-            return await _call(grant, resource, endpoint, tool, arguments)
+            return await perform(grant)
         except (
             MCPUnavailable,
             httpx.HTTPError,
             httpx2.HTTPError,
             ValueError,
             MCPError,
+            RecursionError,
             ExceptionGroup,
         ) as error:
             if (
