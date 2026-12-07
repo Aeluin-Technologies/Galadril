@@ -2,7 +2,7 @@
 
 Vision Rust owns admission, execution and persistence. Local supervises
 scientific processes directly. Ray Managed and Ray External use the same
-Ray backend. KubeRay can provision the physical capacity for Ray External.
+Ray backend. The External mode connects to an operator-managed Ray cluster.
 
 ## Qualify the functional path first
 
@@ -23,11 +23,10 @@ bazel test --config=ci --config=ci-test --config=release \
   //tests/e2e:vision_kafka_smoke_rust_ray_managed
 ```
 
-Run the service scenarios against the same candidate revision. Run the
-KubeRay scenario on an isolated runner with a ready Kubernetes API and a
-schedulable node. The [runner prerequisites](../../../infrastructure/kubernetes-overlays/vision-ray/README.md)
-document the kernel checks. Use separate evidence for CPU, GPU and distributed
-execution. A successful image build establishes packaging and target architecture.
+Run the service scenarios against the same candidate revision. Qualify External
+Ray separately on a private operator-managed cluster. Use separate evidence
+for CPU, GPU and distributed execution. A successful image build establishes
+packaging and target architecture.
 
 ## Compare workloads and resources
 
@@ -77,9 +76,7 @@ every result.
 - Real Ray CPU tests exercised generation reattachment and actor retirement
   through native GCS and Ray Client. They qualify the backend lifecycle.
   [BuildBuddy adapter tests](https://app.buildbuddy.io/invocation/9564cc28-ced7-4c81-b0c8-ab38910d48e2)
-- The current BuildBuddy KubeRay runner lacks the kernel keyring sysctls that
-  kubelet requires. No GPU or VRAM workload has been qualified.
-  [Runner diagnosis](https://app.buildbuddy.io/invocation/79d00f9d-e2d3-4192-94d6-4a54c0df818e)
+- GPU and VRAM qualification remains pending.
 
 Historical migration experiments are recorded on [PR #196](https://github.com/Aeluin-Technologies/Galadril/pull/196).
 The Rust backends still need comparable completed workload measurements.

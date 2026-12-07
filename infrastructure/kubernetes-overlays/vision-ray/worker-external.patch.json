@@ -5,7 +5,7 @@
     "args": [
       "--profiles", "/etc/galadril/profiles.json",
       "--connectors", "/etc/galadril/connectors.yaml",
-      "--address", "ray://vision-head-svc.vision-ray.svc.cluster.local:10001"
+      "--address", "ray://ray.example.invalid:10001"
     ],
     "environment": {
       "RAY_AUTH_MODE": "token",

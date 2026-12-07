@@ -140,7 +140,7 @@ def test_vision_config_loads_ray_and_graph_settings() -> None:
 
 
 def test_ray_config_accepts_ray_client_address() -> None:
-    """Accepts a KubeRay head service exposed through the Ray Client port."""
+    """Accepts a private External Ray endpoint exposed through Ray Client."""
     config = RayConfig.model_validate(
         {"address": "ray://galadril-ray-head-svc:10001"}
     )

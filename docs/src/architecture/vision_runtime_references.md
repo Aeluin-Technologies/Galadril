@@ -22,17 +22,13 @@ include local Eru, Amarth, and `galadril-inference` packages. TensorFlow has no
 package entry in this baseline lockfile. Treat it as a separate worker compatibility
 requirement and verify its supported model and environment explicitly. The Rust
 Registry client already uses Prost/Tonic 0.14, and the baseline locks Tokio at
-1.54.1. The checked-in Vision configuration names KubeRay's Ray Client endpoint as
-an option. The repository has no pinned KubeRay operator or RayCluster manifest
-at this revision, so a deployable distributed mode also needs an explicit operator
-and image compatibility check.
+1.54.1. Vision can connect to a private, operator-managed Ray endpoint.
 [Python lockfile](../../../uv.lock) · [Rust lockfile](../../../Cargo.lock) · [Registry crate](../../../platform/registry/Cargo.toml) · [Vision connectors](../../../infrastructure/kubernetes/connectors.yaml)
 
-The migration adds a staged CPU `RayCluster` and checks its schema against
-KubeRay 1.7.2. The Ray Core backend is shared by Managed and external modes.
-Use `RayCluster` for the continuous Kafka consumers. Evaluate a finite entry
-point before `RayJob` can own a temporary cluster for a bounded workload.
-The staged manifests and CPU OCI evidence are tracked with the topology.
+The Ray Core backend is shared by Managed and External modes. Vision's
+continuous Kafka consumers leave the lifetime of a separately managed
+cluster under its operator's control. KubeRay deployment is deferred to a
+separate change.
 [Ray deployment and qualification](../../../infrastructure/kubernetes-overlays/vision-ray/README.md)
 
 ## Evidence from other systems
@@ -49,7 +45,7 @@ The staged manifests and CPU OCI evidence are tracked with the topology.
 | Uber | Its job controller provisions ephemeral clusters, chooses GPU and locality profiles, and cleans up idle clusters. A custom resource manager accounts for demand and supports priority, resource sharing, and preemption. | Use worker profile demand for physical scaling, bound tenant reservations, and retire idle leases with hysteresis. Evaluate ephemeral cluster teardown separately for dedicated batch workloads. Keep eviction and preemption subject to drain and durable recovery. [Ray setup](https://www.uber.com/us/en/blog/ubers-journey-to-ray-on-kubernetes-ray-setup/) · [Resource management](https://www.uber.com/gb/en/blog/ubers-journey-to-ray-on-kubernetes-resource-management/) |
 | OpenAI | Production inference routing accounts for capacity, accelerator type, instance load, context length, and cache availability. Optimizations include avoiding synchronization and redundant memory movement. | Score eligible warm workers by queue age, model affinity, locality, and resource pressure. Compare against a simple fair scheduler using mixed-tenant workloads. Check cold-tenant tail latency and successful-work cost alongside cache hit rate. The described routing implementation belongs to OpenAI. [OpenAI inference engineering](https://openai.com/index/gpt-5-6-frontier-intelligence-efficiency/) |
 
-## Ray 2.59.0 and KubeRay boundaries
+## Ray 2.59.0 boundaries
 
 | Capability | Verified version or stability | Use in Vision |
 | --- | --- | --- |
@@ -58,7 +54,6 @@ The staged manifests and CPU OCI evidence are tracked with the topology.
 | Payload movement | `ObjectRef` supports passing dependencies without first fetching values into the driver. Same-node NumPy views can use zero-copy deserialization from Plasma. Cross-node movement and other value types have different costs. Tensor direct transport exists in this tag and uses experimental Ray APIs for supported GPU/CPU paths. | Pass opaque references inside a trusted runtime for authorized consumer operations. Record ownership, size, tenant scope, and lifetime in Vision. Use durable storage or replay for recovery. Benchmark serialization and copy counts by payload type and residency before enabling experimental GPU transfer. [Serialization](https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/ray-core/objects/serialization.rst) · [Pinned actor API](https://github.com/ray-project/ray/blob/ray-2.59.0/python/ray/actor.py) · [Direct transport API](https://docs.ray.io/en/latest/ray-core/api/direct-transport.html) |
 | Streaming scientific workloads | The tagged Ray Data API provides lazy `map` and `map_batches` transformations, iterator-based consumption and an explicit `TaskPoolStrategy` concurrency cap. The executor manages blocks and applies backpressure using resource budgets. | Use Ray Data for compute over independently replayable partitions. Set operation and storage budgets at Vision and enforce physical resource limits in the deployment. Validate spill and drain behavior under saturation. [Pinned dataset API](https://github.com/ray-project/ray/blob/ray-2.59.0/python/ray/data/dataset.py) · [Pinned execution internals](https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/data/data-internals.rst) |
 | Control plane improvements | The 2.59.0 changelog includes placement-group retry-storm prevention, worker lease cancellation and tombstone fixes, and batched local object frees. Anyscale's 10,000-node study includes nightly measurements, and the Anyscale Runtime has a separate distribution and release lifecycle. | Treat verified upstream changes as properties of the pinned implementation. Ray's internal GCS and raylet protocols and managed features stay outside the Vision contract. [Release notes](https://github.com/ray-project/ray/releases/tag/ray-2.59.0) · [Anyscale Runtime](https://docs.anyscale.com/runtime) |
-| Elastic pod capacity | The tagged KubeRay guide shows demand-driven worker groups with minimum replicas of zero and idle scale-down. An actor or externally referenced object can keep a worker busy, and a RayCluster still has a head. | Distinguish model, worker pod, and cluster lifetimes. Evict idle models, drain/invalidate their actor assignments and release references, then measure worker scale-down. Report resident driver, head, and object-store cost separately. [KubeRay autoscaling](https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/cluster/kubernetes/user-guides/configuring-autoscaling.md) |
 | Network connection and trust | Ray Client is an interactive client; the pinned guide describes a default 30-second reconnect grace period before references are dropped. Ray's security model assumes trusted code in a restricted network. | Keep an authenticated, supervised adapter near the cluster with a native driver connection for steady distributed workloads. Keep Ray administrative endpoints and object references inside its trust domain. Use workload and tenant authorization at Vision and enforce infrastructure isolation outside Ray. [Pinned Ray Client guide](https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/cluster/running-applications/job-submission/ray-client.rst) · [Ray security model](https://docs.ray.io/en/latest/ray-security/index.html) |
 
 ## Transport decisions to validate

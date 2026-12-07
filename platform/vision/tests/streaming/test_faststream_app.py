@@ -918,7 +918,7 @@ async def test_cluster_gpu_actor_requests_autoscalable_gpu(
     monkeypatch: pytest.MonkeyPatch,
     dependencies: _RuntimeDependencies,
 ) -> None:
-    """Creates GPU resource demand when dispatching against KubeRay."""
+    """Creates logical GPU demand when dispatching against External Ray."""
     monkeypatch.setenv("RAY_ADDRESS", "ray://vision-ray-head-svc:10001")
 
     app = build_stream_app(_config(), role=ServiceRole.GPU)
