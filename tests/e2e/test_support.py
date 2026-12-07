@@ -1714,8 +1714,10 @@ def test_tempo_native_commands_require_kafka_and_gateway_parents() -> None:
         consume = f"consume-{command}"
         vision.append(span("vision.command.consume", consume, previous))
         vision.append(span("vision.command.handle", command, consume, command))
+        rpc = f"rpc-{command}"
+        vision.append(span("vision.gol.rpc", rpc, command))
         request = f"request-{command}"
-        gateway.append(span("http.server.request", request, command))
+        gateway.append(span("http.server.request", request, rpc))
         gateway.append(span("gol.http.effect", f"effect-{command}", request))
         previous = command
     trace = {
@@ -1728,6 +1730,10 @@ def test_tempo_native_commands_require_kafka_and_gateway_parents() -> None:
     require_tempo_native_spans(trace, ordered)
     with pytest.raises(AssertionError, match="1 of 3 commands"):
         require_tempo_native_spans(trace, ("infer", "sink", "resolve"))
+    rpc = vision.pop()
+    with pytest.raises(AssertionError, match="2 of 3 commands"):
+        require_tempo_native_spans(trace, ordered)
+    vision.append(rpc)
     parent = gateway.pop()
     with pytest.raises(AssertionError, match="2 of 3 commands"):
         require_tempo_native_spans(trace, ordered)

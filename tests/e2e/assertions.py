@@ -256,7 +256,7 @@ def require_tempo_native_spans(
         is not None
     }
     requests = set(_span_links(gateway, "gol.http.effect").values())
-    confirmed_effects = {
+    effect_request_parents = {
         parent
         for span in gateway
         if span.get("name") == "http.server.request"
@@ -264,6 +264,14 @@ def require_tempo_native_spans(
         and span_id in requests
         and _successful_http_response(span)
         and isinstance(parent := span.get("parentSpanId"), str)
+    }
+
+    confirmed_effects = {
+        command_span
+        for rpc_span, command_span in _span_links(
+            vision, "vision.gol.rpc"
+        ).items()
+        if rpc_span in effect_request_parents
     }
 
     matched = 0
