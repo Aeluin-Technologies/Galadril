@@ -27,10 +27,11 @@ startup, model loading, execution and destruction. The affinity includes the
 tenant, immutable route, runtime profile and model. Cancelling a caller leaves
 the reservation in place until the backend operation settles. Idle workers
 drain after the configured timeout. The local adapter joins its direct child.
-Ray additionally requires actor-specific stop evidence. After a bridge
-disconnect, the controller retains uncertain reservations for the lifetime
-of that controller. Durable recovery of orphan actors across controller
-process loss still requires reconciliation.
+Ray additionally requires actor-specific stop evidence. The PostgreSQL
+runtime journal keeps each uncertain reservation across controller restarts.
+The replacement reconciles against the original cluster session, actor and
+creation nonce before releasing capacity. A replacement cluster session
+without positive cessation evidence leaves the old reservation quarantined.
 
 The private adapter link uses versioned, bounded newline-delimited frames and
 correlates each acknowledgement with the session's operation ID. The Local
@@ -57,11 +58,25 @@ immutable Registry publications every five seconds and only updates its
 Kafka subscription when topics change. A receipt authorizes every command
 release. Kafka offsets advance after all required sends are acknowledged.
 
+For scheduled causal steps, an ingress may configure `causal_schedule`
+with `proofs_path`, `raw_bucket`, an exclusive UTC `after` watermark and
+`replay_seconds`. Keep the credentials file on a trusted read-only mount.
+Each preissued Gateway proof must bind one tenant, publication revision,
+block, target, occurrence instant, exact source and deterministic command ID.
+Gateway rechecks the signed handoff, the live actor and the source before
+publication. Restart ingress after updating the proof file. A missing proof
+skips the occurrence for that run. This mode requires an existing authorized
+issuer for the handoff. The scheduler has no authority to issue a delegation.
+
 The worker uses `VISION_DATABASE_URL` from its environment. Provision the
 execution-fence SQL migration with the existing schema provisioner. The
 database role must enforce execution-row security. Set `database_connections`,
 `lease_seconds` and `renew_seconds`. Renewals take place at or before half
-the lease duration. Set `lane` to the broker resource class and configure
+the lease duration. `command_concurrency` sets the combined bound on queued
+and active commands, from 1 to 64. The default is 1. Partitions progress
+independently, and each partition acknowledges a delivery before starting
+the next. A rebalance invalidates offset acknowledgements for the previous
+assignment. Set `lane` to the broker resource class and configure
 `publications` with the exact `tenant`, `pipeline`, `revision` and
 `step` for each binding. Scientific bindings also declare an approved
 `profile` and its `resources`. All replicas using one consumer group
@@ -73,12 +88,13 @@ lease or replayed result. The worker opens a fresh release permit for each
 confirmed Kafka send. The ledger stores the durable result before broker
 release. Stable IDs let consumers correlate repeated deliveries after
 partial publication. A fenced sink records its commit marker in the same
-transaction as the graph, vector and outbox writes. Rust can recover the
-outcome after a lost response while the original Gateway calculation and
-its dependencies remain live. A Gateway restart or expired unfinished
-permit can invalidate that calculation. The marker still fences repeat
-writes and release remains denied until Gateway can restore the full
-authorization history.
+transaction as the graph, vector and outbox writes. Vision persists the
+exact result with a Gateway-signed stage checkpoint. After a Gateway
+restart, the checkpoint can restore scoped broker release after Gateway
+rechecks the live actor and the exact durable bytes. A database effect
+committed before issuance of this checkpoint still needs the original
+admission and confirmed effects. If that authorization is lost, the marker
+fences repeat writes and release remains denied.
 
 The `runtime` object declares `mode`, the absolute `program` path,
 `args`, an explicit `environment` map, `capacity`, `tenant_capacity`,

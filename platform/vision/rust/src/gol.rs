@@ -219,6 +219,23 @@ impl GolPublicationGate {
         authorize(&self.gateway, scope, input).await
     }
 
+    /// Verifies a timer proof whose signed handoff must name its exact command.
+    ///
+    /// # Errors
+    ///
+    /// Rejects generic lineage, stale or mismatched scope, and denial or
+    /// unavailability from Gateway.
+    pub(crate) async fn authorize_scheduled(
+        &self,
+        scope: GolTransferScope,
+        proof: &str,
+        command_id: Uuid,
+    ) -> Result<AdmittedGolCommand, GolError> {
+        let admission =
+            resume(&self.gateway, &scope, proof, command_id, true).await?;
+        authorize_admission(&self.gateway, scope, admission).await
+    }
+
     pub(crate) async fn authorize_lookup(
         &self,
         scope: &GolTransferScope,
@@ -407,6 +424,8 @@ struct ResumeBody<'a> {
     resource: &'a Resource,
     lineage: &'a str,
     command_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    require_exact_handoff: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -534,27 +553,43 @@ async fn authorize(
     let admission = match input {
         CommandAdmission::Admission(value) => Admission::parse(value)?,
         CommandAdmission::Lineage { proof, command_id } => {
-            if command_id.is_nil() ||
-                !valid_bounded_text(proof, MAX_LINEAGE_BYTES)
-            {
-                return Err(GolError::Invalid);
-            }
-
-            let result: ResumedAdmission = gateway
-                .post(
-                    Rpc::Resume,
-                    &ResumeBody {
-                        resource: &scope.resource,
-                        lineage: proof,
-                        command_id,
-                    },
-                )
-                .await?;
-            Admission::parse(&result.admission)
-                .map_err(|_| GolError::Unavailable)?
+            resume(gateway, &scope, proof, command_id, false).await?
         },
     };
 
+    authorize_admission(gateway, scope, admission).await
+}
+
+async fn resume(
+    gateway: &impl Transport,
+    scope: &GolTransferScope,
+    proof: &str,
+    command_id: Uuid,
+    exact: bool,
+) -> Result<Admission, GolError> {
+    if command_id.is_nil() || !valid_bounded_text(proof, MAX_LINEAGE_BYTES) {
+        return Err(GolError::Invalid);
+    }
+
+    let response: ResumedAdmission = gateway
+        .post(
+            Rpc::Resume,
+            &ResumeBody {
+                resource: &scope.resource,
+                lineage: proof,
+                command_id,
+                require_exact_handoff: exact.then_some(true),
+            },
+        )
+        .await?;
+    Admission::parse(&response.admission).map_err(|_| GolError::Unavailable)
+}
+
+async fn authorize_admission(
+    gateway: &impl Transport,
+    scope: GolTransferScope,
+    admission: Admission,
+) -> Result<AdmittedGolCommand, GolError> {
     let _lease =
         open(gateway, &scope, &admission, Some(&scope.target)).await?;
     Ok(AdmittedGolCommand {

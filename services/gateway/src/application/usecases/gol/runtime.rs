@@ -67,6 +67,8 @@ pub(crate) struct ResumeRequest {
     pub source_object_id: String,
     pub command_id: uuid::Uuid,
     pub lineage: String,
+    #[serde(default)]
+    pub require_exact_handoff: bool,
 }
 
 #[derive(Deserialize)]
@@ -366,6 +368,36 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn runtime_resume_preserves_legacy_wire_and_accepts_explicit_exact_scope()
+    -> Result<()> {
+        let mut wire = json!({
+            "tenantId": "tenant",
+            "pipelineId": "causal",
+            "pipelineRevisionId": "immutable",
+            "blockId": "forecast",
+            "sourceObjectId": "raw:tenant/raw/source",
+            "commandId": "71838468-7c41-547a-a8a9-c17e82e77c2c",
+            "lineage": "server-proof"
+        });
+        let RuntimeOpenRequest::Resume(legacy) =
+            serde_json::from_value(wire.clone())?
+        else {
+            anyhow::bail!("Expected a legacy resume request");
+        };
+        assert!(!legacy.require_exact_handoff);
+
+        wire.as_object_mut()
+            .context("Expected a worker resume body")?
+            .insert("requireExactHandoff".to_owned(), json!(true));
+        let RuntimeOpenRequest::Resume(exact) = serde_json::from_value(wire)?
+        else {
+            anyhow::bail!("Expected an exact resume request");
+        };
+        assert!(exact.require_exact_handoff);
+        Ok(())
+    }
 
     #[test]
     fn worker_metadata_projection_cannot_escape_the_declared_binding()

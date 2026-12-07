@@ -11,6 +11,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use chrono::{TimeDelta, Utc};
 use galadril_telemetry::{ConfigureTelemetry as _, TelemetryConfig};
 use galadril_vision::admission::PipelineCommand;
 use galadril_vision::command_dispatch::{
@@ -29,6 +30,7 @@ use galadril_vision::publication::{
 };
 use galadril_vision::publication_registry::RegistryPublications;
 use galadril_vision::runtime_journal::PgRayJournal;
+use galadril_vision::schedule::{CausalScheduler, ScheduledProofFile};
 use galadril_vision::worker_service::{
     BrokerFailure, CommandPublisher, NativeBinding, RuntimeDispatchError,
     ScientificBinding, ScientificRuntime, WorkerBinding, WorkerDestination,
@@ -550,6 +552,25 @@ async fn run_ingress(settings: IngressConfig) -> RunResult {
     let mut publications =
         registry.snapshot(settings.tenants.as_deref()).await?;
     let mut subscribed = source.subscribe(&publications)?;
+    let mut schedule = if let Some(config) = settings.causal_schedule {
+        let proof_limit = NonZeroUsize::new(1_048_576)
+            .ok_or(ConfigurationError::Document)?;
+        let proofs = ScheduledProofFile::load(
+            &config.proofs_path,
+            &config.raw_bucket,
+            proof_limit,
+        )?;
+        let replay_age =
+            TimeDelta::seconds(i64::from(config.replay_seconds.get()));
+        let scheduler =
+            CausalScheduler::new(&publications, config.after, replay_age)?;
+        Some((scheduler, proofs))
+    } else {
+        None
+    };
+    let mut schedule_tick = tokio::time::interval(Duration::from_secs(1));
+    schedule_tick
+        .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let mut terminate = signal(SignalKind::terminate())?;
     let interrupt = tokio::signal::ctrl_c();
@@ -573,8 +594,23 @@ async fn run_ingress(settings: IngressConfig) -> RunResult {
                     Ok(snapshot) => {
                         subscribed = source.subscribe(&snapshot)?;
                         publications = snapshot;
+                        if let Some((scheduler, _)) = &mut schedule &&
+                            scheduler.refresh(&publications, Utc::now()).is_err()
+                        {
+                            tracing::warn!(event.name = "vision.causal_schedule.refresh.rejected");
+                        }
                     }
                     Err(_) => tracing::warn!(event.name = "vision.publication.discovery.unavailable"),
+                }
+            }
+            _ = schedule_tick.tick(), if schedule.is_some() => {
+                if let Some((scheduler, proofs)) = &mut schedule {
+                    let now = Utc::now();
+                    if scheduler.next_wake().is_some_and(|due| due <= now) &&
+                        scheduler.dispatch_one(now, &publications, proofs, &gate, &publisher).await.is_err()
+                    {
+                        tracing::warn!(event.name = "vision.causal_schedule.dispatch.unconfirmed");
+                    }
                 }
             }
             delivery = source.receive(), if subscribed => {

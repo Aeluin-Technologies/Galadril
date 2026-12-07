@@ -5,6 +5,7 @@ use std::num::{NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use galadril_vision::publication::{
     PublicationError, PublicationId, ResourceClass,
 };
@@ -93,6 +94,16 @@ pub(crate) struct IngressConfig {
     pub(crate) schema_directory: PathBuf,
     pub(crate) schema_capacity: NonZeroU64,
     pub(crate) tenants: Option<Vec<String>>,
+    pub(crate) causal_schedule: Option<CausalScheduleConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CausalScheduleConfig {
+    pub(crate) proofs_path: PathBuf,
+    pub(crate) raw_bucket: String,
+    pub(crate) after: DateTime<Utc>,
+    pub(crate) replay_seconds: NonZeroU32,
 }
 
 #[derive(Deserialize)]

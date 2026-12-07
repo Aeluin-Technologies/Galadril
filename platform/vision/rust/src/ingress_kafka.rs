@@ -571,9 +571,9 @@ async fn publish_entry(
 }
 
 #[derive(Serialize)]
-struct AcceptedLineage<'a> {
+pub(crate) struct AcceptedLineage<'a> {
     schema_version: u32,
-    event_id: Uuid,
+    pub(crate) event_id: Uuid,
     correlation_id: Uuid,
     causation_id: Uuid,
     occurred_at: DateTime<Utc>,
@@ -593,7 +593,7 @@ struct AcceptedLineage<'a> {
 }
 
 impl<'a> AcceptedLineage<'a> {
-    fn new(command: &'a PipelineCommand, occurred_at: DateTime<Utc>) -> Self {
+    pub(crate) fn new(command: &'a PipelineCommand, occurred_at: DateTime<Utc>) -> Self {
         let context = tracing::Span::current().context();
         let span = context.span();
         let trace = span.span_context();

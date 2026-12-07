@@ -230,6 +230,26 @@ fn record_generation_pins(
     Ok(())
 }
 
+fn verify_resume_command(
+    receipt: &LabelReceipt,
+    block: &str,
+    command_id: Uuid,
+    exact: bool,
+) -> Result<()> {
+    if exact {
+        ensure!(
+            !command_id.is_nil()
+                && receipt
+                    .lineage
+                    .as_ref()
+                    .is_some_and(|origin| origin.handoff.is_some()),
+            "GOL exact handoff unavailable"
+        );
+    }
+
+    receipt.verify_command(block, command_id)
+}
+
 impl GolService {
     /// Only the authenticated dispatcher can mint an independent input domain.
     /// Deployment floors classify the channel; user clearance is merely a
@@ -424,7 +444,12 @@ impl GolService {
                 &request.pipeline_id,
                 &request.pipeline_revision_id,
             )?;
-        receipt.verify_command(&request.block_id, request.command_id)?;
+        verify_resume_command(
+            &receipt,
+            &request.block_id,
+            request.command_id,
+            request.require_exact_handoff,
+        )?;
 
         Ok(receipt)
     }
@@ -2815,10 +2840,58 @@ mod tests {
         };
         let value = signer.verify(write, TENANT, "stored", &proposal)?;
         assert!(value.dependencies == retained);
+        let generic = signer
+            .verify_lineage(write, TENANT, SOURCE, PIPELINE, REVISION)?;
+        assert!(
+            verify_resume_command(&generic, BLOCK, command, false).is_ok()
+        );
+        assert!(
+            verify_resume_command(&generic, BLOCK, command, true).is_err()
+        );
         assert!(value.flow == flow);
         let command_receipt = signer
             .verify_lineage(handoff, TENANT, SOURCE, PIPELINE, REVISION)?;
-        command_receipt.verify_command(BLOCK, command)?;
+        verify_resume_command(&command_receipt, BLOCK, command, true)?;
+        assert!(
+            verify_resume_command(
+                &command_receipt,
+                BLOCK,
+                Uuid::from_u128(43),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            verify_resume_command(
+                &command_receipt,
+                "other-step",
+                command,
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            signer
+                .verify_lineage(
+                    handoff,
+                    TENANT,
+                    "raw:fixture/other",
+                    PIPELINE,
+                    REVISION
+                )
+                .is_err()
+        );
+        assert!(
+            signer
+                .verify_lineage(
+                    handoff,
+                    TENANT,
+                    SOURCE,
+                    PIPELINE,
+                    "other-revision"
+                )
+                .is_err()
+        );
         assert!(command_receipt.dependencies == retained);
         Ok(())
     }

@@ -17,4 +17,5 @@ pub mod ingress_kafka;
 pub mod ingress_observation;
 pub mod kafka;
 pub mod runtime_journal;
+pub mod schedule;
 pub mod worker_service;
