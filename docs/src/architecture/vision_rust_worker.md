@@ -83,9 +83,9 @@ Transport headers, admission tokens and retry counters can change during deliver
 
 The worker uses `VISION_DATABASE_URL` from its environment. Provision the
 execution-fence SQL migration with the existing schema provisioner before
-starting an upgraded worker. The migration adds the nullable input-evidence
-columns for new attested results. The database role must enforce execution-row
-security. Set `database_connections`,
+starting an upgraded worker. The migration adds the nullable input-evidence and
+authorization columns for attested results. The database role must enforce
+execution-row security. Set `database_connections`,
 `lease_seconds` and `renew_seconds`. Renewals take place at or before half
 the lease duration. `command_concurrency` sets the combined bound on queued
 and active commands, from 1 to 64. The default is 1. Partitions progress
@@ -113,12 +113,16 @@ admission and confirmed effects. If that authorization is lost, the marker
 fences repeat writes and release remains denied.
 
 For an attested native input, Gateway rechecks its signed digest before ledger
-access. The ledger binds a prepared result to that digest, the native capability
-and the original admission. A retry in that admission reuses the exact stored
-wire bytes. If Gateway loses the admission before the stage checkpoint is
-persisted, the input attestation alone cannot restore the GOL flow added by
-metadata observations and the `running` transfer. Vision keeps the candidate
-and denies this retry until the original flow can be authenticated durably.
+access. It signs the accumulated authorization context after confirmation of the
+protected `running` transfer. The ledger stages that receipt and the exact
+result together under the active execution fence. On retry, Vision recomputes
+the pure native output and verifies it against the staged result. Gateway
+rechecks the actor, source, publication and retained dependencies before it
+seals the stored result for broker release.
+
+This recovery applies to forwarding, filters and metadata routes issued from
+attested ingress records. Recovery requires the Gateway confirmation in the
+staged candidate. An unconfirmed transfer retains its original hold.
 
 The `runtime` object declares `mode`, the absolute `program` path,
 `args`, an explicit `environment` map, `capacity`, `tenant_capacity`,
