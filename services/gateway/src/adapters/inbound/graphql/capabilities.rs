@@ -1,8 +1,13 @@
 //! Typed public projections contain deployment metadata, never service
 //! configuration.
 
-use juniper::{FieldError, FieldResult, GraphQLEnum, GraphQLObject};
+use juniper::{
+    FieldError, FieldResult, GraphQLEnum, GraphQLInputObject, GraphQLObject,
+};
 
+use crate::application::ports::capability_activation::{
+    CapabilityActivationError, CapabilityActivationState,
+};
 use crate::application::usecases::capabilities::DiscoveryError;
 use crate::domain::capabilities::{
     CapabilityCatalog, CapabilityExecution, CapabilityKind, CapabilityOrigin,
@@ -102,6 +107,58 @@ pub struct Capability {
 pub struct Catalog {
     schema_version: i32,
     capabilities: Vec<Capability>,
+}
+
+#[derive(Clone, Copy, GraphQLEnum)]
+#[graphql(name = "ExecutableCapabilityActivationState")]
+pub(super) enum ActivationState {
+    Active,
+    Revoked,
+}
+
+impl From<ActivationState> for CapabilityActivationState {
+    fn from(state: ActivationState) -> Self {
+        match state {
+            ActivationState::Active => Self::Active,
+            ActivationState::Revoked => Self::Revoked,
+        }
+    }
+}
+
+#[derive(GraphQLInputObject)]
+#[graphql(name = "ExecutableCapabilityActivationInput")]
+pub(super) struct ActivationInput {
+    pub(super) capability_id: String,
+    pub(super) capability_version: String,
+    pub(super) state: ActivationState,
+    pub(super) expected_activation_revision: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+#[graphql(name = "ExecutableCapabilityActivation")]
+pub(super) struct Activation {
+    pub(super) state: ActivationState,
+    pub(super) activation_revision: String,
+}
+
+pub(super) fn activation_error(
+    error: &CapabilityActivationError,
+) -> FieldError {
+    let (code, message) = match error {
+        CapabilityActivationError::InvalidSelection => (
+            "BAD_USER_INPUT",
+            "The executable capability release or activation revision is invalid.",
+        ),
+        CapabilityActivationError::Conflict => (
+            "CONFLICT",
+            "The executable capability activation has changed.",
+        ),
+        CapabilityActivationError::Unavailable => (
+            "CAPABILITY_ACTIVATION_UNAVAILABLE",
+            "Registry did not confirm the executable capability activation.",
+        ),
+    };
+    FieldError::new(message, juniper::graphql_value!({"code": code}))
 }
 
 pub fn discovery_error(error: DiscoveryError) -> FieldError {

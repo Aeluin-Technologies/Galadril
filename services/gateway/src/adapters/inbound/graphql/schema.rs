@@ -3102,6 +3102,44 @@ impl AdministrationMutation {
         Ok(true)
     }
 
+    /// Changes availability of an exact approved executable release for the
+    /// authenticated tenant while preserving its historical bindings.
+    async fn set_executable_capability_activation(
+        #[graphql(context)] ctx: &AppContext,
+        input: capabilities::ActivationInput,
+    ) -> FieldResult<capabilities::Activation> {
+        use crate::application::ports::capability_activation::CapabilityActivationRequest;
+
+        ctx.verify_authentication()?;
+        let request = CapabilityActivationRequest::new(
+            &input.capability_id,
+            &input.capability_version,
+            input.state.into(),
+            input.expected_activation_revision.as_deref(),
+        )
+        .map_err(|error| capabilities::activation_error(&error))?;
+        let receipt = ctx
+            .iam_admin
+            .set_executable_capability_activation(
+                &ctx.tenant_id,
+                &ctx.user_id,
+                &ctx.authz_context,
+                request,
+            )
+            .await
+            .map_err(|error| match error.downcast_ref() {
+                Some(activation) => capabilities::activation_error(activation),
+                None => administration_error(error),
+            })?;
+        Ok(capabilities::Activation {
+            state: input.state,
+            activation_revision: receipt
+                .activation_revision
+                .hyphenated()
+                .to_string(),
+        })
+    }
+
     /// Updates only an administrator-controlled directory display label.
     async fn set_directory_display_name(
         #[graphql(context)] ctx: &AppContext,
@@ -4593,6 +4631,37 @@ mod tests {
         juniper::validation::rules::visit_all_rules(&mut context, &document);
         let errors = context.into_errors();
         anyhow::ensure!(errors.is_empty(), "{errors:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn capabilities_activation_uses_typed_input_without_tenant_or_actor_override()
+    -> anyhow::Result<()> {
+        let schema = create_schema();
+        for (extra, expected) in [
+            ("", true),
+            (", tenantId: \"other\"", false),
+            (", actorId: \"other\"", false),
+        ] {
+            let source = format!(
+                "mutation {{ administration {{ setExecutableCapabilityActivation(input: {{ capabilityId: \"signalprobe.algorithm.count\", capabilityVersion: \"7.2.1\", state: REVOKED, expectedActivationRevision: \"11111111-1111-4111-8111-111111111111\"{extra} }}) {{ state activationRevision }} }} }}",
+            );
+            let document = juniper::parser::parse_document_source(
+                &source,
+                &schema.schema,
+            )
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            let mut context = juniper::validation::ValidatorContext::new(
+                &schema.schema,
+                &document,
+            );
+            juniper::validation::rules::visit_all_rules(
+                &mut context,
+                &document,
+            );
+            let errors = context.into_errors();
+            assert_eq!(errors.is_empty(), expected, "{errors:?}");
+        }
         Ok(())
     }
 
