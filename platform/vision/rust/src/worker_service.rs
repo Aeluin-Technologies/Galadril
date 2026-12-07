@@ -1181,9 +1181,12 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         let event = lineage_event(command, "running", command.attempt(), None);
         let authorization = self
             .gate
-            .publish_native_running(&gol, native.request, || {
-                self.publisher.publish(command.identity(), event)
-            })
+            .publish_native_running(
+                &gol,
+                native.request,
+                || self.publisher.publish(command.identity(), event),
+                |failure| *failure == BrokerFailure::Rejected,
+            )
             .await?;
         let started = Instant::now();
         let output = native.binding.execute(command.payload()).await?;

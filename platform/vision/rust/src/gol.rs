@@ -352,6 +352,7 @@ impl GolPublicationGate {
         command: &AdmittedGolCommand,
         request: NativeRecoveryRequest<'_>,
         send: impl FnOnce() -> SendFuture,
+        failure_is_confirmed: impl FnOnce(&E) -> bool,
     ) -> Result<NativeAuthorization, GolPublishError<E>>
     where
         SendFuture: Future<Output = Result<T, E>>,
@@ -362,6 +363,7 @@ impl GolPublicationGate {
             None,
             Some(request.running()),
             |_| send(),
+            failure_is_confirmed,
         )
         .await?;
         authorization.ok_or(GolPublishError::Completion(GolError::Unavailable))
@@ -749,7 +751,7 @@ async fn publish<T, E, SendFuture>(
 where
     SendFuture: Future<Output = Result<T, E>>,
 {
-    publish_scoped(gateway, command, handoff, None, send)
+    publish_scoped(gateway, command, handoff, None, send, |_| true)
         .await
         .map(|(value, _)| value)
 }
@@ -760,6 +762,7 @@ async fn publish_scoped<T, E, SendFuture>(
     handoff: Option<GolHandoff<'_>>,
     native_running: Option<checkpoint::NativeRunning<'_>>,
     send: impl FnOnce(Option<GolLineage>) -> SendFuture,
+    failure_is_confirmed: impl FnOnce(&E) -> bool,
 ) -> Result<(T, Option<NativeAuthorization>), GolPublishError<E>>
 where
     SendFuture: Future<Output = Result<T, E>>,
@@ -828,18 +831,19 @@ where
             ));
         },
     };
-    let delivered = send(proof).await;
-    let completion =
-        finish(gateway, &calculation, permit, delivered.is_ok()).await;
-
-    match delivered {
-        Ok(value) => completion
+    match send(proof).await {
+        Ok(value) => finish(gateway, &calculation, permit, true)
+            .await
             .map(|authorization| (value, authorization))
             .map_err(GolPublishError::Completion),
-        Err(error) => Err(GolPublishError::Broker {
-            error,
-            completion: completion.err(),
-        }),
+        Err(error) => {
+            let completion = if failure_is_confirmed(&error) {
+                finish(gateway, &calculation, permit, false).await.err()
+            } else {
+                None
+            };
+            Err(GolPublishError::Broker { error, completion })
+        },
     }
 }
 

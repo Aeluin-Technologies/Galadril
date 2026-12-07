@@ -55,6 +55,7 @@ struct Fixture {
     reject_scheduled: AtomicBool,
     lose_issue: AtomicBool,
     lose_native_confirmation: AtomicBool,
+    native_delivery_unconfirmed: AtomicBool,
     busy_native_claim: AtomicBool,
     gateway_restarted: AtomicBool,
     attested_input: Mutex<Option<Value>>,
@@ -701,6 +702,13 @@ impl CommandPublisher for &Fixture {
         assert_eq!(scope.tenant_id(), "tenant");
         assert!(state.permit);
         assert!(event.payload.get("admission").is_none_or(Value::is_null));
+        if state.native_permit
+            && self
+                .native_delivery_unconfirmed
+                .swap(false, Ordering::Relaxed)
+        {
+            return Err(BrokerFailure::Unconfirmed);
+        }
         match event.destination {
             WorkerDestination::Results => {
                 assert!(state.completed.is_some());
@@ -1157,6 +1165,45 @@ async fn native_running_without_confirmed_authorization_stages_no_candidate()
         assert!(state.native_authorization.is_none());
         assert!(!state.calls.contains(&"seal_native"));
         assert_eq!(state.published, [WorkerDestination::Lineage]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unconfirmed_native_running_retains_the_gateway_hold()
+-> Result<(), TestError> {
+    let fixture = Fixture::default();
+    fixture
+        .native_delivery_unconfirmed
+        .store(true, Ordering::Relaxed);
+    with_test_gateway(&fixture, |gate| async {
+        let (catalogue, binding, wire) = native_forward_fixture()?;
+        let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+        attest_fixture_input(&fixture, &command)?;
+        let service = WorkerService::new(
+            &fixture,
+            &fixture,
+            &fixture,
+            gate,
+            LeaseDuration::new(Duration::from_secs(30))?,
+            Duration::from_secs(5),
+        )?;
+        let outcome = service
+            .handle(&catalogue, ResourceClass::Cpu, command, &binding)
+            .await;
+        assert!(matches!(
+            outcome,
+            Err(WorkerServiceError::Publish(GolPublishError::Broker {
+                error: BrokerFailure::Unconfirmed,
+                completion: None,
+            }))
+        ));
+        let state = fixture.state()?;
+        assert!(state.native_permit);
+        assert!(!state.calls.contains(&"finish"));
+        assert!(state.prepared.is_none());
+        assert!(state.native_authorization.is_none());
         Ok(())
     })
     .await
