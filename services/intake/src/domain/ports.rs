@@ -1,8 +1,11 @@
 //! Boundary interfaces for dynamic external ingestion resources.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use bytes::Bytes;
+use galadril_registry::source_schema::SourceSchema;
 
 use crate::domain::models::FileEvent;
 
@@ -149,6 +152,46 @@ pub trait IngestionServicePort: Send + Sync {
     async fn process(&self, event: FileEvent) -> Result<()>;
 }
 
+/// Exact Avro writer contract bound to a tenant's published source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublishedAvro {
+    identity: SourceSchema,
+    document: Arc<str>,
+}
+
+impl PublishedAvro {
+    /// Validates the full Avro document supplied by the published Registry
+    /// view.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid Avro documents and a conflicting published identity.
+    pub fn from_publication(
+        identity: SourceSchema,
+        document: String,
+    ) -> Result<Self> {
+        let (actual, _) = SourceSchema::compile_avro(&document)?;
+        ensure!(
+            actual == identity,
+            "Published Avro document identity mismatch"
+        );
+        Ok(Self {
+            identity,
+            document: document.into(),
+        })
+    }
+
+    /// Borrows the exact Avro document identity and its published digest.
+    pub fn identity(&self) -> &SourceSchema {
+        &self.identity
+    }
+
+    /// Borrows the self-contained Avro writer document.
+    pub fn document(&self) -> &str {
+        &self.document
+    }
+}
+
 /// Driven messaging port.
 #[async_trait]
 pub trait EventProducer: Send + Sync {
@@ -161,6 +204,19 @@ pub trait EventProducer: Send + Sync {
         payload: &serde_json::Value,
         identity: &PipelineIdentity,
     ) -> Result<()>;
+
+    /// Publishes a plugin record under its immutable Avro writer, retaining
+    /// the broker's tenant, pipeline and revision scope.
+    async fn publish_versioned(
+        &self,
+        _topic: &str,
+        _schema: &PublishedAvro,
+        _key: &str,
+        _payload: &serde_json::Value,
+        _identity: &PipelineIdentity,
+    ) -> Result<()> {
+        anyhow::bail!("Producer does not support published Avro releases");
+    }
 }
 
 /// Multi-tenant tenancy boundaries.

@@ -25,7 +25,6 @@ use schema_registry_converter::async_impl::schema_registry::SrSettings;
 use schema_registry_converter::avro_common::AvroSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tracing::Instrument;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
@@ -146,10 +145,7 @@ impl SchemaIdentity {
     fn new(name: String, document: &[u8], parsed: Option<&Schema>) -> Self {
         let pinned = parsed.and_then(|parsed| {
             let identity = SourceSchema::from_avro_json(document).ok()?;
-            let mut structure = serde_json::to_value(parsed).ok()?;
-            structure.sort_all_objects();
-            let structure =
-                Sha256::digest(serde_json::to_vec(&structure).ok()?).into();
+            let structure = SourceSchema::structure_sha256(parsed).ok()?;
             Some(PinnedSchema {
                 identity,
                 structure,
@@ -500,7 +496,9 @@ impl IngressKafka {
         let mut topics = BTreeSet::new();
         for publication in publications.publications() {
             for (_, source) in publication.sources() {
-                if self.decoder.schemas.resolve(source).is_none() {
+                if source.source_schema_structure().is_none() &&
+                    self.decoder.schemas.resolve(source).is_none()
+                {
                     return Err(IngressError::Configuration);
                 }
                 topics.insert(source.topic());
@@ -804,21 +802,21 @@ fn select_source<'a>(
             if route.topic() != topic {
                 return false;
             }
-            let Some(mounted) = schemas.resolve(route) else {
-                return false;
-            };
-            if writer.name != mounted.name {
-                return false;
-            }
             let Some(expected) = route.source_schema() else {
-                return !pinned_hint;
+                return !pinned_hint &&
+                    schemas.resolve(route).is_some_and(|mounted| {
+                        writer.name == mounted.name
+                    });
             };
+            let structure = route.source_schema_structure().or_else(|| {
+                let mounted = schemas.resolve(route)?.pinned.as_ref()?;
+                Some(mounted.structure)
+            });
             hint == Some(*id) &&
-                mounted.pinned.as_ref().is_some_and(|mounted| {
-                    writer.pinned.as_ref().is_some_and(|actual| {
-                        actual.identity == *expected &&
-                            actual.structure == mounted.structure
-                    })
+                writer.name == expected.fullname() &&
+                writer.pinned.as_ref().is_some_and(|actual| {
+                    actual.identity == *expected &&
+                        Some(actual.structure) == structure
                 })
         })
         .map(|(id, _)| id);
@@ -884,3 +882,7 @@ fn timestamp_json(
 #[cfg(test)]
 #[path = "ingress_kafka_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ingress_source_release_tests.rs"]
+mod source_release_tests;

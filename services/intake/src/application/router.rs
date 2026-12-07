@@ -10,7 +10,7 @@ use tokio::time::timeout;
 
 use crate::application::pipeline::parse_tenant_pipeline;
 use crate::domain::ports::{
-    PipelineCatalog, PipelineIdentity, validate_pipeline_tenant,
+    PipelineCatalog, PipelineIdentity, PublishedAvro, validate_pipeline_tenant,
 };
 
 /// Final destination attributes for a matched storage object.
@@ -24,6 +24,8 @@ pub struct ResolvedRoute {
     pub topic: String,
     /// Avro structure mapping.
     pub schema_path: Option<String>,
+    /// Immutable Avro writer installed for a versioned plugin source.
+    pub published_schema: Option<PublishedAvro>,
     /// Payload extraction strategy.
     pub parser: String,
     /// Source class used for sensor-aware lineage.
@@ -232,6 +234,16 @@ impl PipelineRouter {
             }
             let config = parse_tenant_pipeline(&published.definition)?;
             for source in config.sources {
+                let published_schema = match (
+                    source.source_schema,
+                    source.source_schema_document,
+                ) {
+                    (Some(identity), Some(document)) => Some(
+                        PublishedAvro::from_publication(identity, document)?,
+                    ),
+                    (None, None) => None,
+                    _ => bail!("Incomplete published source schema"),
+                };
                 if source.group_id.as_deref().is_some_and(|value| {
                     value.is_empty() ||
                         value.len() > 64 ||
@@ -271,6 +283,7 @@ impl PipelineRouter {
                         source_id: source.id,
                         topic: source.topic,
                         schema_path: source.schema_path,
+                        published_schema,
                         parser: source.parser,
                         source_kind: source.source_kind,
                         sensor_id: source.sensor_id,

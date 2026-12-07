@@ -227,6 +227,7 @@ pub struct SourceRoute {
     topic: String,
     schema_path: String,
     source_schema: Option<SourceSchema>,
+    source_schema_structure: Option<[u8; 32]>,
     entry_steps: Vec<String>,
 }
 
@@ -243,6 +244,10 @@ impl SourceRoute {
 
     pub(crate) fn source_schema(&self) -> Option<&SourceSchema> {
         self.source_schema.as_ref()
+    }
+
+    pub(crate) fn source_schema_structure(&self) -> Option<[u8; 32]> {
+        self.source_schema_structure
     }
 
     /// Returns ordered, deduplicated consumers of an admitted source event.
@@ -380,6 +385,29 @@ struct SourceDefinition {
     topic: String,
     schema_path: String,
     source_schema: Option<SourceSchema>,
+    source_schema_document: Option<String>,
+}
+
+impl SourceDefinition {
+    fn compiled_schema_structure(
+        &self,
+    ) -> Result<Option<[u8; 32]>, PublicationError> {
+        let Some(document) = &self.source_schema_document else {
+            return Ok(None);
+        };
+        let expected = self
+            .source_schema
+            .as_ref()
+            .ok_or(PublicationError::InvalidDefinition)?;
+        let (actual, parsed) = SourceSchema::compile_avro(document)
+            .map_err(|_| PublicationError::InvalidDefinition)?;
+        if actual != *expected {
+            return Err(PublicationError::InvalidDefinition);
+        }
+        SourceSchema::structure_sha256(&parsed)
+            .map(Some)
+            .map_err(|_| PublicationError::InvalidDefinition)
+    }
 }
 
 fn raw_topic() -> String {
@@ -527,17 +555,20 @@ impl Publication {
             .map(|source| {
                 let entry_steps =
                     downstream.remove(&source.id).unwrap_or_default();
-                (
+                let source_schema_structure =
+                    source.compiled_schema_structure()?;
+                Ok((
                     source.id,
                     SourceRoute {
                         topic: source.topic,
                         schema_path: source.schema_path,
                         source_schema: source.source_schema,
+                        source_schema_structure,
                         entry_steps,
                     },
-                )
+                ))
             })
-            .collect();
+            .collect::<Result<_, PublicationError>>()?;
 
         let mut scheduled_steps = Vec::new();
         let mut steps = HashMap::with_capacity(definition.pipeline.len());

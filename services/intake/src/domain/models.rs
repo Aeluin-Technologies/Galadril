@@ -1,6 +1,7 @@
 //! Domain structures for Galadril data ingest routing.
 
 use chrono::{DateTime, Utc};
+use galadril_registry::source_schema::SourceSchema;
 use serde::Deserialize;
 
 /// Notification wrapper received from object store records.
@@ -40,6 +41,10 @@ pub struct Source {
     pub match_pattern: String,
     /// Attached validation layout path.
     pub schema_path: Option<String>,
+    /// Schema identity selected by an activated Registry source release.
+    pub source_schema: Option<SourceSchema>,
+    /// Self-contained Avro document from the same immutable release.
+    pub source_schema_document: Option<String>,
     /// Target execution parser strategy.
     #[serde(default = "default_parser")]
     pub parser: String,

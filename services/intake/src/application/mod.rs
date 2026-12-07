@@ -269,21 +269,33 @@ impl IngestionService {
                     "Failed to inject trusted authorization context",
                 )?;
 
-                self.producer
-                    .publish(
-                        &route.topic,
-                        route.schema_path.as_deref(),
-                        &observation_id,
-                        record,
-                        &route.identity,
-                    )
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "Broker publication failure for pipeline {}",
-                            route.identity.execution_identity()
+                let published = if let Some(schema) = &route.published_schema {
+                    self.producer
+                        .publish_versioned(
+                            &route.topic,
+                            schema,
+                            &observation_id,
+                            record,
+                            &route.identity,
                         )
-                    })?;
+                        .await
+                } else {
+                    self.producer
+                        .publish(
+                            &route.topic,
+                            route.schema_path.as_deref(),
+                            &observation_id,
+                            record,
+                            &route.identity,
+                        )
+                        .await
+                };
+                published.with_context(|| {
+                    format!(
+                        "Broker publication failure for pipeline {}",
+                        route.identity.execution_identity()
+                    )
+                })?;
                 records_published += 1;
             }
         }

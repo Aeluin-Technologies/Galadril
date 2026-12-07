@@ -4,12 +4,14 @@ use anyhow::Result;
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::Utc;
+use galadril_registry::source_release::SourceRelease;
 use intake::application::IngestionService;
 use intake::application::router::PipelineRouter;
 use intake::domain::models::FileEvent;
 use intake::domain::ports::{
     AuthzHints, BlobStorage, EventProducer, IngestionServicePort,
-    ObjectMetadata, PipelineCatalog, PipelineIdentity, PublishedPipeline,
+    ObjectMetadata, PipelineCatalog, PipelineIdentity, PublishedAvro,
+    PublishedPipeline,
 };
 use mockall::mock;
 use serde_json::{Value, json};
@@ -33,6 +35,7 @@ mock! {
     impl EventProducer for EventProducerMock {
         #[mockall::concretize]
         async fn publish(&self, topic: &str, schema_path: Option<&str>, key: &str, payload: &Value, identity: &PipelineIdentity) -> Result<()>;
+        async fn publish_versioned(&self, topic: &str, schema: &PublishedAvro, key: &str, payload: &Value, identity: &PipelineIdentity) -> Result<()>;
     }
 }
 
@@ -296,7 +299,7 @@ async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
     const ATTACHMENT: &str = "tenant-a/raw/device-events/diagnostic.bin";
     const TRIGGER: &str = "tenant-a/raw/device-events/reading.json";
 
-    struct PublishedDeviceSource;
+    struct PublishedDeviceSource(String);
     #[async_trait]
     impl PipelineCatalog for PublishedDeviceSource {
         fn authorize_tenant(&self, tenant: &str) -> Result<()> {
@@ -309,24 +312,33 @@ async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
         ) -> Result<Vec<PublishedPipeline>> {
             Ok(vec![PublishedPipeline {
                 identity: PipelineIdentity::new(tenant, "device-data", "r7")?,
-                definition: json!({
-                    "sources": [{
-                        "id": "example-device-source",
-                        "topic": "example.device.readings",
-                        "match_pattern": "^tenant-a/raw/device-events/",
-                        "schema_path": "example/reading.avsc",
-                        "parser": "json",
-                        "source_kind": "example_meter",
-                        "group_id": "device-events",
-                        "content_types": ["application/json"],
-                        "capability_id": "example.device.input",
-                        "capability_version": "2.1.0"
-                    }]
-                })
-                .to_string(),
+                definition: self.0.clone(),
             }])
         }
     }
+
+    let release: SourceRelease = serde_json::from_value(json!({
+        "artifact_sha256": "a".repeat(64),
+        "schema_path":"signalprobe/1.0/reading.avsc",
+        "parser":"json",
+        "source_kind":"signalprobe",
+        "avro_json": include_str!("fixtures/signalprobe_reading.avsc")
+    }))?;
+    let mut source = json!({
+        "id":"readings",
+        "topic":"example.device.readings",
+        "match_pattern":"^tenant-a/raw/device-events/",
+        "schema_path":release.schema_path(),
+        "parser":release.parser(),
+        "source_kind":release.source_kind(),
+        "group_id":"device-events",
+        "content_types":["application/json"],
+        "capability_id":"signalprobe.input.events",
+        "capability_version":"1.0.0"
+    });
+    release.compile_source(&mut source)?;
+    let catalogue =
+        PublishedDeviceSource(json!({"sources":[source]}).to_string());
 
     let mut storage = MockBlobStorageMock::new();
     storage
@@ -363,17 +375,26 @@ async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
             mockall::predicate::eq("\"immutable-device-object\""),
         )
         .times(1)
-        .returning(|_, _| Ok(Bytes::from_static(br#"{"reading":18}"#)));
+        .returning(|_, _| {
+            Ok(Bytes::from_static(
+                br#"{"count":18,"source":"supplied-by-upload","storage_path":"supplied-by-upload"}"#,
+            ))
+        });
 
     let mut producer = MockEventProducerMock::new();
     producer
-        .expect_publish()
-        .withf(|topic, schema, _, payload, identity| {
+        .expect_publish_versioned()
+        .withf(move |topic, schema, _, payload, identity| {
             topic == "example.device.readings" &&
-                *schema == Some("example/reading.avsc") &&
-                payload.get("reading") == Some(&json!(18)) &&
+                schema.identity() == release.source_schema() &&
+                payload.get("count") == Some(&json!(18)) &&
+                payload.get("source") == Some(&json!("readings")) &&
+                payload.get("storage_path") ==
+                    Some(&json!(format!(
+                        "s3://galadril-bronze/{TRIGGER}"
+                    ))) &&
                 payload.pointer("/observation/source/source_kind") ==
-                    Some(&json!("example_meter")) &&
+                    Some(&json!("signalprobe")) &&
                 payload.pointer("/authz/gol_admission") ==
                     Some(&json!("device-source-admission")) &&
                 identity.execution_identity() == "tenant-a/device-data/r7"
@@ -383,7 +404,7 @@ async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
     let service = IngestionService::new(
         Box::new(storage),
         Box::new(producer),
-        PipelineRouter::new(Box::new(PublishedDeviceSource), 10),
+        PipelineRouter::new(Box::new(catalogue), 10),
     );
     let event = |key: &str, media: &str| FileEvent {
         bucket: "galadril-bronze".to_owned(),

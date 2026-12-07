@@ -21,14 +21,23 @@ use serde::de::DeserializeOwned;
 use serde::ser::Error as _;
 use serde::{Serialize, Serializer};
 
-use crate::domain::ports::{EventProducer, PipelineIdentity};
+use crate::domain::ports::{EventProducer, PipelineIdentity, PublishedAvro};
 use crate::telemetry::current_w3c_carrier;
+
+#[path = "source_writer.rs"]
+mod source_writer;
+use source_writer::SourceWriters;
+
+#[cfg(test)]
+#[path = "producer_source_release_tests.rs"]
+mod source_release_tests;
 
 /// Maps filenames, full names, or paths to schema subject names.
 pub struct KafkaProducerAdapter {
     producer: FutureProducer,
     encoder: AvroEncoder<'static>,
     resolution_cache: HashMap<String, String>,
+    source_writers: SourceWriters,
 }
 
 struct RegisteredInfo {
@@ -72,7 +81,7 @@ impl KafkaProducerAdapter {
         let resolution_cache =
             Self::compile_and_register_schemas(&sr_settings, raw_schemas)
                 .await?;
-        let encoder = AvroEncoder::new(sr_settings);
+        let encoder = AvroEncoder::new(sr_settings.clone());
 
         tracing::info!(
             event.name = "kafka.producer.ready",
@@ -85,6 +94,7 @@ impl KafkaProducerAdapter {
             producer,
             encoder,
             resolution_cache,
+            source_writers: SourceWriters::new(sr_settings),
         })
     }
 
@@ -484,7 +494,30 @@ impl EventProducer for KafkaProducerAdapter {
         } else {
             serde_json::to_vec(payload)?
         };
+        self.send_encoded(topic, key, &encoded, identity).await
+    }
 
+    async fn publish_versioned(
+        &self,
+        topic: &str,
+        schema: &PublishedAvro,
+        key: &str,
+        payload: &serde_json::Value,
+        identity: &PipelineIdentity,
+    ) -> Result<()> {
+        let encoded = self.source_writers.encode(schema, payload).await?;
+        self.send_encoded(topic, key, &encoded, identity).await
+    }
+}
+
+impl KafkaProducerAdapter {
+    async fn send_encoded(
+        &self,
+        topic: &str,
+        key: &str,
+        encoded: &[u8],
+        identity: &PipelineIdentity,
+    ) -> Result<()> {
         let trace_carrier = current_w3c_carrier();
         let mut headers = OwnedHeaders::new();
         for (header_key, header_value) in
@@ -503,7 +536,7 @@ impl EventProducer for KafkaProducerAdapter {
         }
         let record = FutureRecord::to(topic)
             .key(key)
-            .payload(&encoded)
+            .payload(encoded)
             .headers(headers);
 
         self.producer
@@ -664,6 +697,7 @@ mod tests {
             source_id: "e2e_text".to_owned(),
             topic: "e2e.raw".to_owned(),
             schema_path: Some("schemas/avro/text.avsc".to_owned()),
+            published_schema: None,
             parser: "text".to_owned(),
             source_kind: "e2e_fixture".to_owned(),
             sensor_id: None,

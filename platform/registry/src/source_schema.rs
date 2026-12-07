@@ -49,6 +49,17 @@ impl TryFrom<SourceSchemaWire> for SourceSchema {
 }
 
 impl SourceSchema {
+    /// Hashes the fully resolved Avro structure, including logical types.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the parsed structure cannot be serialized.
+    pub fn structure_sha256(schema: &Schema) -> Result<[u8; 32]> {
+        let mut structure = serde_json::to_value(schema)?;
+        structure.sort_all_objects();
+        Ok(Sha256::digest(serde_json::to_vec(&structure)?).into())
+    }
+
     /// Validates and compiles one self-contained Avro source record.
     ///
     /// # Errors
