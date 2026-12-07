@@ -2,6 +2,7 @@
 
 mod business;
 mod checkpoint;
+pub(super) mod document_delivery;
 mod mail_attachment;
 mod native_authorization;
 

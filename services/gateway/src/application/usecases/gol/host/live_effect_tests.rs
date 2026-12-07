@@ -390,6 +390,8 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
             worker_key: None,
             handoff_issuer_key: None,
             attachment_receiver_key: None,
+            document_receiver_key: None,
+            document_transfers: super::super::DocumentTransfers::new(),
             signer: Some(ReceiptSigner::new(&KEY)?),
             stores: RwLock::new(BTreeMap::new()),
         }),
@@ -638,6 +640,8 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
             attachment_receiver_key: Some(super::super::to_channel_key(
                 [43; 32],
             )),
+            document_receiver_key: None,
+            document_transfers: super::super::DocumentTransfers::new(),
             signer: Some(ReceiptSigner::new(&KEY)?),
             stores: RwLock::new(BTreeMap::new()),
         }),

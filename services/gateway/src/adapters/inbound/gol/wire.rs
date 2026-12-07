@@ -13,6 +13,11 @@ const ATTACHMENT_RECEIVER_HEADER: &str = "x-galadril-scribe-attachment-key";
 pub(super) const ATTACHMENT_RECEIVER_PATH: &str =
     "/internal/gol/attachment-receiver";
 
+const DOCUMENT_RECEIVER_HEADER: &str =
+    "x-galadril-scribe-document-receiver-key";
+pub(super) const DOCUMENT_RECEIVER_PATH: &str =
+    "/internal/gol/document-receiver";
+
 /// A metadata-safe rejection from the private request decoder.
 pub(crate) enum DecodeFailure {
     Forbidden,
@@ -44,6 +49,15 @@ pub(crate) async fn decode_attachment_receiver<T: DeserializeOwned>(
     verify: impl FnOnce(&str) -> bool,
 ) -> Result<T, DecodeFailure> {
     decode_with_header(request, 8 * 1024, ATTACHMENT_RECEIVER_HEADER, verify)
+        .await
+}
+
+/// Requires the dedicated receiver key before reading document claim data.
+pub(crate) async fn decode_document_receiver<T: DeserializeOwned>(
+    request: Request<Body>,
+    verify: impl FnOnce(&str) -> bool,
+) -> Result<T, DecodeFailure> {
+    decode_with_header(request, 8 * 1024, DOCUMENT_RECEIVER_HEADER, verify)
         .await
 }
 
@@ -125,7 +139,8 @@ pub(crate) async fn enforce_content_length(
             request.uri().path(),
             "/internal/gol/runtime" |
                 "/internal/gol/effect" |
-                ATTACHMENT_RECEIVER_PATH
+                ATTACHMENT_RECEIVER_PATH |
+                DOCUMENT_RECEIVER_PATH
         )
     {
         return next.run(request).await;

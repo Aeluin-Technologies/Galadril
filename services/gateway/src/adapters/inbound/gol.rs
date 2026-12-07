@@ -17,6 +17,10 @@ pub(crate) const ATTACHMENT_RECEIVER_PATH: &str =
     wire::ATTACHMENT_RECEIVER_PATH;
 
 use crate::adapters::inbound::graphql::server::GatewayServices;
+use crate::application::usecases::gol::{
+    DocumentReceiveOutcome, DocumentReceiverRequest,
+};
+pub(crate) const DOCUMENT_RECEIVER_PATH: &str = wire::DOCUMENT_RECEIVER_PATH;
 use crate::application::usecases::gol::runtime::{
     AttachmentReceiverRequest, EffectAuthority, EffectRequest, RuntimeError,
     RuntimeOpenRequest,
@@ -131,6 +135,41 @@ pub async fn attachment_receiver(
     };
     match services.gol.attachment_receiver(request) {
         Ok(()) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({"allowed": true})),
+        )
+            .into_response(),
+        Err(error) => failure(error),
+    }
+}
+
+/// Receives an opaque document grant from the independently authenticated
+/// Scribe host.
+#[tracing::instrument(name = "gol.http.document_receiver", skip_all)]
+pub async fn document_receiver(
+    Extension(services): Extension<Arc<GatewayServices>>,
+    request: Request<Body>,
+) -> Response {
+    let request =
+        match wire::decode_document_receiver::<DocumentReceiverRequest>(
+            request,
+            |key| services.gol.verify_document_receiver_key(key),
+        )
+        .await
+        {
+            Ok(request) => request,
+            Err(error) => return error.into_response(),
+        };
+    match services.gol.document_receiver(request) {
+        Ok(DocumentReceiveOutcome::Body(delivery)) => (
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::CONTENT_TYPE, "application/octet-stream"),
+            ],
+            Body::from_stream(delivery.frames()),
+        )
+            .into_response(),
+        Ok(DocumentReceiveOutcome::Finished) => (
             [(header::CACHE_CONTROL, "no-store")],
             Json(serde_json::json!({"allowed": true})),
         )

@@ -268,3 +268,29 @@ async fn attachment_receiver_never_accepts_the_worker_header()
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn document_receiver_credential_is_never_inferred_from_another_channel()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dedicated = "b".repeat(64);
+    let sender = "a".repeat(64);
+    for (header_name, key, accepted) in [
+        ("x-galadril-gol-worker-key", &dedicated, false),
+        ("x-galadril-scribe-attachment-key", &dedicated, false),
+        ("x-galadril-scribe-document-receiver-key", &sender, false),
+        ("x-galadril-scribe-document-receiver-key", &dedicated, true),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .header(header_name, key)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{\"value\":\"accepted\"}"))?;
+        let result =
+            wire::decode_document_receiver::<Input>(request, |value| {
+                value == dedicated
+            })
+            .await;
+        assert_eq!(result.is_ok(), accepted);
+    }
+    Ok(())
+}

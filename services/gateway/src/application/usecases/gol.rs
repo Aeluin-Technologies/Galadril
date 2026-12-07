@@ -33,6 +33,10 @@ use galadril_ontology::{
 use galadril_registry::deployment_file::DeploymentFile;
 use galadril_registry::gol::{GolAuthorityConfig, registered_json_mappings};
 use galadril_registry::grpc::RegistryClient;
+use host::document_delivery::DocumentTransfers;
+pub(crate) use host::document_delivery::{
+    DocumentReceiveOutcome, DocumentReceiverRequest,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -120,6 +124,8 @@ struct Backend {
     worker_key: Option<ring::hmac::Key>,
     handoff_issuer_key: Option<ring::hmac::Key>,
     attachment_receiver_key: Option<ring::hmac::Key>,
+    document_receiver_key: Option<ring::hmac::Key>,
+    document_transfers: DocumentTransfers,
     signer: Option<receipts::ReceiptSigner>,
     provider: spicedb::SpiceDb,
     stores: RwLock<BTreeMap<String, BTreeMap<String, RemoteStore>>>,
@@ -210,6 +216,12 @@ impl GolService {
                     signing_key.as_ref(),
                     handoff_issuer_key.as_ref(),
                 )?;
+                let document_receiver_key = scribe_document_receiver_key(
+                    worker_key.as_ref(),
+                    signing_key.as_ref(),
+                    handoff_issuer_key.as_ref(),
+                    attachment_receiver_key.as_ref(),
+                )?;
                 Some(Backend {
                     authority,
                     profile,
@@ -219,6 +231,8 @@ impl GolService {
                     worker_key: worker_key.map(to_channel_key),
                     handoff_issuer_key,
                     attachment_receiver_key,
+                    document_receiver_key,
+                    document_transfers: DocumentTransfers::new(),
                     signer: signing_key
                         .map(|key| receipts::ReceiptSigner::new(&key))
                         .transpose()?,
@@ -858,6 +872,48 @@ fn select_scribe_attachment_key(
             )
             .is_err()),
         "GOL Scribe attachment receiver requires independent deployment authority"
+    );
+    Ok(key)
+}
+
+/// The generic receiver is disabled without its own mounted credential.
+fn scribe_document_receiver_key(
+    worker: Option<&[u8; 32]>,
+    signer: Option<&[u8; 32]>,
+    issuer: Option<&ring::hmac::Key>,
+    attachment: Option<&ring::hmac::Key>,
+) -> Result<Option<ring::hmac::Key>> {
+    let Some(bytes) = optional_channel_key(
+        "GOL_SCRIBE_DOCUMENT_RECEIVER_KEY_PATH",
+        Path::new("/run/gol-scribe-document-receiver-secrets/receiver-key"),
+    )?
+    else {
+        return Ok(None);
+    };
+    select_scribe_document_receiver_key(
+        bytes, worker, signer, issuer, attachment,
+    )
+    .map(Some)
+}
+
+fn select_scribe_document_receiver_key(
+    bytes: [u8; 32],
+    worker: Option<&[u8; 32]>,
+    signer: Option<&[u8; 32]>,
+    issuer: Option<&ring::hmac::Key>,
+    attachment: Option<&ring::hmac::Key>,
+) -> Result<ring::hmac::Key> {
+    let key = select_scribe_attachment_key(bytes, worker, signer, issuer)?;
+    let challenge = b"galadril.gol.independent-channel.v1";
+    let tag = ring::hmac::sign(&key, challenge);
+    ensure!(
+        attachment.is_none_or(|existing| ring::hmac::verify(
+            existing,
+            challenge,
+            tag.as_ref()
+        )
+        .is_err()),
+        "GOL document receiver requires independent deployment authority"
     );
     Ok(key)
 }
