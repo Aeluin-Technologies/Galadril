@@ -4,6 +4,18 @@ load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("@aspect_rules_py//py:defs.bzl", "py_binary", "py_image_layer")
 load("@rules_oci//oci:defs.bzl", "oci_image")
 
+py_library(
+    name = "unprivileged_supervisor",
+    testonly = True,
+    srcs = ["unprivileged_supervisor.py"],
+    imports = ["."],
+    visibility = [
+        "//machine-learning/scribe:__subpackages__",
+        "//platform/vision/plugin_launcher:__pkg__",
+        "//tests/e2e/fixtures/signalprobe:__pkg__",
+    ],
+)
+
 exports_files([
     "e2e_inference_model.py",
     "hotpotqa.json",
