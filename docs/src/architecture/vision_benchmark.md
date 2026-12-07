@@ -161,10 +161,23 @@ correlated Vision span has different scope between Python actor execution and
 Rust command handling and serves only as a diagnostic alongside wall-clock
 results. The scenario excludes sink effects, ensemble inference and GPU work.
 
-The scenario's fixture tests and offline Compose resolution have passed. A
-Docker-capable run is required for end-to-end results. The earlier, broader
-Python lifecycle run hit the BuildBuddy free-tier execution timeout, so it
-supplies no baseline timings for this comparison. [Python lifecycle invocation](https://app.buildbuddy.io/invocation/21784f4f-78cc-424c-b8d6-bc4aadf7d8bf)
+The scenario's fixture tests and offline Compose resolution have passed. Two
+Linux amd64 Python runs completed the Gateway upload but timed out waiting for
+the first Kafka inference result. The repeat recorded zero durable fixture
+executions, projected entities, authorization outbox rows, correlated failure
+events and blocked PostgreSQL sessions. Fixture timeouts now record partition
+watermarks from the object notification to the result and lineage topics.
+[First Python CPU run](https://app.buildbuddy.io/invocation/56eaf3cb-096f-4a0e-b499-92027f3ce04d)
+[Python CPU repeat](https://app.buildbuddy.io/invocation/6fb007ed-1f5c-4186-b2fd-c0446bf7a096)
+
+The initial Linux amd64 Rust Local run reached service startup and timed out
+waiting for the Kafka consumers, before uploading the first input. The CPU
+fixture now provisions the source topic before starting the consumers. No
+paired end-to-end latency or throughput has been measured.
+[Initial Rust Local run](https://app.buildbuddy.io/invocation/d6252064-76a4-4abb-9b90-e80328e55ecf)
+
+The earlier, broader Python lifecycle run hit the BuildBuddy free-tier
+execution timeout. [Python lifecycle invocation](https://app.buildbuddy.io/invocation/21784f4f-78cc-424c-b8d6-bc4aadf7d8bf)
 
 A later full Python run reached the Gateway upload and then timed out before
 observing the terminal DAG state and drained authorization outbox. Its
