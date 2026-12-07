@@ -13,6 +13,7 @@ use schema_registry_converter::async_impl::avro::AvroEncoder;
 use schema_registry_converter::async_impl::schema_registry::{
     SrSettings, post_schema,
 };
+use schema_registry_converter::error::SRCError;
 use schema_registry_converter::schema_registry_common::{
     SchemaType, SubjectNameStrategy, SuppliedSchema,
 };
@@ -389,6 +390,30 @@ fn is_record_fullname(value: &str) -> bool {
         .is_some_and(char::is_uppercase)
 }
 
+fn avro_publication_error(error: SRCError) -> anyhow::Error {
+    // Registry errors can embed HTTP destinations, schema text or raw values.
+    let reason = match error.error.as_str() {
+        "Could not transform to apache_avro value" => {
+            "intake.avro.record_value"
+        },
+        "Failed to resolve" => "intake.avro.record_resolution",
+        "Could not get Avro bytes" => "intake.avro.record_encoding",
+        "failed to parse Avro schema" => "intake.avro.schema_definition",
+        name if name.starts_with("Supplied raw value ") => {
+            "intake.avro.schema_definition"
+        },
+        name if name.starts_with("problem with reference ") => {
+            "intake.avro.schema_reference"
+        },
+        name if name.starts_with("problem serializing ") => {
+            "intake.avro.schema_reference"
+        },
+        _ if error.retriable => "intake.avro.registry_request",
+        _ => "intake.avro.registry_response",
+    };
+    anyhow!(reason)
+}
+
 #[async_trait]
 impl EventProducer for KafkaProducerAdapter {
     async fn publish(
@@ -409,7 +434,10 @@ impl EventProducer for KafkaProducerAdapter {
             let strategy = SubjectNameStrategy::RecordNameStrategy(
                 target_fullname.to_string(),
             );
-            self.encoder.encode_struct(payload, &strategy).await?
+            self.encoder
+                .encode_struct(payload, &strategy)
+                .await
+                .map_err(avro_publication_error)?
         } else {
             serde_json::to_vec(payload)?
         };
@@ -725,6 +753,39 @@ mod tests {
             Some("com.galadril.test.Sample")
         );
         server.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn avro_lookup_failure_retains_only_the_publication_reason()
+    -> Result<()> {
+        use rdkafka::mocking::MockCluster;
+
+        let cluster = MockCluster::new(1)?;
+        let producer = KafkaProducerAdapter::new(
+            &cluster.bootstrap_servers(),
+            "http://127.0.0.1:1",
+            Vec::new(),
+        )
+        .await?;
+        let identity =
+            PipelineIdentity::new("tenant", "pipeline", "revision")?;
+        let payload = serde_json::json!({"protected": "synthetic-admission"});
+        let Err(error) = tokio::time::timeout(
+            Duration::from_secs(8),
+            producer.publish(
+                "raw",
+                Some("protected-subject"),
+                "source",
+                &payload,
+                &identity,
+            ),
+        )
+        .await?
+        else {
+            bail!("The unavailable registry must prevent publication");
+        };
+        assert_eq!(error.to_string(), "intake.avro.registry_request");
         Ok(())
     }
 
