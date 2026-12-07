@@ -221,6 +221,41 @@ pub enum AgentActivity {
         cancelled: bool,
     },
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum UsageActivityKind {
+    Usage,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UsageActivityWire {
+    #[serde(rename = "type")]
+    _kind: UsageActivityKind,
+    requests: u64,
+    tool_calls: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    elapsed_seconds: f64,
+    cost_usd: Option<f64>,
+    stop_reason: Option<String>,
+}
+
+impl UsageActivityWire {
+    fn parse(content: &str) -> serde_json::Result<AgentActivity> {
+        let wire: Self = serde_json::from_str(content)?;
+        Ok(AgentActivity::Usage {
+            requests: wire.requests,
+            tool_calls: wire.tool_calls,
+            input_tokens: wire.input_tokens,
+            output_tokens: wire.output_tokens,
+            elapsed_seconds: wire.elapsed_seconds,
+            cost_usd: wire.cost_usd,
+            stop_reason: wire.stop_reason,
+        })
+    }
+}
+
 impl AgentActivity {
     /// Screens progress before storage so private reasoning cannot enter
     /// replay.
@@ -231,7 +266,11 @@ impl AgentActivity {
     /// decoding, or violates the bounds for its activity kind.
     pub fn parse(content: &str) -> Result<Self> {
         ensure!(content.len() <= 65536, "Activity exceeds limit");
+        // With arbitrary_precision, an internally tagged enum can buffer
+        // fractional numbers as maps. Decode the usage fields directly from
+        // JSON.
         let activity: Self = serde_json::from_str(content)
+            .or_else(|_| UsageActivityWire::parse(content))
             .map_err(|_| anyhow::anyhow!("Invalid agent activity"))?;
         match &activity {
             Self::Usage {
@@ -532,6 +571,52 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn accepts_fractional_scribe_usage_without_relaxing_the_wire_contract()
+    -> Result<()> {
+        let wire = r#"{"type":"usage","requests":2,"tool_calls":1,"input_tokens":231,"output_tokens":3,"elapsed_seconds":0.1887491239265278,"cost_usd":0.000024,"stop_reason":null}"#;
+        let activity = AgentActivity::parse(wire)?;
+        let AgentActivity::Usage {
+            elapsed_seconds,
+            cost_usd,
+            ..
+        } = activity
+        else {
+            anyhow::bail!("Expected a usage activity");
+        };
+        assert_eq!(elapsed_seconds, 0.1887491239265278);
+        assert_eq!(cost_usd, Some(0.000024));
+
+        for invalid in [
+            wire.replace("0.1887491239265278", r#""0.1887491239265278""#),
+            wire.replace(
+                "0.1887491239265278",
+                r#"{"$serde_json::private::Number":"0.1887491239265278"}"#,
+            ),
+            wire.replace("0.000024", r#""0.000024""#),
+            wire.replace(
+                "0.000024",
+                r#"{"$serde_json::private::Number":"0.000024"}"#,
+            ),
+            wire.replace("0.1887491239265278", "-0.1"),
+            wire.replace("0.000024", "-0.1"),
+            wire.replace("0.1887491239265278", "1e309"),
+            wire.replace(
+                r#""stop_reason":null"#,
+                r#""stop_reason":"private""#,
+            ),
+            wire.replace(r#""type":"usage""#, r#""type":"unknown""#),
+            wire.replace(r#""requests":2"#, r#""requests":1000001"#),
+            wire.replace(
+                r#""requests":2"#,
+                r#""requests":2,"secret":"denied""#,
+            ),
+        ] {
+            assert!(AgentActivity::parse(&invalid).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn email_drafts_have_no_sender_or_execution_authority() -> Result<()> {
