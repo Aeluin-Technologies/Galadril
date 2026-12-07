@@ -36,8 +36,18 @@ The CPU images keep Eru, GLM OCR, GOT OCR and the embedding sources. They
 use the existing Linux CPU Torch and Torchvision locks and reuse the exact
 GLiNER wheel with its remaining locked dependencies. The configured
 `{local_cpu,ray_cpu}_dependencies_{amd64,arm64}_test` gates require the
-CPU Torch wheel and reject stock Torch and CUDA packages. Use the full
-Ray image for the other scientific model families and GPU execution.
+CPU Torch wheel and reject stock Torch and CUDA packages. All four checks
+passed with Bazel 9.3.0 and `--lockfile_mode=error`. The table compares
+the stock Torch wheel sizes in `uv.lock` with the CPU wheels fetched during
+that run. The figures exclude CUDA packages and do not measure image size.
+
+| Linux architecture | Stock Torch wheel | CPU Torch wheel |
+| --- | ---: | ---: |
+| amd64 | 554,618,164 bytes | 196,253,851 bytes |
+| arm64 | 453,999,200 bytes | 159,245,049 bytes |
+
+Use the full Ray image for the other scientific model families and GPU
+execution.
 
 Each image starts `/usr/local/bin/worker` as UID and GID 1000 and passes
 `/etc/galadril/vision.json` as its sole argument. Mount the JSON read-only.
