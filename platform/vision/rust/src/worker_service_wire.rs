@@ -19,8 +19,14 @@ use crate::ledger::{ExecutionDiagnostic, ExecutionLease};
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum ScientificOutcome {
-    Completed { output: Map<String, Value> },
-    Failed { failure: WorkerFailure },
+    Completed {
+        output: Map<String, Value>,
+    },
+    Failed {
+        failure: WorkerFailure,
+    },
+    #[serde(skip)]
+    CommittedCausalFailure,
 }
 
 impl ScientificOutcome {
@@ -196,6 +202,9 @@ pub(super) fn sink_outcome(
     let output = match outcome? {
         ScientificOutcome::Completed { output } => output,
         failure @ ScientificOutcome::Failed { .. } => return Ok(failure),
+        ScientificOutcome::CommittedCausalFailure => {
+            return Err(WorkerServiceError::InvalidResult);
+        },
     };
     let no_effect = command
         .payload()

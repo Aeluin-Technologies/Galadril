@@ -762,6 +762,24 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         let proof = command.lineage().ok_or(GolError::Denied)?;
         let checkpoint_command =
             CheckpointCommand::new(command.event_id(), proof)?;
+        let scheduled_gol = if admitted.is_scheduled() {
+            let scheduled_scope = transfer_scope(
+                admitted.publication(),
+                admitted.step(),
+                &command,
+            )?;
+            Some(
+                self.gate
+                    .authorize_scheduled(
+                        scheduled_scope,
+                        proof,
+                        command.event_id(),
+                    )
+                    .await?,
+            )
+        } else {
+            None
+        };
         self.gate
             .authorize_lookup(&scope, checkpoint_command)
             .await?;
@@ -783,16 +801,19 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
                 .await;
         }
 
-        let gol = self
-            .gate
-            .authorize_before_claim(
-                scope,
-                CommandAdmission::Lineage {
-                    proof,
-                    command_id: command.event_id(),
-                },
-            )
-            .await?;
+        let gol = if let Some(gol) = scheduled_gol {
+            gol
+        } else {
+            self.gate
+                .authorize_before_claim(
+                    scope,
+                    CommandAdmission::Lineage {
+                        proof,
+                        command_id: command.event_id(),
+                    },
+                )
+                .await?
+        };
         let execution = if work.is_fenced() {
             execution.with_sink_scope(gol.admission(), command.payload())?
         } else {
@@ -946,6 +967,21 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
                     },
                     Err(error) => return Err(error),
                 }
+            },
+            Ok(ScientificOutcome::CommittedCausalFailure) => {
+                let diagnostic = ExecutionDiagnostic::new(
+                    ErrorCode::Internal,
+                    VisionPhase::Handler,
+                );
+                self.ledger.fail_committed_causal(lease, diagnostic).await?;
+                self.publish_failure(
+                    delivery,
+                    delivery.command().attempt(),
+                    FailureDisposition::Terminal,
+                    diagnostic.wire_value(),
+                )
+                .await?;
+                return Ok(DeliveryOutcome::FailurePublished);
             },
             Ok(ScientificOutcome::Failed { failure }) => {
                 return self
@@ -1386,10 +1422,7 @@ fn causal_outcome(
             ]);
             Ok(ScientificOutcome::Completed { output })
         },
-        CausalStatus::Failed => Ok(ScientificOutcome::diagnostic(
-            ErrorCode::Internal,
-            VisionPhase::Handler,
-        )),
+        CausalStatus::Failed => Ok(ScientificOutcome::CommittedCausalFailure),
     }
 }
 

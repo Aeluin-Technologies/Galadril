@@ -33,6 +33,7 @@ struct State {
     effect_result: Option<Map<String, Value>>,
     identity_output: Option<Map<String, Value>>,
     identity_deferred: bool,
+    causal_failed: bool,
     published: Vec<WorkerDestination>,
     calls: Vec<&'static str>,
 }
@@ -42,6 +43,7 @@ struct Fixture {
     state: Mutex<State>,
     reject_result: AtomicBool,
     reject_lookup: AtomicBool,
+    reject_scheduled: AtomicBool,
     lose_issue: AtomicBool,
     identity_busy: AtomicBool,
 }
@@ -110,7 +112,17 @@ impl Fixture {
             _ => {},
         }
         if request.get("lineage").is_some() {
-            state.calls.push("resume");
+            if request.get("requireExactHandoff") == Some(&json!(true)) {
+                state.calls.push("strict_resume");
+                assert!(
+                    request.get("commandId").and_then(Value::as_str).is_some()
+                );
+                if self.reject_scheduled.load(Ordering::Relaxed) {
+                    return Ok(json!({}));
+                }
+            } else {
+                state.calls.push("resume");
+            }
             return Ok(json!({"admission": TEST_ADMISSION}));
         }
         let active = if state.calls.contains(&"restore") {
@@ -218,7 +230,11 @@ impl ExecutionLedger for &Fixture {
         command: &ExecutionCommand,
     ) -> Result<Claim, LedgerError> {
         let mut state = self.state()?;
-        assert_eq!(state.calls.last(), Some(&"open"));
+        if state.calls.contains(&"strict_resume") {
+            assert_eq!(state.calls.last(), Some(&"lookup_completed"));
+        } else {
+            assert_eq!(state.calls.last(), Some(&"open"));
+        }
         state.calls.push("claim");
 
         if let Some((wire, checkpoint)) = &state.completed {
@@ -277,6 +293,22 @@ impl ExecutionLedger for &Fixture {
         _: FailureDisposition,
     ) -> Result<(), LedgerError> {
         Err(LedgerError::InvalidState)
+    }
+
+    async fn fail_committed_causal(
+        &self,
+        lease: ExecutionLease,
+        diagnostic: ExecutionDiagnostic,
+    ) -> Result<(), LedgerError> {
+        let mut state = self.state()?;
+        assert_eq!(state.token, Some(lease.dispatch_token()));
+        assert!(state.sink_effect_committed);
+        assert_eq!(
+            diagnostic.wire_value().get("code"),
+            Some(&json!(ErrorCode::Internal.as_str()))
+        );
+        state.causal_failed = true;
+        Ok(())
     }
 
     async fn defer(
@@ -797,6 +829,73 @@ async fn memory_replays_the_committed_receipt_without_worker_redispatch()
             assert_eq!(body.pointer("/output/record"), Some(&record));
             assert_eq!(body.pointer("/output/indexed_units"), Some(&json!(2)));
             assert!(!state.permit);
+            Ok(())
+        }).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn scheduled_causal_failure_requires_exact_handoff_and_terminal_receipt()
+-> Result<(), TestError> {
+    for rejected in [true, false] {
+        let fixture = Fixture::default();
+        fixture.reject_scheduled.store(rejected, Ordering::Relaxed);
+        {
+            let mut state = fixture.state()?;
+            state.sink_effect_committed = true;
+            state.effect_result = Some(Map::from_iter([
+                ("status".to_owned(), json!("failed")),
+                ("cache_key".to_owned(), json!("a".repeat(64))),
+            ]));
+        }
+        with_test_gateway(&fixture, |gate| async {
+            let identity = command().map_err(|error| io::Error::other(error.to_string()))?.identity().clone();
+            let graph = json!({"sources":[], "pipeline":[{
+                "step":"causal", "type":"causal", "input_from":[],
+                "params":{"trigger":"cron","cron":"@hourly","gol_transfer_symbol_key":"mail::Document"}
+            }]});
+            let publication = Publication::from_runtime_definition(identity.clone(), &serde_json::to_vec(&graph)?)?;
+            let catalogue = PublicationCatalog::new([publication])?;
+            let time = chrono::DateTime::parse_from_rfc3339("2026-12-07T10:00:00+00:00")?.with_timezone(&Utc);
+            let correlation = Uuid::new_v5(
+                &Uuid::NAMESPACE_URL,
+                format!("{}:causal:-:2026-12-07T10:00:00+00:00", identity.execution_identity()).as_bytes(),
+            );
+            let wire = json!({
+                "schema_version": 1,
+                "event_id": Uuid::new_v5(&correlation, b"step:causal"),
+                "correlation_id": correlation,
+                "causation_id": correlation,
+                "occurred_at": time,
+                "tenant_id": identity.tenant_id(),
+                "pipeline": identity.execution_identity(),
+                "step":"causal","step_type":"causal","resource_class":"causal",
+                "attempt":0, "lineage":"server-proof",
+                "payload":{"scheduled_for":"2026-12-07T10:00:00+00:00","record":{"tenant_id":"tenant","storage_path":"s3://lake/tenant/raw/file"}}
+            });
+            let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+            let binding = ScientificBinding::causal(
+                identity, RuntimeName::try_from("causal")?, RuntimeName::try_from("approved-causal")?,
+                Requirements::try_from(vision_orchestration::wire::ResourceVector::new(1_000, 1_024, 0, 0))?,
+            );
+            let service = WorkerService::new(&fixture, &fixture, &fixture, gate,
+                LeaseDuration::new(Duration::from_secs(30))?,
+                Duration::from_secs(5))?;
+            let outcome = service.handle(&catalogue, ResourceClass::Causal, command, &binding).await;
+            let state = fixture.state()?;
+            if rejected {
+                assert!(matches!(outcome, Err(WorkerServiceError::Authorization(_))));
+                assert_eq!(state.calls, ["strict_resume"]);
+                assert!(state.published.is_empty());
+            } else {
+                assert_eq!(outcome?, DeliveryOutcome::FailurePublished);
+                assert!(state.causal_failed);
+                assert_eq!(state.published, [
+                    WorkerDestination::Lineage, WorkerDestination::DeadLetter, WorkerDestination::Lineage
+                ]);
+                assert!(!state.calls.contains(&"compute"));
+            }
             Ok(())
         }).await?;
     }
