@@ -1439,6 +1439,27 @@ class CpuIngressEvidence:
     command_offset: int
 
 
+def require_cpu_ingress_command(
+    command: PipelineCommand, pipeline: str, source_key: str
+) -> None:
+    """Requires the durable GOL handoff on the exact released Kafka command."""
+    source = command.payload.get("record")
+    if (
+        command.tenant_id != TENANT_ID
+        or command.pipeline != pipeline
+        or command.step != "infer"
+        or command.step_type is not StepType.INFERENCE
+        or command.resource_class is not ResourceClass.GPU
+        or command.admission is not None
+        or command.lineage is None
+        or not is_json_object(source)
+        or source.get("storage_path") != f"s3://lake/{source_key}"
+    ):
+        raise PipelineExecutionError(
+            "Vision command lost its released source or publication"
+        )
+
+
 def _consume_cpu_ingress(
     pipeline: str, source_key: str, stopped: Event
 ) -> CpuIngressEvidence:
@@ -1492,21 +1513,7 @@ def _consume_cpu_ingress(
                         )
                 case "pipeline.commands.gpu.v1":
                     command = PipelineCommand.model_validate_json(payload)
-                    source = command.payload.get("record")
-                    if (
-                        command.tenant_id != TENANT_ID
-                        or command.pipeline != pipeline
-                        or command.step != "infer"
-                        or command.step_type is not StepType.INFERENCE
-                        or command.resource_class is not ResourceClass.GPU
-                        or command.admission is None
-                        or not is_json_object(source)
-                        or source.get("storage_path")
-                        != f"s3://lake/{source_key}"
-                    ):
-                        raise PipelineExecutionError(
-                            "Vision command lost its authorized source or publication"
-                        )
+                    require_cpu_ingress_command(command, pipeline, source_key)
                     command_offset = offset
                 case _:
                     raise PipelineExecutionError(

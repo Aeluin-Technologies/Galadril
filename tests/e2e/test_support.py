@@ -1891,6 +1891,33 @@ def test_cpu_notification_matches_only_promoted_object(
     )
 
 
+@pytest.mark.parametrize("live_admission", [False, True])
+def test_cpu_ingress_proof_requires_released_kafka_lineage(
+    live_admission: bool,
+) -> None:
+    """The broker proof retains the handoff and excludes the live admission."""
+    key = "debug_tenant/raw/default/observation.txt"
+    identity = "debug_tenant/e2e_pipeline/revision"
+    command = e2e_clients.PipelineCommand(
+        correlation_id=uuid4(),
+        tenant_id="debug_tenant",
+        pipeline=identity,
+        step="infer",
+        step_type=StepType.INFERENCE,
+        resource_class=ResourceClass.GPU,
+        admission="live-admission" if live_admission else None,
+        lineage=None if live_admission else "durable-handoff",
+        payload={"record": {"storage_path": f"s3://lake/{key}"}},
+    )
+    if live_admission:
+        with pytest.raises(
+            e2e_clients.PipelineExecutionError, match="released source"
+        ):
+            e2e_clients.require_cpu_ingress_command(command, identity, key)
+    else:
+        e2e_clients.require_cpu_ingress_command(command, identity, key)
+
+
 def test_cpu_intake_group_progress_limits_fields() -> None:
     """Keep the exact notification partition and omit broker member identities."""
     output = json.dumps(
