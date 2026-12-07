@@ -86,9 +86,9 @@ async def _apply_schema(connection: AsyncConnection[TupleRow]) -> None:
         / "sql"
     )
     ledger = resource_root.joinpath("005_execution_lease_fence.sql")
-    await connection.execute(ledger.read_text(encoding="utf-8"))
+    await connection.execute(ledger.read_bytes())
     ownership = resource_root.joinpath("007_identity_runtime_fence.sql")
-    await connection.execute(ownership.read_text(encoding="utf-8"))
+    await connection.execute(ownership.read_bytes())
 
 
 async def _bind(connection: AsyncConnection[TupleRow], tenant: str) -> None:

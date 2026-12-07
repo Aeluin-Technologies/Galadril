@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from galadril_ontology import GolDenied, GolEffect, make_gol_state_effect
@@ -36,9 +37,18 @@ async def test_identity_worker_requires_live_permission_at_commit(
     authorized: bool,
 ) -> None:
     """The journal and prototypes share one commit inside the fresh permit."""
-    connection = MagicMock(spec=AsyncConnection)
-    fence = MagicMock(spec=ExecutionFence)
-    fence.tenant_id = "tenant-a"
+    revision = "a" * 32
+    token = uuid4()
+    fence = ExecutionFence.for_command(
+        tenant_id="tenant-a",
+        pipeline_identity=f"tenant-a/pipeline/{revision}",
+        publication_revision=revision,
+        step="resolve",
+        command_id=uuid4(),
+        attempt=0,
+        lease_token=token,
+        admission="test-admission",
+    )
     effect = GolEffect(
         operation="write",
         target="example::IdentityState",
@@ -48,6 +58,22 @@ async def test_identity_worker_requires_live_permission_at_commit(
         proposal={"entity_id": "entity-a"},
     )
     events: list[str] = []
+
+    async def execute(
+        statement: str, arguments: tuple[object, ...]
+    ) -> SimpleNamespace:
+        assert arguments[1:5] == (token, "tenant-a", revision, 0)
+        if statement.startswith("SELECT public.vision_enter_identity_work"):
+            events.append("enter")
+        else:
+            assert statement.startswith(
+                "SELECT public.vision_finish_identity_work"
+            )
+            assert arguments[-1] == '{"entity_id":"entity-a"}'
+            events.append("finish")
+        return SimpleNamespace(fetchone=AsyncMock(return_value=(True,)))
+
+    connection = MagicMock(spec=AsyncConnection, execute=execute)
 
     @asynccontextmanager
     async def transaction(
@@ -66,7 +92,6 @@ async def test_identity_worker_requires_live_permission_at_commit(
     async def resolve(work: IdentityWork) -> dict[str, JsonValue]:
         assert work.connection is connection
         assert work.tenant_id == "tenant-a"
-        fence.enter_identity_work.assert_awaited_once_with(connection)
         work.prototype_effects.append(effect)
         events.append("staged")
         return {"entity_id": "entity-a"}
@@ -100,21 +125,25 @@ async def test_identity_worker_requires_live_permission_at_commit(
         if not authorized:
             with pytest.raises(GolDenied, match="Test permission revoked"):
                 await store.run_identity_work(fence, resolve)
-            fence.finish_identity_work.assert_not_awaited()
-            assert events == ["transaction", "staged", "permission", "rollback"]
+            assert events == [
+                "transaction",
+                "enter",
+                "staged",
+                "permission",
+                "rollback",
+            ]
             return
 
         assert await store.run_identity_work(fence, resolve) == {
             "entity_id": "entity-a"
         }
 
-    fence.finish_identity_work.assert_awaited_once_with(
-        connection, '{"entity_id":"entity-a"}'
-    )
     assert events == [
         "transaction",
+        "enter",
         "staged",
         "permission",
+        "finish",
         "commit",
         "release",
     ]
