@@ -1,36 +1,65 @@
+# gazelle:ignore
+load("@aspect_rules_py//py:defs.bzl", "py_unpacked_wheel", aspect_py_library = "py_library")
 load("@rules_python//python:defs.bzl", "py_library")
+
+_TEXT_SOURCES = [
+    "__init__.py",
+    "eru.py",
+    "glm_ocr.py",
+    "got_ocr.py",
+]
+
+_TEXT_DEPS = [
+    "//machine-learning/eru/src/eru",
+    "//machine-learning/eru/src/eru/common",
+    "//machine-learning/eru/src/eru/llm",
+    "//machine-learning/eru/src/eru/logic",
+    "//machine-learning/eru/src/eru/reasoner",
+    "//machine-learning/galadril-inference/src/galadril_inference/common",
+    "//machine-learning/galadril-inference/src/galadril_inference/models",
+    "@pip//huggingface_hub",
+    "@pip//numpy",
+    "@pip//pillow",
+    "@pip//pydantic",
+    "@pip//structlog",
+    "@pip//transformers",
+]
 
 py_library(
     name = "text",
-    srcs = [
-        "__init__.py",
-        "eru.py",
-        "glm_ocr.py",
-        "got_ocr.py",
-    ],
+    srcs = _TEXT_SOURCES,
     imports = ["../../.."],
     visibility = ["//visibility:public"],
-    deps = [
-        "//machine-learning/eru/src/eru",
-        "//machine-learning/eru/src/eru/common",
+    deps = _TEXT_DEPS + [
         "//machine-learning/eru/src/eru/extractor",
-        "//machine-learning/eru/src/eru/llm",
-        "//machine-learning/eru/src/eru/logic",
-        "//machine-learning/eru/src/eru/reasoner",
-        "//machine-learning/galadril-inference/src/galadril_inference/common",
-        "//machine-learning/galadril-inference/src/galadril_inference/models",
         "@pip//gliner",  # keep: local GLiNER is imported only during model loading
-        "@pip//huggingface_hub",
-        "@pip//numpy",
-        "@pip//pillow",
-        "@pip//pydantic",
-        "@pip//structlog",
         "@pip//torch",
-        "@pip//transformers",
     ],
 )
 
-# gazelle:ignore
+# Reuse the hash-pinned GLiNER wheel without its default CUDA-enabled Torch edge.
+py_unpacked_wheel(
+    name = "gliner_wheel",
+    src = "@pip//gliner:whl",
+)
+
+aspect_py_library(
+    name = "text_cpu",
+    srcs = _TEXT_SOURCES,
+    imports = ["../../.."],
+    visibility = ["//platform/vision/scientific_worker:__pkg__"],
+    deps = _TEXT_DEPS + [
+        ":gliner_wheel",
+        "//machine-learning/eru/src/eru/extractor:structured",
+        "//third_party/hipporag/cpu:torch_cpu",
+        "//third_party/hipporag/cpu:torchvision_cpu",
+        "@pip//packaging",
+        "@pip//safetensors",
+        "@pip//sentencepiece",
+        "@pip//tqdm",
+    ],
+)
+
 py_library(
     name = "glm_ocr_cpu",
     srcs = ["glm_ocr.py"],

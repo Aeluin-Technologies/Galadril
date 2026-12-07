@@ -1,6 +1,7 @@
 # gazelle:python_root
 load("@aspect_rules_py//py:defs.bzl", "py_binary")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load(":cpu_dependencies.bzl", "linux_amd64_local_cpu_test", "linux_arm64_local_cpu_test")
 
 py_library(
     name = "worker_lib",
@@ -38,8 +39,18 @@ py_binary(
     deps = [
         ":worker_lib",
         "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:embedding",  # keep: model discovery
-        "//machine-learning/galadril-inference/src/galadril_inference/models/text:text",  # keep: model discovery
+        "//machine-learning/galadril-inference/src/galadril_inference/models/text:text_cpu",  # keep: model discovery
     ],
+)
+
+linux_amd64_local_cpu_test(
+    name = "local_cpu_dependencies_amd64_test",
+    target_under_test = ":local_worker",
+)
+
+linux_arm64_local_cpu_test(
+    name = "local_cpu_dependencies_arm64_test",
+    target_under_test = ":local_worker",
 )
 
 py_binary(
