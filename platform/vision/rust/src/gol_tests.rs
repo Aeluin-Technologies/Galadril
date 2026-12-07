@@ -202,7 +202,9 @@ async fn broker_send_occurs_between_fresh_permit_and_completion()
         &command,
         Some(GolHandoff::new(&sink, command_id)),
         |proof| async move {
-            assert_eq!(script.remaining()?, 1);
+            let remaining =
+                script.remaining().map_err(|_| BrokerFailure::Rejected)?;
+            assert_eq!(remaining, 1);
             assert_eq!(
                 proof.as_ref().map(GolLineage::as_str),
                 Some("signed-handoff")
