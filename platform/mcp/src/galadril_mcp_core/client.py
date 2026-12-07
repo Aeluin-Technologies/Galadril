@@ -29,6 +29,8 @@ from pydantic import (
     field_validator,
 )
 
+from galadril_mcp_core.auth import resolve_native_grant
+
 _MAX_RESULT_SIZE = 262144
 _MAX_PROVIDER_RESPONSE_BYTES = 1024 * 1024
 _MAX_TOOLS = 64
@@ -330,6 +332,7 @@ async def delegated_tool_call(
         raise MCPUnavailable("MCP tool is not approved")
 
     async def invoke(grant: _Grant) -> dict[str, JsonValue]:
+        result: dict[str, JsonValue] | None = None
         async with _provider(grant, resource, endpoint, bounded=True) as client:
             try:
                 _require_approved_tools(
@@ -338,9 +341,24 @@ async def delegated_tool_call(
             except MCPUnavailable as error:
                 rejected = error
             else:
-                return await _call_provider(client, tool, arguments)
+                result = await _call_provider(client, tool, arguments)
+                rejected = None
 
-        raise rejected
+        if rejected is not None:
+            raise rejected
+        if result is None:
+            raise MCPUnavailable("MCP provider did not confirm a result")
+
+        identity = await resolve_native_grant(
+            http,
+            gateway,
+            grant.token.get_secret_value(),
+            capability_id=capability_id,
+            resource=resource,
+        )
+        if identity is None:
+            raise MCPUnavailable("MCP authority expired before result release")
+        return result
 
     return await _delegated_request(
         http,

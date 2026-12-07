@@ -99,7 +99,10 @@ class PluginToolsTest(unittest.IsolatedAsyncioTestCase):
 
             @server.tool()
             def count_signals(text: str) -> dict[str, int]:
+                nonlocal active
                 invoked.append(text)
+                if text == "revoked during invocation":
+                    active = False
                 return {"words": len(text.split())}
 
             @server.tool()
@@ -177,7 +180,9 @@ class PluginToolsTest(unittest.IsolatedAsyncioTestCase):
                         await catalogue(mismatched)
 
                     async def call(
-                        binding: McpToolContract, tool: str
+                        binding: McpToolContract,
+                        tool: str,
+                        text: str = "one two three four five six",
                     ) -> dict[str, JsonValue]:
                         return await delegated_tool_call(
                             http,
@@ -188,7 +193,7 @@ class PluginToolsTest(unittest.IsolatedAsyncioTestCase):
                             endpoint=audience,
                             approved_tool=binding,
                             tool=tool,
-                            arguments={"text": "one two three four five six"},
+                            arguments={"text": text},
                         )
 
                     with self.assertRaisesRegex(MCPUnavailable, "input schema"):
@@ -214,6 +219,10 @@ class PluginToolsTest(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(forwarded)
                     self.assertEqual(set(forwarded), {"/signalprobe/mcp"})
                     redirect_route = False
+                    with self.assertRaises(MCPUnavailable):
+                        await call(
+                            approved, approved.name, "revoked during invocation"
+                        )
                     reached = transport.await_count
                     active = False
                     with self.assertRaises(MCPUnavailable):
@@ -224,7 +233,10 @@ class PluginToolsTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(found, (approved,))
         self.assertEqual(result, {"words": 6})
-        self.assertEqual(invoked, ["one two three four five six"])
+        self.assertEqual(
+            invoked,
+            ["one two three four five six", "revoked during invocation"],
+        )
 
 
 if __name__ == "__main__":
