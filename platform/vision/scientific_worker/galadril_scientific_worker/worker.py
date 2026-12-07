@@ -14,13 +14,21 @@ from uuid import UUID
 from galadril_inference.core.engine import InferenceEngine
 from galadril_ontology import GatewayGolClient, GolRuntimeManager
 from galadril_ontology.runtime import RuntimeGateway
-from galadril_pipeline.config import PipelineStep, RoutingStrategy, StepType
+from galadril_pipeline.config import (
+    PipelineConfig,
+    PipelineStep,
+    RoutingStrategy,
+    StepType,
+)
 from galadril_pipeline.events import Failure, PipelineCommand
 from galadril_pipeline.telemetry_contract import ErrorCode, VisionPhase
-from galadril_plugins import PluginRegistry
+from galadril_plugins import PluginRegistry, PluginScope
 from galadril_vision.adapters.builtin import BuiltinStepAdapter
 from galadril_vision.application.errors import execution_failure
-from galadril_vision.application.execution import execute_bound_step
+from galadril_vision.application.execution import (
+    StepHandler,
+    execute_bound_step,
+)
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.common.pipelines import load_published_pipeline
 from galadril_vision.connectors.postgres.fence import (
@@ -37,6 +45,7 @@ NO_MODEL = "no-model"
 
 _SUPPORTED = frozenset(
     {
+        StepType.ALGORITHM,
         StepType.INFERENCE,
         StepType.RESOLVE,
         StepType.ROUTE,
@@ -44,9 +53,46 @@ _SUPPORTED = frozenset(
     }
 )
 
+# These packaged algorithms only transform the admitted payload. Catalog
+# membership alone does not grant a worker permission to run external effects.
+_READ_ONLY_ALGORITHMS = frozenset(
+    {"law.algorithm.dossier", "utils.algorithm.email"}
+)
+
 
 class WorkerBindingError(ValueError):
     """The request or publication does not match the provisioned capability."""
+
+
+def _bind_algorithm(
+    profile: WorkerProfile, publication: PipelineConfig, step: PipelineStep
+) -> StepHandler:
+    if (
+        step.capability_id not in _READ_ONLY_ALGORITHMS
+        or step.model is not None
+    ):
+        raise WorkerBindingError("Profile capability is unsupported")
+
+    origin = step.origin
+    scope = PluginScope(
+        profile.tenant_id,
+        origin.pipeline_id if origin else profile.pipeline_id,
+        origin.revision_id if origin else profile.revision_id,
+        profile.execution_id,
+    )
+    selected = tuple(
+        dict.fromkeys(
+            item.capability_id
+            for item in (*publication.sources, *publication.pipeline)
+            if item.capability_id is not None
+        )
+    )
+    try:
+        return PluginRegistry.discover().handler(
+            scope, step, selected_ids=selected
+        )
+    except ValueError:
+        raise WorkerBindingError("Profile capability is unavailable") from None
 
 
 class WorkerGateway(RuntimeGateway, Protocol):
@@ -99,10 +145,11 @@ class PublishedWorker:
             )
 
         config = config.model_copy(deep=True)
+        publication = config.to_pipeline_config()
         step = next(
             (
                 candidate
-                for candidate in config.to_pipeline_config().pipeline
+                for candidate in publication.pipeline
                 if candidate.step == profile.step_id
             ),
             None,
@@ -114,10 +161,14 @@ class PublishedWorker:
             and step.routing is not RoutingStrategy.REGEX
         ):
             raise WorkerBindingError("Profile route is unsupported")
-        if step.capability_id is not None and not (
-            step.capability_id.startswith("core.")
-            and PluginRegistry.discover().validate_builtin(step)
-            and step.capability_id != "core.output.hipporag2"
+        if (
+            step.type is not StepType.ALGORITHM
+            and step.capability_id is not None
+            and not (
+                step.capability_id.startswith("core.")
+                and PluginRegistry.discover().validate_builtin(step)
+                and step.capability_id != "core.output.hipporag2"
+            )
         ):
             raise WorkerBindingError("Profile capability is unsupported")
         if step.type is StepType.RESOLVE and config.identity_resolution.enabled:
@@ -129,11 +180,13 @@ class PublishedWorker:
         self._step = step
         self._gateway = gateway
         self._ontology = GolRuntimeManager(gateway)
-        self._adapter = (
-            RegexBranchClassifier(step)
-            if step.type is StepType.ROUTE
-            else BuiltinStepAdapter(config)
-        )
+        self._adapter: StepHandler
+        if step.type is StepType.ALGORITHM:
+            self._adapter = _bind_algorithm(profile, publication, step)
+        elif step.type is StepType.ROUTE:
+            self._adapter = RegexBranchClassifier(step)
+        else:
+            self._adapter = BuiltinStepAdapter(config)
         self._runner = asyncio.Runner()
         self._engine: InferenceEngine | None = None
         self._loaded = False
