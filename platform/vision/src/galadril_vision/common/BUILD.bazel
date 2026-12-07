@@ -15,7 +15,6 @@ py_library(
     visibility = ["//visibility:public"],
     deps = [
         "//platform/ontology/src/galadril_ontology",
-        "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
         "//platform/registry/python/galadril_registry_api",
         "@pip//grpcio",
