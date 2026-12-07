@@ -12,6 +12,7 @@ union //platform/vision/rust:ray_runtime_journal_test
 union //platform/vision/execution_adapter/tests:test_managed_ray
 union //platform/vision/execution_adapter/qualification:test_ray_data_pcmci
 union //platform/vision/tests/postgres:test_identity_ownership
+union //platform/vision/tests/compute:test_sink_postgres
 union //platform/vision/tests/security:spicedb_contract_test
 union //platform/vision/tests/authz:test_outbox_postgres
 union //services/registry:storage_grpc_test
