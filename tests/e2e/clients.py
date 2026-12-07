@@ -1273,14 +1273,51 @@ async def consume_dead_letter() -> StepResult:
     return await _run_kafka_consumer(_consume_dead_letter)
 
 
-class _CpuOffsetProbe(Protocol):
+class _KafkaOffsetProbe(Protocol):
     def get_watermark_offsets(
         self, partition: TopicPartition, timeout: float
     ) -> tuple[int, int] | None: ...
 
 
+_STREAMING_COMMAND_TOPICS = (
+    "pipeline.commands.cpu.v1",
+    "pipeline.commands.gpu.v1",
+    "pipeline.commands.causal.v1",
+)
+
+
+def require_empty_streaming_command_topics(consumer: _KafkaOffsetProbe) -> None:
+    """Require pristine isolated command topics before releasing a publication."""
+    for topic in _STREAMING_COMMAND_TOPICS:
+        bounds = consumer.get_watermark_offsets(TopicPartition(topic, 0), 3.0)
+        if bounds != (0, 0):
+            raise AssertionError(
+                f"Expected an empty command partition before publication: {topic}"
+            )
+
+
+async def assert_no_streaming_commands() -> None:
+    """Read the real command watermarks without joining a worker consumer group."""
+
+    def inspect_topics() -> None:
+        consumer = Consumer(
+            {
+                "bootstrap.servers": "127.0.0.1:19092",
+                "group.id": f"galadril-e2e-unpublished-{uuid4()}",
+                "enable.auto.commit": False,
+                "allow.auto.create.topics": False,
+            }
+        )
+        try:
+            require_empty_streaming_command_topics(consumer)
+        finally:
+            consumer.close()
+
+    await asyncio.to_thread(inspect_topics)
+
+
 def cpu_topic_offsets(
-    consumer: _CpuOffsetProbe,
+    consumer: _KafkaOffsetProbe,
 ) -> dict[str, tuple[int, int] | None]:
     """Returns Kafka end-to-end fixture offsets without reading record contents."""
     offsets: dict[str, tuple[int, int] | None] = {}

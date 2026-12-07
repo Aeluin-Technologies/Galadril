@@ -815,6 +815,25 @@ py_library(
         ":gateway_scenario",
         ":gol_authoring",
         ":pipeline_definition",
+        ":vision_cpu_fixture",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "streaming_publication_fixture_test",
+    srcs = ["test_streaming_publication.py"],
+    legacy_create_init = False,
+    main = "test_streaming_publication.py",
+    deps = [
+        ":e2e_clients",
+        ":e2e_environment",
+        ":gateway_scenario",
+        ":pipeline_definition",
+        ":pipeline_publication",
+        ":vision_cpu_fixture",
+        "@pip//confluent_kafka",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )
@@ -989,7 +1008,7 @@ pipeline_e2e_test(
     name = "pengolo_execution_test",
     src = "test_pengolo_execution.py",
     scribe = True,
-    vision = True,
+    vision_database = True,
     deps = [":e2e_assertions", ":e2e_authentication", ":e2e_clients"],
 )
 

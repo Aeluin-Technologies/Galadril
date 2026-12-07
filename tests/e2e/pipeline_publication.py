@@ -6,6 +6,7 @@ import json
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
+from typing import Literal
 
 import pytest
 from assertions import (
@@ -22,6 +23,7 @@ from clients import (
     VISION_RUNTIME_READY_TIMEOUT_SECONDS,
     GatewayClient,
     RegistryFixtures,
+    assert_no_streaming_commands,
     vision_runtime_ready,
 )
 from gateway_scenario import (
@@ -31,6 +33,12 @@ from gateway_scenario import (
 )
 from gol_authoring import gol_access, publish_gol_source
 from pipeline_definition import pipeline_fixture
+from vision_cpu_fixture import (
+    CpuStepProfile,
+    VisionCpuMode,
+    vision_cpu_configuration,
+    vision_streaming_ingress_configuration,
+)
 
 AuthoringReview = Callable[[GatewayClient, str, str], Awaitable[None]]
 
@@ -381,26 +389,83 @@ async def publish_fixture_pipeline(
     return FixturePublication(head_revision, published_revision)
 
 
+_STREAMING_STEP_LANES: dict[str, Literal["cpu", "gpu", "causal"]] = {
+    "inference": "gpu",
+    "resolve": "cpu",
+    "sink": "cpu",
+    "causal": "causal",
+}
+
+
+def streaming_step_profiles(
+    definition: dict[str, object],
+) -> tuple[CpuStepProfile, ...]:
+    """Assign every lifecycle fixture step to its existing command lane."""
+    profiles: list[CpuStepProfile] = []
+    for value in require_sequence(definition.get("pipeline"), "pipeline steps"):
+        step = require_mapping(value, "streaming step")
+        identifier = require_nonempty_string_field(step, "step")
+        kind = require_nonempty_string_field(step, "type")
+        if (lane := _STREAMING_STEP_LANES.get(kind)) is None:
+            raise AssertionError(
+                f"Unconfigured streaming fixture step type: {kind}"
+            )
+        profiles.append(CpuStepProfile(identifier, identifier, lane))
+    return tuple(profiles)
+
+
+async def _require_unpublished_fixture(scenario: GatewayScenario) -> None:
+    definitions = await scenario.gateway.execute(
+        scenario.uploader_token,
+        "query { pipelineDefinitions { pipelineId publishedRevisionId } }",
+    )
+    for value in require_sequence(
+        definitions.get("pipelineDefinitions"), "tenant pipeline definitions"
+    ):
+        definition = require_mapping(value, "tenant pipeline")
+        if definition.get("pipelineId") == PIPELINE_ID:
+            assert definition["publishedRevisionId"] is None, (
+                "The cold-start fixture already has a published revision"
+            )
+
+
 async def start_streaming_pipeline(
     scenario: GatewayScenario, *, review: AuthoringReview | None = None
 ) -> str:
-    """Proves cold-start publication pickup before accepting uploads."""
+    """Prove cold-start discovery, then bind workers to the released revision."""
+    definition = _pipeline()
+    profiles = streaming_step_profiles(definition)
     environment = scenario.environment
-    await environment.start_vision()
+    await environment.start_streaming_vision_ingress(
+        vision_streaming_ingress_configuration(TENANT_ID)
+    )
     await eventually(
-        environment.vision_waiting_for_publication,
+        environment.streaming_vision_ingress_ready,
         timeout_seconds=VISION_RUNTIME_READY_TIMEOUT_SECONDS,
-        description="Vision waiting for its unpublished tenant pipeline",
+        description="native Vision ingress ready before pipeline publication",
         abort_on=(AssertionError,),
     )
-    head_revision = await provision_pipeline(scenario, review=review)
+    await _require_unpublished_fixture(scenario)
+    await assert_no_streaming_commands()
+
+    publication = await publish_fixture_pipeline(
+        scenario, definition, review=review
+    )
+    settings = vision_cpu_configuration(
+        VisionCpuMode.LOCAL,
+        TENANT_ID,
+        PIPELINE_ID,
+        publication.revision,
+        compiled_profiles=profiles,
+    )
+    await environment.start_streaming_vision_workers(settings)
     await eventually(
         vision_runtime_ready,
         timeout_seconds=VISION_RUNTIME_READY_TIMEOUT_SECONDS,
-        description="Vision database and Kafka consumers",
+        description="Vision database and all native Kafka consumer groups",
     )
-    await environment.assert_vision_did_not_restart()
-    return head_revision
+    await environment.assert_streaming_vision_stable(settings)
+    return publication.head
 
 
 async def retire_pipeline(

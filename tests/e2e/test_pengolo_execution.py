@@ -126,7 +126,7 @@ async def test_pengolo_checkpoint_smoke() -> None:
             assert isinstance(text, str)
             answer = require_json_object(text, "published calculation")
             assert answer.get("run_python") == 2
-            await environment.start_vision()
+            await environment.prepare_vision_database()
             await eventually(
                 vision_database_ready,
                 timeout_seconds=180,
