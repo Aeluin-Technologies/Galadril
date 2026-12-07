@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import re
+import struct
 import sys
+import zlib
 from collections.abc import AsyncGenerator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -18,6 +21,7 @@ from uuid import uuid4
 import pytest
 from galadril_ontology import (
     AuthorizedSymbol,
+    GolBlockContract,
     GolEffect,
     GolLease,
     GolRequest,
@@ -25,7 +29,10 @@ from galadril_ontology import (
     GolSymbolKind,
     scoped_instance_id,
 )
-from galadril_vision.common.config import PostgresConnectorConfig
+from galadril_vision.common.config import (
+    IdentityResolutionConfig,
+    PostgresConnectorConfig,
+)
 from galadril_vision.common.eskg import GolReference
 from galadril_vision.common.exceptions import GraphOperationError
 from galadril_vision.common.types import (
@@ -38,14 +45,16 @@ from galadril_vision.common.types import (
 from galadril_vision.compute.tasks import (
     PostgresRuntimeState,
     PostgresStores,
+    resolve_entities_batch,
     sink_to_db_batch,
 )
 from galadril_vision.connectors.postgres.client import PostgresClient
 from galadril_vision.connectors.postgres.fence import ExecutionFence
 from galadril_vision.connectors.postgres.graph import GraphStore
-from galadril_vision.connectors.postgres.vector import VectorStore
+from galadril_vision.connectors.postgres.vector import IdentityWork, VectorStore
+from galadril_vision.identity.licorne import LicorneActorRuntime
 from psycopg import sql
-from pydantic import TypeAdapter
+from pydantic import JsonValue, TypeAdapter
 from testcontainers.community.postgres import PostgresContainer
 
 
@@ -300,6 +309,7 @@ async def test_eskg_structural_contract_on_age(
         )
         monkeypatch.undo()
         await _check_sink_fanout(client, config)
+        await _check_retail_identity_conflict(client, config)
     finally:
         await client.close()
         await asyncio.to_thread(container.stop)
@@ -351,7 +361,14 @@ class _SinkPermitGateway:
     async def resume(self, *_args: object, **_kwargs: object) -> Never:
         raise AssertionError("Unexpected lineage resumption")
 
-    def authorized_reads(self, *_args: object, **_kwargs: object) -> Never:
+    def authorized_reads(
+        self,
+        request: GolRequest,
+        selected: GolLease,
+        admission: str,
+        *,
+        effects: Sequence[GolEffect],
+    ) -> AbstractAsyncContextManager[tuple[bool, ...]]:
         raise AssertionError("Unexpected state read")
 
 
@@ -568,6 +585,383 @@ async def _check_sink_fanout(
             "SELECT id FROM authz_outbox WHERE id = %s", (row_id,)
         )
         assert await inaccessible.fetchall() == []
+
+
+# Exact float32 outputs of E2ESigLIP2Model for retail.csv source rows 7281/7282.
+# The pinned CPU INT8 export is 99f5d40afb5331b81eecee4bb02c360fbb9cdf8a.
+_RETAIL_VECTORS = (
+    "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"
+    "dGrjoxthUBTYQWPuSvL+D/+CyII="
+)
+_RETAIL_VECTOR_SHA256 = (
+    "83ced3cb93f4e97f4901da156f50afcb9e97389faad46aafb5aeb5a6f7888382"
+)
+
+_RETAIL_ITEMS = TypeAdapter(list[dict[str, JsonValue]])
+
+
+class _RetailPermitGateway(_SinkPermitGateway):
+    """Admit only this test's exact identity reads, then the native sink plan."""
+
+    @asynccontextmanager
+    async def protected(
+        self,
+        request: GolRequest,
+        selected: GolLease,
+        admission: str,
+        *,
+        effects: Sequence[GolEffect],
+    ) -> AsyncGenerator[tuple[str | None, ...]]:
+        assert request.tenant_id == selected.tenant_id == "retail-age"
+        assert admission == "sink-admission"
+        if request.block_id == "sink":
+            assert len(effects) == 5
+        else:
+            assert request.block_id == "resolve"
+            assert all(
+                effect.purpose == "identity_resolution" for effect in effects
+            )
+        yield tuple(f"retail-effect-{index}" for index in range(len(effects)))
+
+    @asynccontextmanager
+    async def authorized_reads(
+        self,
+        request: GolRequest,
+        selected: GolLease,
+        admission: str,
+        *,
+        effects: Sequence[GolEffect],
+    ) -> AsyncGenerator[tuple[bool, ...]]:
+        assert request.tenant_id == selected.tenant_id == "retail-age"
+        assert request.block_id == "resolve" and admission == "sink-admission"
+        assert len(effects) == 1
+        (candidate,) = effects
+        assert candidate.operation == "read"
+        assert candidate.target == "operations::State"
+        assert candidate.receipt and candidate.instance_id
+        yield (True,)
+
+
+async def _reserve_retail_claim(
+    client: PostgresClient,
+    request: GolRequest,
+    admission: str,
+    payload: dict[str, JsonValue],
+) -> ExecutionFence:
+    command_id, token = uuid4(), uuid4()
+    tenant = request.tenant_id
+    pipeline = f"{tenant}/{request.pipeline_id}/{request.pipeline_revision_id}"
+    step = request.block_id
+    async with client.tenant_connection(tenant) as connection:
+        await connection.execute(
+            """
+            INSERT INTO pipeline_executions (
+                idempotency_key, tenant_id, pipeline, command_id, correlation_id,
+                step, status, attempt, publication_revision, lease_expires_at,
+                lease_token, sink_admission_sha256, sink_payload_sha256
+            ) VALUES (%s, %s, %s, %s, %s, %s, 'running', 0, %s,
+                      clock_timestamp() + INTERVAL '1 minute', %s, %s, %s)
+            """,
+            (
+                f"vision/1/{pipeline}/{command_id}/{step}",
+                tenant,
+                pipeline,
+                str(command_id),
+                str(command_id),
+                step,
+                request.pipeline_revision_id,
+                token,
+                sha256(admission.encode()).digest(),
+                sha256(
+                    json.dumps(
+                        payload, sort_keys=True, separators=(",", ":")
+                    ).encode()
+                ).digest(),
+            ),
+        )
+    return ExecutionFence.for_command(
+        tenant_id=tenant,
+        pipeline_identity=pipeline,
+        publication_revision=request.pipeline_revision_id,
+        step=step,
+        command_id=command_id,
+        attempt=0,
+        lease_token=token,
+        admission=admission,
+    )
+
+
+async def _retail_sink_effect_counts(
+    client: PostgresClient,
+) -> tuple[object, ...]:
+    async with client.tenant_connection("retail-age") as connection:
+        cursor = await connection.execute(
+            """
+            SELECT
+              (SELECT COUNT(*) FROM eskg_events WHERE tenant_id = 'retail-age'),
+              (SELECT COUNT(*) FROM entity_states WHERE tenant_id = 'retail-age'),
+              (SELECT COUNT(*) FROM entity_embeddings WHERE tenant_id = 'retail-age'),
+              (SELECT COUNT(*) FROM authz_outbox WHERE tenant_id = 'retail-age'),
+              (SELECT COUNT(*) FROM pipeline_executions
+               WHERE tenant_id = 'retail-age' AND step = 'sink' AND sink_effect_committed),
+              (SELECT COUNT(*) FROM cypher('eskg_contract', $$
+                 MATCH (:Entity {tenant_id: 'retail-age'})-[e:APPEARS_IN]->
+                       (:Event {tenant_id: 'retail-age'}) RETURN e
+               $$) AS (e agtype)),
+              (SELECT COUNT(*) FROM cypher('eskg_contract', $$
+                 MATCH (v {tenant_id: 'retail-age'}) RETURN v
+               $$) AS (v agtype))
+            """
+        )
+        counts: tuple[object, ...] | None = await cursor.fetchone()
+        assert counts is not None
+        return counts
+
+
+async def _check_retail_identity_conflict(
+    client: PostgresClient, config: PostgresConnectorConfig
+) -> None:
+    """Resolve real retail evidence and roll back a conflicting fenced vertex."""
+    payload = zlib.decompress(base64.b64decode(_RETAIL_VECTORS, validate=True))
+    assert sha256(payload).hexdigest() == _RETAIL_VECTOR_SHA256
+    floats = struct.unpack("<1536f", payload)
+    observations = (
+        ("7281", "84375", floats[:768]),
+        ("7282", "21217", floats[768:]),
+    )
+    tenant = "retail-age"
+    admission = "sink-admission"
+    manager = GolRuntimeManager(_RetailPermitGateway())
+    vector = VectorStore(client, config)
+    state = PostgresRuntimeState(
+        stores=PostgresStores(client, vector, GraphStore(client, config))
+    )
+    resolver = LicorneActorRuntime(
+        IdentityResolutionConfig(
+            enabled=True,
+            pipeline_probability_weight=0.0,
+            candidate_log_prior=3.0,
+            noise_log_prior=-10.0,
+        )
+    )
+    contract = GolBlockContract(state_symbol_key="operations::State")
+    decisions: list[dict[str, JsonValue]] = []
+    try:
+        for record_id, stock, embedding in observations:
+            source = f"raw:{tenant}/retail/{record_id}"
+            request = GolRequest(
+                tenantId=tenant,
+                pipelineId="pipeline",
+                pipelineRevisionId="e" * 32,
+                blockId="resolve",
+                sourceObjectId=source,
+            )
+            record: dict[str, JsonValue] = {
+                "record_id": record_id,
+                "tenant_id": tenant,
+                "source": "e2e_text",
+                "timestamp": "2010-12-03T16:35:00+00:00",
+            }
+            prediction: dict[str, JsonValue] = {
+                "embedding": list(embedding),
+                "type": "text",
+                "label": f"retail-stock-{stock}",
+                "gol_value": {"display_name": f"retail-stock-{stock}"},
+            }
+            inference: dict[str, JsonValue] = {
+                "prediction": prediction,
+                "confidence": 1.0,
+                "model_name": "e2e_siglip2",
+                "model_version": "2.1.0",
+                "raw_modality": "text",
+            }
+            fence = await _reserve_retail_claim(
+                client,
+                request,
+                admission,
+                {"record": record, "data": inference},
+            )
+
+            async def resolve(
+                work: IdentityWork,
+                inference: dict[str, JsonValue] = inference,
+                record: dict[str, JsonValue] = record,
+            ) -> dict[str, JsonValue]:
+                (items,) = await resolve_entities_batch(
+                    state=state,
+                    postgres_config=config,
+                    inference_results=[inference],
+                    tenant_ids=[tenant],
+                    modality="e2e",
+                    threshold=0.85,
+                    resolver=resolver,
+                    records=[record],
+                    identity_work=work,
+                )
+                data: list[JsonValue] = [
+                    *_RETAIL_ITEMS.validate_json(json.dumps(items), strict=True)
+                ]
+                return {"record": record, "data": data}
+
+            async with manager.bind(request, contract, admission=admission):
+                output = await vector.run_identity_work(fence, resolve)
+                (resolved,) = _RETAIL_ITEMS.validate_python(
+                    output["data"], strict=True
+                )
+            decisions.append(resolved)
+            if len(decisions) == 1:
+                assert resolved["resolution_action"] == "create"
+            else:
+                first, second = decisions
+                assert second["resolution_action"] == "assign_known"
+                assert (
+                    second["resolved_entity_id"] == first["resolved_entity_id"]
+                )
+                assert (
+                    second["licorne_identity_id"]
+                    == first["licorne_identity_id"]
+                )
+                assert second["gol_value"] != first["gol_value"]
+
+            sink = request.model_copy(update={"block_id": "sink"})
+            fence = await _reserve_retail_claim(client, sink, admission, output)
+            async with manager.bind(sink, admission=admission):
+                write = sink_to_db_batch(
+                    state=state,
+                    postgres_config=config,
+                    resolved_items=[[dict(resolved)]],
+                    record_ids=[record_id],
+                    sources=["e2e_text"],
+                    tenant_ids=[tenant],
+                    event_types=["Observation"],
+                    raw_payloads=[
+                        {
+                            "authz": {
+                                "requested_resource": source,
+                                "tuples": [
+                                    {
+                                        "resource": source,
+                                        "relation": "reader",
+                                        "subject": "user:retail-reader",
+                                    }
+                                ],
+                            },
+                        }
+                    ],
+                    event_times=["2010-12-03T16:35:00+00:00"],
+                    entity_type="Entity",
+                    modality="text",
+                    edge_type="APPEARS_IN",
+                    state_type="observation",
+                    gol_symbol_key="operations::Person",
+                    gol_event_symbol_key="operations::Observation",
+                    gol_edge_symbol_key="operations::Observed",
+                    gol_entity_state_symbol_key="operations::State",
+                    gol_embedding_symbol_key="operations::Embedding",
+                    event_values=[{"kind": "Observation"}],
+                    execution_fence=fence,
+                )
+                if len(decisions) == 1:
+                    assert await write == [True]
+                else:
+                    with pytest.raises(
+                        GraphOperationError,
+                        match="vertex kind or ontology revision conflict",
+                    ):
+                        await write
+            assert await _retail_sink_effect_counts(client) == (
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                2,
+            )
+    finally:
+        await resolver.close()
 
 
 async def _check_embedding_transaction(

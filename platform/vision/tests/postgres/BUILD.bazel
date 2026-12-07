@@ -20,7 +20,9 @@ py_test(
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/compute",
         "//platform/vision/src/galadril_vision/connectors/postgres",
+        "//platform/vision/src/galadril_vision/identity",
         "@pip//anyio",  # keep: pytest plugin loaded at runtime
+        "@pip//licorne",  # keep: the same native resolver deployed by Vision
         "@pip//psycopg",
         "@pip//pydantic",
         "@pip//pytest",
