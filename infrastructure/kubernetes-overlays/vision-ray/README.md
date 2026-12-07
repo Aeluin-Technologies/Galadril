@@ -206,6 +206,13 @@ Offline rendering and the deployment contract test exercise the isolation
 configuration. The CPU template also passed validation against the KubeRay
 1.7.2 `ray.io/v1` CRD schema. The schema file SHA-256 was
 `c44704442eef0c6721ad40c1d66782c8bd3fdab9d3344306a5820910a679baa1`.
+An offline render at `fd782cc6cef9643c76c3950ea4ba3fae302ac629`
+also validated the candidate Deployment, Namespace and three NetworkPolicies
+against the Kubernetes v1.33.9 OpenAPI schema. The 13 deployment and simulated
+cluster-lifecycle cases passed. The local Docker socket was unavailable, so
+the isolated k3d fixture could not exercise the controller, operator, or
+network runtime. [KubeRay CRD][kuberay-crd], [Kubernetes OpenAPI][kubernetes-openapi].
+
 These commands validate configuration without starting a cluster. The
 previous combined OCI invocation exhausted the BuildBuddy command runner's
 disk while fetching the Linux arm64 Torch and CUDA closure. Build
@@ -219,6 +226,25 @@ kubectl kustomize infrastructure/kubernetes-overlays/vision-ray
 bazel test --config=ci --lockfile_mode=error //infrastructure/docker/tests:test_vision_runtime_deployment
 bazel test --config=ci --lockfile_mode=error //platform/vision/rust:ingress_multiarch_index_test //platform/vision/rust:local_multiarch_index_test //platform/vision/rust:ray_multiarch_index_test
 ```
+
+### Measured CPU OCI builds
+
+BuildBuddy built both Linux amd64 images with Bazel 9.3.0 and
+`--config=ci --config=release --config=ci-push --lockfile_mode=error`.
+Each invocation checked out published revision
+`ffe570391fd4347d4486e36fb5f8dde76ed6c85a` with the exact source patch to
+`d8c5eb537758990265bfc7d38b8cdadf99aff972`.
+
+| CPU image | Manifest SHA-256 | Layers | Compressed layer bytes | BuildBuddy |
+| --- | --- | ---: | ---: | --- |
+| Local amd64 | `a2a051abe5145b868dd56142d1cd2a387152c45ba6fd9b4b90168cadb50ab4e8` | 78 | 982,179,175 | [Invocation][local-amd64-build] |
+| Ray amd64 | `73259dd5d188d5c5cc8cb485ac0b7bcb5626ceec59da7c52a2cab530bba76257` | 79 | 1,064,849,147 | [Invocation][ray-amd64-build] |
+
+Each invocation produced the OCI index, manifest and layout metadata. A
+separate retrieval verified the manifest SHA-256 against its index. The layer
+totals sum the compressed blob sizes recorded in each manifest. These builds
+provide Linux amd64 artifact evidence. The container and cluster runtime cases
+are tracked separately.
 
 Distributed activation still requires an end-to-end KubeRay run with the actual
 controller and scientific images. Exercise controller access, blocked access
@@ -242,3 +268,7 @@ deployment.
 [ray-resources]: https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/ray-core/scheduling/resources.rst
 [kuberay-rayjob]: https://github.com/kuberay-project/kuberay/blob/v1.7.2/ray-operator/apis/ray/v1/rayjob_types.go
 [ray-rayjob]: https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/cluster/kubernetes/getting-started/rayjob-quick-start.md
+[kuberay-crd]: https://github.com/kuberay-project/kuberay/blob/v1.7.2/ray-operator/config/crd/bases/ray.io_rayclusters.yaml
+[kubernetes-openapi]: https://github.com/kubernetes/kubernetes/blob/v1.33.9/api/openapi-spec/swagger.json
+[local-amd64-build]: https://app.buildbuddy.io/invocation/c97a4136-f13f-4c8f-84da-0a84020672ba
+[ray-amd64-build]: https://app.buildbuddy.io/invocation/59b45584-519f-4b22-a86b-690828cd0510
