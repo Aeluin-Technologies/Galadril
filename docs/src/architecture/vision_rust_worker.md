@@ -220,21 +220,34 @@ Build the standalone Linux image with
 `//platform/vision/src/galadril_vision/connectors/authz:relay_amd64` or
 `//platform/vision/src/galadril_vision/connectors/authz:relay_arm64`.
 
-## Scoped mail attachment settlement
+## Plugin execution boundary
 
-Gateway authorizes one attachment against the exact admitted mail trigger,
-immutable raw key, byte digest, and current access policy. Its grant binds one
-receiver request to the live effect permit and its deadline. The Scribe receiver
-claims the grant once, verifies the attachment bytes and settles the effect after
-the parser finishes.
+Plugins supply their transformations, algorithms, blocks, ontologies, schemas
+and tools through the deployment catalogue. Registry must bind each executable
+capability to its approved version and artifact in an immutable pipeline
+revision. The runtime verifies the executable artifact against that binding
+before it runs. The publication digest identifies the pipeline definition.
+The artifact digest identifies the executable selected by the operator.
 
-The optional receiver uses a dedicated 32-byte key configured through
-`GOL_SCRIBE_ATTACHMENT_KEY_PATH` and `SCRIBE_GOL_ATTACHMENT_KEY_FILE`.
-`SCRIBE_GOL_ATTACHMENT_AUTHORITY_URL` identifies Gateway's private receiver
-route. Activation requires an authorized sender that carries the exact grant
-and verifies the terminal response, plus workload-scoped routing and secret
-mounts. The full mail context also requires evidence for thread membership,
-neighbor messages and outbound delivery.
+Vision remains the authority for orchestration, admission and the command
+envelope. A plugin receives only the data and parameters projected by the
+approved binding. Vision validates the proposed output against the published
+schema and retains control of command identity, routing, authorization and
+effect settlement. A manifest can describe capability requirements. Live
+authorization comes from the host's GOL, Cedar and SpiceDB checks. Run plugin
+code across an isolation boundary that withholds infrastructure credentials
+and arbitrary access to storage or network services. Retire a reserved worker
+after positive proof of termination.
+
+The document transfer boundary follows the same contract. A plugin interprets
+its source schema and proposes a secondary object. Gateway independently
+binds that reference to the admitted trigger, immutable object versions, tenant,
+byte digest and live authorization. The host chooses the authorized operation
+and destination and issues a single-use, time-bounded grant. Scribe verifies
+the bounded bytes and digest before parsing and returns terminal proof for the
+exact request. Mail's index, message structure and thread semantics belong to
+its plugin. The existing Mail-specific receiver is a residual path to replace
+before enabling the generic binding.
 
 ## Verification
 
