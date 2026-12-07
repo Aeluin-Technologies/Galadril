@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from time import monotonic
 from uuid import UUID, uuid4
@@ -13,12 +14,12 @@ import psycopg
 from assertions import require_mapping
 from confluent_kafka import Consumer, TopicPartition
 from confluent_kafka.admin import AdminClient
-from empirical_data import RetailRow
+from empirical_data import RETAIL_LOAD_REQUESTS, RetailRow
 from galadril_pipeline.events import EventStatus, StepResult
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 CPU_LOAD_CONCURRENCY = 24
-CPU_LOAD_REQUESTS = 144
+CPU_LOAD_REQUESTS = RETAIL_LOAD_REQUESTS
 _CPU_LOAD_SECONDS = 480.0
 _BROKERS = "127.0.0.1:19092"
 _COMMAND_TOPIC = "pipeline.commands.gpu.v1"
@@ -88,7 +89,12 @@ class CpuLoadResults:
         future.set_result(ObservedResult(result, observed_at))
 
 
-async def _collect_results(matcher: CpuLoadResults, count: int) -> None:
+async def observe_vision_results(
+    deliver: Callable[[StepResult, float], None],
+    is_complete: Callable[[], bool],
+) -> None:
+    """Observe the dedicated Kafka result partition with one consumer."""
+
     consumer = Consumer(
         {
             "bootstrap.servers": _BROKERS,
@@ -100,7 +106,7 @@ async def _collect_results(matcher: CpuLoadResults, count: int) -> None:
     )
     try:
         consumer.assign([TopicPartition("pipeline.results.v1", 0, 0)])
-        while matcher.completed < count:
+        while not is_complete():
             message = consumer.poll(0)
             if message is None or message.error() is not None:
                 await asyncio.sleep(0.01)
@@ -108,9 +114,14 @@ async def _collect_results(matcher: CpuLoadResults, count: int) -> None:
             payload = message.value()
             if not isinstance(payload, bytes):
                 raise ValueError("CPU load received a malformed Kafka result")
-            matcher.deliver(
-                StepResult.model_validate_json(payload), monotonic()
-            )
+            received_at = monotonic()
+            try:
+                result = StepResult.model_validate_json(payload)
+            except ValidationError:
+                raise ValueError(
+                    "CPU load received a malformed Kafka result"
+                ) from None
+            deliver(result, received_at)
     finally:
         await asyncio.to_thread(consumer.close)
 
@@ -205,6 +216,47 @@ def _resource_report(
     }
 
 
+@asynccontextmanager
+async def sample_vision_cgroups(
+    containers: tuple[str, ...],
+) -> AsyncGenerator[Callable[[], dict[str, int | float | None]]]:
+    """Sample the same complete Vision container set before, during and after."""
+    stopped = asyncio.Event()
+    samples: list[tuple[_CgroupStats, ...]] = []
+    async with httpx.AsyncClient(
+        transport=httpx.AsyncHTTPTransport(uds="/var/run/docker.sock"),
+        base_url="http://docker",
+        timeout=3.0,
+    ) as docker:
+
+        async def sample_periodically() -> None:
+            while not stopped.is_set():
+                try:
+                    await asyncio.wait_for(stopped.wait(), timeout=1.0)
+                except TimeoutError:
+                    sample = await _stats(docker, containers)
+                    if sample is not None:
+                        samples.append(sample)
+
+        first = await _stats(docker, containers)
+        if first is None:
+            raise ValueError("Vision cgroup counters unavailable before load")
+        samples.append(first)
+        sampler = asyncio.create_task(sample_periodically())
+        try:
+            yield lambda: {
+                **_resource_report(samples),
+                "sample_count": len(samples),
+            }
+        finally:
+            stopped.set()
+            await sampler
+        final = await _stats(docker, containers)
+        if final is None:
+            raise ValueError("Vision cgroup counters unavailable after load")
+        samples.append(final)
+
+
 async def _assert_durable_results(
     dsn: str,
     tenant: str,
@@ -229,21 +281,29 @@ async def _assert_durable_results(
     assert set(rows) == expected
 
 
-def _verify_topic_partitions(command_partitions: int) -> None:
+def verify_topic_partitions(
+    command_partitions: int, *, require_cpu_lane: bool = False
+) -> None:
+    """Require the expected command and isolated result partition counts."""
     admin = AdminClient(
         {"bootstrap.servers": _BROKERS, "allow.auto.create.topics": False}
     )
     metadata = admin.list_topics(timeout=5.0)
-    commands = metadata.topics.get(_COMMAND_TOPIC)
+    command_topics = (_COMMAND_TOPIC,)
+    if require_cpu_lane:
+        command_topics += ("pipeline.commands.cpu.v1",)
+    for topic in command_topics:
+        command = metadata.topics.get(topic)
+        if (
+            command is None
+            or command.error is not None
+            or len(command.partitions) != command_partitions
+        ):
+            raise ValueError(
+                "CPU load command topic does not have the requested partition count"
+            )
+
     results = metadata.topics.get("pipeline.results.v1")
-    if (
-        commands is None
-        or commands.error is not None
-        or len(commands.partitions) != command_partitions
-    ):
-        raise ValueError(
-            "CPU load command topic does not have the requested partition count"
-        )
     if (
         results is None
         or results.error is not None
@@ -273,7 +333,7 @@ async def exercise_cpu_load(
         raise ValueError(
             "CPU load requires the full set of distinct fixture rows"
         )
-    await asyncio.to_thread(_verify_topic_partitions, command_partitions)
+    await asyncio.to_thread(verify_topic_partitions, command_partitions)
     matcher = CpuLoadResults(tenant, pipeline, CPU_LOAD_CONCURRENCY)
     workload = iter(enumerate(rows))
     observations: list[CpuLoadObservation] = []
@@ -324,7 +384,12 @@ async def exercise_cpu_load(
         try:
             async with asyncio.timeout(_CPU_LOAD_SECONDS):
                 async with asyncio.TaskGroup() as group:
-                    group.create_task(_collect_results(matcher, len(rows)))
+                    group.create_task(
+                        observe_vision_results(
+                            matcher.deliver,
+                            lambda: matcher.completed == len(rows),
+                        )
+                    )
                     for _ in range(CPU_LOAD_CONCURRENCY):
                         group.create_task(drive())
             assert len(observations) == CPU_LOAD_REQUESTS

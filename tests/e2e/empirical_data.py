@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import math
 from dataclasses import dataclass
 from pathlib import Path
 
 _FIXTURES = Path(__file__).parent / "fixtures"
+RETAIL_LOAD_STOCK = "85123A"
+_RETAIL_DESCRIPTION = "WHITE HANGING HEART T-LIGHT HOLDER"
+RETAIL_LOAD_SHA256 = (
+    "bfaf0c32a9186cf694ff4da3b8ffd2c716d1bf643c0bbac329988c8b2b237450"
+)
+RETAIL_SOURCE_SHA256 = (
+    "f5385cbb54bbebf7196389109c6b0621faab0c304e3702548165e71c84aede8b"
+)
+RETAIL_LOAD_REQUESTS = 144
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,9 +59,9 @@ class TrialEstimate:
     upper: float
 
 
-def load_retail_rows() -> tuple[RetailRow, ...]:
+def load_retail_rows(path: Path | None = None) -> tuple[RetailRow, ...]:
     """Loads the pinned retail extract without contacting the source host."""
-    with (_FIXTURES / "retail.csv").open(
+    with (path if path is not None else _FIXTURES / "retail.csv").open(
         encoding="utf-8", newline=""
     ) as source:
         reader = csv.DictReader(source)
@@ -69,6 +79,30 @@ def load_retail_rows() -> tuple[RetailRow, ...]:
             )
             for row in reader
         )
+
+
+def load_retail_load_cohort() -> tuple[RetailRow, ...]:
+    """Read the exact immutable SKU cohort before opening the test environment."""
+    path = _FIXTURES / "retail_local_load.csv"
+    if hashlib.sha256(path.read_bytes()).hexdigest() != RETAIL_LOAD_SHA256:
+        raise ValueError("Unexpected retail load cohort digest")
+    rows = load_retail_rows(path)
+    source_rows = [row.source_row for row in rows]
+    if (
+        len(rows) != RETAIL_LOAD_REQUESTS
+        or len({row.invoice_no for row in rows}) != len(rows)
+        or sorted(set(source_rows)) != source_rows
+        or any(
+            row.stock_code != RETAIL_LOAD_STOCK
+            or row.description != _RETAIL_DESCRIPTION
+            or not row.invoice_no.isdecimal()
+            or row.quantity <= 0
+            or row.unit_price <= 0.0
+            for row in rows
+        )
+    ):
+        raise ValueError("Expected distinct positive sale invoices for one SKU")
+    return rows
 
 
 def load_trial_rows() -> tuple[TrialRow, ...]:

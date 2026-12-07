@@ -49,6 +49,24 @@ guards against labeling an uncertain association as established causality.
 Keep only the outcome and assignment, not the original participant IDs, in
 the extract.
 
+## Rust Local load cohort
+
+The opt-in load scenario uses the same pinned UCI archive and attribution.
+`fixtures/retail_local_load.csv` contains the first 144 eligible lines in
+worksheet order. Each line is a distinct original sale invoice for stock
+`85123A`, exact label `WHITE HANGING HEART T-LIGHT HOLDER`, with positive
+quantity and price and a recorded customer, timestamp and country. The last
+selected worksheet row is 29,734. The stable SKU keeps the GOL document
+identity value immutable across observations while exercising the same
+fenced per-event persistence and lineage checks.
+
+The extract SHA-256 is
+`bfaf0c32a9186cf694ff4da3b8ffd2c716d1bf643c0bbac329988c8b2b237450`.
+
+```bash
+uv run --no-project --with openpyxl python tests/e2e/fixtures/extract_empirical.py --retail-load online-retail.zip tests/e2e/fixtures
+```
+
 ## Principals and grants
 
 Every principal must authenticate through Kratos's password browser flow and

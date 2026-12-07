@@ -6,7 +6,7 @@ import asyncio
 import ssl
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
 from threading import Event
@@ -446,6 +446,16 @@ class SpiceDBProbe:
 
     async def source_raw_id(self, entity_id: str) -> str | None:
         """Reads the derived entity's exact raw lineage edge."""
+        async with aclosing(self._entity_sources(entity_id)) as sources:
+            return await anext(sources, None)
+
+    async def entity_source_raw_ids(self, entity_id: str) -> frozenset[str]:
+        """Read all raw lineage edges for a derived entity."""
+        return frozenset(
+            [source async for source in self._entity_sources(entity_id)]
+        )
+
+    async def _entity_sources(self, entity_id: str) -> AsyncGenerator[str]:
         stream = self._client.ReadRelationships(
             ReadRelationshipsRequest(
                 consistency=Consistency(fully_consistent=True),
@@ -461,8 +471,7 @@ class SpiceDBProbe:
         async for response in stream:
             relationship = response.relationship
             if relationship.subject.object.object_type == "raw":
-                return relationship.subject.object.object_id
-        return None
+                yield relationship.subject.object.object_id
 
     async def event_sources(self) -> dict[str, str]:
         """Reads the complete event-to-raw lineage graph for this isolated tenant."""
