@@ -854,6 +854,98 @@ async fn assert_publication_cycle_rejected(
 }
 
 #[tokio::test]
+async fn grpc_executable_activation_and_revocation_survive_a_registry_restart()
+-> Result<()> {
+    use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+    use proto::ExecutableCapabilityState as State;
+
+    const ID: &str = "fixture.algorithm.classify";
+    const VERSION: &str = "1.0.0";
+    let store = RegistryStorage::start("executable-activation").await?;
+    let catalogue = serde_json::to_vec(&json!({"capabilities": [{
+        "capability_id": ID,
+        "capability_version": VERSION,
+        "capability_binding": {
+            "artifact_sha256": "c".repeat(64), "projection_version": 1,
+            "input_path": "data.label", "output_key": "classification"
+        }
+    }]}))?;
+    let registry = || -> Result<_> {
+        Ok(Registry::new(store.source_store()?)
+            .with_executable_capability_catalog(
+                ExecutableCapabilityCatalog::parse(&catalogue)?,
+            ))
+    };
+    let selection = || proto::ResolveExecutableCapabilityRequest {
+        tenant_id: "tenant_a".into(),
+        capability_id: ID.into(),
+        capability_version: Some(VERSION.into()),
+    };
+    let transition = |to: State, expected_activation_revision| {
+        proto::SetExecutableCapabilityActivationRequest {
+            tenant_id: "tenant_a".into(),
+            capability_id: ID.into(),
+            capability_version: VERSION.into(),
+            desired_state: to.into(),
+            expected_activation_revision,
+            actor_id: "authorized-test-principal".into(),
+        }
+    };
+
+    run_registry(registry()?, async |mut client| {
+        client
+            .put_tenant(proto::PutTenantRequest {
+                tenant_id: "tenant_a".into(),
+            })
+            .await?;
+        let active = client
+            .set_executable_capability_activation(transition(
+                State::Active,
+                None,
+            ))
+            .await?
+            .into_inner();
+        assert_eq!(active.state, State::Active as i32);
+        assert!(active.activation_revision.is_some());
+        Ok(())
+    })
+    .await?;
+
+    run_registry(registry()?, async |mut client| {
+        let active = client
+            .resolve_executable_capability(selection())
+            .await?
+            .into_inner();
+        assert_eq!(active.state, State::Active as i32);
+        assert!(active.release.is_some());
+        let revoked = client
+            .set_executable_capability_activation(transition(
+                State::Revoked,
+                active.activation_revision.clone(),
+            ))
+            .await?
+            .into_inner();
+        assert_eq!(revoked.state, State::Revoked as i32);
+        assert_ne!(revoked.activation_revision, active.activation_revision);
+        Ok(())
+    })
+    .await?;
+
+    run_registry(registry()?, async |mut client| {
+        let revoked = client
+            .resolve_executable_capability(selection())
+            .await?
+            .into_inner();
+        assert_eq!(revoked.state, State::Revoked as i32);
+        assert!(revoked.release.is_none());
+        assert!(revoked.activation_revision.is_some());
+        Ok(())
+    })
+    .await?;
+    store.assert_artifact("pipeline/state.json").await
+}
+
+#[tokio::test]
 async fn grpc_pipeline_workflow_and_tenant_catalog_persist_in_lakefs()
 -> Result<()> {
     let storage = RegistryStorage::start("workflow").await?;
