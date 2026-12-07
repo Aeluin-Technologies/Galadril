@@ -78,7 +78,7 @@ struct EffectBatch<'a> {
     current: RemoteArchive,
     archives: BTreeMap<String, RemoteArchive>,
     rechecked: BTreeSet<Dependency>,
-    source_override: Option<Dependency>,
+    source_override: Option<mail_attachment::AttachmentSource>,
 }
 
 enum CheckedArchive {
@@ -1512,6 +1512,7 @@ impl GolService {
                     receipts: Vec::new(),
                     allowed_reads: None,
                     native_authorization: outcome.native_authorization,
+                    attachment_grant: None,
                 })
             },
             EffectRequest::Begin(request) => {
@@ -1540,6 +1541,7 @@ impl GolService {
         phase: &mut &'static str,
     ) -> Result<EffectResponse> {
         request.validate()?;
+        self.validate_attachment_receiver(&request)?;
         let worker = self.worker(
             &request.admission,
             &request.tenant_id,
@@ -1661,14 +1663,25 @@ impl GolService {
             native_authorization.as_ref().map(|authorization| {
                 Sha256::digest(authorization.as_bytes()).into()
             });
-        let permit = self.workers.permits.begin(
-            &request.tenant_id,
-            &request.context_id,
-            Arc::clone(&worker.invalid),
-            boundary,
-            Instant::now(),
-            native_authorization,
-        )?;
+        let (permit, attachment_grant) =
+            if let Some(attachment) = batch.source_override.as_ref() {
+                let (permit, grant) = self.mint_attachment_effect(
+                    &request, &worker, attachment, boundary,
+                )?;
+                (permit, Some(grant))
+            } else {
+                (
+                    self.workers.permits.begin(
+                        &request.tenant_id,
+                        &request.context_id,
+                        Arc::clone(&worker.invalid),
+                        boundary,
+                        Instant::now(),
+                        native_authorization,
+                    )?,
+                    None,
+                )
+            };
         if let Some((attestation, authorization_hash)) =
             native_running.zip(authorization_hash)
         {
@@ -1686,6 +1699,7 @@ impl GolService {
             receipts,
             allowed_reads,
             native_authorization: None,
+            attachment_grant,
         })
     }
 
@@ -1822,12 +1836,12 @@ impl GolService {
         let mut root_indices = Vec::with_capacity(effects.len());
         let transfer_source = source_override.as_ref().map_or(
             worker.admission.input.source_object_id.as_ref(),
-            |dependent| dependent.instance_id.as_str(),
+            |dependent| dependent.dependency.instance_id.as_str(),
         );
         let transfer_revision = source_override
             .as_ref()
             .map_or(worker.admission.input.revision.as_ref(), |dependent| {
-                dependent.revision.as_str()
+                dependent.dependency.revision.as_str()
             });
         let mut source_digest = None;
         let mut outcome = worker.admission.context.current_label()?;
@@ -2268,15 +2282,12 @@ impl GolService {
             .await?;
         }
         if let [effect] = effects &&
-            let Some(requested) = &effect.mail_attachment
+            let Some(requested) = &effect.mail_attachment &&
+            let Some(source) = source_override.as_ref()
         {
             *phase = "mail_attachment_bytes";
-            self.verify_mail_attachment_bytes(
-                requested,
-                actor,
-                transfer_revision,
-            )
-            .await?;
+            self.verify_mail_attachment_bytes(requested, actor, source)
+                .await?;
         }
         *phase = "read_provenance";
         let flow = worker.admission.context.current_label()?;
@@ -2368,7 +2379,7 @@ impl GolService {
         let source_revision =
             batch.source_override.as_ref().map_or(
                 worker.admission.input.revision.as_ref(),
-                |dependent| dependent.revision.as_str(),
+                |dependent| dependent.dependency.revision.as_str(),
             );
         let prepared = snapshot::Snapshot::prepare_data(
             snapshot::SnapshotRequest {
@@ -3291,6 +3302,46 @@ mod tests {
         let domain = b"galadril.gol.handoff-issuer.v1";
         assert!(verify_channel_key(&issuer, &"5b".repeat(32), domain));
         assert!(!verify_channel_key(&issuer, &"17".repeat(32), domain));
+    }
+
+    #[test]
+    fn scribe_attachment_receiver_key_must_be_disjoint_from_other_gol_keys()
+    -> Result<()> {
+        use super::super::{select_scribe_attachment_key, to_channel_key};
+
+        let worker = [1; 32];
+        let signer = [2; 32];
+        let issuer = to_channel_key([3; 32]);
+        for shared in [worker, signer, [3; 32]] {
+            assert!(
+                select_scribe_attachment_key(
+                    shared,
+                    Some(&worker),
+                    Some(&signer),
+                    Some(&issuer)
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            select_scribe_attachment_key(
+                [4; 32],
+                None,
+                Some(&signer),
+                Some(&issuer)
+            )
+            .is_err()
+        );
+        let receiver = select_scribe_attachment_key(
+            [4; 32],
+            Some(&worker),
+            Some(&signer),
+            Some(&issuer),
+        )?;
+        let domain = b"galadril.gol.scribe-attachment-receiver.v1";
+        assert!(verify_channel_key(&receiver, &"04".repeat(32), domain));
+        assert!(!verify_channel_key(&receiver, &"01".repeat(32), domain));
+        Ok(())
     }
 
     #[test]

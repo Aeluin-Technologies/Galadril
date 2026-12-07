@@ -914,3 +914,72 @@ fn native_baseline_preserves_context_under_an_isolated_exact_binding()
     );
     Ok(())
 }
+
+#[test]
+fn attachment_grant_authenticates_the_exact_receiver_input_and_audience()
+-> Result<()> {
+    use receipts::{AttachmentClaim, AttachmentGrant};
+
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let claim = AttachmentClaim {
+        tenant_id: "tenant_a".into(),
+        source_key: "tenant_a/raw/email/immutable-attachment".into(),
+        sha256: "f".repeat(64),
+        mime: "application/pdf".into(),
+        request_id: "1234567890abcdef1234567890abcdef".into(),
+        deadline_ms: 1796653318000,
+    };
+    let permit = Uuid::from_u128(42);
+    let command = Uuid::from_u128(43);
+    let token = signer.issue_attachment_grant(&AttachmentGrant::new(
+        permit,
+        command,
+        claim.clone(),
+    ))?;
+    assert_eq!(signer.verify_attachment_grant(&token, &claim)?, permit);
+    for changed in [
+        AttachmentClaim {
+            tenant_id: "tenant_b".into(),
+            ..claim.clone()
+        },
+        AttachmentClaim {
+            source_key: "tenant_a/raw/email/other".into(),
+            ..claim.clone()
+        },
+        AttachmentClaim {
+            sha256: "a".repeat(64),
+            ..claim.clone()
+        },
+        AttachmentClaim {
+            mime: "image/jpeg".into(),
+            ..claim.clone()
+        },
+        AttachmentClaim {
+            request_id: "2234567890abcdef1234567890abcdef".into(),
+            ..claim.clone()
+        },
+        AttachmentClaim {
+            deadline_ms: claim.deadline_ms + 1,
+            ..claim.clone()
+        },
+    ] {
+        assert!(signer.verify_attachment_grant(&token, &changed).is_err());
+    }
+    assert!(
+        ReceiptSigner::new(&[18; 32])?
+            .verify_attachment_grant(&token, &claim)
+            .is_err()
+    );
+    assert!(
+        signer
+            .verify_lineage(
+                &token,
+                &claim.tenant_id,
+                &claim.source_key,
+                "pipeline",
+                "revision"
+            )
+            .is_err()
+    );
+    Ok(())
+}

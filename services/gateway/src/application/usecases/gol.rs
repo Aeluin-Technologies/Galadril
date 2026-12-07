@@ -117,6 +117,7 @@ struct Backend {
     raw_bucket: String,
     worker_key: Option<ring::hmac::Key>,
     handoff_issuer_key: Option<ring::hmac::Key>,
+    attachment_receiver_key: Option<ring::hmac::Key>,
     signer: Option<receipts::ReceiptSigner>,
     provider: spicedb::SpiceDb,
     stores: RwLock<BTreeMap<String, BTreeMap<String, RemoteStore>>>,
@@ -201,6 +202,11 @@ impl GolService {
                     worker_key.as_ref(),
                     signing_key.as_ref(),
                 )?;
+                let attachment_receiver_key = scribe_attachment_receiver_key(
+                    worker_key.as_ref(),
+                    signing_key.as_ref(),
+                    handoff_issuer_key.as_ref(),
+                )?;
                 Some(Backend {
                     authority,
                     profile,
@@ -209,6 +215,7 @@ impl GolService {
                     raw_bucket: storage.bucket.clone(),
                     worker_key: worker_key.map(to_channel_key),
                     handoff_issuer_key,
+                    attachment_receiver_key,
                     signer: signing_key
                         .map(|key| receipts::ReceiptSigner::new(&key))
                         .transpose()?,
@@ -787,35 +794,14 @@ fn handoff_issuer_key(
     worker: Option<&[u8; 32]>,
     signer: Option<&[u8; 32]>,
 ) -> Result<Option<ring::hmac::Key>> {
-    let Some(path) = std::env::var_os("GOL_HANDOFF_AUTHORITY_KEY_PATH") else {
+    let Some(bytes) = optional_channel_key(
+        "GOL_HANDOFF_AUTHORITY_KEY_PATH",
+        Path::new("/run/gol-handoff-secrets/issuer-key"),
+    )?
+    else {
         return Ok(None);
     };
-    let approved = Path::new("/run/gol-handoff-secrets/issuer-key");
-    ensure!(
-        path == approved.as_os_str() &&
-            metadata(approved).is_ok_and(|file| file.is_file()),
-        "GOL handoff issuer credential unavailable"
-    );
 
-    let mut file = File::open(approved)
-        .context("GOL handoff issuer credential unavailable")?;
-    let metadata = file
-        .metadata()
-        .context("GOL handoff issuer credential unavailable")?;
-    ensure!(
-        metadata.is_file() && metadata.len() == 32,
-        "GOL handoff issuer credential unavailable"
-    );
-    let mut bytes = [0; 32];
-    file.read_exact(&mut bytes)
-        .context("GOL handoff issuer credential unavailable")?;
-    let mut overflow = [0; 1];
-    ensure!(
-        file.read(&mut overflow)
-            .context("GOL handoff issuer credential unavailable")? ==
-            0,
-        "GOL handoff issuer credential exceeds its byte budget"
-    );
     ensure!(
         worker.is_some_and(|worker| worker != &bytes) &&
             signer.is_some_and(|signer| signer != &bytes),
@@ -823,4 +809,77 @@ fn handoff_issuer_key(
     );
 
     Ok(Some(to_channel_key(bytes)))
+}
+
+/// A key unique to the Scribe attachment receiver; absent means disabled.
+fn scribe_attachment_receiver_key(
+    worker: Option<&[u8; 32]>,
+    signer: Option<&[u8; 32]>,
+    issuer: Option<&ring::hmac::Key>,
+) -> Result<Option<ring::hmac::Key>> {
+    let Some(bytes) = optional_channel_key(
+        "GOL_SCRIBE_ATTACHMENT_KEY_PATH",
+        Path::new("/run/gol-scribe-attachment-secrets/receiver-key"),
+    )?
+    else {
+        return Ok(None);
+    };
+    select_scribe_attachment_key(bytes, worker, signer, issuer).map(Some)
+}
+
+fn select_scribe_attachment_key(
+    bytes: [u8; 32],
+    worker: Option<&[u8; 32]>,
+    signer: Option<&[u8; 32]>,
+    issuer: Option<&ring::hmac::Key>,
+) -> Result<ring::hmac::Key> {
+    let key = to_channel_key(bytes);
+    let challenge = b"galadril.gol.independent-channel.v1";
+    let tag = ring::hmac::sign(&key, challenge);
+    ensure!(
+        worker.is_some_and(|worker| worker != &bytes) &&
+            signer.is_some_and(|signer| signer != &bytes) &&
+            issuer.is_none_or(|issuer| ring::hmac::verify(
+                issuer,
+                challenge,
+                tag.as_ref()
+            )
+            .is_err()),
+        "GOL Scribe attachment receiver requires independent deployment authority"
+    );
+    Ok(key)
+}
+
+fn optional_channel_key(
+    name: &str,
+    approved: &Path,
+) -> Result<Option<[u8; 32]>> {
+    let Some(path) = std::env::var_os(name) else {
+        return Ok(None);
+    };
+    ensure!(
+        path == approved.as_os_str() &&
+            metadata(approved).is_ok_and(|file| file.is_file()),
+        "GOL channel credential unavailable"
+    );
+    let mut file =
+        File::open(approved).context("GOL channel credential unavailable")?;
+    let metadata = file
+        .metadata()
+        .context("GOL channel credential unavailable")?;
+    ensure!(
+        metadata.is_file() && metadata.len() == 32,
+        "GOL channel credential unavailable"
+    );
+    let mut bytes = [0; 32];
+    file.read_exact(&mut bytes)
+        .context("GOL channel credential unavailable")?;
+    let mut overflow = [0; 1];
+    ensure!(
+        file.read(&mut overflow)
+            .context("GOL channel credential unavailable")? ==
+            0,
+        "GOL channel credential exceeds its byte budget"
+    );
+    Ok(Some(bytes))
 }

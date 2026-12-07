@@ -8,7 +8,9 @@ use galadril_ontology::authorization::Operation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::receipts::{CommandHandoff, CommandInputDigest, NativeCapability};
+use super::receipts::{
+    AttachmentClaim, CommandHandoff, CommandInputDigest, NativeCapability,
+};
 
 /// Payload-free errors prevent disclosure of private dependency metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +225,55 @@ pub(super) struct MailAttachmentRequest {
     pub index: usize,
     pub source_key: String,
     pub sha256: String,
+    pub receiver: Option<AttachmentCall>,
+}
+
+/// The exact one-use transport correlation supplied at effect admission.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AttachmentCall {
+    pub request_id: String,
+    pub deadline_ms: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AttachmentReceiverAction {
+    Consume,
+    Finish,
+}
+
+/// Only the dedicated Scribe authentication path may decode this request.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AttachmentReceiverRequest {
+    pub action: AttachmentReceiverAction,
+    pub grant: String,
+    pub tenant_id: String,
+    pub source_key: String,
+    pub sha256: String,
+    pub mime: String,
+    pub request_id: String,
+    pub deadline_ms: i64,
+}
+
+impl AttachmentReceiverRequest {
+    pub(super) fn into_claim(
+        self,
+    ) -> (AttachmentReceiverAction, String, AttachmentClaim) {
+        (
+            self.action,
+            self.grant,
+            AttachmentClaim {
+                tenant_id: self.tenant_id,
+                source_key: self.source_key,
+                sha256: self.sha256,
+                mime: self.mime,
+                request_id: self.request_id,
+                deadline_ms: self.deadline_ms,
+            },
+        )
+    }
 }
 
 impl MailAttachmentRequest {
@@ -505,6 +556,8 @@ pub(crate) struct EffectResponse {
     pub allowed_reads: Option<Vec<bool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_authorization: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_grant: Option<String>,
 }
 
 #[cfg(test)]

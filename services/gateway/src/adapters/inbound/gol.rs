@@ -13,10 +13,13 @@ use axum::response::{IntoResponse, Response};
 use galadril_telemetry::contract::{ErrorCode, emit_gol_worker_failed};
 use uuid::Uuid;
 pub(crate) use wire::enforce_content_length;
+pub(crate) const ATTACHMENT_RECEIVER_PATH: &str =
+    wire::ATTACHMENT_RECEIVER_PATH;
 
 use crate::adapters::inbound::graphql::server::GatewayServices;
 use crate::application::usecases::gol::runtime::{
-    EffectAuthority, EffectRequest, RuntimeError, RuntimeOpenRequest,
+    AttachmentReceiverRequest, EffectAuthority, EffectRequest, RuntimeError,
+    RuntimeOpenRequest,
 };
 
 /// Authenticates normal opens and explicit re-admission from signed lineage.
@@ -107,6 +110,32 @@ pub async fn effect(
             tracing::Span::current().record("otel.status_code", "ERROR");
             failure(error)
         },
+    }
+}
+
+/// Scribe claims and settles one signed, still-held attachment transfer.
+#[tracing::instrument(name = "gol.http.attachment_receiver", skip_all)]
+pub async fn attachment_receiver(
+    Extension(services): Extension<Arc<GatewayServices>>,
+    request: Request<Body>,
+) -> Response {
+    let request = match wire::decode_attachment_receiver::<
+        AttachmentReceiverRequest,
+    >(request, |key| {
+        services.gol.verify_attachment_receiver_key(key)
+    })
+    .await
+    {
+        Ok(request) => request,
+        Err(error) => return error.into_response(),
+    };
+    match services.gol.attachment_receiver(request) {
+        Ok(()) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({"allowed": true})),
+        )
+            .into_response(),
+        Err(error) => failure(error),
     }
 }
 

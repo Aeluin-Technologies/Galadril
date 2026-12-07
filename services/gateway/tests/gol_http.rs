@@ -232,3 +232,39 @@ async fn content_type_is_checked_before_the_worker_body_is_polled()
     assert_eq!(polls.load(Ordering::Relaxed), 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn attachment_receiver_never_accepts_the_worker_header()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dedicated = "b".repeat(64);
+    let sender = "a".repeat(64);
+    for (header_name, key, accepted) in [
+        ("x-galadril-gol-worker-key", &dedicated, false),
+        ("x-galadril-gol-handoff-key", &dedicated, false),
+        ("x-galadril-scribe-attachment-key", &sender, false),
+        ("x-galadril-scribe-attachment-key", &dedicated, true),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .header(header_name, key)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{\"value\":\"accepted\"}"))?;
+        let result =
+            wire::decode_attachment_receiver::<Input>(request, |value| {
+                value == dedicated
+            })
+            .await;
+        assert_eq!(result.is_ok(), accepted);
+    }
+    let request = Request::builder()
+        .method("POST")
+        .header("x-galadril-scribe-attachment-key", &dedicated)
+        .header("x-galadril-scribe-attachment-key", &dedicated)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("malformed"))?;
+    assert!(matches!(
+        wire::decode_attachment_receiver::<Input>(request, |_| true).await,
+        Err(wire::DecodeFailure::Forbidden)
+    ));
+    Ok(())
+}

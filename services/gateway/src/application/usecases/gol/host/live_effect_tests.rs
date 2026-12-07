@@ -388,6 +388,7 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
             raw_bucket: BUCKET.into(),
             worker_key: None,
             handoff_issuer_key: None,
+            attachment_receiver_key: None,
             signer: Some(ReceiptSigner::new(&KEY)?),
             stores: RwLock::new(BTreeMap::new()),
         }),
@@ -632,6 +633,9 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
             raw_bucket: BUCKET.into(),
             worker_key: None,
             handoff_issuer_key: None,
+            attachment_receiver_key: Some(super::super::to_channel_key(
+                [43; 32],
+            )),
             signer: Some(ReceiptSigner::new(&KEY)?),
             stores: RwLock::new(BTreeMap::new()),
         }),
@@ -807,14 +811,56 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
             .iter()
             .any(|entry| entry.instance_id == format!("raw:{attachment}"))
     );
-    let permit = service.workers.permits.begin(
-        TENANT,
-        CONTEXT,
-        Arc::clone(&worker.invalid),
-        boundary,
-        Instant::now(),
-        None,
-    )?;
+    assert!(!service.verify_attachment_receiver_key(&"2a".repeat(32)));
+    assert!(service.verify_attachment_receiver_key(&"2b".repeat(32)));
+    let deadline = chrono::Utc::now().timestamp_millis() + 15_000;
+    let request_id = Uuid::from_u128(42).simple().to_string();
+    let begin = serde_json::from_value::<BeginEffects>(json!({
+        "tenantId": TENANT, "pipelineId": PIPELINE, "pipelineRevisionId": REVISION,
+        "blockId": BLOCK, "sourceObjectId": original_source, "admission": admission,
+        "contextId": CONTEXT, "generationId": publication.generation,
+        "effects": [{"operation": "transfer", "target": target,
+            "destination": "llm", "purpose": "extraction",
+            "mailAttachment": {"index": 0, "sourceKey": attachment, "sha256": digest,
+                "receiver": {"requestId": request_id, "deadlineMs": deadline}}}]
+    }))?;
+    let authorized = batch
+        .source_override
+        .as_ref()
+        .context("missing authorized input")?;
+    let (permit, grant) = service
+        .mint_attachment_effect(&begin, &worker, authorized, boundary)?;
+    let receiver = |action: &str, tenant: &str, sha256: &str| {
+        serde_json::from_value(json!({
+            "action": action, "grant": grant, "tenantId": tenant, "sourceKey": attachment,
+            "sha256": sha256, "mime": "text/plain", "requestId": request_id,
+            "deadlineMs": deadline
+        }))
+    };
+    assert!(
+        service
+            .attachment_receiver(receiver("consume", "other_tenant", &digest)?)
+            .is_err()
+    );
+    assert!(
+        service
+            .attachment_receiver(receiver("consume", TENANT, &"0".repeat(64))?)
+            .is_err()
+    );
+    service.attachment_receiver(receiver("consume", TENANT, &digest)?)?;
+    assert!(
+        service
+            .attachment_receiver(receiver("consume", TENANT, &digest)?)
+            .is_err()
+    );
+    assert!(
+        service
+            .workers
+            .permits
+            .complete(&permit, TENANT, CONTEXT, false, Instant::now())?
+            .is_none()
+    );
+    assert!(worker.gate.try_lock().is_err());
     let body = storage
         .client
         .get_object()
@@ -827,6 +873,7 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
         .await?
         .into_bytes();
     assert_eq!(format!("{:x}", Sha256::digest(&body)), digest);
+    service.attachment_receiver(receiver("finish", TENANT, &digest)?)?;
     assert!(
         service
             .workers

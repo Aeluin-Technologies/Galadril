@@ -528,6 +528,74 @@ pub(super) struct NativeAuthorization<Dependencies = BTreeSet<Dependency>> {
     pub dependencies: Dependencies,
 }
 
+pub(super) const MAX_ATTACHMENT_GRANT_BYTES: usize = 4096;
+
+/// The exact input received by the independently authenticated Scribe host.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AttachmentClaim {
+    pub tenant_id: String,
+    pub source_key: String,
+    pub sha256: String,
+    pub mime: String,
+    pub request_id: String,
+    pub deadline_ms: i64,
+}
+
+impl AttachmentClaim {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=128).contains(&self.tenant_id.len()) &&
+                self.source_key.len() <= 1024 &&
+                self.source_key
+                    .starts_with(&format!("{}/raw/email/", self.tenant_id)) &&
+                self.sha256.len() == 64 &&
+                self.sha256
+                    .bytes()
+                    .all(|byte| canonical_nibble(byte).is_some()) &&
+                (1..=128).contains(&self.mime.len()) &&
+                self.mime.bytes().all(|byte| byte.is_ascii_graphic()) &&
+                valid_attachment_request_id(&self.request_id) &&
+                (1_000_000_000_000..=9_999_999_999_999)
+                    .contains(&self.deadline_ms),
+            "GOL attachment claim unavailable"
+        );
+        Ok(())
+    }
+}
+
+pub(super) fn valid_attachment_request_id(request: &str) -> bool {
+    request.len() == 32 &&
+        request.bytes().all(|byte| canonical_nibble(byte).is_some()) &&
+        Uuid::parse_str(request).is_ok_and(|id| !id.is_nil())
+}
+
+/// Issuance binds the permit and authenticated command as well as receiver
+/// input.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AttachmentGrant {
+    version: u8,
+    permit_id: Uuid,
+    command_id: Uuid,
+    claim: AttachmentClaim,
+}
+
+impl AttachmentGrant {
+    pub fn new(
+        permit_id: Uuid,
+        command_id: Uuid,
+        claim: AttachmentClaim,
+    ) -> Self {
+        Self {
+            version: 1,
+            permit_id,
+            command_id,
+            claim,
+        }
+    }
+}
+
 pub(super) struct ReceiptSigner {
     key: hmac::Key,
 }
@@ -678,6 +746,55 @@ impl ReceiptSigner {
 
     fn native_authorization_key(&self) -> hmac::Key {
         let domain = hmac::sign(&self.key, b"galadril.gol.native-auth.v1");
+        hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref())
+    }
+
+    /// Signs an attachment claim for the Scribe receiver audience only.
+    pub fn issue_attachment_grant(
+        &self,
+        grant: &AttachmentGrant,
+    ) -> Result<String> {
+        grant.claim.validate()?;
+        ensure!(
+            !grant.permit_id.is_nil() && !grant.command_id.is_nil(),
+            "GOL attachment grant unavailable"
+        );
+        let token = sign(&self.attachment_grant_key(), grant)?;
+        ensure!(
+            token.len() <= MAX_ATTACHMENT_GRANT_BYTES,
+            "GOL attachment grant unavailable"
+        );
+        Ok(token)
+    }
+
+    /// Validates receiver data before consulting the live one-use permit.
+    pub fn verify_attachment_grant(
+        &self,
+        token: &str,
+        claim: &AttachmentClaim,
+    ) -> Result<Uuid> {
+        ensure!(
+            token.len() <= MAX_ATTACHMENT_GRANT_BYTES,
+            "GOL attachment grant unavailable"
+        );
+        claim.validate()?;
+        let grant: AttachmentGrant = serde_json::from_slice(&authenticate(
+            &self.attachment_grant_key(),
+            token,
+        )?)?;
+        ensure!(
+            grant.version == 1 &&
+                grant.claim == *claim &&
+                !grant.permit_id.is_nil() &&
+                !grant.command_id.is_nil(),
+            "GOL attachment grant unavailable"
+        );
+        Ok(grant.permit_id)
+    }
+
+    fn attachment_grant_key(&self) -> hmac::Key {
+        let domain =
+            hmac::sign(&self.key, b"galadril.gol.scribe-attachment.v1");
         hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref())
     }
 

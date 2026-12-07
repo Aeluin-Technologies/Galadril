@@ -136,6 +136,10 @@ pub fn create_router(
             post(crate::adapters::inbound::gol::effect),
         )
         .route(
+            crate::adapters::inbound::gol::ATTACHMENT_RECEIVER_PATH,
+            post(crate::adapters::inbound::gol::attachment_receiver),
+        )
+        .route(
             "/internal/chat/tools",
             post(crate::adapters::inbound::chat_tools::invoke),
         )

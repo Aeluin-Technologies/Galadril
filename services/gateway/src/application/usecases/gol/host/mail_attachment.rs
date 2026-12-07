@@ -1,20 +1,36 @@
 //! Bind a secondary mail source to the exact admitted trigger before transfer.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::super::runtime::MailAttachmentRequest;
+use super::super::effect_scope::{AttachmentWindow, ReceiverAction};
+use super::super::receipts::{
+    AttachmentClaim, AttachmentGrant, valid_attachment_request_id,
+};
+use super::super::runtime::{
+    AttachmentReceiverAction, AttachmentReceiverRequest, BeginEffects,
+    MailAttachmentRequest,
+};
 use super::{
     Dependency, DependencyAuthority, EffectBatch, GolService,
-    MAX_DEPENDENCIES, Operation, Permission, RuntimeError, ingress_floor,
+    MAX_DEPENDENCIES, Operation, Permission, RuntimeError, Worker,
+    ingress_floor, verify_channel_key, worker_runtime_failure,
 };
 
 const MAX_TRIGGER_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES: usize = 12 * 1024 * 1024;
+
+const RECEIVER_WINDOW_MS: i64 = 20_000;
+
+pub(super) struct AttachmentSource {
+    pub dependency: Dependency,
+    pub mime: String,
+}
 
 #[derive(Deserialize)]
 struct MessageEnvelope {
@@ -125,7 +141,7 @@ impl GolService {
         &self,
         requested: &MailAttachmentRequest,
         batch: &mut EffectBatch<'_>,
-    ) -> Result<Dependency> {
+    ) -> Result<AttachmentSource> {
         let backend = self.backend()?;
         let worker = batch.worker;
         ensure!(
@@ -154,7 +170,7 @@ impl GolService {
             RuntimeError::Denied
         );
 
-        let revision = tokio::time::timeout(Duration::from_secs(8), async {
+        let source = tokio::time::timeout(Duration::from_secs(8), async {
             let trigger = backend
                 .client
                 .get_object()
@@ -226,11 +242,12 @@ impl GolService {
                 .context(RuntimeError::Denied)?
                 .to_owned();
 
-            Ok::<_, anyhow::Error>(revision)
+            Ok::<_, anyhow::Error>((revision, selected.content_type))
         })
         .await
         .map_err(|_| RuntimeError::Unavailable)??;
 
+        let (revision, mime) = source;
         let dependency = Dependency {
             ontology: String::new(),
             target: String::new(),
@@ -268,7 +285,7 @@ impl GolService {
         )
         .await?;
         batch.rechecked = retained;
-        Ok(dependency)
+        Ok(AttachmentSource { dependency, mime })
     }
 
     /// Verifies actual bytes only after both pinned and current transfer
@@ -277,7 +294,7 @@ impl GolService {
         &self,
         requested: &MailAttachmentRequest,
         actor: &super::Actor,
-        revision: &str,
+        source: &AttachmentSource,
     ) -> Result<()> {
         let backend = self.backend()?;
         tokio::time::timeout(Duration::from_secs(8), async {
@@ -286,7 +303,7 @@ impl GolService {
                 .get_object()
                 .bucket(&backend.raw_bucket)
                 .key(&requested.source_key)
-                .if_match(revision)
+                .if_match(&source.dependency.revision)
                 .send()
                 .await
                 .map_err(|_| RuntimeError::Denied)?;
@@ -296,7 +313,11 @@ impl GolService {
                 &actor.subject_id,
                 &requested.source_key,
             )?;
-            ensure!(object.e_tag() == Some(revision), RuntimeError::Denied);
+            ensure!(
+                object.e_tag() == Some(source.dependency.revision.as_str()) &&
+                    object.content_type() == Some(source.mime.as_str()),
+                RuntimeError::Denied
+            );
             let mut reader = object.body;
             let mut digest = Sha256::new();
             let mut length: usize = 0;
@@ -317,6 +338,165 @@ impl GolService {
         .await
         .map_err(|_| RuntimeError::Unavailable)?
     }
+
+    /// This channel does not accept common worker or ingress credentials.
+    pub(crate) fn verify_attachment_receiver_key(
+        &self,
+        encoded: &str,
+    ) -> bool {
+        self.backend
+            .as_ref()
+            .and_then(|backend| backend.attachment_receiver_key.as_ref())
+            .is_some_and(|key| {
+                verify_channel_key(
+                    key,
+                    encoded,
+                    b"galadril.gol.scribe-attachment-receiver.v1",
+                )
+            })
+    }
+
+    /// Handles the authoritative receiver phase before it starts processing
+    /// and after actual joined completion. The signed grant names the live
+    /// permit.
+    pub(crate) fn attachment_receiver(
+        &self,
+        request: AttachmentReceiverRequest,
+    ) -> Result<(), RuntimeError> {
+        let verify = || -> Result<()> {
+            let backend = self.backend()?;
+            ensure!(
+                backend.attachment_receiver_key.is_some(),
+                RuntimeError::Denied
+            );
+            let (action, grant, claim) = request.into_claim();
+            ensure!(
+                claim.deadline_ms > chrono::Utc::now().timestamp_millis(),
+                RuntimeError::Denied
+            );
+            let id = backend
+                .signer
+                .as_ref()
+                .context(RuntimeError::Denied)?
+                .verify_attachment_grant(&grant, &claim)?;
+            let action = match action {
+                AttachmentReceiverAction::Consume => ReceiverAction::Consume,
+                AttachmentReceiverAction::Finish => ReceiverAction::Finish,
+            };
+            ensure!(
+                self.workers.permits.attachment_receiver(
+                    id,
+                    action,
+                    Instant::now()
+                )?,
+                RuntimeError::Denied
+            );
+            Ok(())
+        };
+        verify().map_err(|error| worker_runtime_failure(&error))
+    }
+
+    pub(super) fn validate_attachment_receiver(
+        &self,
+        request: &BeginEffects,
+    ) -> Result<()> {
+        if let [effect] = request.effects.as_slice() &&
+            let Some(attachment) = &effect.mail_attachment
+        {
+            let backend = self.backend()?;
+            ensure!(
+                backend.attachment_receiver_key.is_some() &&
+                    backend.signer.is_some(),
+                RuntimeError::Denied
+            );
+            let receiver =
+                attachment.receiver.as_ref().context(RuntimeError::Denied)?;
+            ensure!(
+                valid_attachment_request_id(&receiver.request_id),
+                RuntimeError::Denied
+            );
+            attachment_deadline(receiver.deadline_ms)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn mint_attachment_effect(
+        &self,
+        request: &BeginEffects,
+        worker: &Worker,
+        authorized: &AttachmentSource,
+        boundary: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<(String, String)> {
+        let backend = self.backend()?;
+        ensure!(
+            backend.attachment_receiver_key.is_some(),
+            RuntimeError::Denied
+        );
+        let [effect] = request.effects.as_slice() else {
+            anyhow::bail!(RuntimeError::Denied);
+        };
+        let requested = effect
+            .mail_attachment
+            .as_ref()
+            .context(RuntimeError::Denied)?;
+        let receiver =
+            requested.receiver.as_ref().context(RuntimeError::Denied)?;
+        let command = worker
+            .resume
+            .as_ref()
+            .filter(|scope| scope.exact_handoff)
+            .context(RuntimeError::Denied)?;
+        ensure!(
+            worker.admission.actor.tenant.as_ref() == request.tenant_id &&
+                worker.admission.input.source_object_id.as_ref() ==
+                    request.source_object_id &&
+                command.pipeline == request.pipeline_id &&
+                command.revision == request.pipeline_revision_id &&
+                command.block == request.block_id &&
+                authorized.dependency.instance_id.strip_prefix("raw:") ==
+                    Some(requested.source_key.as_str()),
+            RuntimeError::Denied
+        );
+        let signer = backend.signer.as_ref().context(RuntimeError::Denied)?;
+        let window = attachment_deadline(receiver.deadline_ms)?;
+        ensure!(window.deadline < worker.expires, RuntimeError::Denied);
+        let claim = AttachmentClaim {
+            tenant_id: request.tenant_id.clone(),
+            source_key: requested.source_key.clone(),
+            sha256: requested.sha256.clone(),
+            mime: authorized.mime.clone(),
+            request_id: receiver.request_id.clone(),
+            deadline_ms: receiver.deadline_ms,
+        };
+        self.workers.permits.begin_attachment(
+            &request.tenant_id,
+            &request.context_id,
+            Arc::clone(&worker.invalid),
+            boundary,
+            window,
+            |id| {
+                signer.issue_attachment_grant(&AttachmentGrant::new(
+                    id,
+                    command.command_id,
+                    claim,
+                ))
+            },
+        )
+    }
+}
+
+fn attachment_deadline(deadline_ms: i64) -> Result<AttachmentWindow> {
+    let now = Instant::now();
+    let milliseconds =
+        deadline_ms.saturating_sub(chrono::Utc::now().timestamp_millis());
+    ensure!(
+        (1..=RECEIVER_WINDOW_MS).contains(&milliseconds),
+        RuntimeError::Denied
+    );
+    let deadline = now
+        .checked_add(Duration::from_millis(u64::try_from(milliseconds)?))
+        .context(RuntimeError::Denied)?;
+    Ok(AttachmentWindow { now, deadline })
 }
 
 #[cfg(test)]
@@ -349,6 +529,7 @@ mod tests {
             index: 0,
             source_key: attached,
             sha256: digest,
+            receiver: None,
         };
         let body = serde_json::to_vec(&envelope)?;
         assert_eq!(
