@@ -149,6 +149,23 @@ process. The existing Python deployment continues to serve active pipelines
 while the remaining causal and plugin paths and the integrated topologies
 are qualified.
 
+## Authorization outbox relay
+
+PostgreSQL sink transactions also enqueue the relationship changes required by
+SpiceDB. Run the standalone authorization relay alongside native Vision. The
+relay uses the existing versioned leases, retries and idempotent SpiceDB writes.
+
+Start the relay after the existing database provisioner has initialized the
+outbox schema. Pass the operator-owned connector configuration to `--config`.
+Give the relay only the PostgreSQL maintenance credential, the SpiceDB writer
+credential and any broker access its configured dead-letter topic requires.
+Supply these credentials outside the worker configuration. The relay validates
+its maintenance privileges before opening the broker connection.
+
+Build the standalone Linux image with
+`//platform/vision/src/galadril_vision/connectors/authz:relay_amd64` or
+`//platform/vision/src/galadril_vision/connectors/authz:relay_arm64`.
+
 ## Verification
 
 The shared lifecycle tests cover scoped warm reuse, admission saturation,
