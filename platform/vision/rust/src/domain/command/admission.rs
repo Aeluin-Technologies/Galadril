@@ -6,6 +6,10 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub(crate) use super::evidence::valid_admission_handle;
+use super::evidence::{AdmissionHandle, LineageProof};
+use crate::domain::schedule::StepId;
+use crate::execution_policy::ExecutionCommandId;
 use crate::publication::{
     Publication, PublicationCatalog, PublicationId, ResourceClass,
     SourceRoute, StepKind, StepRoute, valid_event_string,
@@ -152,18 +156,18 @@ pub struct PipelineCommand {
 #[serde(deny_unknown_fields)]
 struct WireCommand {
     schema_version: u32,
-    event_id: Uuid,
+    event_id: ExecutionCommandId,
     correlation_id: Uuid,
     causation_id: Option<Uuid>,
     occurred_at: DateTime<Utc>,
     tenant_id: String,
     entity_id: Option<String>,
     pipeline: String,
-    step: String,
+    step: StepId,
     step_type: StepKind,
     resource_class: ResourceClass,
-    admission: Option<String>,
-    lineage: Option<String>,
+    admission: Option<AdmissionHandle>,
+    lineage: Option<LineageProof>,
     #[serde(default)]
     attempt: u32,
     #[serde(default)]
@@ -193,16 +197,9 @@ impl PipelineCommand {
             .map_err(|_| AdmissionError::InvalidCommand)?;
         if wire.schema_version != 1 ||
             identity.tenant_id() != wire.tenant_id ||
-            !valid_event_string(&wire.step) ||
             wire.entity_id
                 .as_deref()
                 .is_some_and(|value| !valid_event_string(value)) ||
-            wire.admission
-                .as_deref()
-                .is_some_and(|value| !valid_admission_handle(value)) ||
-            wire.lineage
-                .as_deref()
-                .is_some_and(|value| !valid_lineage_proof(value)) ||
             i32::try_from(wire.attempt).is_err()
         {
             return Err(AdmissionError::InvalidCommand);
@@ -219,14 +216,14 @@ impl PipelineCommand {
         Self {
             wire: WireCommand {
                 schema_version: 1,
-                event_id: parts.event_id,
+                event_id: parts.event_id.into(),
                 correlation_id: parts.correlation_id,
                 causation_id: Some(parts.causation_id),
                 occurred_at: parts.occurred_at,
                 tenant_id: identity.tenant_id().to_owned(),
                 entity_id: parts.entity_id,
                 pipeline: identity.execution_identity(),
-                step: step.id().to_owned(),
+                step: step.typed_id().clone(),
                 step_type: step.kind(),
                 resource_class: step.kind().resource_class(),
                 admission: parts.admission,
@@ -251,7 +248,7 @@ impl PipelineCommand {
 
     /// Returns the durable command ID used for replay and idempotency.
     pub fn event_id(&self) -> Uuid {
-        self.wire.event_id
+        self.wire.event_id.as_uuid()
     }
 
     /// Returns the observation or timer correlation ID.
@@ -276,7 +273,7 @@ impl PipelineCommand {
 
     /// Returns the published execution step addressed by this command.
     pub fn step_id(&self) -> &str {
-        &self.wire.step
+        self.wire.step.as_str()
     }
 
     /// Returns the declared step kind.
@@ -315,12 +312,12 @@ impl PipelineCommand {
 
     /// Returns an opaque live admission handle, when available.
     pub fn admission(&self) -> Option<&str> {
-        self.wire.admission.as_deref()
+        self.wire.admission.as_ref().map(AdmissionHandle::as_str)
     }
 
     /// Returns the durable handoff proof verified by Gateway on each delivery.
     pub fn lineage(&self) -> Option<&str> {
-        self.wire.lineage.as_deref()
+        self.wire.lineage.as_ref().map(LineageProof::as_str)
     }
 
     /// Installs the fresh Gateway admission returned by proof resumption.
@@ -332,10 +329,8 @@ impl PipelineCommand {
         &mut self,
         admission: String,
     ) -> Result<(), AdmissionError> {
-        if !valid_admission_handle(&admission) {
-            return Err(AdmissionError::InvalidCommand);
-        }
-
+        let admission = AdmissionHandle::try_from(admission)
+            .map_err(|_| AdmissionError::InvalidCommand)?;
         self.wire.admission = Some(admission);
         Ok(())
     }
@@ -346,13 +341,15 @@ impl PipelineCommand {
     ///
     /// Rejects empty or overlong proofs.
     pub fn release(&mut self, lineage: String) -> Result<(), AdmissionError> {
-        if !valid_lineage_proof(&lineage) {
-            return Err(AdmissionError::InvalidCommand);
-        }
+        let lineage = LineageProof::try_from(lineage)
+            .map_err(|_| AdmissionError::InvalidCommand)?;
+        self.release_with_proof(lineage);
+        Ok(())
+    }
 
+    pub(crate) fn release_with_proof(&mut self, lineage: LineageProof) {
         self.wire.admission = None;
         self.wire.lineage = Some(lineage);
-        Ok(())
     }
 }
 
@@ -362,21 +359,9 @@ pub(crate) struct CommandParts {
     pub causation_id: Uuid,
     pub occurred_at: DateTime<Utc>,
     pub entity_id: Option<String>,
-    pub admission: Option<String>,
+    pub admission: Option<AdmissionHandle>,
     pub payload: Map<String, Value>,
     pub attributes: Map<String, Value>,
-}
-
-pub(crate) fn valid_admission_handle(value: &str) -> bool {
-    !value.is_empty() &&
-        value.len() <= 4096 &&
-        !value.chars().any(|character| {
-            character.is_whitespace() || character.is_control()
-        })
-}
-
-fn valid_lineage_proof(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 65_536
 }
 
 /// A command matched to a trusted route before live GOL authorization.

@@ -11,8 +11,10 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::domain::schedule::{ScheduledInstant, StepId, TargetId};
+use crate::execution_policy::ExecutionCommandId;
 use crate::gol::source_object_id;
-use crate::publication::{PublicationId, valid_event_string};
+use crate::publication::PublicationId;
 use crate::schedule::{
     ScheduleError, ScheduledAdmissionProvider, ScheduledAuthorization,
     ScheduledOccurrence, occurrence_ids,
@@ -28,7 +30,7 @@ use crate::schedule::{
 /// replay. Unattended issuance requires a separately revocable Gateway grant
 /// bound to the actor, immutable source, publication, targets and replay slot.
 pub struct ScheduledProofFile {
-    proofs: HashMap<Uuid, ExactProof>,
+    proofs: HashMap<ExecutionCommandId, ExactProof>,
 }
 
 impl ScheduledProofFile {
@@ -97,15 +99,15 @@ impl ScheduledProofFile {
     fn find(
         &self,
         identity: &PublicationId,
-        step: &str,
-        target: Option<&str>,
-        scheduled_for: DateTime<Utc>,
-        command_id: Uuid,
+        step: &StepId,
+        target: Option<&TargetId>,
+        scheduled_for: ScheduledInstant,
+        command_id: ExecutionCommandId,
     ) -> Option<&ScheduledAuthorization> {
         let proof = self.proofs.get(&command_id)?;
         if &proof.identity != identity ||
-            proof.step != step ||
-            proof.target.as_deref() != target ||
+            &proof.step != step ||
+            proof.target.as_ref() != target ||
             proof.scheduled_for != scheduled_for
         {
             return None;
@@ -122,18 +124,10 @@ impl ScheduledAdmissionProvider for ScheduledProofFile {
     ) -> impl Future<
         Output = Result<Option<ScheduledAuthorization>, ScheduleError>,
     > + Send {
+        let (step, target, instant, command) = occurrence.exact_coordinates();
         let selected = self
-            .find(
-                occurrence.publication(),
-                occurrence.step(),
-                occurrence.target(),
-                occurrence.scheduled_for(),
-                occurrence.event_id(),
-            )
-            .map(|proof| ScheduledAuthorization {
-                storage_uri: proof.storage_uri.clone(),
-                lineage: proof.lineage.clone(),
-            });
+            .find(occurrence.publication(), step, target, instant, command)
+            .cloned();
         ready(
             selected
                 .map(Some)
@@ -164,9 +158,9 @@ struct ProofEntry {
 
 struct ExactProof {
     identity: PublicationId,
-    step: String,
-    target: Option<String>,
-    scheduled_for: DateTime<Utc>,
+    step: StepId,
+    target: Option<TargetId>,
+    scheduled_for: ScheduledInstant,
     authorization: ScheduledAuthorization,
 }
 
@@ -174,26 +168,27 @@ impl ProofEntry {
     fn validate(
         self,
         raw_bucket: &str,
-    ) -> Result<(Uuid, ExactProof), ScheduleError> {
+    ) -> Result<(ExecutionCommandId, ExactProof), ScheduleError> {
         let identity = PublicationId::new(
             &self.tenant_id,
             &self.pipeline_id,
             &self.revision_id,
         )
         .map_err(|_| ScheduleError::ProofFile)?;
-        if !valid_event_string(&self.step) ||
-            self.scheduled_for.timestamp_subsec_nanos() != 0 ||
-            self.target.as_deref().is_some_and(|target| {
-                target == "-" || !valid_event_string(target)
-            })
-        {
-            return Err(ScheduleError::ProofFile);
-        }
+        let step = StepId::try_from(self.step)
+            .map_err(|_| ScheduleError::ProofFile)?;
+        let target = self
+            .target
+            .map(TargetId::parse)
+            .transpose()
+            .map_err(|_| ScheduleError::ProofFile)?;
+        let scheduled_for = ScheduledInstant::parse(self.scheduled_for)
+            .map_err(|_| ScheduleError::ProofFile)?;
         let (_, expected_id) = occurrence_ids(
             &identity,
-            &self.step,
-            self.target.as_deref(),
-            self.scheduled_for,
+            step.as_str(),
+            target.as_ref().map(TargetId::as_str),
+            scheduled_for.utc(),
         );
         let bucket = self
             .storage_uri
@@ -210,13 +205,13 @@ impl ProofEntry {
                 .map_err(|_| ScheduleError::ProofFile)?;
         let proof = ExactProof {
             identity,
-            step: self.step,
-            target: self.target,
-            scheduled_for: self.scheduled_for,
+            step,
+            target,
+            scheduled_for,
             authorization,
         };
 
-        Ok((expected_id, proof))
+        Ok((expected_id.into(), proof))
     }
 }
 

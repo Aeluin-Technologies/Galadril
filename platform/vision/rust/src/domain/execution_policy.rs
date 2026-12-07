@@ -59,7 +59,17 @@ impl FailureDisposition {
 }
 
 /// Stable identity of an execution command, independent of its retry attempt.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(transparent)]
 pub struct ExecutionCommandId(uuid::Uuid);
 
 impl From<uuid::Uuid> for ExecutionCommandId {

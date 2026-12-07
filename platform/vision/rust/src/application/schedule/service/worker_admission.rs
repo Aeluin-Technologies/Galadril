@@ -92,10 +92,14 @@ fn verify_occurrence(
     let cron = step.cron().ok_or(AdmissionError::CommandRouteMismatch)?;
     let cron =
         parse_cron(cron).map_err(|_| AdmissionError::CommandRouteMismatch)?;
-    if !declared.iter().any(|allowed| allowed.as_deref() == target) ||
-        !cron
-            .is_time_matching(&now)
-            .map_err(|_| AdmissionError::CommandRouteMismatch)?
+    if !declared.iter().any(|allowed| {
+        allowed
+            .as_ref()
+            .map(crate::domain::schedule::TargetId::as_str) ==
+            target
+    }) || !cron
+        .is_time_matching(&now)
+        .map_err(|_| AdmissionError::CommandRouteMismatch)?
     {
         return Err(AdmissionError::CommandRouteMismatch);
     }

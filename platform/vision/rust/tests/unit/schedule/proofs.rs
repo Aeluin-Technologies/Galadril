@@ -43,30 +43,32 @@ fn proof_manifest_matches_exact_command_target_and_instant()
     let (_, command_id) =
         occurrence_ids(&identity, "causal", Some("entity:one"), due);
 
+    let step = StepId::try_from("causal".to_owned())?;
+    let other_step = StepId::try_from("other-step".to_owned())?;
+    let target = TargetId::parse("entity:one".into())?;
+    let other_target = TargetId::parse("entity:two".into())?;
+    let instant = ScheduledInstant::parse(due)?;
+    let later = ScheduledInstant::parse(due + chrono::TimeDelta::hours(1))?;
+    let command = command_id.into();
+
     assert!(
         proofs
-            .find(&identity, "causal", Some("entity:one"), due, command_id)
+            .find(&identity, &step, Some(&target), instant, command)
             .is_some()
     );
     assert!(
         proofs
-            .find(&identity, "causal", Some("entity:two"), due, command_id)
+            .find(&identity, &step, Some(&other_target), instant, command)
             .is_none()
     );
     assert!(
         proofs
-            .find(
-                &identity,
-                "causal",
-                Some("entity:one"),
-                due + chrono::TimeDelta::hours(1),
-                command_id
-            )
+            .find(&identity, &step, Some(&target), later, command)
             .is_none()
     );
     assert!(
         proofs
-            .find(&identity, "other-step", Some("entity:one"), due, command_id)
+            .find(&identity, &other_step, Some(&target), instant, command)
             .is_none()
     );
     Ok(())
@@ -82,11 +84,13 @@ async fn missing_proof_cannot_be_reported_as_a_confirmed_denial()
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     )?;
     let scheduled_for: DateTime<Utc> = "2026-12-07T11:00:00Z".parse()?;
+    let step = StepId::try_from("causal".to_owned())?;
+    let target = TargetId::parse("entity:one".into())?;
     let occurrence = ScheduledOccurrence::fixture(
         &identity,
-        "causal",
-        Some("entity:one"),
-        scheduled_for,
+        &step,
+        Some(&target),
+        ScheduledInstant::parse(scheduled_for)?,
     );
     assert!(matches!(
         proofs.admission(&occurrence).await,
@@ -104,6 +108,8 @@ fn accepts_only_bounded_unique_proofs_for_the_trusted_source_bucket()
         ("scheduled_for", json!("2026-12-07T11:00:00+00:00")),
         ("tenant_id", json!("foreign")),
         ("target", json!("entity:two")),
+        ("target", json!("-")),
+        ("scheduled_for", json!("2026-12-07T10:00:00.001Z")),
         ("command_id", json!("71838468-7c41-547a-a8a9-c17e82e77c2d")),
         ("lineage", json!("")),
     ] {

@@ -328,6 +328,7 @@ impl SourceRoute {
 
 /// A command target and its immutable downstream dispatch policy.
 pub struct StepRoute {
+    id: crate::domain::schedule::StepId,
     definition: StepDefinition,
     downstream: Vec<String>,
     retry_delay: Duration,
@@ -336,7 +337,11 @@ pub struct StepRoute {
 impl StepRoute {
     /// Returns the execution block ID within the compiled pipeline.
     pub fn id(&self) -> &str {
-        &self.definition.step
+        self.id.as_str()
+    }
+
+    pub(crate) fn typed_id(&self) -> &crate::domain::schedule::StepId {
+        &self.id
     }
 
     /// Returns the step kind expected on Kafka and by the worker.
@@ -704,6 +709,10 @@ impl Publication {
             steps.insert(
                 step.step.clone(),
                 StepRoute {
+                    id: crate::domain::schedule::StepId::try_from(
+                        step.step.clone(),
+                    )
+                    .map_err(|_| PublicationError::InvalidDefinition)?,
                     definition: step,
                     downstream,
                     retry_delay,

@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use crate::admission::{
     AdmittedCommand, AdmittedSource, CommandParts, PipelineCommand,
-    valid_admission_handle,
 };
+use crate::domain::command::evidence::AdmissionHandle;
 use crate::publication::{
     Publication, PublicationError, StepDecision, StepKind, valid_event_string,
 };
@@ -53,14 +53,15 @@ pub fn entry_commands(
         .ok_or(DispatchError::InvalidRecord)?;
     if record.get("tenant_id").and_then(Value::as_str) !=
         Some(publication.identity().tenant_id()) ||
-        admission
-            .as_deref()
-            .is_some_and(|handle| !valid_admission_handle(handle)) ||
         record.contains_key("admission")
     {
         return Err(DispatchError::InvalidRecord);
     }
 
+    let admission = admission
+        .map(AdmissionHandle::try_from)
+        .transpose()
+        .map_err(|_| DispatchError::InvalidRecord)?;
     let lineage = record.get("lineage");
     let correlation_id = observation_correlation_id(
         publication.identity().tenant_id(),
@@ -157,7 +158,7 @@ struct DispatchBatch {
     causation_id: Uuid,
     occurred_at: DateTime<Utc>,
     entity_id: Option<String>,
-    admission: Option<String>,
+    admission: Option<AdmissionHandle>,
     payload: Map<String, Value>,
     attributes: Map<String, Value>,
 }

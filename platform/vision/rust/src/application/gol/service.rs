@@ -439,21 +439,9 @@ fn valid_selector(value: &str) -> bool {
 /// Rejects invalid tenant IDs, malformed URIs, foreign keys and oversized
 /// keys.
 pub fn source_object_id(uri: &str, tenant: &str) -> Result<String, GolError> {
+    let key = crate::domain::schedule::raw_source_key(uri)
+        .map_err(|_| GolError::Invalid)?;
     if !valid_tenant(tenant) ||
-        !valid_bounded_text(uri, 4096) ||
-        uri.contains(['?', '#'])
-    {
-        return Err(GolError::Invalid);
-    }
-
-    let parsed = url::Url::parse(uri).map_err(|_| GolError::Invalid)?;
-    let (_, address) = uri.split_once("://").ok_or(GolError::Invalid)?;
-    let (authority, key) = address.split_once('/').ok_or(GolError::Invalid)?;
-    if parsed.scheme() != "s3" ||
-        parsed.host_str().is_none() ||
-        authority.is_empty() ||
-        authority.contains('@') ||
-        key.len() > 1020 ||
         !key.strip_prefix(tenant)
             .is_some_and(|suffix| suffix.starts_with('/'))
     {

@@ -12,10 +12,14 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::admission::{AdmissionError, CommandParts, PipelineCommand};
+use crate::domain::command::evidence::LineageProof;
+use crate::domain::schedule::{
+    RawStorageUri, ScheduledInstant, StepId, TargetId,
+};
+use crate::execution_policy::ExecutionCommandId;
 use crate::gol::{GolError, source_object_id};
 use crate::publication::{
     PublicationCatalog, PublicationId, StepKind, StepRoute, Trigger,
-    valid_event_string,
 };
 
 mod dispatch;
@@ -66,9 +70,10 @@ pub enum ScheduleError {
 /// The scheduler has no authority to mint a proof or to use data from the
 /// published schedule as an authorization handle. The proof is kept outside
 /// diagnostics and must pass Gateway's live resume check before broker I/O.
+#[derive(Clone)]
 pub struct ScheduledAuthorization {
-    pub(crate) storage_uri: String,
-    pub(crate) lineage: String,
+    storage_uri: RawStorageUri,
+    lineage: LineageProof,
 }
 
 impl ScheduledAuthorization {
@@ -82,14 +87,10 @@ impl ScheduledAuthorization {
         storage_uri: String,
         lineage: String,
     ) -> Result<Self, ScheduleError> {
-        if storage_uri.is_empty() ||
-            storage_uri.len() > 4096 ||
-            lineage.is_empty() ||
-            lineage.len() > 65_536
-        {
-            return Err(ScheduleError::InvalidAuthorization);
-        }
-
+        let storage_uri = RawStorageUri::parse(storage_uri)
+            .map_err(|_| ScheduleError::InvalidAuthorization)?;
+        let lineage = LineageProof::try_from(lineage)
+            .map_err(|_| ScheduleError::InvalidAuthorization)?;
         Ok(Self {
             storage_uri,
             lineage,
@@ -100,48 +101,43 @@ impl ScheduledAuthorization {
 /// One deterministic UTC occurrence for a target in a published causal step.
 pub struct ScheduledOccurrence<'a> {
     identity: &'a PublicationId,
-    step: &'a str,
-    target: Option<&'a str>,
-    scheduled_for: DateTime<Utc>,
+    step: &'a StepId,
+    target: Option<&'a TargetId>,
+    scheduled_for: ScheduledInstant,
     correlation_id: Uuid,
-    event_id: Uuid,
+    event_id: ExecutionCommandId,
 }
 
 impl<'a> ScheduledOccurrence<'a> {
     #[cfg(test)]
     pub(crate) fn fixture(
         identity: &'a PublicationId,
-        step: &'a str,
-        target: Option<&'a str>,
-        scheduled_for: DateTime<Utc>,
+        step: &'a StepId,
+        target: Option<&'a TargetId>,
+        scheduled_for: ScheduledInstant,
     ) -> Self {
-        let (correlation_id, event_id) =
-            occurrence_ids(identity, step, target, scheduled_for);
+        Self::from_coordinates(identity, step, target, scheduled_for)
+    }
+
+    fn from_coordinates(
+        identity: &'a PublicationId,
+        step: &'a StepId,
+        target: Option<&'a TargetId>,
+        scheduled_for: ScheduledInstant,
+    ) -> Self {
+        let (correlation_id, event_id) = occurrence_ids(
+            identity,
+            step.as_str(),
+            target.map(TargetId::as_str),
+            scheduled_for.utc(),
+        );
         Self {
             identity,
             step,
             target,
             scheduled_for,
             correlation_id,
-            event_id,
-        }
-    }
-
-    fn new(
-        cursor: &'a Cursor,
-        time: DateTime<Utc>,
-        target: Option<&'a str>,
-    ) -> Self {
-        let (correlation_id, event_id) =
-            occurrence_ids(&cursor.identity, &cursor.step, target, time);
-
-        Self {
-            identity: &cursor.identity,
-            step: &cursor.step,
-            target,
-            scheduled_for: time,
-            correlation_id,
-            event_id,
+            event_id: event_id.into(),
         }
     }
 
@@ -152,17 +148,17 @@ impl<'a> ScheduledOccurrence<'a> {
 
     /// Returns the compiled block selected by Registry.
     pub fn step(&self) -> &'a str {
-        self.step
+        self.step.as_str()
     }
 
     /// Returns the configured causal target, when a target is explicit.
     pub fn target(&self) -> Option<&'a str> {
-        self.target
+        self.target.map(TargetId::as_str)
     }
 
     /// Returns the scheduled instant in UTC, including during replay.
     pub fn scheduled_for(&self) -> DateTime<Utc> {
-        self.scheduled_for
+        self.scheduled_for.utc()
     }
 
     /// Returns the stable timer correlation ID.
@@ -172,7 +168,18 @@ impl<'a> ScheduledOccurrence<'a> {
 
     /// Returns the exact command ID the authority must bind in its proof.
     pub fn event_id(&self) -> Uuid {
-        self.event_id
+        self.event_id.as_uuid()
+    }
+
+    pub(crate) fn exact_coordinates(
+        &self,
+    ) -> (
+        &StepId,
+        Option<&TargetId>,
+        ScheduledInstant,
+        ExecutionCommandId,
+    ) {
+        (self.step, self.target, self.scheduled_for, self.event_id)
     }
 
     pub(crate) fn command(
@@ -182,14 +189,14 @@ impl<'a> ScheduledOccurrence<'a> {
     ) -> Result<PipelineCommand, ScheduleError> {
         let route = self.route(catalogue)?;
         let tenant = self.identity.tenant_id();
-        source_object_id(&authority.storage_uri, tenant)
+        source_object_id(authority.storage_uri.as_str(), tenant)
             .map_err(|_| ScheduleError::InvalidAuthorization)?;
 
         let mut payload = Map::from_iter([
             (
                 "scheduled_for".to_owned(),
                 Value::String(
-                    self.scheduled_for
+                    self.scheduled_for()
                         .to_rfc3339_opts(SecondsFormat::AutoSi, false),
                 ),
             ),
@@ -197,11 +204,11 @@ impl<'a> ScheduledOccurrence<'a> {
                 "record".to_owned(),
                 json!({
                     "tenant_id": tenant,
-                    "storage_path": authority.storage_uri,
+                    "storage_path": authority.storage_uri.as_str(),
                 }),
             ),
         ]);
-        if let Some(target) = self.target {
+        if let Some(target) = self.target() {
             payload
                 .insert("target".to_owned(), Value::String(target.to_owned()));
         }
@@ -210,17 +217,17 @@ impl<'a> ScheduledOccurrence<'a> {
             self.identity,
             route,
             CommandParts {
-                event_id: self.event_id,
+                event_id: self.event_id(),
                 correlation_id: self.correlation_id,
                 causation_id: self.correlation_id,
-                occurred_at: self.scheduled_for,
-                entity_id: self.target.map(str::to_owned),
+                occurred_at: self.scheduled_for(),
+                entity_id: self.target().map(str::to_owned),
                 admission: None,
                 payload,
                 attributes: Map::new(),
             },
         );
-        command.release(authority.lineage)?;
+        command.release_with_proof(authority.lineage);
         Ok(command)
     }
 
@@ -230,7 +237,7 @@ impl<'a> ScheduledOccurrence<'a> {
     ) -> Result<&'b StepRoute, ScheduleError> {
         catalogue
             .get(self.identity)
-            .and_then(|publication| publication.step(self.step))
+            .and_then(|publication| publication.step(self.step()))
             .filter(|step| {
                 step.kind() == StepKind::Causal &&
                     step.trigger() == Trigger::Cron
@@ -406,10 +413,17 @@ impl CausalScheduler {
             .targets
             .get(cursor.target)
             .ok_or(ScheduleError::InvalidSchedule)?
-            .as_deref();
+            .as_ref();
+        let instant = ScheduledInstant::parse(time)
+            .map_err(|_| ScheduleError::InvalidSchedule)?;
         Ok(Some((
             index,
-            ScheduledOccurrence::new(cursor, time, target),
+            ScheduledOccurrence::from_coordinates(
+                &cursor.identity,
+                &cursor.step,
+                target,
+                instant,
+            ),
         )))
     }
 
@@ -444,9 +458,9 @@ struct DispatchRetry {
 #[derive(Clone)]
 struct Cursor {
     identity: PublicationId,
-    step: String,
+    step: StepId,
     cron: Cron,
-    targets: Vec<Option<String>>,
+    targets: Vec<Option<TargetId>>,
     next: Option<DateTime<Utc>>,
     target: usize,
     retry: Option<DispatchRetry>,
@@ -464,7 +478,7 @@ impl Cursor {
         let next = next_time(&cron, after, false)?;
         Ok(Self {
             identity: identity.clone(),
-            step: step.id().to_owned(),
+            step: step.typed_id().clone(),
             cron,
             targets,
             next,
@@ -499,14 +513,14 @@ impl Cursor {
             self.identity.tenant_id(),
             self.identity.pipeline_id(),
             self.identity.revision_id(),
-            &self.step,
+            self.step.as_str(),
         )
     }
 }
 
 fn parse_targets(
     value: Option<&Value>,
-) -> Result<Vec<Option<String>>, ScheduleError> {
+) -> Result<Vec<Option<TargetId>>, ScheduleError> {
     let Some(value) = value else {
         return Ok(vec![None]);
     };
@@ -518,12 +532,13 @@ fn parse_targets(
     let mut seen = HashSet::new();
     let mut unique = Vec::with_capacity(targets.len());
     for candidate in targets {
-        let target = candidate
-            .as_str()
-            .filter(|target| valid_event_string(target) && *target != "-")
-            .ok_or(ScheduleError::InvalidSchedule)?;
+        let target =
+            candidate.as_str().ok_or(ScheduleError::InvalidSchedule)?;
         if seen.insert(target) {
-            unique.push(Some(target.to_owned()));
+            unique.push(Some(
+                TargetId::parse(target.to_owned())
+                    .map_err(|_| ScheduleError::InvalidSchedule)?,
+            ));
         }
     }
     Ok(unique)
