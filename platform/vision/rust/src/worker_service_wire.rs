@@ -144,6 +144,24 @@ pub(super) fn fenced_command_payload(
     ]))
 }
 
+pub(super) fn identity_outcome(
+    command: &PipelineCommand,
+    output: Map<String, Value>,
+) -> Result<ScientificOutcome, WorkerServiceError> {
+    let source_matches = output.get("record").is_some_and(|record| {
+        record.is_object() && Some(record) == command.payload().get("record")
+    });
+    let valid_data = output
+        .get("data")
+        .and_then(Value::as_array)
+        .is_some_and(|data| data.iter().all(Value::is_object));
+    if output.len() != 2 || !source_matches || !valid_data {
+        return Err(WorkerServiceError::InvalidResult);
+    }
+
+    Ok(ScientificOutcome::Completed { output })
+}
+
 pub(super) fn committed_sink_outcome(
     command: &PipelineCommand,
 ) -> Result<ScientificOutcome, WorkerServiceError> {

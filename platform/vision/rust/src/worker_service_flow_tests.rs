@@ -30,6 +30,8 @@ struct State {
     prepared: Option<(String, String)>,
     token: Option<Uuid>,
     sink_effect_committed: bool,
+    identity_output: Option<Map<String, Value>>,
+    identity_deferred: bool,
     published: Vec<WorkerDestination>,
     calls: Vec<&'static str>,
 }
@@ -40,6 +42,7 @@ struct Fixture {
     reject_result: AtomicBool,
     reject_lookup: AtomicBool,
     lose_issue: AtomicBool,
+    identity_busy: AtomicBool,
 }
 
 impl Fixture {
@@ -173,6 +176,16 @@ impl ExecutionLedger for &Fixture {
         Ok(None)
     }
 
+    async fn identity_output(
+        &self,
+        lease: &ExecutionLease,
+    ) -> Result<Option<Map<String, Value>>, LedgerError> {
+        let mut state = self.state()?;
+        assert_eq!(state.token, Some(lease.dispatch_token()));
+        state.calls.push("read_identity");
+        Ok(state.identity_output.clone())
+    }
+
     async fn stage_completion(
         &self,
         _: &ExecutionLease,
@@ -265,10 +278,16 @@ impl ExecutionLedger for &Fixture {
 
     async fn defer(
         &self,
-        _: ExecutionLease,
+        lease: ExecutionLease,
         _: ExecutionDiagnostic,
     ) -> Result<(), LedgerError> {
-        Err(LedgerError::InvalidState)
+        if lease.command().step() != "resolve" {
+            return Err(LedgerError::InvalidState);
+        }
+        let mut state = self.state()?;
+        assert!(!state.sink_effect_committed);
+        state.identity_deferred = true;
+        Ok(())
     }
 }
 
@@ -300,6 +319,41 @@ impl ScientificRuntime for &Fixture {
             );
             assert!(input.get("admission").is_none());
             state.sink_effect_committed = true;
+            return Err(RuntimeDispatchError::CessationUnconfirmed);
+        }
+        if entrypoint.as_str() == "resolve" {
+            assert_eq!(affinity.model().as_str(), "no-model");
+            assert_eq!(
+                input
+                    .get("command")
+                    .and_then(|command| command.get("admission")),
+                Some(&json!(TEST_ADMISSION)),
+            );
+            assert_eq!(
+                input
+                    .get("execution_fence")
+                    .and_then(|fence| fence.get("lease_token")),
+                Some(&json!(state.token)),
+            );
+            let record = input
+                .get("command")
+                .and_then(|command| command.pointer("/payload/record"))
+                .ok_or(RuntimeDispatchError::Unavailable)?;
+            if self.identity_busy.load(Ordering::Relaxed) {
+                return Ok(Map::from_iter([
+                    ("type".to_owned(), json!("failed")),
+                    (
+                        "failure".to_owned(),
+                        json!({
+                            "code": ErrorCode::ConcurrentConflict.as_str(),
+                            "phase": VisionPhase::Handler.as_str(),
+                            "occurrence_id": Uuid::new_v4(),
+                        }),
+                    ),
+                ]));
+            }
+            state.sink_effect_committed = true;
+            state.identity_output = Some(identity_result(record));
             return Err(RuntimeDispatchError::CessationUnconfirmed);
         }
         assert_eq!(entrypoint.as_str(), "embed");
@@ -512,6 +566,90 @@ async fn lost_checkpoint_reply_resumes_exact_candidate_before_release()
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn identity_uses_fenced_output_and_defers_if_a_tenant_owner_is_busy()
+-> Result<(), TestError> {
+    for (already_committed, busy) in
+        [(false, false), (true, false), (false, true)]
+    {
+        let fixture = Fixture::default();
+        fixture.identity_busy.store(busy, Ordering::Relaxed);
+        with_test_gateway(&fixture, |gate| async {
+            let mut wire = serde_json::to_value(
+                command().map_err(|error| io::Error::other(error.to_string()))?,
+            )?;
+            let envelope = wire.as_object_mut().ok_or("command envelope is missing")?;
+            envelope.insert("step".to_owned(), json!("resolve"));
+            envelope.insert("step_type".to_owned(), json!("resolve"));
+            envelope.insert("resource_class".to_owned(), json!("cpu"));
+            let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+            let result = identity_result(
+                command.payload().get("record").ok_or("no original record")?,
+            );
+            if already_committed {
+                let mut state = fixture.state()?;
+                state.sink_effect_committed = true;
+                state.identity_output = Some(result.clone());
+            }
+
+            let publication = Publication::from_runtime_definition(
+                command.identity().clone(),
+                serde_json::to_string(&json!({
+                    "sources": [{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+                    "pipeline": [{
+                        "step":"resolve","type":"resolve","input_from":["mail"],
+                        "params":{"gol_transfer_symbol_key":"mail::Document"}
+                    }],
+                }))?.as_bytes(),
+            )?;
+            let catalogue = PublicationCatalog::new([publication])?;
+            let binding = ScientificBinding::identity_resolution(
+                command.identity().clone(),
+                RuntimeName::try_from("resolve")?,
+                RuntimeName::try_from("approved-identity")?,
+                Requirements::try_from(
+                    vision_orchestration::wire::ResourceVector::new(1_000, 1_024, 0, 0),
+                )?,
+            );
+            let service = WorkerService::new(
+                &fixture,
+                &fixture,
+                &fixture,
+                gate,
+                LeaseDuration::new(Duration::from_secs(30))?,
+                Duration::from_secs(5),
+            )?;
+            let outcome = service.handle(&catalogue, ResourceClass::Cpu, command, &binding).await;
+
+            let state = fixture.state()?;
+            assert!(state.calls.contains(&"read_identity"));
+            assert_eq!(state.calls.contains(&"compute"), !already_committed);
+            assert_eq!(state.identity_deferred, busy);
+            if busy {
+                assert!(matches!(outcome, Err(WorkerServiceError::Backpressure)));
+                assert!(state.completed.is_none());
+            } else {
+                assert_eq!(outcome?, DeliveryOutcome::Completed);
+                let (wire, _) = state.completed.as_ref().ok_or("no completed result")?;
+                let stored: Value = serde_json::from_str(wire)?;
+                assert_eq!(stored.get("output"), Some(&Value::Object(result)));
+            }
+
+            Ok(())
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+fn identity_result(record: &Value) -> Map<String, Value> {
+    Map::from_iter([
+        ("record".to_owned(), record.clone()),
+        ("data".to_owned(), json!([{"resolution_probability":0.95}])),
+    ])
 }
 
 #[tokio::test]

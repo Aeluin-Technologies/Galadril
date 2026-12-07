@@ -62,12 +62,27 @@ enum ScientificStep {
     Inference,
     ReadOnlyResolution,
     TransactionalSink,
-    Causal,
+    Journaled(JournaledStep),
     OfficialAlgorithm {
         algorithm: Algorithm,
         version: Box<str>,
     },
     RegexRoute(RegexAuthority),
+}
+
+#[derive(Clone, Copy)]
+enum JournaledStep {
+    Causal,
+    Identity,
+}
+
+impl JournaledStep {
+    const fn unconfirmed(self) -> WorkerServiceError {
+        match self {
+            Self::Causal => WorkerServiceError::CausalCommitUnconfirmed,
+            Self::Identity => WorkerServiceError::IdentityCommitUnconfirmed,
+        }
+    }
 }
 
 impl ScientificBinding {
@@ -109,6 +124,26 @@ impl ScientificBinding {
         }
     }
 
+    /// Binds the LI-ESKG worker to tenant-owned fenced identity state.
+    ///
+    /// The worker must commit its exact resolution result with any catalogue
+    /// changes. Rust validates and publishes only that committed result.
+    #[must_use]
+    pub const fn identity_resolution(
+        publication: PublicationId,
+        step: RuntimeName,
+        profile: RuntimeName,
+        requirements: Requirements,
+    ) -> Self {
+        Self {
+            publication,
+            step,
+            profile,
+            requirements,
+            kind: ScientificStep::Journaled(JournaledStep::Identity),
+        }
+    }
+
     /// Associates a profile with built-in, transaction-fenced persistence.
     ///
     /// The runtime must use the active Rust lease capability in the same
@@ -142,7 +177,7 @@ impl ScientificBinding {
             step,
             profile,
             requirements,
-            kind: ScientificStep::Causal,
+            kind: ScientificStep::Journaled(JournaledStep::Causal),
         }
     }
 
@@ -248,16 +283,11 @@ impl ScientificBinding {
         }
     }
 
-    fn is_sink(&self) -> bool {
-        matches!(self.kind, ScientificStep::TransactionalSink)
-    }
-
-    fn is_causal(&self) -> bool {
-        matches!(self.kind, ScientificStep::Causal)
-    }
-
     fn is_fenced(&self) -> bool {
-        self.is_sink() || self.is_causal()
+        matches!(
+            self.kind,
+            ScientificStep::TransactionalSink | ScientificStep::Journaled(_)
+        )
     }
 
     fn affinity(
@@ -275,17 +305,20 @@ impl ScientificBinding {
             (ScientificStep::Inference, StepKind::Inference) => {
                 step.model().ok_or(WorkerServiceError::UnsupportedStep)?
             },
-            (ScientificStep::ReadOnlyResolution, StepKind::Resolve) |
+            (
+                ScientificStep::ReadOnlyResolution |
+                ScientificStep::Journaled(JournaledStep::Identity),
+                StepKind::Resolve,
+            ) |
             (ScientificStep::TransactionalSink, StepKind::Sink)
                 if step.capability_id().is_none() =>
             {
                 "no-model"
             },
-            (ScientificStep::Causal, StepKind::Causal)
-                if step.capability_id().is_none() =>
-            {
-                "no-model"
-            },
+            (
+                ScientificStep::Journaled(JournaledStep::Causal),
+                StepKind::Causal,
+            ) if step.capability_id().is_none() => "no-model",
             (
                 ScientificStep::OfficialAlgorithm { algorithm, version },
                 StepKind::Algorithm,
@@ -554,6 +587,9 @@ pub enum WorkerServiceError {
     /// Causal completion requires an exact durable effect receipt.
     #[error("causal effect commit is unconfirmed")]
     CausalCommitUnconfirmed,
+    /// The identity worker returned without an atomic resolution result.
+    #[error("identity outcome commit is unconfirmed")]
+    IdentityCommitUnconfirmed,
     /// A fresh Gateway permit or confirmed broker publication was unavailable.
     #[error(transparent)]
     Publish(#[from] GolPublishError<BrokerFailure>),
@@ -767,15 +803,20 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         self.ledger.renew(&lease).await?;
         let started = Instant::now();
         let outcome = match work {
-            Work::Scientific { binding, affinity } if binding.is_sink() => {
-                self.run_sink(delivery, binding, affinity, &lease).await
-            },
-            Work::Scientific { binding, affinity } if binding.is_causal() => {
-                self.run_causal(delivery, binding, affinity, &lease).await
-            },
-            Work::Scientific { binding, affinity } => {
-                self.run_scientific(delivery, binding, affinity, &lease)
+            Work::Scientific { binding, affinity } => match &binding.kind {
+                ScientificStep::TransactionalSink => {
+                    self.run_sink(delivery, binding, affinity, &lease).await
+                },
+                ScientificStep::Journaled(journaled) => {
+                    self.run_journaled(
+                        delivery, binding, affinity, *journaled, &lease,
+                    )
                     .await
+                },
+                _ => {
+                    self.run_scientific(delivery, binding, affinity, &lease)
+                        .await
+                },
             },
             Work::Native(binding) => binding
                 .execute(delivery.command().payload())
@@ -905,20 +946,19 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         wire::sink_outcome(delivery.command(), outcome, committed)
     }
 
-    async fn run_causal(
+    async fn run_journaled(
         &self,
         delivery: &Delivery<'_>,
         binding: &ScientificBinding,
         affinity: Affinity,
+        journaled: JournaledStep,
         lease: &ExecutionLease,
     ) -> Result<ScientificOutcome, WorkerServiceError> {
         if lease.sink_effect_was_committed() {
-            let receipt = self
-                .ledger
-                .effect_result(lease)
+            return self
+                .journaled_outcome(delivery.command(), lease, journaled)
                 .await?
-                .ok_or(WorkerServiceError::CausalCommitUnconfirmed)?;
-            return causal_outcome(delivery.command(), receipt);
+                .ok_or(journaled.unconfirmed());
         }
 
         let outcome = self
@@ -931,15 +971,46 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         ) {
             return outcome;
         }
-        if let Some(receipt) = self.ledger.effect_result(lease).await? {
-            return causal_outcome(delivery.command(), receipt);
+        if let Some(committed) = self
+            .journaled_outcome(delivery.command(), lease, journaled)
+            .await?
+        {
+            return Ok(committed);
         }
 
-        match outcome {
-            Ok(ScientificOutcome::Completed { .. }) => {
-                Err(WorkerServiceError::CausalCommitUnconfirmed)
+        match (journaled, outcome) {
+            (_, Ok(ScientificOutcome::Completed { .. })) => {
+                Err(journaled.unconfirmed())
             },
-            outcome => outcome,
+            (
+                JournaledStep::Identity,
+                Ok(ScientificOutcome::Failed { failure }),
+            ) if failure.code() == ErrorCode::ConcurrentConflict => {
+                Err(WorkerServiceError::Backpressure)
+            },
+            (_, outcome) => outcome,
+        }
+    }
+
+    async fn journaled_outcome(
+        &self,
+        command: &PipelineCommand,
+        lease: &ExecutionLease,
+        journaled: JournaledStep,
+    ) -> Result<Option<ScientificOutcome>, WorkerServiceError> {
+        match journaled {
+            JournaledStep::Causal => self
+                .ledger
+                .effect_result(lease)
+                .await?
+                .map(|receipt| causal_outcome(command, receipt))
+                .transpose(),
+            JournaledStep::Identity => self
+                .ledger
+                .identity_output(lease)
+                .await?
+                .map(|output| wire::identity_outcome(command, output))
+                .transpose(),
         }
     }
 
