@@ -131,7 +131,7 @@ async def _sample(
     key = await upload_fixture_text(
         scenario, content, f"e2e-record-{index:02}.txt"
     )
-    next_offset, result = await consume_cpu_result(offset, pipeline)
+    next_offset, result = await consume_cpu_result(offset, pipeline, key)
     elapsed = monotonic() - started
 
     _assert_model_output(result, row, key)

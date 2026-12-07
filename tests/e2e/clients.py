@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from threading import Event
 from typing import Protocol, cast, runtime_checkable
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 from uuid import UUID, uuid4, uuid5
 
 import aioboto3
@@ -20,6 +20,8 @@ import httpx
 import psycopg
 from assertions import (
     eventually,
+    is_json_object,
+    iter_json_objects,
     require_mapping,
     require_sequence,
     tempo_error_spans,
@@ -59,7 +61,7 @@ from galadril_pipeline.events import (
 )
 from galadril_registry_api import registry_pb2
 from google.protobuf.message import Message
-from pydantic import ConfigDict, JsonValue, TypeAdapter
+from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 
 from infrastructure.envoy.testing import identity_files
 
@@ -1256,8 +1258,74 @@ def cpu_topic_offsets(
     return offsets
 
 
+def cpu_notification_matches(payload: bytes, source_key: str) -> bool:
+    """Identifies the isolated lake object without returning its data or name."""
+    try:
+        notification = _JSON.validate_json(payload)
+    except ValidationError:
+        return False
+    if not is_json_object(notification):
+        return False
+    for record in iter_json_objects(notification.get("Records")):
+        event = record.get("eventName")
+        location = record.get("s3")
+        if (
+            not isinstance(event, str)
+            or not event.startswith("s3:ObjectCreated:")
+            or not is_json_object(location)
+        ):
+            continue
+        bucket = location.get("bucket")
+        obj = location.get("object")
+        if (
+            is_json_object(bucket)
+            and bucket.get("name") == "lake"
+            and is_json_object(obj)
+            and isinstance(key := obj.get("key"), str)
+            and unquote(key) == source_key
+        ):
+            return True
+    return False
+
+
+def _observe_cpu_notification(
+    consumer: Consumer,
+    offsets: tuple[int, int] | None,
+    source_key: str,
+    stopped: Event,
+) -> bool | None:
+    """Searches a bounded recent notification window after a result timeout."""
+    if offsets is None:
+        return None
+    low, high = offsets
+    if low == high:
+        return False
+    first = max(low, high - 64)
+    deadline = time.monotonic() + 3.0
+    consumer.assign([TopicPartition("s3-notification", 0, first)])
+    while (
+        not stopped.is_set() and (remaining := deadline - time.monotonic()) > 0
+    ):
+        message = consumer.poll(min(_KAFKA_POLL_SECONDS, remaining))
+        if message is None or message.error() is not None:
+            continue
+        offset = message.offset()
+        if type(offset) is not int:
+            continue
+        body = message.value()
+        if (
+            offset < high
+            and isinstance(body, bytes)
+            and cpu_notification_matches(body, source_key)
+        ):
+            return True
+        if offset >= high - 1:
+            return False if first == low else None
+    return None
+
+
 def _consume_cpu_result(
-    offset: int, pipeline: str, stopped: Event
+    offset: int, pipeline: str, source_key: str, stopped: Event
 ) -> tuple[int, StepResult]:
     consumer = Consumer(
         {
@@ -1299,8 +1367,19 @@ def _consume_cpu_result(
             "CPU fixture did not publish its inference result"
         )
         if not stopped.is_set():
+            offsets = cpu_topic_offsets(consumer)
+            error.add_note(f"CPU fixture Kafka watermarks: {offsets}")
+            try:
+                observed = _observe_cpu_notification(
+                    consumer,
+                    offsets.get("s3-notification"),
+                    source_key,
+                    stopped,
+                )
+            except KafkaException:
+                observed = None
             error.add_note(
-                f"CPU fixture Kafka watermarks: {cpu_topic_offsets(consumer)}"
+                f"CPU fixture promotion notification observed: {observed}"
             )
         raise error
     finally:
@@ -1308,11 +1387,13 @@ def _consume_cpu_result(
 
 
 async def consume_cpu_result(
-    offset: int, pipeline: str
+    offset: int, pipeline: str, source_key: str
 ) -> tuple[int, StepResult]:
     """Starts at the exact next offset without waiting for a group rebalance."""
     return await _run_kafka_consumer(
-        lambda stopped: _consume_cpu_result(offset, pipeline, stopped)
+        lambda stopped: _consume_cpu_result(
+            offset, pipeline, source_key, stopped
+        )
     )
 
 

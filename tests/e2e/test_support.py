@@ -1857,6 +1857,40 @@ def test_cpu_timeout_reports_scoped_kafka_offsets() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("bucket", "event_name", "key", "matches"),
+    [
+        ("lake", "s3:ObjectCreated:Copy", "tenant%2Fraw%2Fcase.txt", True),
+        (
+            "lake",
+            "s3:ObjectCreated:Copy",
+            "tenant%2F_registry%2Fcase.txt",
+            False,
+        ),
+        ("staging", "s3:ObjectCreated:Copy", "tenant%2Fraw%2Fcase.txt", False),
+        ("lake", "s3:ObjectRemoved:Delete", "tenant%2Fraw%2Fcase.txt", False),
+    ],
+)
+def test_cpu_notification_matches_only_promoted_object(
+    bucket: str, event_name: str, key: str, matches: bool
+) -> None:
+    """Distinguish the benchmark observation from control-plane writes."""
+    payload = json.dumps(
+        {
+            "Records": [
+                {
+                    "eventName": event_name,
+                    "s3": {"bucket": {"name": bucket}, "object": {"key": key}},
+                }
+            ]
+        }
+    ).encode("utf-8")
+    assert (
+        e2e_clients.cpu_notification_matches(payload, "tenant/raw/case.txt")
+        is matches
+    )
+
+
 @pytest.mark.parametrize("state", ["restarting 1", "exited 0", "running 1"])
 def test_vision_startup_rejects_restarts(
     monkeypatch: pytest.MonkeyPatch, state: str
