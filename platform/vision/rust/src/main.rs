@@ -2,6 +2,7 @@
 //! publications.
 #![forbid(unsafe_code)]
 
+#[path = "adapters/configuration.rs"]
 mod worker_config;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -11,9 +12,10 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::{TimeDelta, Utc};
+use chrono::TimeDelta;
 use galadril_telemetry::{ConfigureTelemetry as _, TelemetryConfig};
 use galadril_vision::admission::PipelineCommand;
+use galadril_vision::clock::SystemClock;
 use galadril_vision::command_dispatch::{
     PartitionDelivery as _, dispatch_commands,
 };
@@ -26,11 +28,13 @@ use galadril_vision::kafka::{
 };
 use galadril_vision::ledger::LeaseDuration;
 use galadril_vision::ledger_postgres::PostgresExecutionLedger;
+use galadril_vision::ports::{ArtifactVerifier, Clock};
 use galadril_vision::publication::{
     Publication, PublicationCatalog, PublicationId, ResourceClass,
     RoutingStrategy, StepKind,
 };
 use galadril_vision::publication_registry::RegistryPublications;
+use galadril_vision::publication_repository::PublicationRepository;
 use galadril_vision::runtime_journal::PgRayJournal;
 use galadril_vision::schedule::{CausalScheduler, ScheduledProofFile};
 use galadril_vision::worker_service::{
@@ -42,8 +46,10 @@ use serde_json::{Map, Value};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::Instrument as _;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
+use vision_orchestration::model::ProfileId;
 use vision_orchestration::pool::{LocalOrchestrator, LocalProfile};
 use vision_orchestration::ray::{DriverExit, RayError, RayOrchestrator};
+use vision_orchestration::runtime::WorkerRuntime;
 use vision_orchestration::supervisor::{Affinity, LifecycleError, Supervisor};
 use vision_orchestration::wire::{Requirements, RuntimeName};
 
@@ -98,9 +104,7 @@ async fn run_worker(settings: WorkerConfig) -> RunResult {
         .publications
         .iter()
         .map(|config| {
-            config
-                .identity()
-                .map(|identity| identity.tenant_id().to_owned())
+            config.identity().map(|identity| identity.tenant().clone())
         })
         .collect::<Result<BTreeSet<_>, _>>()?
         .into_iter()
@@ -602,11 +606,19 @@ fn binding(
     ))
 }
 
+struct PinnedArtifactApprovals(HashMap<RuntimeName, String>);
+
+impl ArtifactVerifier for PinnedArtifactApprovals {
+    fn approves(&self, profile: &ProfileId, digest: &str) -> bool {
+        self.0.get(profile.as_str()).map(String::as_str) == Some(digest)
+    }
+}
+
 enum Runtime {
     Native,
     Local {
         runtime: LocalOrchestrator,
-        plugin_artifacts: Option<HashMap<RuntimeName, String>>,
+        plugin_artifacts: Option<PinnedArtifactApprovals>,
     },
     Ray(RayOrchestrator),
 }
@@ -680,7 +692,7 @@ impl Runtime {
         );
         Ok(Self::Local {
             runtime: LocalOrchestrator::start(supervisor, profiles, policy)?,
-            plugin_artifacts: Some(artifacts),
+            plugin_artifacts: Some(PinnedArtifactApprovals(artifacts)),
         })
     }
 
@@ -726,24 +738,29 @@ impl ScientificRuntime for Runtime {
                 .await
             },
             Self::Local { .. } => Err(RuntimeDispatchError::Unavailable),
-            Self::Ray(runtime) => runtime
-                .execute(affinity, requirements, entrypoint, input)
-                .await
-                .map_err(|error| match error {
-                    RayError::QueueFull |
-                    RayError::Admission(
-                        LifecycleError::GlobalBudget |
-                        LifecycleError::TenantBudget |
-                        LifecycleError::WorkerLimit,
-                    ) => RuntimeDispatchError::Backpressure,
-                    RayError::DeadlineSettled => {
-                        RuntimeDispatchError::DeadlineExceeded
-                    },
-                    other if other.cessation_confirmed() => {
-                        RuntimeDispatchError::Unavailable
-                    },
-                    _ => RuntimeDispatchError::CessationUnconfirmed,
-                }),
+            Self::Ray(runtime) => WorkerRuntime::execute(
+                runtime,
+                affinity,
+                requirements,
+                entrypoint,
+                input,
+            )
+            .await
+            .map_err(|error| match error {
+                RayError::QueueFull |
+                RayError::Admission(
+                    LifecycleError::GlobalBudget |
+                    LifecycleError::TenantBudget |
+                    LifecycleError::WorkerLimit,
+                ) => RuntimeDispatchError::Backpressure,
+                RayError::DeadlineSettled => {
+                    RuntimeDispatchError::DeadlineExceeded
+                },
+                other if other.cessation_confirmed() => {
+                    RuntimeDispatchError::Unavailable
+                },
+                _ => RuntimeDispatchError::CessationUnconfirmed,
+            }),
         }
     }
 
@@ -762,9 +779,7 @@ impl ScientificRuntime for Runtime {
         else {
             return Err(RuntimeDispatchError::Unavailable);
         };
-        if artifacts.get(affinity.profile()).map(String::as_str) !=
-            Some(approved_artifact_sha256)
-        {
+        if !artifacts.approves(affinity.profile(), approved_artifact_sha256) {
             return Err(RuntimeDispatchError::Unavailable);
         }
         ScientificRuntime::execute(
@@ -779,6 +794,7 @@ impl ScientificRuntime for Runtime {
 }
 
 async fn run_ingress(settings: IngressConfig) -> RunResult {
+    let clock = SystemClock;
     let registry = RegistryPublications::new(
         galadril_registry::grpc::registry_client(&settings.registry_endpoint)?,
     );
@@ -845,7 +861,7 @@ async fn run_ingress(settings: IngressConfig) -> RunResult {
                         subscribed = source.subscribe(&snapshot)?;
                         publications = snapshot;
                         if let Some((scheduler, _)) = &mut schedule &&
-                            scheduler.refresh(&publications, Utc::now()).is_err()
+                            scheduler.refresh(&publications, clock.now()).is_err()
                         {
                             tracing::warn!(event.name = "vision.causal_schedule.refresh.rejected");
                         }
@@ -855,7 +871,7 @@ async fn run_ingress(settings: IngressConfig) -> RunResult {
             }
             _ = schedule_tick.tick(), if schedule.is_some() => {
                 if let Some((scheduler, proofs)) = &mut schedule {
-                    let now = Utc::now();
+                    let now = clock.now();
                     if scheduler.next_wake().is_some_and(|due| due <= now) &&
                         scheduler.dispatch_one(now, &publications, proofs, &gate, &publisher).await.is_err()
                     {

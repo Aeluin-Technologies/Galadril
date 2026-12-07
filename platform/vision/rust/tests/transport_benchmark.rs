@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
 use uuid::Uuid;
+use vision_orchestration::model::{BindingId, ModelId, ProfileId, TenantId};
 use vision_orchestration::pool::{
     LocalOrchestrator, LocalPolicy, LocalProfile,
 };
@@ -162,10 +163,10 @@ async fn measure(
     started: Instant,
 ) -> Result<Value, Box<dyn Error>> {
     let affinity = Affinity::new(
-        RuntimeName::try_from("benchmark")?,
-        RuntimeName::try_from("retail")?,
-        RuntimeName::try_from("fixture")?,
-        RuntimeName::try_from("model-1")?,
+        TenantId::try_from("benchmark")?,
+        BindingId::try_from("retail")?,
+        ProfileId::try_from("fixture")?,
+        ModelId::try_from("model-1")?,
     );
     let requirements = Requirements::try_from(CAPACITY)?;
     let entrypoint = RuntimeName::try_from("predict")?;

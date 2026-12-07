@@ -4,6 +4,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use galadril_telemetry::contract::{ErrorCode, VisionPhase};
+use galadril_vision::execution_repository::IdentityResolution;
 use galadril_vision::ledger::{
     Claim, ExecutionCommand, ExecutionDiagnostic, ExecutionLease,
     ExecutionLedger, FailureDisposition, LeaseDuration, LedgerError,
@@ -11,7 +12,7 @@ use galadril_vision::ledger::{
 };
 use galadril_vision::ledger_postgres::{
     EXECUTION_SCHEMA_SQL, IDENTITY_OWNERSHIP_SCHEMA_SQL,
-    PostgresExecutionLedger,
+    PostgresExecutionLedger, PostgresLedgerStartupError,
 };
 use galadril_vision::publication::PublicationId;
 use serde_json::{Map, Value, json};
@@ -61,7 +62,7 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
             lease_duration
         )
         .await,
-        Err(LedgerError::UnsafeDatabaseRole)
+        Err(PostgresLedgerStartupError::UnsafeDatabaseRole)
     ));
     sqlx::query(
         "ALTER TABLE public.pipeline_executions
@@ -72,7 +73,7 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
     assert!(matches!(
         PostgresExecutionLedger::connect(&app_url, pool_size, lease_duration)
             .await,
-        Err(LedgerError::NativeRecoverySchemaUnprovisioned)
+        Err(PostgresLedgerStartupError::NativeRecoverySchemaUnprovisioned)
     ));
     sqlx::raw_sql(EXECUTION_SCHEMA_SQL)
         .execute(&migration)
@@ -82,8 +83,10 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
             .await?;
     let tenant = "tenant";
     let command = command_for(tenant, 0)?;
-    let (left, right) =
-        tokio::join!(ledger.claim(&command), ledger.claim(&command));
+    let (left, right) = tokio::join!(
+        ledger.claim_execution(&command),
+        ledger.claim_execution(&command)
+    );
     let retired = match (left?, right?) {
         (Claim::Acquired(lease), Claim::InProgress) |
         (Claim::InProgress, Claim::Acquired(lease)) => lease,
@@ -103,7 +106,8 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
     .bind(command.idempotency_key())
     .execute(&admin)
     .await?;
-    let Claim::Acquired(reclaimed) = ledger.claim(&command).await? else {
+    let Claim::Acquired(reclaimed) = ledger.claim_execution(&command).await?
+    else {
         return Err("expected expired command to be reacquired".into());
     };
 
@@ -126,7 +130,9 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
         Err(LedgerError::LeaseLost)
     ));
     let foreign = command_for("foreign", 0)?;
-    let Claim::Acquired(foreign_lease) = ledger.claim(&foreign).await? else {
+    let Claim::Acquired(foreign_lease) =
+        ledger.claim_execution(&foreign).await?
+    else {
         return Err("another tenant must own an independent execution".into());
     };
     let mut effect = ledger.effect_transaction(&reclaimed).await?;
@@ -147,7 +153,7 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
         PostgresExecutionLedger::connect(&app_url, pool_size, lease_duration)
             .await?;
     assert!(matches!(
-        restarted.claim(&command).await?,
+        restarted.claim_execution(&command).await?,
         Claim::Completed(cached) if cached.wire().decode()? == completed && cached.checkpoint() == Some(CHECKPOINT)
     ));
 
@@ -159,15 +165,16 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
         .fail(foreign_lease, diagnostic, FailureDisposition::Retry)
         .await?;
     assert!(matches!(
-        restarted.claim(&foreign).await?,
+        restarted.claim_execution(&foreign).await?,
         Claim::Failed(failure) if failure.next_attempt() == Some(1)
     ));
     assert!(matches!(
-        restarted.claim(&command_for("foreign", 2)?).await,
+        restarted.claim_execution(&command_for("foreign", 2)?).await,
         Err(LedgerError::InvalidAttempt)
     ));
-    let Claim::Acquired(retry) =
-        restarted.claim(&command_for("foreign", 1)?).await?
+    let Claim::Acquired(retry) = restarted
+        .claim_execution(&command_for("foreign", 1)?)
+        .await?
     else {
         return Err("expected the next admitted attempt to acquire".into());
     };
@@ -175,7 +182,7 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
         .fail(retry, diagnostic, FailureDisposition::Terminal)
         .await?;
     assert!(matches!(
-        restarted.claim(&foreign).await?,
+        restarted.claim_execution(&foreign).await?,
         Claim::Failed(failure) if failure.next_attempt().is_none()
     ));
 
@@ -194,7 +201,7 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
     .execute(&admin)
     .await?;
     assert!(matches!(
-        restarted.claim(&legacy).await,
+        restarted.claim_execution(&legacy).await,
         Err(LedgerError::ScopeConflict)
     ));
     verify_sink_crash_recovery(&admin, &restarted).await?;
@@ -213,7 +220,8 @@ async fn verify_native_preparation_is_isolated(
     ledger: &PostgresExecutionLedger,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let command = command_for("native-preparation", 0)?;
-    let Claim::Acquired(lease) = ledger.claim(&command).await? else {
+    let Claim::Acquired(lease) = ledger.claim_execution(&command).await?
+    else {
         return Err("preparation fixture needs an active lease".into());
     };
     let wire = ResultWire::new(&result(&command))?;
@@ -273,7 +281,8 @@ async fn verify_committed_causal_failure(
     ] {
         let command = command_for(tenant, 0)?
             .with_sink_scope("admission", &Map::new())?;
-        let Claim::Acquired(lease) = ledger.claim(&command).await? else {
+        let Claim::Acquired(lease) = ledger.claim_execution(&command).await?
+        else {
             return Err("causal fixture requires one active lease".into());
         };
         let mut transaction = ledger.effect_transaction(&lease).await?;
@@ -287,7 +296,7 @@ async fn verify_committed_causal_failure(
         if terminal {
             result?;
             assert!(matches!(
-                ledger.claim(&command).await?,
+                ledger.claim_execution(&command).await?,
                 Claim::Failed(failure)
                     if failure.next_attempt().is_none()
                     && failure.diagnostic() == &diagnostic.wire_value()
@@ -295,7 +304,7 @@ async fn verify_committed_causal_failure(
         } else {
             assert!(matches!(result, Err(LedgerError::InvalidState)));
             assert!(matches!(
-                ledger.claim(&command).await?,
+                ledger.claim_execution(&command).await?,
                 Claim::InProgress
             ));
         }
@@ -319,7 +328,8 @@ async fn verify_prepared_completion(
     ledger: &PostgresExecutionLedger,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let command = command_for("prepared", 0)?;
-    let Claim::Acquired(retired) = ledger.claim(&command).await? else {
+    let Claim::Acquired(retired) = ledger.claim_execution(&command).await?
+    else {
         return Err("prepare requires a fresh lease".into());
     };
     let wire = ResultWire::new(&result(&command))?;
@@ -345,7 +355,8 @@ async fn verify_prepared_completion(
         ledger.prepared_completion(&retired, "handle").await,
         Err(LedgerError::LeaseLost)
     ));
-    let Claim::Acquired(reclaimed) = ledger.claim(&command).await? else {
+    let Claim::Acquired(reclaimed) = ledger.claim_execution(&command).await?
+    else {
         return Err("prepare recovery requires a new lease".into());
     };
     assert!(matches!(
@@ -372,7 +383,8 @@ async fn verify_numeric_wire_recovery(
         [("wire-float", "1e0", true), ("wire-integer", "1", false)]
     {
         let command = command_for(tenant, 0)?;
-        let Claim::Acquired(lease) = ledger.claim(&command).await? else {
+        let Claim::Acquired(lease) = ledger.claim_execution(&command).await?
+        else {
             return Err("result requires a fresh lease".into());
         };
         let mut completed = result(&command);
@@ -384,7 +396,9 @@ async fn verify_numeric_wire_recovery(
 
         let wire = ResultWire::new(&completed)?;
         ledger.complete(lease, &wire, CHECKPOINT).await?;
-        let Claim::Completed(replayed) = ledger.claim(&command).await? else {
+        let Claim::Completed(replayed) =
+            ledger.claim_execution(&command).await?
+        else {
             return Err("completed result should replay".into());
         };
         assert_eq!(replayed.wire().digest(), wire.digest());
@@ -427,7 +441,7 @@ async fn verify_numeric_wire_recovery(
         .execute(admin)
         .await?;
         assert!(matches!(
-            ledger.claim(&command).await?,
+            ledger.claim_execution(&command).await?,
             Claim::Completed(legacy) if legacy.wire().decode()? == audit && legacy.checkpoint().is_none()
         ));
     }
@@ -443,12 +457,12 @@ async fn verify_completed_lookup(
     let read = command.clone().with_sink_lookup_payload(&payload)?;
     assert!(ledger.lookup_completed(&read).await?.is_none());
     assert!(matches!(
-        ledger.claim(&read).await,
+        ledger.claim_execution(&read).await,
         Err(LedgerError::InvalidCommand)
     ));
 
     let claim = command.clone().with_sink_scope("old handle", &payload)?;
-    let Claim::Acquired(lease) = ledger.claim(&claim).await? else {
+    let Claim::Acquired(lease) = ledger.claim_execution(&claim).await? else {
         return Err("read-only lookup must not claim work".into());
     };
     assert!(ledger.lookup_completed(&read).await?.is_none());
@@ -491,7 +505,8 @@ async fn verify_sink_crash_recovery(
         "admission",
         &Map::from_iter([("record".to_owned(), json!({"altered": true}))]),
     )?;
-    let Claim::Acquired(first) = ledger.claim(&command).await? else {
+    let Claim::Acquired(first) = ledger.claim_execution(&command).await?
+    else {
         return Err("sink command should start with a fresh claim".into());
     };
     assert!(!first.sink_effect_was_committed());
@@ -521,14 +536,15 @@ async fn verify_sink_crash_recovery(
     .execute(admin)
     .await?;
     assert!(matches!(
-        ledger.claim(&different_admission).await,
+        ledger.claim_execution(&different_admission).await,
         Err(LedgerError::ScopeConflict)
     ));
     assert!(matches!(
-        ledger.claim(&different_payload).await,
+        ledger.claim_execution(&different_payload).await,
         Err(LedgerError::ScopeConflict)
     ));
-    let Claim::Acquired(recovered) = ledger.claim(&command).await? else {
+    let Claim::Acquired(recovered) = ledger.claim_execution(&command).await?
+    else {
         return Err("should reacquire after the worker reply is lost".into());
     };
     assert!(recovered.sink_effect_was_committed());
@@ -559,7 +575,7 @@ async fn verify_identity_startup_contract(
 ) -> Result<(), Box<dyn std::error::Error>> {
     assert!(matches!(
         ledger.verify_identity_ownership_schema().await,
-        Err(LedgerError::IdentitySchemaUnprovisioned)
+        Err(PostgresLedgerStartupError::IdentitySchemaUnprovisioned)
     ));
     sqlx::raw_sql(
         r#"
@@ -585,7 +601,7 @@ async fn verify_identity_startup_contract(
     .await?;
     assert!(matches!(
         ledger.verify_identity_ownership_schema().await,
-        Err(LedgerError::IdentitySchemaUnprovisioned)
+        Err(PostgresLedgerStartupError::IdentitySchemaUnprovisioned)
     ));
     sqlx::raw_sql(include_str!(
         "../../src/galadril_vision/connectors/postgres/sql/004_identity_prototype_revision.sql"
@@ -602,7 +618,7 @@ async fn verify_identity_startup_contract(
     .await?;
     assert!(matches!(
         ledger.verify_identity_ownership_schema().await,
-        Err(LedgerError::IdentitySchemaUnprovisioned)
+        Err(PostgresLedgerStartupError::IdentitySchemaUnprovisioned)
     ));
     sqlx::raw_sql(
         "ALTER TABLE public.identity_prototypes
@@ -614,7 +630,7 @@ async fn verify_identity_startup_contract(
     .await?;
     assert!(matches!(
         ledger.verify_identity_ownership_schema().await,
-        Err(LedgerError::IdentitySchemaUnprovisioned)
+        Err(PostgresLedgerStartupError::IdentitySchemaUnprovisioned)
     ));
 
     Ok(())
@@ -629,7 +645,8 @@ async fn verify_identity_crash_recovery(
     )?;
     let command = command_for("identity", 0)?
         .with_sink_scope("identity-admission", &source)?;
-    let Claim::Acquired(first) = ledger.claim(&command).await? else {
+    let Claim::Acquired(first) = ledger.claim_execution(&command).await?
+    else {
         return Err("identity requires a fresh lease".into());
     };
     assert!(ledger.identity_output(&first).await?.is_none());
@@ -681,7 +698,7 @@ async fn verify_identity_crash_recovery(
     let different_admission = command_for("identity", 0)?
         .with_sink_scope("different-admission", &source)?;
     assert!(matches!(
-        ledger.claim(&different_admission).await,
+        ledger.claim_execution(&different_admission).await,
         Err(LedgerError::ScopeConflict)
     ));
     let reencoded_source: Map<String, Value> = serde_json::from_str(
@@ -690,10 +707,11 @@ async fn verify_identity_crash_recovery(
     let reencoded_command = command_for("identity", 0)?
         .with_sink_scope("identity-admission", &reencoded_source)?;
     assert!(matches!(
-        ledger.claim(&reencoded_command).await,
+        ledger.claim_execution(&reencoded_command).await,
         Err(LedgerError::ScopeConflict)
     ));
-    let Claim::Acquired(recovered) = ledger.claim(&command).await? else {
+    let Claim::Acquired(recovered) = ledger.claim_execution(&command).await?
+    else {
         return Err("a worker crash must preserve the identity output".into());
     };
     assert!(recovered.sink_effect_was_committed());

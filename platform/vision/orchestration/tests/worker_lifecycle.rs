@@ -1,20 +1,21 @@
 use std::error::Error;
 use std::num::NonZeroUsize;
 
+use vision_orchestration::model::{BindingId, ModelId, ProfileId, TenantId};
 use vision_orchestration::supervisor::{
     Affinity, LifecycleError, Supervisor, WorkerState,
 };
-use vision_orchestration::wire::{Requirements, ResourceVector, RuntimeName};
+use vision_orchestration::wire::{Requirements, ResourceVector};
 
 fn affinity(
     tenant: &str,
     publication: &str,
 ) -> Result<Affinity, Box<dyn Error>> {
     Ok(Affinity::new(
-        RuntimeName::try_from(tenant)?,
-        RuntimeName::try_from(publication)?,
-        RuntimeName::try_from("inference")?,
-        RuntimeName::try_from("encoder-v1")?,
+        TenantId::try_from(tenant)?,
+        BindingId::try_from(publication)?,
+        ProfileId::try_from("inference")?,
+        ModelId::try_from("encoder-v1")?,
     ))
 }
 

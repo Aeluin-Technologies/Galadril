@@ -5,9 +5,16 @@ load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load(":images.bzl", "vision_images")
 
+_WORKER_SOURCES = ["src/main.rs", "src/adapters/configuration.rs"]
+
+_WORKER_UNIT_TESTS = ["tests/unit/worker/config.rs"]
+
 rust_library(
     name = "vision",
-    srcs = glob(["src/*.rs"], exclude = ["src/main.rs", "src/worker_config.rs", "src/worker_config_tests.rs"]),
+    srcs = glob(
+        ["src/**/*.rs", "tests/unit/**/*.rs"],
+        exclude = _WORKER_SOURCES + _WORKER_UNIT_TESTS,
+    ),
     aliases = aliases(),
     compile_data = [
         "sql/ray_runtime_journal.sql",
@@ -32,7 +39,7 @@ rust_test(
 
 rust_binary(
     name = "worker",
-    srcs = ["src/main.rs", "src/worker_config.rs", "src/worker_config_tests.rs"],
+    srcs = _WORKER_SOURCES + _WORKER_UNIT_TESTS,
     aliases = aliases(),
     crate_name = "galadril_vision_worker",
     proc_macro_deps = all_crate_deps(proc_macro = True),
@@ -105,7 +112,7 @@ vision_images()
 
 filegroup(
     name = "plugin_boundary_sources",
-    srcs = glob(["src/*.rs"], exclude = ["src/*_tests.rs"]),
+    srcs = glob(["src/**/*.rs"]),
     visibility = ["//tests/architecture:__pkg__"],
 )
 

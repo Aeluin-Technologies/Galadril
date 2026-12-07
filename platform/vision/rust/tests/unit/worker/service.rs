@@ -1,0 +1,365 @@
+use std::error::Error;
+
+use serde_json::json;
+use vision_orchestration::model::Requirements;
+
+use super::*;
+
+#[test]
+fn retry_preserves_the_published_budget_and_failure_policy() {
+    assert_eq!(
+        disposition(ErrorCode::Unavailable, 0, 1),
+        FailureDisposition::Retry,
+    );
+    assert_eq!(
+        disposition(ErrorCode::DeadlineExceeded, 1, 1),
+        FailureDisposition::Terminal,
+    );
+    assert_eq!(
+        disposition(ErrorCode::AccessDenied, 0, 1),
+        FailureDisposition::Terminal,
+    );
+}
+
+#[test]
+fn scientific_outcomes_accept_only_the_closed_contract()
+-> Result<(), Box<dyn Error>> {
+    let output = json!({"type": "failed", "failure": {
+        "code": "unavailable", "phase": "handler",
+        "occurrence_id": "8016fc83-1889-4576-a439-f372f2198503",
+    }});
+    let outcome = wire::decode_worker_outcome(output)?;
+    let ScientificOutcome::Failed { failure } = outcome else {
+        return Err("expected a typed worker failure".into());
+    };
+
+    let diagnostic = failure.diagnostic();
+    assert_eq!(
+        diagnostic.wire_value(),
+        json!({"code": "unavailable", "phase": "handler",
+               "occurrence_id": "8016fc83-1889-4576-a439-f372f2198503"}),
+    );
+
+    assert!(
+        wire::decode_worker_outcome(json!({
+            "type": "completed", "output": {}, "admission": "unexpected"
+        }))
+        .is_err()
+    );
+    assert!(
+        wire::decode_worker_outcome(json!({
+            "type": "failed", "failure": {
+                "code": "opaque_provider_failure", "phase": "handler",
+                "occurrence_id": "8016fc83-1889-4576-a439-f372f2198503"
+            }
+        }))
+        .is_err()
+    );
+    Ok(())
+}
+
+const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+pub(super) fn published_catalogue()
+-> Result<PublicationCatalog, Box<dyn Error>> {
+    let identity = PublicationId::new("tenant", "mail", REVISION)?;
+    let definition = json!({
+        "sources": [{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+        "pipeline": [
+            {
+                "step":"embed","type":"inference","input_from":["mail"],
+                "model":"encoder", "params":{"gol_transfer_symbol_key":"mail::Document"}
+            },
+            {
+                "step":"sink","type":"sink","input_from":["embed"],
+                "params":{"gol_transfer_symbol_key":"mail::Document"}
+            }
+        ]
+    });
+    let runtime = Publication::from_runtime_definition(
+        identity,
+        definition.to_string().as_bytes(),
+    )?;
+    Ok(PublicationCatalog::new([runtime])?)
+}
+
+pub(super) fn command() -> Result<PipelineCommand, Box<dyn Error>> {
+    let wire = json!({
+        "schema_version": 1,
+        "event_id": "51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
+        "correlation_id": "7ff83e87-5017-40f3-b3d7-048ad68c89cd",
+        "occurred_at": "2026-12-05T10:00:00Z",
+        "tenant_id": "tenant",
+        "pipeline": format!("tenant/mail/{REVISION}"),
+        "step": "embed",
+        "step_type": "inference",
+        "resource_class": "gpu",
+        "lineage": "server-proof",
+        "payload": {"record": {"storage_path": "s3://lake/tenant/raw/file", "tenant_id":"tenant"}}
+    });
+    Ok(PipelineCommand::decode(&serde_json::to_vec(&wire)?)?)
+}
+
+pub(super) fn observation(
+    storage_path: &str,
+    tenant: &str,
+) -> Map<String, Value> {
+    Map::from_iter([
+        (
+            "record".to_owned(),
+            json!({"storage_path":storage_path,"tenant_id":tenant}),
+        ),
+        ("data".to_owned(), json!({"embedding":[0.0,1.0]})),
+    ])
+}
+
+#[test]
+fn result_wire_excludes_authority_and_preserves_successor_identity()
+-> Result<(), Box<dyn Error>> {
+    let catalogue = published_catalogue()?;
+    let command = command()?;
+    let admitted = admit_command(&catalogue, &command, ResourceClass::Gpu)?;
+    let result = ResultEvent::completed(
+        &command,
+        Duration::ZERO,
+        observation("s3://lake/tenant/raw/file", "tenant"),
+    )?;
+    assert_eq!(result.body().get("admission"), None);
+    let mut legacy = result.body().clone();
+    legacy
+        .as_object_mut()
+        .ok_or("expected result JSON object")?
+        .insert("admission".to_owned(), json!("original-admission"));
+    assert!(matches!(
+        ResultEvent::replay(&admitted, legacy),
+        Err(WorkerServiceError::InvalidResult)
+    ));
+    let replayed = ResultEvent::replay(&admitted, result.body().clone())?;
+    assert_eq!(replayed.event_id(), result.event_id());
+    let successors = replayed.successors(&admitted)?;
+    let [successor] = successors.as_slice() else {
+        return Err("result must create one authorized successor".into());
+    };
+    assert_eq!(successor.step_id(), "sink");
+    assert_eq!(successor.causation_id(), Some(replayed.event_id()));
+    assert_eq!(successor.lineage(), None);
+    assert!(matches!(
+        wire::command_publication(successor),
+        Err(WorkerServiceError::InvalidResult)
+    ));
+
+    let broker =
+        replayed.into_publication(&command, WorkerDestination::Results);
+    assert_eq!(broker.key, result.event_id());
+    assert_eq!(broker.payload.get("admission"), None);
+    Ok(())
+}
+
+#[test]
+fn output_cannot_change_the_gateway_bound_source() -> Result<(), Box<dyn Error>>
+{
+    let command = command()?;
+    for (source, tenant) in [
+        ("s3://lake/tenant/raw/other", "tenant"),
+        ("s3://lake/tenant/raw/file", "foreign"),
+    ] {
+        let outcome = ResultEvent::completed(
+            &command,
+            Duration::ZERO,
+            observation(source, tenant),
+        );
+        assert!(matches!(outcome, Err(WorkerServiceError::InvalidResult)));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_steps_preserve_payload_and_persist_the_filter_decision_for_routing()
+-> Result<(), Box<dyn Error>> {
+    let identity = PublicationId::new("tenant", "mail", REVISION)?;
+    let publication = Publication::from_runtime_definition(
+        identity.clone(),
+        serde_json::to_string(&json!({
+            "sources":[{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+            "pipeline":[
+                {"step":"forward","type":"forward","input_from":["mail"]},
+                {"step":"filter","type":"filter","input_from":["forward"],
+                 "params":{"conditions":[{"field":"subject","operator":"equals","value":"Facture"}]}},
+                {"step":"sink","type":"sink","input_from":["filter"]}
+            ],
+        }))?.as_bytes(),
+    )?;
+    let forward = NativeBinding::compile(&publication, "forward")?;
+    let filter = NativeBinding::compile(&publication, "filter")?;
+    assert!(matches!(
+        NativeBinding::compile(&publication, "sink"),
+        Err(WorkerServiceError::UnsupportedStep)
+    ));
+    let catalogue = PublicationCatalog::new([publication])?;
+    let wire = json!({
+        "schema_version":1,
+        "event_id":"51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
+        "correlation_id":"7ff83e87-5017-40f3-b3d7-048ad68c89cd",
+        "occurred_at":"2026-12-05T10:00:00Z",
+        "tenant_id":"tenant",
+        "pipeline": identity.execution_identity(),
+        "step":"filter",
+        "step_type":"filter",
+        "resource_class":"cpu",
+        "lineage":"server-proof",
+        "payload":{
+            "record":{
+                "storage_path":"s3://lake/tenant/raw/file",
+                "raw_payload":{"metadata":{"subject":"Other"}}
+            },
+            "filter_accepted":true
+        },
+    });
+    let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+    let admitted = admit_command(&catalogue, &command, ResourceClass::Cpu)?;
+    assert!(matches!(
+        WorkerBinding::from(&forward).select(&admitted),
+        Err(WorkerServiceError::UnsupportedStep)
+    ));
+    assert!(matches!(
+        WorkerBinding::from(&filter).select(&admitted)?,
+        Work::Native(_)
+    ));
+    assert_eq!(
+        forward.execute(command.payload()).await?,
+        *command.payload()
+    );
+
+    let output = filter.execute(command.payload()).await?;
+    assert_eq!(output.get("filter_accepted"), Some(&json!(false)));
+    assert_eq!(output.get("record"), command.payload().get("record"));
+    let result = ResultEvent::completed(&command, Duration::ZERO, output)?;
+    let replayed = ResultEvent::replay(&admitted, result.body().clone())?;
+    assert!(replayed.successors(&admitted)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn read_only_resolution_uses_model_free_worker_and_requires_builtin_step()
+-> Result<(), Box<dyn Error>> {
+    let identity = PublicationId::new("tenant", "mail", REVISION)?;
+    let publication = Publication::from_runtime_definition(
+        identity.clone(),
+        serde_json::to_string(&json!({
+            "sources":[{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+            "pipeline":[
+                {"step":"resolve","type":"resolve","input_from":["mail"]},
+                {"step":"plugin","type":"resolve","input_from":["resolve"],
+                 "capability_id":"application.resolve"}
+            ],
+        }))?
+        .as_bytes(),
+    )?;
+    let catalogue = PublicationCatalog::new([publication])?;
+    let mut wire = serde_json::to_value(command()?)?;
+    let envelope = wire
+        .as_object_mut()
+        .ok_or("command envelope must be a JSON object")?;
+    envelope.insert("step".to_owned(), json!("resolve"));
+    envelope.insert("step_type".to_owned(), json!("resolve"));
+    envelope.insert("resource_class".to_owned(), json!("cpu"));
+    let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+    let admitted = admit_command(&catalogue, &command, ResourceClass::Cpu)?;
+    let requirements = Requirements::try_from(
+        vision_orchestration::wire::ResourceVector::new(1_000, 1_024, 0, 0),
+    )?;
+    let profile = RuntimeName::try_from("resolve-profile")?;
+    let binding = ScientificBinding::read_only_resolution(
+        identity.clone(),
+        RuntimeName::try_from("resolve")?,
+        profile.clone(),
+        requirements,
+    );
+    let affinity = binding.affinity(&admitted)?;
+    assert_eq!(affinity.model().as_str(), "no-model");
+    assert_eq!(affinity.profile().as_str(), profile.as_str());
+
+    let wire = serde_json::to_value(command)?;
+    let mut envelope = wire
+        .as_object()
+        .ok_or("command envelope must be a JSON object")?
+        .clone();
+    envelope.insert("step".to_owned(), json!("plugin"));
+    let plugin = PipelineCommand::decode(&serde_json::to_vec(&envelope)?)?;
+    let plugin = admit_command(&catalogue, &plugin, ResourceClass::Cpu)?;
+    let plugin_binding = ScientificBinding::read_only_resolution(
+        identity,
+        RuntimeName::try_from("plugin")?,
+        profile,
+        requirements,
+    );
+    assert!(matches!(
+        plugin_binding.affinity(&plugin),
+        Err(WorkerServiceError::UnsupportedStep)
+    ));
+    Ok(())
+}
+
+#[test]
+fn sink_requires_commit_evidence_and_recovers_the_original_record()
+-> Result<(), Box<dyn Error>> {
+    let mut envelope = serde_json::to_value(command()?)?;
+    let payload = envelope
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .ok_or("command payload is missing")?;
+    payload.insert("data".to_owned(), json!([{"entity_id":"one"}]));
+    let command = PipelineCommand::decode(&serde_json::to_vec(&envelope)?)?;
+    let claimed = Map::from_iter([
+        (
+            "record".to_owned(),
+            command
+                .payload()
+                .get("record")
+                .ok_or("record required")?
+                .clone(),
+        ),
+        ("data".to_owned(), json!({"persisted": true})),
+    ]);
+
+    let unconfirmed = wire::sink_outcome(
+        &command,
+        Ok(ScientificOutcome::Completed {
+            output: ExecutionOutput::Dynamic(claimed.clone()),
+        }),
+        false,
+    );
+    assert!(matches!(
+        unconfirmed,
+        Err(WorkerServiceError::SinkCommitUnconfirmed)
+    ));
+
+    let recovered = wire::sink_outcome(
+        &command,
+        Err(WorkerServiceError::CessationUnconfirmed),
+        true,
+    )?;
+    let ScientificOutcome::Completed { output } = recovered else {
+        return Err(WorkerServiceError::InvalidResult.into());
+    };
+    assert_eq!(output.into_payload(), claimed);
+
+    let payload = envelope
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .ok_or("command payload is missing")?;
+    payload.insert("data".to_owned(), json!([]));
+    let empty = PipelineCommand::decode(&serde_json::to_vec(&envelope)?)?;
+    let no_effect = wire::sink_outcome(
+        &empty,
+        Ok(ScientificOutcome::Completed {
+            output: ExecutionOutput::Dynamic(claimed.clone()),
+        }),
+        false,
+    )?;
+    let ScientificOutcome::Completed { output } = no_effect else {
+        return Err(WorkerServiceError::InvalidResult.into());
+    };
+    assert_eq!(output.into_payload(), claimed);
+    Ok(())
+}

@@ -10,6 +10,7 @@ use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::ImageExt as _;
 use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
 use uuid::Uuid;
+use vision_orchestration::model::{BindingId, ModelId, ProfileId, TenantId};
 use vision_orchestration::ray::{RayClaim, RayJournal, RayJournalError};
 use vision_orchestration::supervisor::Affinity;
 use vision_orchestration::wire::{
@@ -40,10 +41,10 @@ async fn ray_reservations_survive_controller_loss_and_require_exact_fencing()
         worker,
         nonce,
         affinity: Affinity::new(
-            RuntimeName::try_from("tenant")?,
-            RuntimeName::try_from("revision")?,
-            RuntimeName::try_from("cpu")?,
-            RuntimeName::try_from("model")?,
+            TenantId::try_from("tenant")?,
+            BindingId::try_from("revision")?,
+            ProfileId::try_from("cpu")?,
+            ModelId::try_from("model")?,
         ),
         requirements: Requirements::try_from(ResourceVector::new(
             1_000, 1_024, 0, 0,
