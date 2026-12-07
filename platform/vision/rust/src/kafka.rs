@@ -1,12 +1,17 @@
 //! At-least-once delivery for Vision's versioned Kafka topics.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use opentelemetry::propagation::Extractor;
 use opentelemetry::{Context, global};
 use rdkafka::ClientConfig;
-use rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
+use rdkafka::client::ClientContext;
+use rdkafka::consumer::{
+    BaseConsumer, CommitMode, Consumer, ConsumerContext, Rebalance,
+    StreamConsumer,
+};
 use rdkafka::message::{
     BorrowedMessage, Header, Headers, Message, OwnedHeaders,
 };
@@ -20,6 +25,7 @@ use crate::admission::{
     AdmissionError, PIPELINE_HEADER, PipelineCommand, REVISION_HEADER,
     TENANT_HEADER, parse_publication_headers,
 };
+use crate::command_dispatch::PartitionDelivery;
 use crate::publication::{PublicationId, ResourceClass};
 
 const MESSAGE_BYTES: usize = 1_048_576;
@@ -89,6 +95,17 @@ mod tests;
 /// A command topic delivery whose offset still belongs to the broker.
 pub struct CommandDelivery<'a> {
     message: BorrowedMessage<'a>,
+    epoch: u64,
+}
+
+impl PartitionDelivery for CommandDelivery<'_> {
+    fn partition(&self) -> i32 {
+        self.message.partition()
+    }
+
+    fn assignment_epoch(&self) -> u64 {
+        self.epoch
+    }
 }
 
 impl CommandDelivery<'_> {
@@ -130,6 +147,23 @@ impl CommandDelivery<'_> {
     }
 }
 
+#[derive(Default)]
+struct AssignmentContext {
+    epoch: AtomicU64,
+}
+
+impl ClientContext for AssignmentContext {}
+
+impl ConsumerContext for AssignmentContext {
+    fn pre_rebalance(
+        &self,
+        _consumer: &BaseConsumer<Self>,
+        _rebalance: &Rebalance<'_>,
+    ) {
+        self.epoch.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Private Kafka clients for one resource lane.
 ///
 /// The consumer owns no automatic offset commit. An application must
@@ -137,7 +171,7 @@ impl CommandDelivery<'_> {
 /// required broker releases. A caller processing one partition concurrently
 /// must preserve offset order or provide a contiguous completion watermark.
 pub struct VisionKafka {
-    consumer: StreamConsumer,
+    consumer: StreamConsumer<AssignmentContext>,
 }
 
 impl VisionKafka {
@@ -151,14 +185,18 @@ impl VisionKafka {
         group: &str,
         lane: ResourceClass,
     ) -> Result<Self, BrokerError> {
-        let consumer: StreamConsumer = ClientConfig::new()
+        let consumer: StreamConsumer<AssignmentContext> = ClientConfig::new()
             .set("bootstrap.servers", brokers)
             .set("group.id", group)
+            // Dropping queued deliveries on revocation requires the consumer
+            // to refetch the whole prior assignment from committed offsets.
+            .set("group.protocol", "classic")
+            .set("partition.assignment.strategy", "range,roundrobin")
             .set("enable.auto.commit", "false")
             .set("enable.auto.offset.store", "false")
             .set("auto.offset.reset", "earliest")
             .set("max.poll.interval.ms", "900000")
-            .create()
+            .create_with_context(AssignmentContext::default())
             .map_err(|_| BrokerError::Configuration)?;
         consumer
             .subscribe(&[BrokerTarget::Command(lane).topic()])
@@ -178,12 +216,22 @@ impl VisionKafka {
             .recv()
             .await
             .map_err(|_| BrokerError::Receive)?;
-        Ok(CommandDelivery { message })
+        Ok(CommandDelivery {
+            message,
+            epoch: self.assignment_epoch(),
+        })
+    }
+
+    /// Returns the epoch last observed by the consumer's rebalance callback.
+    #[must_use]
+    pub fn assignment_epoch(&self) -> u64 {
+        self.consumer.context().epoch.load(Ordering::Relaxed)
     }
 
     /// Schedules an offset commit after the caller has settled the delivery.
     ///
-    /// A process or broker failure may replay the command.
+    /// A process or broker failure may replay the command. Revoked
+    /// deliveries remain uncommitted and will be fetched again.
     ///
     /// # Errors
     ///
@@ -192,6 +240,9 @@ impl VisionKafka {
         &self,
         delivery: CommandDelivery<'_>,
     ) -> Result<(), BrokerError> {
+        if delivery.assignment_epoch() != self.assignment_epoch() {
+            return Ok(());
+        }
         self.consumer
             .commit_message(&delivery.message, CommitMode::Async)
             .map_err(|_| BrokerError::Commit)

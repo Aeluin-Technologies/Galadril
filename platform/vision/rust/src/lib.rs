@@ -11,6 +11,7 @@ pub mod publication;
 pub mod publication_registry;
 
 pub mod admission;
+pub mod command_dispatch;
 pub mod ingress;
 pub mod ingress_kafka;
 pub mod ingress_observation;

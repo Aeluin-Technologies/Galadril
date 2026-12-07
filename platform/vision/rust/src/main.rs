@@ -7,15 +7,19 @@ mod worker_config;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::env;
 use std::error::Error;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use galadril_telemetry::{ConfigureTelemetry as _, TelemetryConfig};
 use galadril_vision::admission::PipelineCommand;
+use galadril_vision::command_dispatch::{
+    PartitionDelivery as _, dispatch_commands,
+};
 use galadril_vision::gol::{GatewayGolClient, GolPublicationGate};
 use galadril_vision::ingress_kafka::{IngressKafka, TrustedSchemas};
 use galadril_vision::kafka::{
-    BrokerError, BrokerTarget, KafkaPublisher, VisionKafka,
+    BrokerError, BrokerTarget, CommandDelivery, KafkaPublisher, VisionKafka,
 };
 use galadril_vision::ledger::LeaseDuration;
 use galadril_vision::ledger_postgres::PostgresExecutionLedger;
@@ -40,7 +44,7 @@ use vision_orchestration::supervisor::{Affinity, LifecycleError, Supervisor};
 use vision_orchestration::wire::{Requirements, RuntimeName};
 
 use crate::worker_config::{
-    ConfigurationError, IngressConfig, PublicationConfig,
+    CommandConcurrency, ConfigurationError, IngressConfig, PublicationConfig,
     RAY_JOURNAL_DATABASE_ENV, RuntimeBackend, RuntimeConfig, VisionConfig,
     WorkerConfig,
 };
@@ -144,7 +148,12 @@ async fn run_worker(settings: WorkerConfig) -> RunResult {
     };
     let service =
         WorkerService::new(ledger, runtime, publisher, gate, lease, renew)?;
-    let result = consume(&broker, &service, &catalogue, lane, &bindings).await;
+    let concurrency = settings
+        .command_concurrency
+        .map_or(NonZeroUsize::MIN, CommandConcurrency::get);
+    let result =
+        consume(&broker, &service, &catalogue, lane, &bindings, concurrency)
+            .await;
     let stop = service.into_runtime().shutdown().await;
     if stop.is_err() {
         tracing::error!(event.name = "vision.runtime.shutdown.unconfirmed");
@@ -162,51 +171,94 @@ async fn consume(
     catalogue: &PublicationCatalog,
     lane: ResourceClass,
     bindings: &Bindings,
+    concurrency: NonZeroUsize,
 ) -> RunResult {
     let mut terminate = signal(SignalKind::terminate())?;
-    let interrupt = tokio::signal::ctrl_c();
-    tokio::pin!(interrupt);
+    let shutdown = async {
+        tokio::select! {
+            _ = terminate.recv() => Ok(()),
+            result = tokio::signal::ctrl_c() => result.map_err(Into::into),
+        }
+    };
     tracing::info!(
         event.name = "service.ready",
         "Vision command worker ready"
     );
+    let assignment_epoch = || broker.assignment_epoch();
 
+    dispatch_commands(
+        concurrency,
+        async || broker.receive().await.map_err(Into::into),
+        assignment_epoch,
+        async |delivery| {
+            handle_delivery(
+                delivery,
+                service,
+                catalogue,
+                lane,
+                bindings,
+                assignment_epoch,
+            )
+            .await
+        },
+        |delivery| broker.acknowledge(delivery).map_err(Into::into),
+        shutdown,
+    )
+    .await
+}
+
+async fn handle_delivery(
+    delivery: &CommandDelivery<'_>,
+    service: &WorkerService<
+        PostgresExecutionLedger,
+        impl ScientificRuntime,
+        WorkerPublisher,
+    >,
+    catalogue: &PublicationCatalog,
+    lane: ResourceClass,
+    bindings: &Bindings,
+    assignment_epoch: impl Fn() -> u64,
+) -> RunResult {
+    let mut command = match delivery.decode() {
+        Ok(command) => command,
+        Err(BrokerError::Payload(_) | BrokerError::Oversize) => {
+            tracing::warn!(event.name = "vision.command.invalid");
+            return Ok(());
+        },
+        Err(error) => return Err(error.into()),
+    };
+    let Some(binding) = bindings.get(&command) else {
+        return Ok(());
+    };
+    if command.resource_class() != lane {
+        tracing::warn!(event.name = "vision.command.lane.rejected");
+        return Ok(());
+    }
+
+    let span = tracing::info_span!("vision.command.consume");
+    if span.set_parent(delivery.trace_context()).is_err() {
+        tracing::debug!(event.name = "vision.trace.parent.unavailable");
+    }
+    let mut waits = [250, 500, 1_000, 2_000, 4_000, 8_000].into_iter();
     loop {
-        let delivery = tokio::select! {
-            biased;
-            _ = terminate.recv() => return Ok(()),
-            result = &mut interrupt => return result.map_err(Into::into),
-            message = broker.receive() => message?,
-        };
-
-        let command = match delivery.decode() {
-            Ok(command) => command,
-            Err(BrokerError::Payload(_) | BrokerError::Oversize) => {
-                tracing::warn!(event.name = "vision.command.invalid");
-                broker.acknowledge(delivery)?;
-                continue;
+        match service
+            .handle(catalogue, lane, command, binding)
+            .instrument(span.clone())
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(WorkerServiceError::Backpressure) => {
+                let Some(delay) = waits.next() else {
+                    return Err(WorkerServiceError::Backpressure.into());
+                };
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                if delivery.assignment_epoch() != assignment_epoch() {
+                    return Ok(());
+                }
+                command = delivery.decode()?;
             },
             Err(error) => return Err(error.into()),
-        };
-        let Some(binding) = bindings.get(&command) else {
-            broker.acknowledge(delivery)?;
-            continue;
-        };
-        if command.resource_class() != lane {
-            tracing::warn!(event.name = "vision.command.lane.rejected");
-            broker.acknowledge(delivery)?;
-            continue;
         }
-
-        let span = tracing::info_span!("vision.command.consume");
-        if span.set_parent(delivery.trace_context()).is_err() {
-            tracing::debug!(event.name = "vision.trace.parent.unavailable");
-        }
-        service
-            .handle(catalogue, lane, command, binding)
-            .instrument(span)
-            .await?;
-        broker.acknowledge(delivery)?;
     }
 }
 

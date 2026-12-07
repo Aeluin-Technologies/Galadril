@@ -31,8 +31,30 @@ pub(crate) struct WorkerConfig {
     pub(crate) publications: Vec<PublicationConfig>,
     pub(crate) runtime: Option<RuntimeConfig>,
     pub(crate) database_connections: NonZeroU32,
+    pub(crate) command_concurrency: Option<CommandConcurrency>,
     pub(crate) lease_seconds: NonZeroU64,
     pub(crate) renew_seconds: NonZeroU64,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(try_from = "NonZeroUsize")]
+pub(crate) struct CommandConcurrency(NonZeroUsize);
+
+impl CommandConcurrency {
+    pub(crate) const fn get(self) -> NonZeroUsize {
+        self.0
+    }
+}
+
+impl TryFrom<NonZeroUsize> for CommandConcurrency {
+    type Error = ConfigurationError;
+
+    fn try_from(value: NonZeroUsize) -> Result<Self, Self::Error> {
+        if value.get() > 64 {
+            return Err(ConfigurationError::CommandConcurrency);
+        }
+        Ok(Self(value))
+    }
 }
 
 #[derive(Deserialize)]
@@ -204,6 +226,8 @@ pub(crate) enum ConfigurationError {
     Publication,
     #[error("the worker lane needs at least one unique matching step binding")]
     Binding,
+    #[error("command concurrency must be between 1 and 64")]
+    CommandConcurrency,
     #[error(
         "the scientific route requires a runtime, profile and resource reservation"
     )]
