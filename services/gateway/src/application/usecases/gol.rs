@@ -3,6 +3,8 @@
 mod admission;
 mod effect_scope;
 mod host;
+pub(crate) use host::mail_attachment_delivery::AttachmentReceiveOutcome;
+use host::mail_attachment_delivery::AttachmentTransfers;
 mod receipts;
 pub(crate) mod runtime;
 mod snapshot;
@@ -118,6 +120,7 @@ struct Backend {
     worker_key: Option<ring::hmac::Key>,
     handoff_issuer_key: Option<ring::hmac::Key>,
     attachment_receiver_key: Option<ring::hmac::Key>,
+    attachment_transfers: AttachmentTransfers,
     signer: Option<receipts::ReceiptSigner>,
     provider: spicedb::SpiceDb,
     stores: RwLock<BTreeMap<String, BTreeMap<String, RemoteStore>>>,
@@ -216,6 +219,7 @@ impl GolService {
                     worker_key: worker_key.map(to_channel_key),
                     handoff_issuer_key,
                     attachment_receiver_key,
+                    attachment_transfers: AttachmentTransfers::new(),
                     signer: signing_key
                         .map(|key| receipts::ReceiptSigner::new(&key))
                         .transpose()?,

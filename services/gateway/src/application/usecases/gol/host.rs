@@ -3,6 +3,7 @@
 mod business;
 mod checkpoint;
 mod mail_attachment;
+pub(super) mod mail_attachment_delivery;
 mod native_authorization;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1664,7 +1665,7 @@ impl GolService {
                 Sha256::digest(authorization.as_bytes()).into()
             });
         let (permit, attachment_grant) =
-            if let Some(attachment) = batch.source_override.as_ref() {
+            if let Some(attachment) = batch.source_override.take() {
                 let (permit, grant) = self.mint_attachment_effect(
                     &request, &worker, attachment, boundary,
                 )?;
@@ -2283,11 +2284,13 @@ impl GolService {
         }
         if let [effect] = effects &&
             let Some(requested) = &effect.mail_attachment &&
-            let Some(source) = source_override.as_ref()
+            let Some(source) = batch.source_override.as_mut()
         {
             *phase = "mail_attachment_bytes";
-            self.verify_mail_attachment_bytes(requested, actor, source)
+            let attachment = self
+                .verify_mail_attachment_bytes(requested, actor, source)
                 .await?;
+            source.verified = Some(attachment);
         }
         *phase = "read_provenance";
         let flow = worker.admission.context.current_label()?;

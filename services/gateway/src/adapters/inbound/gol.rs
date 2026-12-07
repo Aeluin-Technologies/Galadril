@@ -17,6 +17,7 @@ pub(crate) const ATTACHMENT_RECEIVER_PATH: &str =
     wire::ATTACHMENT_RECEIVER_PATH;
 
 use crate::adapters::inbound::graphql::server::GatewayServices;
+use crate::application::usecases::gol::AttachmentReceiveOutcome;
 use crate::application::usecases::gol::runtime::{
     AttachmentReceiverRequest, EffectAuthority, EffectRequest, RuntimeError,
     RuntimeOpenRequest,
@@ -130,7 +131,15 @@ pub async fn attachment_receiver(
         Err(error) => return error.into_response(),
     };
     match services.gol.attachment_receiver(request) {
-        Ok(()) => (
+        Ok(AttachmentReceiveOutcome::Document(delivery)) => (
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::CONTENT_TYPE, "application/octet-stream"),
+            ],
+            Body::from_stream(delivery.frames()),
+        )
+            .into_response(),
+        Ok(AttachmentReceiveOutcome::Finished) => (
             [(header::CACHE_CONTROL, "no-store")],
             Json(serde_json::json!({"allowed": true})),
         )

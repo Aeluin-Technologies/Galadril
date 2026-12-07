@@ -16,6 +16,9 @@ use super::super::runtime::{
     AttachmentReceiverAction, AttachmentReceiverRequest, BeginEffects,
     MailAttachmentRequest,
 };
+use super::mail_attachment_delivery::{
+    AttachmentReceiveOutcome, VerifiedAttachment,
+};
 use super::{
     Dependency, DependencyAuthority, EffectBatch, GolService,
     MAX_DEPENDENCIES, Operation, Permission, RuntimeError, Worker,
@@ -30,6 +33,7 @@ const RECEIVER_WINDOW_MS: i64 = 20_000;
 pub(super) struct AttachmentSource {
     pub dependency: Dependency,
     pub mime: String,
+    pub verified: Option<VerifiedAttachment>,
 }
 
 #[derive(Deserialize)]
@@ -285,7 +289,11 @@ impl GolService {
         )
         .await?;
         batch.rechecked = retained;
-        Ok(AttachmentSource { dependency, mime })
+        Ok(AttachmentSource {
+            dependency,
+            mime,
+            verified: None,
+        })
     }
 
     /// Verifies actual bytes only after both pinned and current transfer
@@ -295,8 +303,9 @@ impl GolService {
         requested: &MailAttachmentRequest,
         actor: &super::Actor,
         source: &AttachmentSource,
-    ) -> Result<()> {
+    ) -> Result<VerifiedAttachment> {
         let backend = self.backend()?;
+        let reservation = backend.attachment_transfers.reserve()?;
         tokio::time::timeout(Duration::from_secs(8), async {
             let object = backend
                 .client
@@ -318,22 +327,32 @@ impl GolService {
                     object.content_type() == Some(source.mime.as_str()),
                 RuntimeError::Denied
             );
+            let length = object
+                .content_length()
+                .and_then(|length| usize::try_from(length).ok())
+                .filter(|length| (1..=MAX_ATTACHMENT_BYTES).contains(length))
+                .context(RuntimeError::Denied)?;
+            let mut content = Vec::new();
+            content
+                .try_reserve_exact(length)
+                .map_err(|_| RuntimeError::Unavailable)?;
             let mut reader = object.body;
             let mut digest = Sha256::new();
-            let mut length: usize = 0;
             while let Some(chunk) = reader.next().await {
                 let chunk = chunk.map_err(|_| RuntimeError::Unavailable)?;
-                length = length.saturating_add(chunk.len());
-                ensure!(length <= MAX_ATTACHMENT_BYTES, RuntimeError::Denied);
-                digest.update(chunk);
+                ensure!(
+                    content.len().saturating_add(chunk.len()) <= length,
+                    RuntimeError::Denied
+                );
+                digest.update(&chunk);
+                content.extend_from_slice(&chunk);
             }
             ensure!(
-                length > 0 &&
+                content.len() == length &&
                     format!("{:x}", digest.finalize()) == requested.sha256,
                 RuntimeError::Denied
             );
-
-            Ok(())
+            Ok(VerifiedAttachment::new(content, reservation))
         })
         .await
         .map_err(|_| RuntimeError::Unavailable)?
@@ -362,8 +381,8 @@ impl GolService {
     pub(crate) fn attachment_receiver(
         &self,
         request: AttachmentReceiverRequest,
-    ) -> Result<(), RuntimeError> {
-        let verify = || -> Result<()> {
+    ) -> Result<AttachmentReceiveOutcome, RuntimeError> {
+        let verify = || -> Result<AttachmentReceiveOutcome> {
             let backend = self.backend()?;
             ensure!(
                 backend.attachment_receiver_key.is_some(),
@@ -383,15 +402,11 @@ impl GolService {
                 AttachmentReceiverAction::Consume => ReceiverAction::Consume,
                 AttachmentReceiverAction::Finish => ReceiverAction::Finish,
             };
-            ensure!(
-                self.workers.permits.attachment_receiver(
-                    id,
-                    action,
-                    Instant::now()
-                )?,
-                RuntimeError::Denied
-            );
-            Ok(())
+            backend.attachment_transfers.receive(
+                &self.workers.permits,
+                id,
+                action,
+            )
         };
         verify().map_err(|error| worker_runtime_failure(&error))
     }
@@ -424,7 +439,7 @@ impl GolService {
         &self,
         request: &BeginEffects,
         worker: &Worker,
-        authorized: &AttachmentSource,
+        authorized: AttachmentSource,
         boundary: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<(String, String)> {
         let backend = self.backend()?;
@@ -460,15 +475,17 @@ impl GolService {
         let signer = backend.signer.as_ref().context(RuntimeError::Denied)?;
         let window = attachment_deadline(receiver.deadline_ms)?;
         ensure!(window.deadline < worker.expires, RuntimeError::Denied);
+        let verified = authorized.verified.context(RuntimeError::Denied)?;
+        let deadline = window.deadline;
         let claim = AttachmentClaim {
             tenant_id: request.tenant_id.clone(),
             source_key: requested.source_key.clone(),
             sha256: requested.sha256.clone(),
-            mime: authorized.mime.clone(),
+            mime: authorized.mime,
             request_id: receiver.request_id.clone(),
             deadline_ms: receiver.deadline_ms,
         };
-        self.workers.permits.begin_attachment(
+        let (permit, grant) = self.workers.permits.begin_attachment(
             &request.tenant_id,
             &request.context_id,
             Arc::clone(&worker.invalid),
@@ -481,7 +498,22 @@ impl GolService {
                     claim,
                 ))
             },
-        )
+        )?;
+        let id = uuid::Uuid::parse_str(&permit)
+            .context(RuntimeError::Unavailable)?;
+        if let Err(error) =
+            backend.attachment_transfers.store(id, verified, deadline)
+        {
+            let _resolved = self.workers.permits.complete(
+                &permit,
+                &request.tenant_id,
+                &request.context_id,
+                false,
+                Instant::now(),
+            )?;
+            return Err(error);
+        }
+        Ok((permit, grant))
     }
 }
 
