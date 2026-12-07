@@ -38,9 +38,11 @@ correlates each acknowledgement with the session's operation ID. The Local
 worker receives only its explicit environment. In Managed mode a trusted
 Python bridge owns the Ray driver. In Distributed mode the bridge connects to
 a configured Ray cluster and holds actor handles for that session. Vision
-owns lifecycle decisions in both modes. The Ray link currently serializes
-operations within a driver session. Local worker reservations account for
-logical resources and the scientific process environment owns any OS quota.
+owns lifecycle decisions in both modes. The driver serializes control
+exchanges on one link. When configured for several workers, independent
+Ray actors can execute concurrently while each generation remains
+single-flight. Local worker reservations account for logical resources and
+the scientific process environment owns any OS quota.
 Ray's CPU, GPU and memory options are placement resources. Nonzero VRAM
 requests are rejected by the current adapters.
 
@@ -82,8 +84,9 @@ assignment. Set `lane` to the broker resource class and configure
 `profile` and its `resources`. All replicas using one consumer group
 load the same bindings. Independent binding sets use distinct groups
 because each group acknowledges records outside its set.
-Each resource vector contains `cpu_millis`, `memory_bytes`, `gpu_millis`
-and `vram_bytes`. Admission requires live GOL authority before inspecting a
+Each scientific profile is pinned to one tenant, revision and step. Give
+separate routes separate profiles. Each resource vector contains
+`cpu_millis`, `memory_bytes`, `gpu_millis` and `vram_bytes`. Admission requires live GOL authority before inspecting a
 lease or replayed result. The worker opens a fresh release permit for each
 confirmed Kafka send. The ledger stores the durable result before broker
 release. Stable IDs let consumers correlate repeated deliveries after

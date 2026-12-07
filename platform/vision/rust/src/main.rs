@@ -112,6 +112,7 @@ async fn run_worker(settings: WorkerConfig) -> RunResult {
     let catalogue = registry.snapshot(Some(&tenants)).await?;
     let bindings =
         Bindings::new(&catalogue, settings.lane, settings.publications)?;
+    let profiles = bindings.scientific_profiles()?;
     let lane = settings.lane;
 
     let lease_duration = Duration::from_secs(settings.lease_seconds.get());
@@ -141,7 +142,6 @@ async fn run_worker(settings: WorkerConfig) -> RunResult {
     )?;
     let publisher =
         WorkerPublisher(KafkaPublisher::connect(&settings.brokers)?);
-    let profiles = bindings.scientific_profiles();
     let runtime = if profiles.is_empty() {
         Runtime::Native
     } else {
@@ -347,17 +347,18 @@ impl Bindings {
         })
     }
 
-    fn scientific_profiles(&self) -> HashSet<RuntimeName> {
-        self.0
-            .values()
-            .flat_map(HashMap::values)
-            .filter_map(|binding| match binding {
-                ConfiguredBinding::Scientific { profile, .. } => {
-                    Some(profile.clone())
-                },
-                ConfiguredBinding::Native(_) => None,
-            })
-            .collect()
+    fn scientific_profiles(
+        &self,
+    ) -> Result<HashSet<RuntimeName>, ConfigurationError> {
+        let mut profiles = HashSet::new();
+        for binding in self.0.values().flat_map(HashMap::values) {
+            if let ConfiguredBinding::Scientific { profile, .. } = binding &&
+                !profiles.insert(profile.clone())
+            {
+                return Err(ConfigurationError::DuplicateProfile);
+            }
+        }
+        Ok(profiles)
     }
 }
 
@@ -566,6 +567,9 @@ impl ScientificRuntime for Runtime {
                         LifecycleError::TenantBudget |
                         LifecycleError::WorkerLimit,
                     ) => RuntimeDispatchError::Backpressure,
+                    RayError::DeadlineSettled => {
+                        RuntimeDispatchError::DeadlineExceeded
+                    },
                     other if other.cessation_confirmed() => {
                         RuntimeDispatchError::Unavailable
                     },

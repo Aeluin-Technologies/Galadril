@@ -153,7 +153,10 @@ fn fenced_resolve_is_the_default_and_read_only_is_explicit()
         &serde_json::to_vec(&json!({
             "name": "mail",
             "sources": [{"id": "raw", "topic": "mail.raw", "schema_path": "mail.avsc"}],
-            "pipeline": [{"step": "resolve", "type": "resolve", "input_from": ["raw"]}],
+            "pipeline": [
+                {"step": "resolve", "type": "resolve", "input_from": ["raw"]},
+                {"step": "resolve-again", "type": "resolve", "input_from": ["resolve"]},
+            ],
         }))?,
     )?;
     let catalogue = PublicationCatalog::new([publication])?;
@@ -162,6 +165,21 @@ fn fenced_resolve_is_the_default_and_read_only_is_explicit()
         "step": "resolve", "profile": "local-cpu",
         "resources": { "cpu_millis": 1000, "memory_bytes": 1024, "gpu_millis": 0, "vram_bytes": 0 },
     });
+    let mut second = config.clone();
+    second["step"] = json!("resolve-again");
+    let duplicate = crate::Bindings::new(
+        &catalogue,
+        ResourceClass::Cpu,
+        vec![
+            serde_json::from_value(config.clone())?,
+            serde_json::from_value(second)?,
+        ],
+    )?;
+    assert!(matches!(
+        duplicate.scientific_profiles(),
+        Err(super::ConfigurationError::DuplicateProfile)
+    ));
+
     let fenced = crate::Bindings::new(
         &catalogue,
         ResourceClass::Cpu,

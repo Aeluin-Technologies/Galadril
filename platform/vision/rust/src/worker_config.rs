@@ -94,7 +94,7 @@ pub(crate) struct IngressConfig {
     pub(crate) schema_directory: PathBuf,
     pub(crate) schema_capacity: NonZeroU64,
     pub(crate) tenants: Option<Vec<String>>,
-    pub(crate) causal_schedule: Option<CausalScheduleConfig>,
+    pub(crate) causal_schedule: Option<Box<CausalScheduleConfig>>,
 }
 
 #[derive(Deserialize)]
@@ -246,6 +246,10 @@ pub(crate) enum ConfigurationError {
     Publication,
     #[error("the worker lane needs at least one unique matching step binding")]
     Binding,
+    #[error(
+        "a scientific profile must belong to exactly one configured route"
+    )]
+    DuplicateProfile,
     #[error("command concurrency must be between 1 and 64")]
     CommandConcurrency,
     #[error(
