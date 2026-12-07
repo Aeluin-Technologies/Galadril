@@ -1803,6 +1803,38 @@ def test_cpu_vision_provisions_input_and_result_topics_before_starting(
     assert startup[-2:] == ("vision-cpu-ingress", "vision-cpu-worker")
 
 
+def test_failure_artifact_keeps_pipeline_progress_without_payloads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retain workflow progress when a timeout has no emitted failure event."""
+    progress = {
+        "executions": [{"step": "infer", "status": "completed", "count": 1}],
+        "entity_count": 0,
+        "outbox_count": 0,
+    }
+
+    async def diagnostics(
+        _environment: ComposeEnvironment, name: str
+    ) -> object:
+        return progress if name == "pipeline" else {}
+
+    async def empty_failures(_environment: ComposeEnvironment) -> list[object]:
+        return []
+
+    monkeypatch.setattr(
+        ComposeEnvironment, "_postgres_diagnostics", diagnostics
+    )
+    monkeypatch.setattr(
+        ComposeEnvironment, "pipeline_failure_events", empty_failures
+    )
+    monkeypatch.setattr(e2e_environment, "runfile", Path)
+
+    artifact = asyncio.run(ComposeEnvironment().failure_artifact())
+
+    assert artifact["failure_events"] == []
+    assert artifact["pipeline"] == progress
+
+
 @pytest.mark.parametrize("state", ["restarting 1", "exited 0", "running 1"])
 def test_vision_startup_rejects_restarts(
     monkeypatch: pytest.MonkeyPatch, state: str

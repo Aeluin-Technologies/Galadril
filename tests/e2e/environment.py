@@ -109,6 +109,27 @@ _PROXY_CONFIGURATION_PROBE = (
     'test -z "$(find /config/application /config/observability '
     '/config/database -name key.pem)"'
 )
+_PIPELINE_EXECUTION_PROGRESS = """
+    SELECT json_build_object(
+        'executions', COALESCE((
+            SELECT json_agg(row_to_json(execution))
+            FROM (
+                SELECT step, status, COUNT(*) AS count
+                FROM pipeline_executions
+                WHERE tenant_id = 'debug_tenant'
+                GROUP BY step, status
+                ORDER BY step, status
+                LIMIT 32
+            ) AS execution
+        ), '[]'::json),
+        'entity_count', (
+            SELECT COUNT(*) FROM entity_states WHERE tenant_id = 'debug_tenant'
+        ),
+        'outbox_count', (
+            SELECT COUNT(*) FROM authz_outbox WHERE tenant_id = 'debug_tenant'
+        )
+    );
+"""
 
 
 class CommandFailure(RuntimeError):
@@ -1083,8 +1104,12 @@ class ComposeEnvironment:
 
     async def _postgres_diagnostics(self, filename: str) -> object:
         """Reads bounded summaries without serializing SQL text or parameters."""
-        statement = runfile(f"database/diagnostics/{filename}.sql").read_text(
-            encoding="utf-8"
+        statement = (
+            _PIPELINE_EXECUTION_PROGRESS
+            if filename == "pipeline"
+            else runfile(f"database/diagnostics/{filename}.sql").read_text(
+                encoding="utf-8"
+            )
         )
         if filename == "statements":
             query = statement.rstrip().removesuffix(";")
@@ -1115,14 +1140,15 @@ class ComposeEnvironment:
 
     async def failure_artifact(self) -> dict[str, object]:
         """Collects operational failure identifiers and bounded SQL data before teardown."""
-        keys = ("failure_events", "postgres", "dominant_statements")
-        events, snapshot, statements = await asyncio.gather(
+        keys = ("failure_events", "postgres", "dominant_statements", "pipeline")
+        events, snapshot, statements, pipeline = await asyncio.gather(
             self.pipeline_failure_events(),
             self._postgres_diagnostics("snapshot"),
             self._postgres_diagnostics("statements"),
+            self._postgres_diagnostics("pipeline"),
             return_exceptions=True,
         )
-        values: tuple[object, ...] = (events, snapshot, statements)
+        values: tuple[object, ...] = (events, snapshot, statements, pipeline)
         return {
             key: value
             for key, value in zip(keys, values, strict=True)

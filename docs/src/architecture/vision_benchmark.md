@@ -166,6 +166,12 @@ Docker-capable run is required for end-to-end results. The earlier, broader
 Python lifecycle run hit the BuildBuddy free-tier execution timeout, so it
 supplies no baseline timings for this comparison. [Python lifecycle invocation](https://app.buildbuddy.io/invocation/21784f4f-78cc-424c-b8d6-bc4aadf7d8bf)
 
+A later full Python run reached the Gateway upload and then timed out before
+observing the terminal DAG state and drained authorization outbox. Its
+diagnostic artifact contained no correlated failure events. Future failure
+artifacts include bounded execution, entity and outbox counts to distinguish
+the point of lost progress without recording pipeline payloads. [Full Python lifecycle rerun](https://app.buildbuddy.io/invocation/627f72eb-115b-49ea-9b42-ed757b63a121)
+
 ### Full lifecycle fixture
 
 Use the existing unmodified pipeline assertions for every deployment mode.
