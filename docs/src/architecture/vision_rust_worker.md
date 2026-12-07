@@ -155,7 +155,10 @@ malformed and uncorrelated replies. Application tests cover exact publication
 identity, live Gateway checks before ledger access, effect-scoped Kafka
 release and replay after send failure. PostgreSQL tests check expiry and
 reassignment, stale-owner rejection, RLS visibility and durable results across
-a pool restart.
+a pool restart. The two Linux CPU Ray qualification targets produce reproducible
+Bazel coverage receipts. Their outer Python test processes are instrumented.
+The Managed bridge subprocess and Ray Data task still lack worker-body samples.
+[Verified Linux Ray coverage](https://app.buildbuddy.io/invocation/dee3912f-ecb4-4325-92f6-e0396ce0ddba)
 
 See [runtime design references](vision_runtime_references.md),
 [migration authorization invariants](vision_migration_invariants.md) and
