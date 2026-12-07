@@ -937,14 +937,32 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                             document["resource"],
                             "https://mcp.example/",
                         )
+                        scopes = set(
+                            _TEXTS.validate_python(
+                                document["scopes_supported"], strict=True
+                            )
+                        )
                         assertions.assertLessEqual(
-                            {"legal:read", "email:read", "email:write"},
-                            set(
-                                _TEXTS.validate_python(
-                                    document["scopes_supported"],
-                                    strict=True,
-                                )
+                            {
+                                "workspace:use",
+                                "legal:read",
+                                "documents:read",
+                                "documents:write",
+                                "data:read",
+                            },
+                            scopes,
+                        )
+                        assertions.assertTrue(
+                            scopes.isdisjoint(
+                                {
+                                    "email:read",
+                                    "email:write",
+                                    "mail:read",
+                                    "mail:draft",
+                                    "mail:send",
+                                }
                             ),
+                            scopes,
                         )
                         root = await http.post(
                             "/", json={"method": "tools/list"}
@@ -961,11 +979,19 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                                 + "/mcp"
                             )
                             assertions.assertEqual(response.status_code, 200)
+                            namespace_document = _OBJECT.validate_json(
+                                response.content, strict=True
+                            )
                             assertions.assertEqual(
-                                _OBJECT.validate_json(
-                                    response.content, strict=True
-                                )["resource"],
+                                namespace_document["resource"],
                                 "https://mcp.example/" + prefix + "/mcp",
+                            )
+                            assertions.assertEqual(
+                                _TEXTS.validate_python(
+                                    namespace_document["scopes_supported"],
+                                    strict=True,
+                                ),
+                                ["legal:read"],
                             )
                         assertions.assertEqual(
                             (await http.get("/unknown/mcp")).status_code, 404

@@ -60,11 +60,7 @@ async def main():
     assert any(asset["path"] == "letter.cls" for asset in templates[0]["template"]["assets"])
     assert len([item for item in registry.catalog.capabilities if item.plugin_id == "fixture"]) == 5
     utils_capabilities = {item.id for item in registry.catalog.capabilities if item.plugin_id == "utils"}
-    assert utils_capabilities == {
-        "utils.input.email", "utils.mcp.email", "utils.skill.email",
-        "utils.algorithm.email", "utils.algorithm.compose_reply", "utils.output.reply",
-        "utils.algorithm.email_context", "utils.algorithm.decide_reply", "utils.algorithm.observe_mail",
-    }, utils_capabilities
+    assert utils_capabilities == {"utils.input.email"}, utils_capabilities
     assert "galadril_plugins.utils.service" not in sys.modules
     assert "galadril_plugins.utils.pipeline" not in sys.modules
     assert "galadril_plugins.fixture.scribe" not in sys.modules
@@ -99,15 +95,19 @@ async def main():
         assert not runtime.plugins.unavailable, runtime.plugins.unavailable
         assert runtime.catalog.default_model == "fixture.model.text"
         assert {item.id for item in runtime.capabilities.capabilities}.issuperset({"fixture.model.text","fixture.skill.count","fixture.mcp.tools"})
+        assert all(item.plugin_id != "utils" for item in runtime.capabilities.capabilities)
         law_skills = {item.capability.id for item in registry.skills() if item.capability.plugin_id == "law"}
         assert law_skills
         assert {item.id for item in runtime.teams.capabilities if item.plugin_id == "law"} == law_skills
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(runtime)),base_url="http://scribe") as api:
             catalog = await api.get("/pipeline-capabilities")
-            assert {item["id"] for item in catalog.json()["capabilities"]}.issuperset({
-                "fixture.input.text", "utils.algorithm.compose_reply", "utils.output.reply",
-                "utils.algorithm.email_context", "utils.algorithm.decide_reply",
-            })
+            assert catalog.status_code == 200, catalog.text
+            capabilities = catalog.json()["capabilities"]
+            assert "fixture.input.text" in {item["id"] for item in capabilities}
+            utils_inputs = {item["id"] for item in capabilities if item["plugin_id"] == "utils"}
+            assert utils_inputs == {"utils.input.email"}, utils_inputs
+            retired = await api.post("/utils/draft", json={})
+            assert retired.status_code == 404, retired.text
             response = await api.post("/pipeline/route",json={"model_alias":"fixture.model.text","text":"document","labels":["match","other"],"instructions":"Choose"})
             assert response.status_code == 200, response.text
             assert response.json()["branch"] == "match"
