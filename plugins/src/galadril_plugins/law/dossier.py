@@ -3,13 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Literal
 
-from galadril_pipeline.config import PipelineStep
-from galadril_pipeline.events import PipelineCommand
-from galadril_plugins.registry import PluginScope
 from pydantic import (
     AwareDatetime,
     BaseModel,
@@ -214,14 +210,10 @@ class Dossier(Item):
         return _WIRE.validate_python(self.model_dump(mode="json"), strict=True)
 
 
-@dataclass(frozen=True, slots=True)
-class DossierBlock:
-    async def execute(
-        self, command: PipelineCommand, step: PipelineStep
-    ) -> dict[str, JsonValue]:
-        dossier = Dossier.model_validate(command.payload.get("law_dossier"))
-        return {**command.payload, "law_dossier": dossier.wire()}
-
-
-def dossier_block(scope: PluginScope, step: PipelineStep) -> DossierBlock:
-    return DossierBlock()
+async def propose_dossier(
+    data: JsonValue, parameters: dict[str, JsonValue]
+) -> dict[str, JsonValue]:
+    """Normalize the one dossier admitted to this proposal by the pipeline host."""
+    if parameters:
+        raise ValueError("Dossier normalization takes no parameters")
+    return {"law_dossier": Dossier.model_validate(data).wire()}

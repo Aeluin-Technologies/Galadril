@@ -367,6 +367,92 @@ class EmailPipeline(unittest.TestCase):
             json_at(other["data"], 0, "resolved_entity_id"),
         )
 
+    def test_proposed_mail_observations_preserve_domain_facts_before_identity_assignment(
+        self,
+    ) -> None:
+        registry = PluginRegistry.discover()
+        contract = registry.proposal_contract(
+            "utils.algorithm.observe_mail", "1.0.0"
+        )
+        self.assertEqual(
+            contract.path,
+            "galadril_plugins.utils.observations.propose_mail_observation",
+        )
+        from galadril_plugins.utils.observations import propose_mail_observation
+
+        raw: dict[str, JsonValue] = {
+            "metadata": {
+                "source_kind": "email",
+                "account_id": "a" * 32,
+                "email_id": "b" * 32,
+                "message_id": "<one@example.org>",
+                "sender": "Alice@example.org",
+                "recipients": ["bob@example.org", "alice@example.org"],
+                "subject": "Meeting",
+                "date": "Mon, 26 Oct 2026 10:30:00 +0100",
+            }
+        }
+        step = PipelineStep.model_validate(
+            {
+                "step": "observe",
+                "type": "algorithm",
+                "capability_id": "utils.algorithm.email",
+            }
+        )
+        command = PipelineCommand(
+            correlation_id=uuid4(),
+            pipeline="mail",
+            tenant_id="tenant_a",
+            step="observe",
+            step_type=StepType.ALGORITHM,
+            resource_class=VisionResourceClass.CPU,
+            payload={
+                "record": {
+                    "storage_path": "s3://raw/tenant_a/source/mail",
+                    "raw_payload": raw,
+                }
+            },
+        )
+        legacy = asyncio.run(
+            email_participants(
+                PluginScope("tenant_a", "mail", "revision"), step
+            ).execute(command, step)
+        )
+        participants = legacy["data"]
+        assert isinstance(participants, list)
+        proposed = contract.validate_output(
+            asyncio.run(propose_mail_observation(raw, {}))
+        )
+        self.assertEqual(
+            proposed["participants"],
+            [
+                {
+                    key: value
+                    for key, value in _JSON_OBJECT.validate_python(item).items()
+                    if key != "resolved_entity_id"
+                }
+                for item in participants
+            ],
+        )
+        self.assertEqual(
+            proposed["message"],
+            {
+                key: value
+                for key, value in _JSON_OBJECT.validate_python(
+                    legacy["record"]
+                ).items()
+                if key
+                in {"timestamp", "event_type", "gol_symbol_key", "gol_value"}
+            },
+        )
+        raw_metadata = raw["metadata"]
+        assert isinstance(raw_metadata, dict)
+        raw_metadata["date"] = "not an IMAP date"
+        no_date = asyncio.run(propose_mail_observation(raw, {}))
+        self.assertNotIn(
+            "timestamp", _JSON_OBJECT.validate_python(no_date["message"])
+        )
+
     def test_extraction_is_discoverable_and_does_not_accept_an_injected_header(
         self,
     ) -> None:
@@ -377,7 +463,7 @@ class EmailPipeline(unittest.TestCase):
                 for item in registry.catalog.capabilities
             )
         )
-        from galadril_plugins.utils.pipeline import EmailMetadata
+        from galadril_plugins.utils.observations import EmailMetadata
 
         with self.assertRaises(ValidationError):
             EmailMetadata(

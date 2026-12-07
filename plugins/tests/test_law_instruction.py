@@ -398,6 +398,14 @@ class DossierTest(unittest.IsolatedAsyncioTestCase):
                 command.model_copy(update={"step": "other"}), step
             )
 
+        proposal = PluginRegistry((manifest,)).proposal_contract(
+            "law.algorithm.normalize_dossier", "0.3.0"
+        )
+        self.assertEqual(
+            proposal.path, "galadril_plugins.law.dossier.propose_dossier"
+        )
+        from galadril_plugins.law.dossier import propose_dossier
+
         output = await handler.execute(command, step)
         self.assertEqual(output["keep"], True)
         wire = Dossier.model_validate(output["law_dossier"])
@@ -408,6 +416,18 @@ class DossierTest(unittest.IsolatedAsyncioTestCase):
             output["law_dossier"], command.payload["law_dossier"]
         )
         self.assertEqual(output["law_dossier"], wire.wire())
+        self.assertEqual(
+            proposal.validate_output(
+                await propose_dossier(command.payload["law_dossier"], {})
+            ),
+            {"law_dossier": output["law_dossier"]},
+        )
+        wrong_filing = _dossier()
+        petition = wrong_filing["petition"]
+        assert isinstance(petition, dict)
+        petition["proceeding_id"] = "foreign"
+        with self.assertRaises(ValidationError):
+            await propose_dossier(wrong_filing, {})
 
 
 if __name__ == "__main__":

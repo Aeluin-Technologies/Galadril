@@ -64,7 +64,7 @@ async def main():
     assert utils_capabilities == {
         "utils.input.email", "utils.mcp.email", "utils.skill.email",
         "utils.algorithm.email", "utils.algorithm.compose_reply", "utils.output.reply",
-        "utils.algorithm.email_context", "utils.algorithm.decide_reply",
+        "utils.algorithm.email_context", "utils.algorithm.decide_reply", "utils.algorithm.observe_mail",
     }, utils_capabilities
     assert "galadril_plugins.utils.service" not in sys.modules
     assert "galadril_plugins.utils.pipeline" not in sys.modules

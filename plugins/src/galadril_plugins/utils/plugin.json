@@ -3,6 +3,27 @@
   "version": "1.0.0",
   "capabilities": [
     {
+      "id": "utils.algorithm.observe_mail",
+      "plugin_id": "utils",
+      "plugin_version": "1.0.0",
+      "kind": "algorithm",
+      "targets": [
+        "pipeline"
+      ],
+      "step_type": "algorithm",
+      "name": "Observe an incoming email",
+      "description": "Extract message chronology and participant observations from one approved email.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "compatibility": {
+        "requires": [
+          "utils.input.email"
+        ]
+      }
+    },
+    {
       "id": "utils.algorithm.email",
       "plugin_id": "utils",
       "plugin_version": "1.0.0",
@@ -345,6 +366,29 @@
     }
   ],
   "bindings": {
+    "utils.algorithm.observe_mail": {
+      "proposal": "galadril_plugins.utils.observations.propose_mail_observation",
+      "proposal_schema": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "object"
+          },
+          "participants": {
+            "type": "array",
+            "maxItems": 101,
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "message",
+          "participants"
+        ],
+        "additionalProperties": false
+      }
+    },
     "utils.algorithm.email": {
       "pipeline": "galadril_plugins.utils.pipeline.email_participants"
     },
