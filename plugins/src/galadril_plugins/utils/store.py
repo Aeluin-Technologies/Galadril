@@ -23,6 +23,7 @@ from galadril_plugins.utils.models import (
     ConnectionInput,
     Credentials,
     DraftInput,
+    MailIngestionSource,
     MailMessage,
     PasswordReplacement,
     Principal,
@@ -162,6 +163,10 @@ class MailStore:
                     ingested INTEGER NOT NULL DEFAULT 0,processed INTEGER NOT NULL DEFAULT 0,label TEXT NOT NULL DEFAULT '',
                     created INTEGER NOT NULL,UNIQUE(tenant,account,folder,validity,uid),UNIQUE(tenant,account,id),
                     FOREIGN KEY(tenant,account) REFERENCES accounts(tenant,id) ON DELETE CASCADE);
+                CREATE TABLE IF NOT EXISTS message_sources(
+                    tenant TEXT NOT NULL,account TEXT NOT NULL,message TEXT NOT NULL,
+                    evidence TEXT NOT NULL,PRIMARY KEY(tenant,account,message),
+                    FOREIGN KEY(tenant,account,message) REFERENCES messages(tenant,account,id) ON DELETE CASCADE);
                 CREATE TABLE IF NOT EXISTS drafts(
                     sequence INTEGER PRIMARY KEY AUTOINCREMENT,tenant TEXT NOT NULL,account TEXT NOT NULL,id TEXT NOT NULL,
                     revision INTEGER NOT NULL,content TEXT NOT NULL,status TEXT NOT NULL,approved INTEGER,
@@ -180,6 +185,7 @@ class MailStore:
                     tenant TEXT NOT NULL,account TEXT NOT NULL,kind TEXT NOT NULL,record_id TEXT NOT NULL,message_key TEXT NOT NULL,
                     PRIMARY KEY(tenant,account,kind,record_id),
                     FOREIGN KEY(tenant,account,message_key) REFERENCES thread_entries(tenant,account,message_key) ON DELETE CASCADE);
+                CREATE INDEX IF NOT EXISTS thread_occurrences ON thread_records(tenant,account,message_key,kind);
                 CREATE INDEX IF NOT EXISTS thread_messages ON thread_entries(tenant,account,root_key,number);
                 CREATE TABLE IF NOT EXISTS auto_actions(
                     tenant TEXT NOT NULL,account TEXT NOT NULL,draft TEXT NOT NULL,thread TEXT NOT NULL,sender TEXT NOT NULL,created INTEGER NOT NULL,
@@ -996,10 +1002,16 @@ class MailStore:
         message_id: str,
         *,
         source_key: str = "",
+        finalized_source: MailIngestionSource | None = None,
     ) -> None:
+        """Commit the occurrence's first finalized source with its ingestion marker."""
         with self.database() as db:
             self._account(db, actor, identifier, "use")
-            if source_key:
+            if finalized_source is not None:
+                self._record_finalized_source(
+                    db, actor, identifier, message_id, finalized_source
+                )
+            elif source_key:
                 self._thread_context(
                     db, actor, identifier, message_id, source_key=source_key
                 )
@@ -1007,6 +1019,35 @@ class MailStore:
                 "UPDATE messages SET ingested=1 WHERE tenant=? AND account=? AND id=?",
                 (actor.tenant, identifier, message_id),
             )
+
+    def _record_finalized_source(
+        self,
+        db: sqlite3.Connection,
+        actor: Principal,
+        identifier: str,
+        message_id: str,
+        source: MailIngestionSource,
+    ) -> None:
+        if (source.tenant_id, source.account_id, source.occurrence_id) != (
+            actor.tenant,
+            identifier,
+            message_id,
+        ):
+            raise MailError(
+                "Finalized mail source does not match the occurrence"
+            )
+
+        self._thread_context(db, actor, identifier, message_id)
+        evidence = self.encrypt(
+            actor.tenant,
+            identifier,
+            "message-source:" + message_id,
+            source.model_dump_json().encode(),
+        )
+        db.execute(
+            "INSERT INTO message_sources(tenant,account,message,evidence) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+            (actor.tenant, identifier, message_id, evidence),
+        )
 
     def _thread_context(
         self,
@@ -1038,6 +1079,18 @@ class MailStore:
             message.subject,
             message.date,
         )
+        updates = {
+            name: value
+            for name, value in (
+                ("source_key", source_key[:2048]),
+                ("model", model[:128]),
+                ("analysis", analysis[:4096]),
+            )
+            if value
+        }
+        if not updates:
+            return
+
         key = self._thread_key(actor, identifier, message.message_id)
         entry = _query_row(
             db,
@@ -1052,15 +1105,6 @@ class MailStore:
                 _column(_required_row(entry), "summary", str),
             )
         )
-        updates = {
-            name: value
-            for name, value in (
-                ("source_key", source_key[:2048]),
-                ("model", model[:128]),
-                ("analysis", analysis[:4096]),
-            )
-            if value
-        }
         summary = summary.model_copy(update=updates)
         db.execute(
             "UPDATE thread_entries SET summary=? WHERE tenant=? AND account=? AND message_key=?",
@@ -1497,7 +1541,18 @@ class MailStore:
             rows = list(
                 _query_rows(
                     db,
-                    "SELECT e.*,m.ingested,d.status AS delivery_status FROM thread_entries e LEFT JOIN messages m ON m.tenant=e.tenant AND m.account=e.account AND m.id=e.message_record LEFT JOIN drafts d ON d.tenant=e.tenant AND d.account=e.account AND d.id=e.draft_record WHERE e.tenant=? AND e.account=? AND e.root_key=? ORDER BY e.number LIMIT 129",
+                    """
+                    SELECT e.*,m.ingested,d.status AS delivery_status,s.evidence,
+                        EXISTS (SELECT 1 FROM thread_records t
+                            WHERE t.tenant=e.tenant AND t.account=e.account
+                                AND t.message_key=e.message_key AND t.kind='message'
+                                AND t.record_id<>e.message_record) AS ambiguous_source
+                    FROM thread_entries e
+                    LEFT JOIN messages m ON m.tenant=e.tenant AND m.account=e.account AND m.id=e.message_record
+                    LEFT JOIN drafts d ON d.tenant=e.tenant AND d.account=e.account AND d.id=e.draft_record
+                    LEFT JOIN message_sources s ON s.tenant=m.tenant AND s.account=m.account AND s.message=m.id
+                    WHERE e.tenant=? AND e.account=? AND e.root_key=? ORDER BY e.number LIMIT 129
+                    """,
                     (actor.tenant, identifier, _column(root, "root_key", str)),
                 )
             )
@@ -1512,6 +1567,10 @@ class MailStore:
                     )
                 )
                 number = _column(row, "number", int)
+                received = _nullable_column(row, "message_record", str)
+                source_key = self._thread_source_key(
+                    actor, identifier, row, summary, received
+                )
                 output.append(
                     (
                         _message_time(summary.date),
@@ -1520,9 +1579,8 @@ class MailStore:
                             **summary.model_dump(mode="json"),
                             "number": number,
                             "reference": f"{summary.root}/{number}",
-                            "received_id": _nullable_column(
-                                row, "message_record", str
-                            ),
+                            "source_key": source_key,
+                            "received_id": received,
                             "draft_id": _nullable_column(
                                 row, "draft_record", str
                             ),
@@ -1543,6 +1601,32 @@ class MailStore:
                 "truncated": len(rows) > 128,
                 "indexed_complete": complete,
             }
+
+    def _thread_source_key(
+        self,
+        actor: Principal,
+        account: str,
+        row: sqlite3.Row,
+        summary: ThreadSummary,
+        occurrence: str | None,
+    ) -> str:
+        if occurrence is None or _nullable_column(row, "ingested", int) != 1:
+            return ""
+        if (evidence := _nullable_column(row, "evidence", str)) is not None:
+            return MailIngestionSource.model_validate_json(
+                self.decrypt(
+                    actor.tenant,
+                    account,
+                    "message-source:" + occurrence,
+                    evidence,
+                )
+            ).key
+
+        # A legacy shared entry could have recorded a different occurrence's
+        # key. Keep historical links only when the association is unambiguous.
+        return (
+            "" if _column(row, "ambiguous_source", int) else summary.source_key
+        )
 
     def draft_page(
         self, actor: Principal, identifier: str, *, before: int = 0

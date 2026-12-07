@@ -41,6 +41,7 @@ from galadril_plugins.utils.models import (
     DeployedMailPipeline,
     DraftInput,
     EmailContextOptions,
+    MailIngestionSource,
     MailMessage,
     PasswordReplacement,
     PipelineBinding,
@@ -1357,6 +1358,9 @@ class MailService:
         else:
             raise MailError("Tenant ingestion has not been configured")
 
+        if deployment.tenant_id != actor.tenant:
+            raise MailError("Tenant ingestion configuration mismatch")
+
         async def token() -> str:
             if token_file is None:
                 return self.key
@@ -1420,8 +1424,9 @@ class MailService:
                         "attachments": attachments,
                     },
                 }
+                serialized = json.dumps(envelope, ensure_ascii=False).encode()
                 receipt = await client.upload(
-                    json.dumps(envelope, ensure_ascii=False).encode(),
+                    serialized,
                     name=f"email-{identifier}-{key}.json",
                     content_type="application/json",
                 )
@@ -1430,7 +1435,13 @@ class MailService:
                     actor,
                     identifier,
                     key,
-                    source_key=receipt.key,
+                    finalized_source=MailIngestionSource(
+                        tenant_id=deployment.tenant_id,
+                        account_id=identifier,
+                        occurrence_id=key,
+                        key=receipt.key,
+                        sha256=hashlib.sha256(serialized).hexdigest(),
+                    ),
                 )
 
     async def context_snapshot(

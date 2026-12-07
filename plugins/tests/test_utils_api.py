@@ -15,6 +15,7 @@ from galadril_plugins.utils.models import (
     Attachment,
     ConnectionInput,
     Credentials,
+    MailIngestionSource,
     MailMessage,
     Principal,
     ReplyComposition,
@@ -637,7 +638,9 @@ class ServiceSecurity(unittest.TestCase):
     def test_ingestion_commits_attachments_before_the_full_structured_email(
         self,
     ) -> None:
-        async def run(index_documents: bool) -> None:
+        async def run(
+            index_documents: bool, duplicate_message_id: bool
+        ) -> None:
             with tempfile.TemporaryDirectory() as directory:
                 store = MailStore(
                     Path(directory) / "mail.db", {"one": b"x" * 32}, "one"
@@ -696,7 +699,8 @@ class ServiceSecurity(unittest.TestCase):
                 )
                 committed: list[str] = []
                 contents: list[bytes] = []
-                staging_nonces = iter(("a" * 32, "b" * 32))
+                staging_nonces = iter(character * 32 for character in "abcd")
+                finalized: dict[str, tuple[str, bytes]] = {}
 
                 def gateway(request: httpx.Request) -> httpx.Response:
                     if request.method == "PUT":
@@ -722,30 +726,117 @@ class ServiceSecurity(unittest.TestCase):
                     staged = json_at(body, "variables", "staging", expected=str)
                     nonce = staged.rsplit("/", 1)[-1]
                     committed.append(name)
+                    storage_key = f"t/raw/email/{nonce}/{name}"
+                    finalized[name] = storage_key, contents[-1]
                     return httpx.Response(
                         200,
-                        json={
-                            "data": {
-                                "completeUpload": f"t/raw/email/{nonce}/{name}"
-                            }
-                        },
+                        json={"data": {"completeUpload": storage_key}},
                     )
 
                 async with httpx.AsyncClient(
                     transport=httpx.MockTransport(gateway)
                 ) as client:
                     service.fixture = client
+                    wrong_tenant = FixtureMailService(
+                        store,
+                        MailTransport(),
+                        "x" * 48,
+                        "http://scribe",
+                        {
+                            "t": (
+                                settings.model_copy(
+                                    update={"tenant_id": "other"}
+                                ),
+                                token,
+                            )
+                        },
+                    )
+                    wrong_tenant.fixture = client
+                    with self.assertRaisesRegex(
+                        MailError, "configuration mismatch"
+                    ):
+                        await wrong_tenant.ingest(
+                            actor, identifier, config, pipeline_active=True
+                        )
+                    self.assertEqual(contents, [])
+                    self.assertEqual(committed, [])
                     await service.ingest(
                         actor, identifier, config, pipeline_active=True
                     )
-                self.assertEqual(
-                    committed,
-                    [
-                        f"email-{identifier}-{key}-attachment-0",
-                        f"email-{identifier}-{key}.json",
-                    ],
+                    copied = None
+                    if duplicate_message_id:
+                        copied = store.record_message(
+                            actor,
+                            identifier,
+                            "Archive",
+                            2,
+                            1,
+                            message.model_copy(
+                                update={"body": "Archived copy"}
+                            ),
+                        )
+                        await service.ingest(
+                            actor, identifier, config, pipeline_active=True
+                        )
+                message_name = f"email-{identifier}-{key}.json"
+                attachment_name = f"email-{identifier}-{key}-attachment-0"
+                self.assertLess(
+                    committed.index(attachment_name),
+                    committed.index(message_name),
                 )
-                envelope = _JSON.validate_json(contents[-1])
+                stored_key, stored_json = finalized[message_name]
+                attachment_key, attachment_bytes = finalized[attachment_name]
+                if copied is not None:
+                    alternate_key, alternate_json = finalized[
+                        f"email-{identifier}-{copied}.json"
+                    ]
+                    self.assertNotEqual(alternate_key, stored_key)
+                    self.assertNotEqual(alternate_json, stored_json)
+                else:
+                    self.assertEqual(committed, [attachment_name, message_name])
+
+                entries = json_at(
+                    store.thread(actor, identifier, key), "messages"
+                )
+                assert isinstance(entries, list)
+                self.assertEqual(len(entries), 1)
+                self.assertEqual(json_at(entries[0], "received_id"), key)
+                self.assertEqual(json_at(entries[0], "source_key"), stored_key)
+
+                with store.database() as db:
+                    cursor = db.execute(
+                        "SELECT evidence FROM message_sources WHERE tenant=? AND account=? AND message=?",
+                        (actor.tenant, identifier, key),
+                    )
+                    cursor.row_factory = None
+                    (sealed,) = TypeAdapter(tuple[str]).validate_python(
+                        cursor.fetchone(), strict=True
+                    )
+                retained = MailIngestionSource.model_validate_json(
+                    store.decrypt(
+                        actor.tenant,
+                        identifier,
+                        "message-source:" + key,
+                        sealed,
+                    )
+                )
+                self.assertEqual(
+                    (
+                        retained.tenant_id,
+                        retained.account_id,
+                        retained.occurrence_id,
+                    ),
+                    (actor.tenant, identifier, key),
+                )
+                self.assertEqual(retained.key, stored_key)
+                self.assertEqual(
+                    retained.sha256, hashlib.sha256(stored_json).hexdigest()
+                )
+                self.assertNotIn(
+                    "sha256", _JSON_OBJECT.validate_python(entries[0])
+                )
+
+                envelope = _JSON.validate_json(stored_json)
                 self.assertEqual(
                     len(json_at(envelope, "content", expected=str)), 5000
                 )
@@ -769,10 +860,10 @@ class ServiceSecurity(unittest.TestCase):
                         {
                             "name": "note.txt",
                             "content_type": "text/plain",
-                            "source_name": committed[0],
-                            "source_key": f"t/raw/email/{'a' * 32}/{committed[0]}",
+                            "source_name": attachment_name,
+                            "source_key": attachment_key,
                             "source_sha256": hashlib.sha256(
-                                contents[0]
+                                attachment_bytes
                             ).hexdigest(),
                         }
                     ],
@@ -781,9 +872,16 @@ class ServiceSecurity(unittest.TestCase):
                     store.messages(actor, identifier, pending=True), []
                 )
 
-        for index_documents in (False, True):
-            with self.subTest(index_documents=index_documents):
-                asyncio.run(run(index_documents))
+        for index_documents, duplicate_message_id in (
+            (False, False),
+            (True, False),
+            (True, True),
+        ):
+            with self.subTest(
+                index_documents=index_documents,
+                duplicate_message_id=duplicate_message_id,
+            ):
+                asyncio.run(run(index_documents, duplicate_message_id))
 
     def test_send_rechecks_the_owner_before_smtp_delivery(
         self,

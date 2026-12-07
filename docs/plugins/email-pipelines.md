@@ -99,6 +99,12 @@ effect open until the receiving service confirms completion. An attachment
 reference from an older envelope has no transfer authority if its finalized
 key or digest is missing.
 
+The email service records the first finalized receipt for each collected
+occurrence. Its local store matches the receipt's tenant, mailbox and
+occurrence and preserves the storage reference as returned by the ingestion
+port. A later copy of the same Message-ID keeps its own source. Historical
+thread links remain visible when the occurrence is unambiguous.
+
 The existing thread snapshot and reply capabilities still use the email
 service. Vision Rust activation requires independently authenticated sources
 for thread membership and sibling messages and durable receipts for effects

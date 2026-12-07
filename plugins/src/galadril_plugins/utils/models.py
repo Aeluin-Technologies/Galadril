@@ -181,6 +181,16 @@ class MailMessage(Contract):
     attachments: tuple[Attachment, ...] = Field(default=(), max_length=32)
 
 
+class MailIngestionSource(Contract):
+    """The finalized object and hash recorded for one collected occurrence."""
+
+    tenant_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$", repr=False)
+    account_id: str = Field(pattern=r"^[a-f0-9]{32}$", repr=False)
+    occurrence_id: str = Field(pattern=r"^[a-f0-9]{32}$", repr=False)
+    key: str = Field(min_length=1, max_length=2048, repr=False)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
+
+
 class ThreadSummary(Contract):
     root: str = Field(max_length=998)
     message_id: str = Field(max_length=998)
