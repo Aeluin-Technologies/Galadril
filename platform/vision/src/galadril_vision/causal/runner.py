@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import (
@@ -308,44 +308,79 @@ class _CausalCacheWrite:
         return cursor.rowcount == 1
 
 
+async def _reserve_causal_cache(
+    connection: AsyncConnection[TupleRow], tenant_id: str, cache_key: str
+) -> None:
+    """Serialize writers before obtaining a Gateway permit for this key."""
+    await connection.execute(
+        """
+        SELECT pg_advisory_xact_lock(
+            hashtextextended('causal-cache:' || %s || ':' || %s, 0)
+        )
+        """,
+        (tenant_id, cache_key),
+    )
+    cursor = await connection.execute(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM causal_runs
+            WHERE tenant_id = %s AND cache_key = %s AND status = 'success'
+        )
+        """,
+        (tenant_id, cache_key),
+    )
+    committed = await cursor.fetchone()
+    if committed == (True,):
+        raise _CacheAlreadyCommitted()
+    if committed != (False,):
+        raise CausalJobError("Causal cache ownership unavailable")
+
+
 @asynccontextmanager
 async def _causal_transaction(
     client: PostgresClient,
     tenant_id: str,
     effects: Sequence[GolEffect],
     fence: ExecutionFence | None,
+    *,
+    cache_key: str | None = None,
 ) -> AsyncGenerator[tuple[AsyncConnection[TupleRow], tuple[str | None, ...]]]:
     """Keep one exact Gateway permit through commit or rollback.
 
-    Gateway retains the calculation's exclusive guard while a permit is live.
-    A nested scope may reuse effects already authorized by that permit.
+    A cache writer reserves the key before asking Gateway for a write permit.
+    Readers put the transaction entirely inside their already active permit.
     Causal graph writes and the cache write must fit in the initial batch.
     """
     if len(effects) > _MAX_GOL_EFFECTS:
         raise GolDenied("Causal effects exceed the Gateway batch limit")
-    deadline = (
-        asyncio.get_running_loop().time() + _EFFECT_BUDGET_SECONDS
-        if fence is not None
-        else None
+    deadline = asyncio.get_running_loop().time() + _EFFECT_BUDGET_SECONDS
+    db_transaction = client.tenant_connection(
+        tenant_id, execution_fence=fence, effect_deadline=deadline
     )
-    async with (
-        asyncio.timeout_at(deadline),
-        protected_gol_effects(effects, tenant_id=tenant_id) as receipts,
-    ):
-        if len(receipts) != len(effects) or any(
-            effect.operation == "write" and not receipt
-            for effect, receipt in zip(effects, receipts, strict=True)
-        ):
-            raise GolDenied("Causal write receipts unavailable")
+    async with asyncio.timeout_at(deadline), AsyncExitStack() as reservation:
+        connection: AsyncConnection[TupleRow] | None = None
+        if cache_key is not None:
+            connection = await reservation.enter_async_context(db_transaction)
+            await _reserve_causal_cache(connection, tenant_id, cache_key)
 
-        if fence is None:
-            async with client.tenant_connection(tenant_id) as connection:
-                yield connection, receipts
-        else:
-            async with client.tenant_connection(
-                tenant_id, execution_fence=fence, effect_deadline=deadline
-            ) as connection:
-                yield connection, receipts
+        # The existing transaction now commits or rolls back before the
+        # Gateway effect permit is completed. A denied permit leaves the
+        # reservation with the outer stack so the provisional fence rolls back.
+        async with (
+            protected_gol_effects(effects, tenant_id=tenant_id) as receipts,
+            reservation.pop_all() as transaction,
+        ):
+            if len(receipts) != len(effects) or any(
+                effect.operation == "write" and not receipt
+                for effect, receipt in zip(effects, receipts, strict=True)
+            ):
+                raise GolDenied("Causal write receipts unavailable")
+
+            if connection is None:
+                connection = await transaction.enter_async_context(
+                    db_transaction
+                )
+            yield connection, receipts
 
 
 def _read_evidence(
@@ -1025,13 +1060,17 @@ class AmarthCausalRunner:
         effects = (effect, *(link.effect() for link in graph_writes))
         try:
             async with _causal_transaction(
-                self._pg, self._tenant_id, effects, fence
+                self._pg,
+                self._tenant_id,
+                effects,
+                fence,
+                cache_key=cache.cache_key,
             ) as (connection, receipts):
                 cache_receipt, *graph_receipts = receipts
                 if not await cache.write(
                     connection, self._tenant_id, effect, cache_receipt
                 ):
-                    raise _CacheAlreadyCommitted()
+                    raise GolDenied("Causal cache changed during publication")
 
                 if graph_writes:
                     await self._graph.write_causal_links(
