@@ -124,17 +124,18 @@ provenance and benchmark consumers still run in the test suite.
 
 ## Coverage and CRAP
 
-GitHub CI uses `crap --warn-high-crap` to annotate scores above 30 while
-retaining the complete score report. Missing measurements, invalid evidence
-and failed coverage collection block CI. The default `crap` command still
-blocks on scores above 30.
+GitHub CI uses `crap --warn-high-crap --warn-missing-coverage` to annotate
+scores above 30 and functions without measurements. CI retains the complete
+report and fails on invalid coverage evidence or failed collection. The default
+`crap` command blocks on scores above 30 and missing function measurements.
 
 Run the CI coverage lane from the repository root:
 
 ```sh
 bash build/quality/collect-coverage.sh /tmp/galadril-coverage --config=ci --config=ci-test
-bazel run //build/quality:check -- crap --artifact /tmp/galadril-coverage \
-  --output /tmp/galadril-coverage/crap.json
+bazel run --config=ci --config=ci-test --lockfile_mode=error \
+  //build/quality:check -- crap --warn-high-crap --warn-missing-coverage \
+  --artifact /tmp/galadril-coverage --output /tmp/galadril-coverage/crap.json
 ```
 
 The collector removes any stale combined LCOV before coverage. It retains
@@ -163,9 +164,10 @@ only measure transformed modules for which the profiler obtained evidence.
 The pinned [Crapper](https://github.com/unclebob/crapper) readers preserve
 Vue script line numbers. Coverage uses mapped branch points when available
 and executable lines otherwise. A zero-hit record means measured zero.
-A missing mapping has no score and blocks the gate. Declarations without
-runtime bodies are explicitly non-applicable. Scores below 10 meet the
-target, scores from 10 through 30 require review, and scores above 30 block.
+A missing mapping has no score. Declarations without runtime bodies are
+explicitly non-applicable. Scores below 10 meet the target. Scores from 10
+through 30 require review. The strict command fails on scores above 30 or
+missing mappings, and CI reports both as warnings.
 The JSON includes function rows and summaries by language, domain and
 component. Service and platform groups follow their owning Bazel packages.
 Plugin groups follow the Python plugin packages and plugin utility targets.
