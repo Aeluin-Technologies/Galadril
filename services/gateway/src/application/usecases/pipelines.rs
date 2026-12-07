@@ -28,6 +28,48 @@ const MAX_PIPELINE_ID_BYTES: usize = 128;
 const MAX_NAME_BYTES: usize = 256;
 const MAX_MESSAGE_BYTES: usize = 1024;
 
+fn capability_catalog_failure_kind(error: &anyhow::Error) -> &'static str {
+    if let Some(status) = error.downcast_ref::<tonic::Status>() {
+        return match status.code() {
+            tonic::Code::Unavailable => "registry_unavailable",
+            tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => {
+                "registry_denied"
+            },
+            tonic::Code::NotFound => "registry_not_found",
+            tonic::Code::Unimplemented => "registry_unsupported",
+            tonic::Code::DeadlineExceeded => "deadline",
+            _ => "registry_rpc",
+        };
+    }
+    if let Some(transport) = error.downcast_ref::<reqwest::Error>() {
+        return if transport.is_timeout() {
+            "deadline"
+        } else {
+            "scribe_transport"
+        };
+    }
+    if error.is::<tokio::time::error::Elapsed>() {
+        return "deadline";
+    }
+    if error.is::<serde_json::Error>() {
+        return "invalid_catalog";
+    }
+    "catalog_unavailable"
+}
+
+fn capability_catalog_unavailable(
+    phase: &'static str,
+    error: &anyhow::Error,
+) -> DiscoveryError {
+    tracing::warn!(
+        event.name = "pipeline.capabilities.failed",
+        phase,
+        reason = capability_catalog_failure_kind(error),
+        "Pipeline capability discovery failed closed"
+    );
+    DiscoveryError::Unavailable
+}
+
 /// Keeps authorization failures distinguishable from malformed graph errors.
 #[derive(Debug)]
 pub struct PipelineAccessDenied;
@@ -626,16 +668,15 @@ impl PipelineService {
             .await
             .map_err(|_| DiscoveryError::Forbidden)?;
         let mut catalog = if let Some(runtime) = &self.runtime_catalog {
-            runtime
-                .pipeline_capabilities()
-                .await
-                .map_err(|_| DiscoveryError::Unavailable)?
+            runtime.pipeline_capabilities().await.map_err(|error| {
+                capability_catalog_unavailable("scribe_catalog", &error)
+            })?
         } else {
             match self.catalog.as_deref() {
                 Some(catalog) => catalog.clone(),
-                None => builtin_catalog()
-                    .cloned()
-                    .map_err(|_| DiscoveryError::Unavailable)?,
+                None => builtin_catalog().cloned().map_err(|error| {
+                    capability_catalog_unavailable("builtin_catalog", &error)
+                })?,
             }
         };
 
@@ -643,7 +684,9 @@ impl PipelineService {
             let available = authority
                 .available_versions(tenant_id)
                 .await
-                .map_err(|_| DiscoveryError::Unavailable)?;
+                .map_err(|error| {
+                    capability_catalog_unavailable("registry_catalog", &error)
+                })?;
             catalog.capabilities.retain(|item| {
                 available.get(&item.id).is_some_and(|versions| {
                     versions.contains(&item.plugin_version)
@@ -1467,6 +1510,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn capability_catalog_diagnostics_use_bounded_failure_kinds() {
+        let invalid = serde_json::from_str::<Value>("invalid response");
+        assert_eq!(
+            invalid.map_err(|error| capability_catalog_failure_kind(
+                &error.into()
+            )),
+            Err("invalid_catalog")
+        );
+        for (code, expected) in [
+            (tonic::Code::Unavailable, "registry_unavailable"),
+            (tonic::Code::PermissionDenied, "registry_denied"),
+            (tonic::Code::NotFound, "registry_not_found"),
+            (tonic::Code::Unimplemented, "registry_unsupported"),
+            (tonic::Code::DeadlineExceeded, "deadline"),
+            (tonic::Code::Internal, "registry_rpc"),
+        ] {
+            let error = anyhow::Error::new(tonic::Status::new(
+                code,
+                "private upstream details",
+            ))
+            .context("private request details");
+            assert_eq!(capability_catalog_failure_kind(&error), expected);
+        }
+        assert_eq!(
+            capability_catalog_failure_kind(&anyhow::anyhow!(
+                "private opaque details"
+            )),
+            "catalog_unavailable"
+        );
+    }
+
     #[tokio::test]
     async fn capabilities_require_active_membership_and_use_trusted_composition()
     -> Result<()> {
@@ -2148,14 +2223,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runtime_catalog_is_requested_only_for_active_members()
+    async fn runtime_capability_catalog_is_requested_only_for_active_members()
     -> Result<()> {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use crate::application::ports::conversation_agent::{
             AgentModelCatalog, AgentRequest, AgentStream, ConversationAgent,
         };
-        struct RuntimeCatalog(AtomicUsize);
+        struct RuntimeCatalog {
+            calls: AtomicUsize,
+            available: bool,
+        }
         #[async_trait::async_trait]
         impl ConversationAgent for RuntimeCatalog {
             async fn models(&self) -> Result<AgentModelCatalog> {
@@ -2172,15 +2250,23 @@ mod tests {
             async fn pipeline_capabilities(
                 &self,
             ) -> Result<CapabilityCatalog> {
-                self.0.fetch_add(1, Ordering::SeqCst);
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                ensure!(self.available, "Private runtime failure details");
                 Ok(CapabilityCatalog {
                     schema_version: 1,
                     capabilities: Vec::new(),
                 })
             }
         }
-        let runtime = Arc::new(RuntimeCatalog(AtomicUsize::new(0)));
-        for active in [false, true] {
+        for (active, available, expected) in [
+            (false, true, Some(DiscoveryError::Forbidden)),
+            (true, true, None),
+            (true, false, Some(DiscoveryError::Unavailable)),
+        ] {
+            let runtime = Arc::new(RuntimeCatalog {
+                calls: AtomicUsize::new(0),
+                available,
+            });
             let (audit, _) = audit();
             let service = PipelineService::new(
                 Arc::new(MemoryPipelineStore::default()),
@@ -2190,10 +2276,13 @@ mod tests {
             )
             .with_runtime_catalog(runtime.clone());
             assert_eq!(
-                service.capabilities("tenant_a", "user_a").await.is_ok(),
-                active
+                service.capabilities("tenant_a", "user_a").await.err(),
+                expected
             );
-            assert_eq!(runtime.0.load(Ordering::SeqCst), usize::from(active));
+            assert_eq!(
+                runtime.calls.load(Ordering::SeqCst),
+                usize::from(active)
+            );
         }
         Ok(())
     }
