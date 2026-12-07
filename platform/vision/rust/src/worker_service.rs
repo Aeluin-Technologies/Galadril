@@ -41,6 +41,10 @@ pub use native::NativeBinding;
 mod extensions;
 use extensions::{Algorithm, CausalStatus, validate_causal_receipt};
 
+#[path = "worker_service_slm.rs"]
+mod slm;
+use slm::SlmAuthority;
+
 #[path = "worker_service_regex.rs"]
 mod regex;
 use regex::RegexAuthority;
@@ -68,6 +72,7 @@ enum ScientificStep {
         version: Box<str>,
     },
     RegexRoute(RegexAuthority),
+    SlmRoute(SlmAuthority),
 }
 
 #[derive(Clone, Copy)]
@@ -252,9 +257,42 @@ impl ScientificBinding {
         })
     }
 
+    /// Binds the approved Scribe classifier to an immutable published route.
+    ///
+    /// The worker sends a minimized Scribe request under the live Gateway
+    /// transfer permit. Rust checks the proposal and selects the broker edges.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unsupported strategies, plugin bindings, and invalid model
+    /// aliases or fallback declarations.
+    pub fn slm_route(
+        publication: &Publication,
+        step: RuntimeName,
+        profile: RuntimeName,
+        requirements: Requirements,
+    ) -> Result<Self, WorkerServiceError> {
+        let route = publication
+            .step(step.as_str())
+            .filter(|route| {
+                route.kind() == StepKind::Route &&
+                    route.routing() == Some(RoutingStrategy::Slm) &&
+                    route.capability_id().is_none()
+            })
+            .ok_or(WorkerServiceError::UnsupportedStep)?;
+        let authority = SlmAuthority::compile(route)?;
+        Ok(Self {
+            publication: publication.identity().clone(),
+            step,
+            profile,
+            requirements,
+            kind: ScientificStep::SlmRoute(authority),
+        })
+    }
+
     fn decode_result(
         &self,
-        original: &Map<String, Value>,
+        admitted: &AdmittedCommand<'_>,
         reply: Map<String, Value>,
     ) -> ScientificOutcome {
         let invalid = || {
@@ -263,6 +301,7 @@ impl ScientificBinding {
                 VisionPhase::Result,
             )
         };
+        let original = admitted.command().payload();
         match (&self.kind, serde_json::from_value(Value::Object(reply))) {
             (
                 ScientificStep::RegexRoute(authority),
@@ -276,6 +315,13 @@ impl ScientificBinding {
                 Ok(ScientificOutcome::Completed { output }),
             ) => algorithm
                 .project(original, output)
+                .map(|output| ScientificOutcome::Completed { output })
+                .unwrap_or_else(|_| invalid()),
+            (
+                ScientificStep::SlmRoute(authority),
+                Ok(ScientificOutcome::Completed { output }),
+            ) => authority
+                .project(admitted.step(), original, output)
                 .map(|output| ScientificOutcome::Completed { output })
                 .unwrap_or_else(|_| invalid()),
             (_, Ok(outcome)) => outcome,
@@ -330,6 +376,12 @@ impl ScientificBinding {
             },
             (ScientificStep::RegexRoute(_), StepKind::Route)
                 if step.routing() == Some(RoutingStrategy::Regex) &&
+                    step.capability_id().is_none() =>
+            {
+                "no-model"
+            },
+            (ScientificStep::SlmRoute(_), StepKind::Route)
+                if step.routing() == Some(RoutingStrategy::Slm) &&
                     step.capability_id().is_none() =>
             {
                 "no-model"
@@ -1049,7 +1101,7 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
 
         match output {
             Ok(object) => {
-                Ok(binding.decode_result(delivery.command().payload(), object))
+                Ok(binding.decode_result(&delivery.admitted, object))
             },
             Err(RuntimeDispatchError::Backpressure) => {
                 Err(WorkerServiceError::Backpressure)
