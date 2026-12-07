@@ -1,0 +1,21 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "test_ray_data_pcmci",
+    size = "large",
+    srcs = [
+        "pcmci_windows.py",
+        "test_ray_data_pcmci.py",
+    ],
+    imports = ["."],
+    tags = ["manual"],
+    deps = [
+        "//platform/amarth/src/amarth",
+        "@pip//pandas",
+        "@pip//pyarrow",  # keep: Ray Data requires Arrow at runtime
+        "@pip//pydantic",
+        "@pip//pytest",
+        "@pip//ray",
+    ],
+)
