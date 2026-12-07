@@ -55,5 +55,23 @@ def test_fixture_rejects_an_unrecognized_source() -> None:
         E2ESigLIP2Model().predict(request)
 
 
+def test_fixture_uses_int8_encoder_on_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    options: list[tuple[str, str, str]] = []
+
+    def load(
+        _: SigLIPModel,
+        artifact_path: str,
+        compute_type: str = "int8",
+        device: str = "auto",
+    ) -> None:
+        options.append((artifact_path, compute_type, device))
+
+    monkeypatch.setattr(SigLIPModel, "load", load)
+    E2ESigLIP2Model().load("/approved-model")
+    assert options == [("/approved-model", "int8", "cpu")]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))

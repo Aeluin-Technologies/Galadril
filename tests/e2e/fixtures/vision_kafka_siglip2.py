@@ -25,7 +25,20 @@ class E2ESigLIP2Model(SigLIPModel):
         """Advertise a test-only name with the original scientific version."""
         return replace(super().meta(), name="e2e_siglip2")
 
-    def download(self, target_path: str) -> None:
+    def load(
+        self,
+        artifact_path: str,
+        compute_type: str = "int8",
+        device: str = "cpu",
+    ) -> None:
+        """Open the common pinned quantization with the ONNX CPU provider."""
+        if compute_type != "int8" or device != "cpu":
+            raise ValueError(
+                "The SigLIP2 fixture requires INT8 execution on CPU"
+            )
+        super().load(artifact_path, compute_type=compute_type, device=device)
+
+    def download(self, target_path: str, compute_type: str = "int8") -> None:
         """Require the fixture to stage and verify every model artifact."""
         raise FileNotFoundError("The pinned SigLIP2 artifacts were not staged")
 

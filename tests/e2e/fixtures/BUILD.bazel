@@ -159,6 +159,7 @@ py_test(
 py_test(
     name = "vision_kafka_siglip2_test",
     srcs = ["test_vision_kafka_siglip2.py", "vision_kafka_siglip2.py"],
+    imports = ["."],
     main = "test_vision_kafka_siglip2.py",
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/common",
