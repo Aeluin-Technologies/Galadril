@@ -60,6 +60,19 @@ py_test(
 )
 
 py_test(
+    name = "registered_mcp_test",
+    srcs = ["test_registered_mcp.py"],
+    main = "test_registered_mcp.py",
+    legacy_create_init = False,
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pydantic_ai_slim",
+    ],
+)
+
+py_test(
     name = "dynamic_workflow_test",
     srcs = ["test_dynamic_workflow.py"],
     main = "test_dynamic_workflow.py",

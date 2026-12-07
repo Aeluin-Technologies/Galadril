@@ -138,6 +138,7 @@ from galadril_scribe.interactions import InteractionBroker
 from galadril_scribe.media import StorageMedia
 from galadril_scribe.media import content as content
 from galadril_scribe.private_context import PrivateContextProcessor
+from galadril_scribe.registered_mcp import registered_mcp_toolsets
 from galadril_scribe.sandbox import Sandbox, SandboxFailure
 from galadril_scribe.step_store import GatewayStepStore, serialized_state_access
 from galadril_scribe.teams import (
@@ -1473,7 +1474,11 @@ class Runtime:
         )
 
     def toolsets(
-        self, request: RunRequest, alias: str
+        self,
+        request: RunRequest,
+        alias: str,
+        *,
+        allow_registered_mcp: bool = True,
     ) -> list[AbstractToolset[Dependencies]]:
         """Each agent owns sessions while inheriting exactly the same tool selection."""
         from galadril_scribe.contacts import search_contacts
@@ -1564,6 +1569,13 @@ class Runtime:
                     reconnect_after_failure=index < len(self.settings.mcp_urls),
                 )
                 for index, toolset in enumerate(result)
+            ),
+            *(
+                registered_mcp_toolsets(
+                    request, self.settings.registered_mcp_routes
+                )
+                if allow_registered_mcp
+                else ()
             ),
             *self.extensions.toolsets(
                 (
@@ -2128,7 +2140,11 @@ class Runtime:
                                         deps=deps,
                                         model=selected,
                                         model_settings=model_settings,
-                                        toolsets=self.toolsets(request, alias),
+                                        toolsets=self.toolsets(
+                                            request,
+                                            alias,
+                                            allow_registered_mcp=False,
+                                        ),
                                         capabilities=[
                                             *core_capabilities(
                                                 policy,
