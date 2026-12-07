@@ -7,6 +7,7 @@ import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
+from time import monotonic, sleep
 from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
@@ -14,7 +15,11 @@ import ray
 from pydantic import JsonValue, ValidationError
 from ray import get_runtime_context
 from ray.actor import exit_actor
-from ray.exceptions import ActorDiedError, RayTaskError
+from ray.exceptions import (
+    ActorDiedError,
+    PendingCallsLimitExceeded,
+    RayTaskError,
+)
 
 from .wire import (
     DEFAULT_FRAME_BYTES,
@@ -41,6 +46,8 @@ from .wire import (
     serve,
 )
 from .worker import WorkerFactory
+
+_PENDING_SUBMISSION_BACKOFF = (0.001, 0.004, 0.016)
 
 
 class WorkerFailure(Exception):
@@ -510,7 +517,7 @@ def _runtime() -> _RayRuntime:
     return sdk
 
 
-class _RayActor:
+class RayActor:
     """Run bounded waits against public Ray references.
 
     Native and Ray Client references have different runtime classes. Only the
@@ -522,6 +529,7 @@ class _RayActor:
     def __init__(
         self, handle: object, runtime: _RayRuntime, timeout_seconds: float
     ) -> None:
+        """Bind one SDK-owned native or Ray Client actor handle."""
         self._runtime = runtime
         self._handle = handle
         self._timeout_seconds = timeout_seconds
@@ -530,19 +538,43 @@ class _RayActor:
         self._exit_ref: object | None = None
         self._execution_ref: object | None = None
 
-    def _submit(self, name: str, *args: object) -> object:
+    def _submit(
+        self, name: str, *args: object, deadline: float | None = None
+    ) -> object:
         method = _attribute(self._handle, name)
         if not isinstance(method, _RayMethod):
             raise BackendUnavailable("Missing Ray actor method")
 
+        if deadline is None:
+            deadline = monotonic() + self._timeout_seconds
+
+        # Ray can publish the preceding ObjectRef before decrementing the
+        # handle's pending-call count. This exception is raised before a new
+        # task is created. Errors while resolving an accepted ref never retry.
+        for delay in _PENDING_SUBMISSION_BACKOFF:
+            try:
+                return method.remote(*args)
+            except PendingCallsLimitExceeded:
+                if monotonic() + delay >= deadline:
+                    raise
+                sleep(delay)
+                if monotonic() >= deadline:
+                    raise
         return method.remote(*args)
 
-    def _resolve(self, ref: object) -> object:
-        return self._runtime.get(ref, timeout=self._timeout_seconds)
+    def _resolve(self, ref: object, *, deadline: float | None = None) -> object:
+        timeout = (
+            self._timeout_seconds
+            if deadline is None
+            else max(0.0, deadline - monotonic())
+        )
+        return self._runtime.get(ref, timeout=timeout)
 
     def _call(self, name: str, *args: object) -> object:
+        deadline = monotonic() + self._timeout_seconds
         try:
-            return self._resolve(self._submit(name, *args))
+            reference = self._submit(name, *args, deadline=deadline)
+            return self._resolve(reference, deadline=deadline)
         except RayTaskError:
             raise WorkerFailure("Worker operation failed") from None
         except Exception:
@@ -631,10 +663,11 @@ class _RayActor:
         return TerminationEvidence.STOP_UNCONFIRMED
 
     def _confirm_exit(self) -> bool:
+        deadline = monotonic() + self._timeout_seconds
         try:
             if self._exit_ref is None:
-                self._exit_ref = self._submit("stop")
-            self._resolve(self._exit_ref)
+                self._exit_ref = self._submit("stop", deadline=deadline)
+            self._resolve(self._exit_ref, deadline=deadline)
         except ActorDiedError as error:
             # Ray 2.59 reports this detail for the public exit_actor call.
             # Other death reports may reflect node loss rather than process exit.
@@ -687,7 +720,7 @@ class _RayActorFactory:
                 "Ray worker startup outcome is unknown"
             ) from None
 
-        return _RayActor(handle, self._runtime, self._timeout_seconds)
+        return RayActor(handle, self._runtime, self._timeout_seconds)
 
     def recover(self, locator: ActorLocator) -> Actor | None:
         """Look up a named actor without treating lookup failure as cessation."""
@@ -698,7 +731,7 @@ class _RayActorFactory:
         except Exception:
             return None
 
-        return _RayActor(handle, self._runtime, self._timeout_seconds)
+        return RayActor(handle, self._runtime, self._timeout_seconds)
 
 
 @dataclass(frozen=True, slots=True)

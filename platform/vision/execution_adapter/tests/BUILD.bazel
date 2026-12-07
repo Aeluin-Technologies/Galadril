@@ -8,6 +8,7 @@ py_test(
         "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
         "//platform/vision/execution_adapter/galadril_execution_adapter:ray_backend",
         "@pip//pydantic",
+        "@pip//ray",
     ],
 )
 

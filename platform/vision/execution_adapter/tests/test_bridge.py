@@ -8,6 +8,7 @@ import unittest
 from galadril_execution_adapter.ray_backend import (
     ActorLocator,
     BackendUnavailable,
+    RayActor,
     RayBridge,
     TerminationEvidence,
 )
@@ -35,6 +36,7 @@ from galadril_execution_adapter.wire import (
 )
 from galadril_execution_adapter.worker import WorkerFactory
 from pydantic import JsonValue
+from ray.exceptions import ActorDiedError, PendingCallsLimitExceeded
 
 _IDENTITY = RayActorIdentity(session="session-a", job="job-a", actor="actor-a")
 _TEST_RESOURCES = Resources(
@@ -572,6 +574,103 @@ class RayBridgeTest(unittest.TestCase):
             restarted_again.dispatch(retire),
             Error(code="termination_unconfirmed"),
         )
+
+
+class _FakeRayMethod:
+    def __init__(self, value: object, rejected: int = 0) -> None:
+        self.value = value
+        self.rejected = rejected
+        self.submissions = 0
+
+    def remote(self, *_args: object) -> object:
+        self.submissions += 1
+        if self.submissions <= self.rejected:
+            raise PendingCallsLimitExceeded("Previous pending call")
+        return self.value
+
+
+class _FakeRayRuntime:
+    def init(
+        self,
+        *,
+        address: str | None,
+        namespace: str,
+        log_to_driver: bool,
+        include_dashboard: bool | None = None,
+    ) -> object:
+        raise AssertionError("This fixture never starts a cluster")
+
+    def get(self, ref: object, /, *, timeout: float) -> object:
+        if isinstance(ref, Exception):
+            raise ref
+        return ref
+
+    def wait(
+        self, refs: list[object], /, *, timeout: float
+    ) -> tuple[list[object], list[object]]:
+        raise AssertionError("This fixture uses synchronous calls")
+
+    def get_actor(self, name: str, *, namespace: str) -> object:
+        raise AssertionError("This fixture owns the exact actor handle")
+
+    def shutdown(self) -> None:
+        raise AssertionError("This fixture never starts a cluster")
+
+
+class _RetiringHandle:
+    def __init__(
+        self,
+        exit_result: object,
+        *,
+        rejected_drains: int = 0,
+        rejected_stops: int = 0,
+    ) -> None:
+        self.ready = _FakeRayMethod(_IDENTITY)
+        self.drain = _FakeRayMethod(_IDENTITY, rejected_drains)
+        self.stop = _FakeRayMethod(exit_result, rejected_stops)
+
+
+class RayNativeContractTest(unittest.TestCase):
+    def test_retirement_retries_only_rejected_submissions(self) -> None:
+        exit_result = ActorDiedError()
+        exit_result.actor_id = _IDENTITY.actor
+        exit_result.error_msg = "INTENDED_USER_EXIT: exit_actor() is called."
+        handle = _RetiringHandle(
+            exit_result, rejected_drains=1, rejected_stops=1
+        )
+        actor = RayActor(handle, _FakeRayRuntime(), 1)
+        self.assertTrue(actor.ready())
+        self.assertIs(actor.terminate(), TerminationEvidence.STOP_CONFIRMED)
+        self.assertEqual(handle.drain.submissions, 2)
+        self.assertEqual(handle.stop.submissions, 2)
+
+    def test_pending_limit_from_result_does_not_resubmit_an_accepted_stop(
+        self,
+    ) -> None:
+        handle = _RetiringHandle(PendingCallsLimitExceeded("Result failure"))
+        actor = RayActor(handle, _FakeRayRuntime(), 1)
+        self.assertTrue(actor.ready())
+        self.assertIs(actor.terminate(), TerminationEvidence.STOP_UNCONFIRMED)
+        self.assertIs(actor.terminate(), TerminationEvidence.STOP_UNCONFIRMED)
+        self.assertEqual(handle.stop.submissions, 1)
+
+    def test_pending_limit_retries_end_without_confirming_a_drain(self) -> None:
+        handle = _RetiringHandle(None, rejected_drains=10)
+        actor = RayActor(handle, _FakeRayRuntime(), 1)
+        self.assertTrue(actor.ready())
+        self.assertIs(actor.terminate(), TerminationEvidence.DRAIN_UNCONFIRMED)
+        self.assertEqual(handle.drain.submissions, 4)
+        self.assertEqual(handle.stop.submissions, 0)
+
+    def test_pending_limit_does_not_spend_past_the_operation_budget(
+        self,
+    ) -> None:
+        handle = _RetiringHandle(None, rejected_drains=10)
+        actor = RayActor(handle, _FakeRayRuntime(), 0.0005)
+        self.assertTrue(actor.ready())
+        self.assertIs(actor.terminate(), TerminationEvidence.DRAIN_UNCONFIRMED)
+        self.assertEqual(handle.drain.submissions, 1)
+        self.assertEqual(handle.stop.submissions, 0)
 
 
 class WireTest(unittest.TestCase):
