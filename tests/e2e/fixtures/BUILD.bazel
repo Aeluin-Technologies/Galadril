@@ -12,6 +12,24 @@ exports_files([
     "vision_sitecustomize.py",
 ], visibility = ["//tests/e2e:__pkg__"])
 
+exports_files([
+    "vision_native_local_fixture.py",
+    "vision_native_ray_fixture.py",
+], visibility = ["//platform/vision/scientific_worker:__pkg__"])
+
+py_library(
+    name = "vision_native_siglip_fixture",
+    testonly = True,
+    srcs = ["vision_kafka_siglip2.py", "vision_native_fixture.py"],
+    imports = ["."],
+    visibility = ["//platform/vision/scientific_worker:__pkg__"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/core",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding",
+    ],
+)
+
 filegroup(
     name = "retrieval_data",
     srcs = ["retail.csv", "retrieval.json", "retrieval_phrases.json"],

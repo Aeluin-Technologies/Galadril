@@ -47,7 +47,7 @@ def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False
 
 def vision_cpu_e2e_tests():
     """Run the same CPU scenario in independently isolated test actions."""
-    for profile in ["ingress", "local", "ray_cpu"]:
+    for profile in ["ingress", "local", "ray_cpu", "local_fixture", "ray_cpu_fixture"]:
         oci_load(
             name = "load_vision_native_" + profile,
             image = select({
@@ -56,6 +56,7 @@ def vision_cpu_e2e_tests():
                 "//conditions:default": "//platform/vision/rust:" + profile + "_amd64",
             }),
             repo_tags = ["local/galadril-vision-native-" + profile.replace("_", "-") + ":e2e"],
+            testonly = profile.endswith("_fixture"),
         )
 
     for mode, extras in [
@@ -113,8 +114,8 @@ def vision_kafka_smoke_tests():
 
     for mode, extras in [
         ("python", []),
-        ("rust-local", ["vision_native_ingress", "vision_native_local", "vision_authz_relay"]),
-        ("rust-ray-managed", ["vision_native_ingress", "vision_native_ray_cpu", "vision_authz_relay"]),
+        ("rust-local", ["vision_native_ingress", "vision_native_local_fixture", "vision_authz_relay"]),
+        ("rust-ray-managed", ["vision_native_ingress", "vision_native_ray_cpu_fixture", "vision_authz_relay"]),
     ]:
         pipeline_e2e_test(
             name = "vision_kafka_smoke_" + mode.replace("-", "_"),

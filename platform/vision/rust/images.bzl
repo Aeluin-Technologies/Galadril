@@ -20,12 +20,16 @@ def vision_images():
         ("local", "//platform/vision/scientific_worker:local_worker"),
         ("ray", "//platform/vision/scientific_worker:worker"),
         ("ray_cpu", "//platform/vision/scientific_worker:ray_cpu_worker"),
+        ("local_fixture", "//platform/vision/scientific_worker:local_fixture_worker"),
+        ("ray_cpu_fixture", "//platform/vision/scientific_worker:ray_cpu_fixture_worker"),
     ]:
+        fixture = profile.endswith("_fixture")
         layers = [":native_image_layer"]
         if child != None:
             py_image_layer(
                 name = profile + "_scientific_layer",
                 binary = child,
+                testonly = fixture,
                 layer_tier = "//platform/vision/src/galadril_vision:vision_layer_tier",
                 warn_remote_cache_threshold_mb = 1024,
             )
@@ -38,14 +42,19 @@ def vision_images():
             entrypoint = ["/usr/local/bin/worker"],
             tars = layers,
             user = "1000:1000",
+            testonly = fixture,
         )
         for arch in ["amd64", "arm64"]:
             platform_transition_filegroup(
                 name = profile + "_" + arch,
                 srcs = [":" + profile + "_linux"],
                 target_platform = "//:linux_" + arch,
+                testonly = fixture,
                 visibility = ["//tests/e2e:__pkg__"],
             )
+
+        if fixture:
+            continue
 
         oci_image_index(
             name = profile + "_images",

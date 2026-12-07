@@ -121,6 +121,10 @@ def test_durable_cpu_fixture_uses_three_roles_and_isolates_ray_journals() -> (
             continue
 
         assert settings.native is not None
+        name = "local" if mode is VisionCpuMode.LOCAL else "ray-cpu"
+        assert services["vision-cpu-worker"]["image"] == (
+            f"local/galadril-vision-native-{name}-fixture:e2e"
+        )
         worker = settings.native.command_worker
         assert worker is not None
         assert worker["lane"] == "cpu"

@@ -329,6 +329,8 @@ def vision_cpu_configuration(
                 if mode is VisionCpuMode.LOCAL
                 else "ray-cpu"
             )
+            if durable_workload and role != "ingress":
+                profile += "-fixture"
             common.update(
                 image=f"local/galadril-vision-native-{profile}:e2e",
                 entrypoint=["/usr/local/bin/worker"],

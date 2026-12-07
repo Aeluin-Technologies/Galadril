@@ -59,6 +59,35 @@ py_binary(
     ],
 )
 
+py_binary(
+    name = "local_fixture_worker",
+    testonly = True,
+    srcs = [
+        "galadril_scientific_worker/local_cli.py",
+        "//tests/e2e/fixtures:vision_native_local_fixture.py",
+    ],
+    main = "//tests/e2e/fixtures:vision_native_local_fixture.py",
+    visibility = ["//platform/vision/rust:__pkg__"],
+    deps = _CPU_MODEL_DEPS + [
+        "//tests/e2e/fixtures:vision_native_siglip_fixture",
+    ],
+)
+
+py_binary(
+    name = "ray_cpu_fixture_worker",
+    testonly = True,
+    srcs = [
+        "galadril_scientific_worker/__main__.py",
+        "//tests/e2e/fixtures:vision_native_ray_fixture.py",
+    ],
+    main = "//tests/e2e/fixtures:vision_native_ray_fixture.py",
+    visibility = ["//platform/vision/rust:__pkg__"],
+    deps = _CPU_MODEL_DEPS + [
+        "//platform/vision/execution_adapter/galadril_execution_adapter:ray_backend",
+        "//tests/e2e/fixtures:vision_native_siglip_fixture",
+    ],
+)
+
 scientific_cpu_dependencies_tests(name = "local_cpu", worker = ":local_worker")
 
 scientific_cpu_dependencies_tests(name = "ray_cpu", worker = ":ray_cpu_worker")
