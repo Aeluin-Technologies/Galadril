@@ -134,7 +134,7 @@ async def _verify_storage(
     assert state.correlation_id == str(inference.correlation_id)
     (resolved,) = require_sequence(resolution.output.get("data"), "resolution")
     entity = require_mapping(resolved, "resolved entity")
-    assert entity.get("entity_id") == state.entity_id
+    assert entity.get("resolved_entity_id") == state.entity_id
     record = require_mapping(sink.output.get("record"), "sink source")
     record_id = record.get("record_id")
     assert isinstance(record_id, str) and record_id
