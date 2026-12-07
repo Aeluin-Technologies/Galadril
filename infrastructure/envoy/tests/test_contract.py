@@ -894,19 +894,32 @@ class TrustBoundaryTest(unittest.TestCase):
             for item in documents
             if item["kind"] == "VaultStaticSecret"
         }
+        vision_consumers = {
+            "vision-local-scientific": "vision-worker",
+            "vision-local-worker": "vision-worker",
+            "vision-runtime": "vision-worker",
+            "vision-authz-relay": "vision-authz-relay",
+        }
         self.assertEqual(
             set(secrets),
             {
                 "gateway-connectors",
                 "registry-connectors",
                 "intake-connectors",
-                "vision-connectors",
                 "gateway-runtime",
                 "registry-runtime",
                 "scribe-runtime",
                 "spicedb-bootstrap",
+                *vision_consumers,
             },
         )
+        for secret, deployment in vision_consumers.items():
+            with self.subTest(secret=secret, deployment=deployment):
+                self.assertEqual(
+                    secrets[secret]["rolloutRestartTargets"],
+                    [{"kind": "Deployment", "name": deployment}],
+                )
+
         for name, spec in secrets.items():
             with self.subTest(secret=name):
                 self.assertEqual(spec["vaultAuthRef"], "galadril")
