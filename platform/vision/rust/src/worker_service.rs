@@ -43,7 +43,8 @@ pub use native::NativeBinding;
 #[path = "worker_service_extensions.rs"]
 mod extensions;
 use extensions::{
-    Algorithm, CausalStatus, hipporag2_projection, validate_causal_receipt,
+    CausalStatus, PluginCapability, hipporag2_projection,
+    validate_causal_receipt,
 };
 
 #[path = "worker_service_slm.rs"]
@@ -72,10 +73,7 @@ enum ScientificStep {
     ReadOnlyResolution,
     TransactionalSink,
     Journaled(JournaledStep),
-    OfficialAlgorithm {
-        algorithm: Algorithm,
-        version: Box<str>,
-    },
+    PluginAlgorithm(PluginCapability),
     RegexRoute(RegexAuthority),
     SlmRoute(SlmAuthority),
 }
@@ -219,39 +217,37 @@ impl ScientificBinding {
         }
     }
 
-    /// Compiles one of the approved pure official algorithms at its pinned
-    /// version.
+    /// Binds an immutable published plugin to a deployment-approved artifact.
+    ///
+    /// The caller must provision an isolated plugin runtime in this profile
+    /// and verify the loaded executable against the approved digest. The
+    /// profile must not use a privileged scientific interpreter.
     ///
     /// # Errors
     ///
-    /// Rejects missing or unsupported algorithm IDs and missing versions.
-    pub fn official_algorithm(
+    /// Rejects a missing or inconsistent capability, digest or projection.
+    pub fn plugin_algorithm(
         publication: &Publication,
         step: RuntimeName,
         profile: RuntimeName,
         requirements: Requirements,
+        approved_artifact_sha256: &str,
     ) -> Result<Self, WorkerServiceError> {
         let route = publication
             .step(step.as_str())
             .filter(|route| route.kind() == StepKind::Algorithm)
             .ok_or(WorkerServiceError::UnsupportedStep)?;
-        let algorithm = route
-            .capability_id()
-            .and_then(Algorithm::from_id)
-            .ok_or(WorkerServiceError::UnsupportedStep)?;
-        let version = route
-            .capability_version()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or(WorkerServiceError::UnsupportedStep)?;
+        let capability = PluginCapability::compile(
+            publication,
+            route,
+            approved_artifact_sha256,
+        )?;
         Ok(Self {
             publication: publication.identity().clone(),
             step,
             profile,
             requirements,
-            kind: ScientificStep::OfficialAlgorithm {
-                algorithm,
-                version: version.into(),
-            },
+            kind: ScientificStep::PluginAlgorithm(capability),
         })
     }
 
@@ -344,9 +340,9 @@ impl ScientificBinding {
                 .map(|output| ScientificOutcome::Completed { output })
                 .unwrap_or_else(|_| invalid()),
             (
-                ScientificStep::OfficialAlgorithm { algorithm, .. },
+                ScientificStep::PluginAlgorithm(capability),
                 Ok(ScientificOutcome::Completed { output }),
-            ) => algorithm
+            ) => capability
                 .project(original, output)
                 .map(|output| ScientificOutcome::Completed { output })
                 .unwrap_or_else(|_| invalid()),
@@ -399,12 +395,9 @@ impl ScientificBinding {
                 StepKind::Causal,
             ) if step.capability_id().is_none() => "no-model",
             (
-                ScientificStep::OfficialAlgorithm { algorithm, version },
+                ScientificStep::PluginAlgorithm(capability),
                 StepKind::Algorithm,
-            ) if step.capability_id().and_then(Algorithm::from_id) ==
-                Some(*algorithm) &&
-                step.capability_version() == Some(version.as_ref()) =>
-            {
+            ) if capability.matches(admitted.publication(), step) => {
                 "no-model"
             },
             (ScientificStep::RegexRoute(_), StepKind::Route)
@@ -535,6 +528,26 @@ pub trait ScientificRuntime: Send + Sync {
         entrypoint: RuntimeName,
         input: Map<String, Value>,
     ) -> impl Future<Output = Result<Map<String, Value>, RuntimeDispatchError>> + Send;
+
+    /// Executes a capability through a dedicated, artifact-verified plugin
+    /// runtime. The input is the constrained host projection.
+    ///
+    /// # Errors
+    ///
+    /// Refuses execution until the implementation verifies the selected
+    /// artifact, separation from host credentials, and runtime confinement.
+    /// A loss of cessation evidence is reported as an uncertain dispatch.
+    fn execute_plugin(
+        &self,
+        _affinity: Affinity,
+        _requirements: Requirements,
+        _entrypoint: RuntimeName,
+        _approved_artifact_sha256: &str,
+        _input: Map<String, Value>,
+    ) -> impl Future<Output = Result<Map<String, Value>, RuntimeDispatchError>> + Send
+    {
+        async { Err(RuntimeDispatchError::Unavailable) }
+    }
 }
 
 impl ScientificRuntime for LocalOrchestrator {
@@ -1496,18 +1509,31 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         affinity: Affinity,
         lease: &ExecutionLease,
     ) -> Result<ScientificOutcome, WorkerServiceError> {
-        let input = if binding.is_fenced() {
-            wire::fenced_command_payload(delivery, lease)?
+        let output = if let ScientificStep::PluginAlgorithm(capability) =
+            &binding.kind
+        {
+            let execution = self.runtime.execute_plugin(
+                affinity,
+                binding.requirements,
+                binding.step.clone(),
+                capability.artifact_sha256(),
+                capability.envelope(&delivery.admitted)?,
+            );
+            self.while_leased(lease, execution).await?
         } else {
-            command_payload(delivery)?
+            let input = if binding.is_fenced() {
+                wire::fenced_command_payload(delivery, lease)?
+            } else {
+                command_payload(delivery)?
+            };
+            let execution = self.runtime.execute(
+                affinity,
+                binding.requirements,
+                binding.step.clone(),
+                input,
+            );
+            self.while_leased(lease, execution).await?
         };
-        let execution = self.runtime.execute(
-            affinity,
-            binding.requirements,
-            binding.step.clone(),
-            input,
-        );
-        let output = self.while_leased(lease, execution).await?;
 
         match output {
             Ok(object) => {

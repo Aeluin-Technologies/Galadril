@@ -8,6 +8,7 @@ use galadril_registry::semantics::validate_pipeline_structure;
 use galadril_registry::source_schema::SourceSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 /// Safe error categories for rejecting an invalid publication or decision.
@@ -326,6 +327,12 @@ impl StepRoute {
             self.definition.resource_resolver.is_some()
     }
 
+    pub(crate) const fn capability_binding(
+        &self,
+    ) -> Option<&CapabilityBinding> {
+        self.definition.capability_binding.as_ref()
+    }
+
     /// Returns the published model artifact path.
     pub fn artifact_path(&self) -> Option<&str> {
         self.definition.artifact_path.as_deref()
@@ -437,6 +444,7 @@ struct StepDefinition {
     capability_version: Option<String>,
     #[serde(default, deserialize_with = "published_resolver")]
     resource_resolver: Option<PublishedResolver>,
+    capability_binding: Option<CapabilityBinding>,
     artifact_path: Option<String>,
     routing: Option<RoutingStrategy>,
 }
@@ -455,6 +463,15 @@ where
     D: serde::Deserializer<'de>,
 {
     PublishedResolver::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CapabilityBinding {
+    pub(crate) artifact_sha256: String,
+    pub(crate) projection_version: u8,
+    pub(crate) input_path: String,
+    pub(crate) output_key: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -518,7 +535,9 @@ impl StepDefinition {
             (self.kind == StepKind::Algorithm &&
                 self.capability_id
                     .as_ref()
-                    .is_none_or(|id| id.trim().is_empty()))
+                    .is_none_or(|id| id.trim().is_empty())) ||
+            (self.capability_binding.is_some() &&
+                self.kind != StepKind::Algorithm)
         {
             return Err(PublicationError::InvalidDefinition);
         }
@@ -538,6 +557,7 @@ impl StepDefinition {
 /// Runtime view received from Registry under a validated tenant scope.
 pub struct Publication {
     identity: PublicationId,
+    definition_sha256: String,
     sources: HashMap<String, SourceRoute>,
     steps: HashMap<String, StepRoute>,
     scheduled_steps: Vec<String>,
@@ -564,15 +584,17 @@ impl Publication {
             .map_err(|_| PublicationError::InvalidDefinition)?;
         validate_pipeline_structure(&value)
             .map_err(|_| PublicationError::InvalidDefinition)?;
+        let definition_sha256 = hex::encode(Sha256::digest(definition));
         let definition: Definition = serde_json::from_slice(definition)
             .map_err(|_| PublicationError::InvalidDefinition)?;
 
-        Self::compile(identity, definition)
+        Self::compile(identity, definition, definition_sha256)
     }
 
     fn compile(
         identity: PublicationId,
         definition: Definition,
+        definition_sha256: String,
     ) -> Result<Self, PublicationError> {
         if definition.sources.len() + definition.pipeline.len() > MAX_BLOCKS {
             return Err(PublicationError::InvalidDefinition);
@@ -622,6 +644,7 @@ impl Publication {
 
         Ok(Self {
             identity,
+            definition_sha256,
             sources,
             steps,
             scheduled_steps,
@@ -665,6 +688,10 @@ impl Publication {
     /// Returns the snapshot's immutable publication coordinates.
     pub fn identity(&self) -> &PublicationId {
         &self.identity
+    }
+
+    pub(crate) fn definition_sha256(&self) -> &str {
+        self.definition_sha256.as_str()
     }
 
     /// Returns a source declared by this exact compiled publication.

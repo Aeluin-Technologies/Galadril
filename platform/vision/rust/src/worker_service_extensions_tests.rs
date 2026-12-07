@@ -12,30 +12,26 @@ fn object(value: Value) -> Result<Map<String, Value>, Box<dyn Error>> {
 }
 
 #[test]
-fn law_projection_cannot_replace_the_admitted_source()
+fn a_dossier_proposal_cannot_replace_the_admitted_source()
 -> Result<(), Box<dyn Error>> {
     let source =
         json!({"storage_path":"s3://lake/tenant/raw/file","provenance":9});
     let original = object(
         json!({"record":source,"keep":true,"law_dossier":{"id":"input"}}),
     )?;
+    let projection = PluginProjection::new("data", "dossier", 1)?;
     let replacement = object(json!({
         "record":{"storage_path":"s3://lake/other/raw/file"},
-        "keep":true,"law_dossier":{"id":"normalized"}
+        "proposal":{"id":"normalized"}
     }))?;
-    assert!(
-        Algorithm::LawDossier
-            .project(&original, replacement)
-            .is_err()
-    );
-    let permitted = object(json!({
-        "record":source,"keep":true,"law_dossier":{"id":"normalized"}
-    }))?;
+    assert!(projection.project(&original, replacement).is_err());
+    let permitted = object(json!({"proposal":{"id":"normalized"}}))?;
+    let projected = projection.project(&original, permitted)?;
+    assert_eq!(projected.get("record"), original.get("record"));
+    assert_eq!(projected.get("law_dossier"), original.get("law_dossier"));
     assert_eq!(
-        Algorithm::LawDossier
-            .project(&original, permitted)?
-            .get("record"),
-        original.get("record"),
+        projected.get("algorithm_results"),
+        Some(&json!({"dossier":{"id":"normalized"}}))
     );
     Ok(())
 }
@@ -69,7 +65,7 @@ fn causal_receipts_reject_unknown_state_and_fields()
 }
 
 #[test]
-fn email_projection_preserves_source_fields_and_validates_participant_shape()
+fn a_mail_proposal_cannot_create_host_ontology_fields()
 -> Result<(), Box<dyn Error>> {
     let source = json!({
         "storage_path":"s3://lake/tenant/raw/file",
@@ -83,31 +79,34 @@ fn email_projection_preserves_source_fields_and_validates_participant_shape()
         "gol_symbol_key".to_owned(),
         json!("communication.mail::Message"),
     );
-    record.insert(
-        "gol_value".to_owned(),
-        json!({"id":"source","date":null,"subject":"mail"}),
-    );
+    record.insert("gol_value".to_owned(), json!({"id":"source"}));
     let entry = json!({
         "resolved_entity_id":format!("email_party_{}", "a".repeat(64)),
         "state_type":"email_participant"
     });
-    let allowed = object(json!({"record":record,"data":[entry],"keep":true}))?;
-    assert_eq!(
-        Algorithm::Email.project(&original, allowed)?.get("keep"),
-        Some(&json!(true))
-    );
-
-    record.insert(
-        "raw_payload".to_owned(),
-        json!({"metadata":{"message_id":"change"}}),
-    );
+    let projection = PluginProjection::new(
+        "record.raw_payload.metadata",
+        "participants",
+        1,
+    )?;
     assert!(
-        Algorithm::Email
+        projection
             .project(
                 &original,
-                object(json!({"record":record,"data":[entry],"keep":true}))?,
+                object(json!({
+                    "record":record,"data":[entry],"proposal":[entry]
+                }))?
             )
             .is_err()
+    );
+    let projected =
+        projection.project(&original, object(json!({"proposal":[entry]}))?)?;
+    assert_eq!(projected.get("record"), original.get("record"));
+    assert_eq!(projected.get("keep"), Some(&json!(true)));
+    assert!(projected.get("data").is_none());
+    assert_eq!(
+        projected.get("algorithm_results"),
+        Some(&json!({"participants":[entry]}))
     );
     Ok(())
 }
@@ -138,5 +137,75 @@ fn memory_receipt_only_overlays_the_committed_passage_count()
     ] {
         assert!(hipporag2_projection(&source, object(malformed)?).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn neutral_projection_only_updates_the_approved_namespace()
+-> Result<(), Box<dyn Error>> {
+    let source = json!({"raw_payload":{"content":"sample"},"storage_path":"s3://lake/tenant/raw/file"});
+    let original = object(
+        json!({"record":source,"keep":true,"algorithm_results":{"previous":{"count":2}}}),
+    )?;
+    let projection =
+        PluginProjection::new("record.raw_payload.content", "neutral", 1)?;
+    assert_eq!(projection.input(&original)?, json!("sample"));
+
+    let forged =
+        object(json!({"proposal":{"count":1},"record":{"raw_payload":{}}}))?;
+    assert!(projection.project(&original, forged).is_err());
+    let permitted = object(json!({"proposal":{"count":1}}))?;
+    let result = projection.project(&original, permitted)?;
+    assert_eq!(result.get("record"), original.get("record"));
+    assert_eq!(
+        result.get("algorithm_results"),
+        Some(&json!({"previous":{"count":2},"neutral":{"count":1}}))
+    );
+    assert!(
+        PluginProjection::new("record.storage_path", "neutral", 1).is_err()
+    );
+    assert!(
+        PluginProjection::new("record.raw_payload.content", "neutral", 2)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn neutral_binding_rejects_artifact_substitution_and_changed_publication()
+-> Result<(), Box<dyn Error>> {
+    let digest = "a".repeat(64);
+    let publication = |version: &str| {
+        let wire = serde_json::to_vec(&json!({
+            "name": "fixture",
+            "sources":[{"id":"source","topic":"raw","schema_path":"raw.avsc"}],
+            "pipeline":[{"step":"count","type":"algorithm","input_from":["source"],
+                "capability_id":"signalprobe.algorithm.count","capability_version":version,
+                "capability_binding":{"artifact_sha256":digest,"projection_version":1,
+                    "input_path":"record.raw_payload.content","output_key":"count"}}]
+        }))?;
+        Ok::<_, Box<dyn Error>>(Publication::from_runtime_definition(
+            crate::publication::PublicationId::new(
+                "tenant",
+                "fixture",
+                "0123456789abcdef0123456789abcdef",
+            )?,
+            &wire,
+        )?)
+    };
+    let pinned = publication("7.2.1")?;
+    let original = pinned.step("count").ok_or("missing original step")?;
+    assert!(
+        PluginCapability::compile(&pinned, original, &"b".repeat(64)).is_err()
+    );
+
+    let capability = PluginCapability::compile(&pinned, original, &digest)?;
+    assert!(capability.matches(&pinned, original));
+    let substituted = publication("7.2.2")?;
+    let replacement = substituted
+        .step("count")
+        .ok_or("missing substituted step")?;
+    assert!(!capability.matches(&substituted, replacement));
+
     Ok(())
 }

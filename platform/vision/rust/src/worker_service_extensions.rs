@@ -2,157 +2,197 @@
 //! projection.
 
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+use vision_orchestration::wire::RuntimeName;
 
 use super::WorkerServiceError;
+use super::native::value_at;
+use crate::admission::AdmittedCommand;
+use crate::publication::{Publication, StepKind, StepRoute};
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum Algorithm {
-    Email,
-    LawDossier,
+const RESULT_NAMESPACE: &str = "algorithm_results";
+
+pub(super) struct PluginCapability {
+    id: RuntimeName,
+    version: RuntimeName,
+    publication_sha256: String,
+    artifact_sha256: String,
+    projection: PluginProjection,
 }
 
-impl Algorithm {
-    pub(super) fn from_id(id: &str) -> Option<Self> {
-        match id {
-            "utils.algorithm.email" => Some(Self::Email),
-            "law.algorithm.dossier" => Some(Self::LawDossier),
-            _ => None,
+impl PluginCapability {
+    pub(super) fn artifact_sha256(&self) -> &str {
+        &self.artifact_sha256
+    }
+
+    pub(super) fn compile(
+        publication: &Publication,
+        route: &StepRoute,
+        approved_artifact_sha256: &str,
+    ) -> Result<Self, WorkerServiceError> {
+        if route.kind() != StepKind::Algorithm ||
+            route.model().is_some() ||
+            route.artifact_path().is_some() ||
+            !valid_digest(approved_artifact_sha256)
+        {
+            return Err(WorkerServiceError::UnsupportedStep);
         }
+        let policy = route
+            .capability_binding()
+            .ok_or(WorkerServiceError::UnsupportedStep)?;
+        if policy.artifact_sha256 != approved_artifact_sha256 {
+            return Err(WorkerServiceError::UnsupportedStep);
+        }
+
+        let id = RuntimeName::try_from(
+            route
+                .capability_id()
+                .ok_or(WorkerServiceError::UnsupportedStep)?,
+        )?;
+        let version = RuntimeName::try_from(
+            route
+                .capability_version()
+                .ok_or(WorkerServiceError::UnsupportedStep)?,
+        )?;
+        let projection = PluginProjection::new(
+            &policy.input_path,
+            &policy.output_key,
+            policy.projection_version,
+        )?;
+
+        Ok(Self {
+            id,
+            version,
+            publication_sha256: publication.definition_sha256().to_owned(),
+            artifact_sha256: approved_artifact_sha256.to_owned(),
+            projection,
+        })
+    }
+
+    pub(super) fn matches(
+        &self,
+        publication: &Publication,
+        step: &StepRoute,
+    ) -> bool {
+        step.kind() == StepKind::Algorithm &&
+            step.capability_id() == Some(self.id.as_str()) &&
+            step.capability_version() == Some(self.version.as_str()) &&
+            publication.definition_sha256() == self.publication_sha256
+    }
+
+    pub(super) fn envelope(
+        &self,
+        admitted: &AdmittedCommand<'_>,
+    ) -> Result<Map<String, Value>, WorkerServiceError> {
+        let data = self.projection.input(admitted.command().payload())?;
+        let parameters = admitted
+            .step()
+            .parameters()
+            .iter()
+            .filter(|(name, _)| !name.starts_with("gol_"))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect::<Map<_, _>>();
+
+        Ok(Map::from_iter([
+            (
+                "plugin_binding".to_owned(),
+                json!({
+                    "capability_id": self.id.as_str(),
+                    "capability_version": self.version.as_str(),
+                    "publication_sha256": self.publication_sha256,
+                    "artifact_sha256": self.artifact_sha256,
+                }),
+            ),
+            ("data".to_owned(), data),
+            ("parameters".to_owned(), Value::Object(parameters)),
+        ]))
     }
 
     pub(super) fn project(
-        self,
+        &self,
+        original: &Map<String, Value>,
+        proposal: Map<String, Value>,
+    ) -> Result<Map<String, Value>, WorkerServiceError> {
+        self.projection.project(original, proposal)
+    }
+}
+
+struct PluginProjection {
+    input: Box<[Box<str>]>,
+    output_key: Box<str>,
+}
+
+impl PluginProjection {
+    fn new(
+        input: &str,
+        output: &str,
+        version: u8,
+    ) -> Result<Self, WorkerServiceError> {
+        let input =
+            input.split('.').map(Box::<str>::from).collect::<Box<[_]>>();
+        let allowed_prefix = match input.as_ref() {
+            [first, ..] if first.as_ref() == "data" => true,
+            [first, second, _, ..] => {
+                first.as_ref() == "record" && second.as_ref() == "raw_payload"
+            },
+            _ => false,
+        };
+        if version != 1 ||
+            !allowed_prefix ||
+            input.len() > 8 ||
+            !input.iter().all(|segment| valid_field(segment)) ||
+            !valid_field(output)
+        {
+            return Err(WorkerServiceError::UnsupportedStep);
+        }
+        Ok(Self {
+            input,
+            output_key: output.into(),
+        })
+    }
+
+    fn input(
+        &self,
+        original: &Map<String, Value>,
+    ) -> Result<Value, WorkerServiceError> {
+        value_at(original, &self.input)
+            .cloned()
+            .ok_or(WorkerServiceError::InvalidResult)
+    }
+
+    fn project(
+        &self,
         original: &Map<String, Value>,
         mut proposal: Map<String, Value>,
     ) -> Result<Map<String, Value>, WorkerServiceError> {
-        let owned: &[&str] = match self {
-            Self::Email => &["record", "data"],
-            Self::LawDossier => &["law_dossier"],
-        };
-        if !unchanged_except(original, &proposal, owned) {
+        if proposal.len() != 1 {
             return Err(WorkerServiceError::InvalidResult);
         }
-
+        let value = proposal
+            .remove("proposal")
+            .ok_or(WorkerServiceError::InvalidResult)?;
         let mut output = original.clone();
-        match self {
-            Self::Email => {
-                let record = proposal
-                    .remove("record")
-                    .filter(Value::is_object)
-                    .ok_or(WorkerServiceError::InvalidResult)?;
-                let data = proposal
-                    .remove("data")
-                    .filter(valid_participants)
-                    .ok_or(WorkerServiceError::InvalidResult)?;
-                let record = email_record(original, &record)?;
-                output.insert("record".to_owned(), record);
-                output.insert("data".to_owned(), data);
-            },
-            Self::LawDossier => {
-                let dossier = proposal
-                    .remove("law_dossier")
-                    .filter(Value::is_object)
-                    .ok_or(WorkerServiceError::InvalidResult)?;
-                output.insert("law_dossier".to_owned(), dossier);
-            },
+        let results = output
+            .entry(RESULT_NAMESPACE)
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or(WorkerServiceError::InvalidResult)?;
+        if results.contains_key(self.output_key.as_ref()) {
+            return Err(WorkerServiceError::InvalidResult);
         }
+        results.insert(self.output_key.to_string(), value);
+
         Ok(output)
     }
 }
 
-fn unchanged_except(
-    original: &Map<String, Value>,
-    proposal: &Map<String, Value>,
-    owned: &[&str],
-) -> bool {
-    let owned = |name: &str| owned.contains(&name);
-    original.iter().all(|(name, value)| {
-        owned(name) ||
-            proposal
-                .get(name)
-                .is_some_and(|candidate| same_json(value, candidate))
-    }) && proposal
-        .keys()
-        .all(|name| owned(name) || original.contains_key(name))
-}
-
-fn same_json(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Object(left), Value::Object(right)) => {
-            unchanged_except(left, right, &[])
-        },
-        (Value::Array(left), Value::Array(right)) => {
-            left.len() == right.len() &&
-                left.iter()
-                    .zip(right)
-                    .all(|(left, right)| same_json(left, right))
-        },
-        (Value::Number(left), Value::Number(right)) => {
-            let left = left.as_str();
-            let right = right.as_str();
-            let float = |number: &str| number.contains(['.', 'e', 'E']);
-            if float(left) && float(right) {
-                left.parse::<f64>()
-                    .ok()
-                    .zip(right.parse::<f64>().ok())
-                    .is_some_and(|(left, right)| left == right)
-            } else {
-                left == right ||
-                    matches!((left, right), ("-0", "0") | ("0", "-0"))
-            }
-        },
-        _ => left == right,
-    }
-}
-
-fn email_record(
-    original: &Map<String, Value>,
-    proposed: &Value,
-) -> Result<Value, WorkerServiceError> {
-    const OWNED_FIELDS: &[&str] =
-        &["timestamp", "event_type", "gol_symbol_key", "gol_value"];
-
-    let old = original
-        .get("record")
-        .and_then(Value::as_object)
-        .ok_or(WorkerServiceError::InvalidResult)?;
-    let new = proposed
-        .as_object()
-        .ok_or(WorkerServiceError::InvalidResult)?;
-    if !unchanged_except(old, new, OWNED_FIELDS) ||
-        new.get("event_type").and_then(Value::as_str) != Some("Observation") ||
-        new.get("gol_symbol_key").and_then(Value::as_str) !=
-            Some("communication.mail::Message") ||
-        !new.get("gol_value").is_some_and(Value::is_object) ||
-        (new.get("timestamp") != old.get("timestamp") &&
-            !new.get("timestamp").is_some_and(Value::is_string))
-    {
-        return Err(WorkerServiceError::InvalidResult);
-    }
-
-    let mut record = old.clone();
-    record.extend(OWNED_FIELDS.iter().filter_map(|&name| {
-        new.get(name).map(|value| (name.to_owned(), value.clone()))
-    }));
-    Ok(Value::Object(record))
-}
-
-fn valid_participants(value: &Value) -> bool {
-    value.as_array().is_some_and(|entries| {
-        !entries.is_empty() &&
-            entries.iter().all(|entry| {
-                entry.get("state_type").and_then(Value::as_str) ==
-                    Some("email_participant") &&
-                    entry
-                        .get("resolved_entity_id")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| {
-                            id.strip_prefix("email_party_")
-                                .is_some_and(valid_digest)
-                        })
-            })
-    })
+fn valid_field(name: &str) -> bool {
+    name.len() <= 64 &&
+        name.bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic()) &&
+        name.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 pub(super) enum CausalStatus {

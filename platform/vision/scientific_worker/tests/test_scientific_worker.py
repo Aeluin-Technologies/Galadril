@@ -956,110 +956,25 @@ def _algorithm_config(
     return config
 
 
-def test_published_email_algorithm_runs_under_its_gateway_admission(
-    monkeypatch: pytest.MonkeyPatch,
+# Mail participant and dossier normalization stay covered by the plugin suites.
+# Even an installed, correctly-versioned algorithm must never open in this worker.
+@pytest.mark.parametrize(
+    ("capability", "version"),
+    [
+        ("utils.algorithm.email", "1.0.0"),
+        ("law.algorithm.dossier", "0.3.0"),
+        ("signalprobe.algorithm.count", "7.2.1"),
+    ],
+)
+def test_installed_algorithm_needs_an_isolated_runtime(
+    capability: str, version: str
 ) -> None:
-    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "utils")
     gateway = _Gateway()
-    worker = PublishedWorker(_PROFILE, _algorithm_config(), gateway)
-    worker.load(NO_MODEL)
-    command = _command(step_type=StepType.ALGORITHM)
-    payload = _JSON_OBJECT.validate_python(command["payload"])
-    record = _JSON_OBJECT.validate_python(payload["record"])
-    record["raw_payload"] = {
-        "metadata": {
-            "source_kind": "email",
-            "account_id": "a" * 32,
-            "email_id": "b" * 32,
-            "message_id": "<message@example.com>",
-            "sender": "Sender@example.com",
-            "recipients": ["recipient@example.com", "sender@example.com"],
-            "date": "Fri, 04 Dec 2026 10:00:00 +0000",
-        }
-    }
-    payload["record"] = record
-    command["payload"] = payload
-    try:
-        completed = worker.execute(_PROFILE.step_id, command)
-        assert completed["type"] == "completed"
-        output = _JSON_OBJECT.validate_python(completed["output"])
-        parties = output["data"]
-        assert isinstance(parties, list)
-        assert [
-            (
-                _JSON_OBJECT.validate_python(party)["email"],
-                _JSON_OBJECT.validate_python(party)["roles"],
-            )
-            for party in parties
-        ] == [
-            ("sender@example.com", ["sender", "recipient"]),
-            ("recipient@example.com", ["recipient"]),
-        ]
-        projected = _JSON_OBJECT.validate_python(output["record"])
-        assert projected["storage_path"] == record["storage_path"]
-        assert projected["timestamp"] == "2026-12-04T10:00:00+00:00"
-
-        with pytest.raises(WorkerBindingError, match="Command scope"):
-            worker.execute(_PROFILE.step_id, {**command, "tenant_id": "other"})
-        assert (
-            worker.execute(
-                _PROFILE.step_id, {**command, "admission": "denied"}
-            )["type"]
-            == "failed"
+    with pytest.raises(WorkerBindingError, match="isolated plugin runtime"):
+        PublishedWorker(
+            _PROFILE, _algorithm_config(capability, version), gateway
         )
-        assert len(gateway.requests) == 2
-    finally:
-        worker.drain()
-
-
-def test_published_dossier_preserves_validated_relationships(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "law")
-    worker = PublishedWorker(
-        _PROFILE,
-        _algorithm_config("law.algorithm.dossier", "0.3.0"),
-        _Gateway(),
-    )
-    worker.load(NO_MODEL)
-    command = _command(step_type=StepType.ALGORITHM)
-    payload = _JSON_OBJECT.validate_python(command["payload"])
-    petition: dict[str, JsonValue] = {
-        "id": "petition",
-        "proceeding_id": "proceeding",
-        "subject": "Request",
-        "facts": "Facts",
-        "discussion": "Discussion",
-        "relief": "Relief",
-    }
-    dossier: dict[str, JsonValue] = {
-        "id": "dossier",
-        "parties": [{"id": "defendant", "name": "  Party  "}],
-        "proceedings": [
-            {
-                "id": "proceeding",
-                "court": "Test court",
-                "regime": "fond",
-                "defendant_ids": ["defendant"],
-            }
-        ],
-        "petition": petition,
-    }
-    command["payload"] = {**payload, "law_dossier": dossier}
-    try:
-        completed = worker.execute(_PROFILE.step_id, command)
-        assert completed["type"] == "completed"
-        output = _JSON_OBJECT.validate_python(completed["output"])
-        normalized = _JSON_OBJECT.validate_python(output["law_dossier"])
-        assert normalized["parties"] == [
-            {"id": "defendant", "name": "Party", "public_postal_address": None}
-        ]
-        assert output["record"] == payload["record"]
-
-        petition["proceeding_id"] = "other_proceeding"
-        assert worker.execute(_PROFILE.step_id, command)["type"] == "failed"
-    finally:
-        worker.drain()
+    assert gateway.requests == []
 
 
 @pytest.mark.parametrize(
@@ -1079,7 +994,7 @@ def test_algorithm_cannot_bypass_deployment_capability_selection(
 ) -> None:
     monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", allowlist)
     gateway = _Gateway()
-    with pytest.raises(WorkerBindingError, match="Profile capability"):
+    with pytest.raises(WorkerBindingError, match="isolated plugin runtime"):
         PublishedWorker(
             _PROFILE, _algorithm_config(capability, version), gateway
         )

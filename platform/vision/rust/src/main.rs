@@ -399,6 +399,9 @@ fn binding(
     if config.resolution_mode.is_some() && kind != StepKind::Resolve {
         return Err(ConfigurationError::Publication.into());
     }
+    if kind == StepKind::Algorithm {
+        return Err(ConfigurationError::PluginIsolation.into());
+    }
     if matches!(kind, StepKind::Forward | StepKind::Filter) ||
         (kind == StepKind::Route &&
             step.routing() == Some(RoutingStrategy::Metadata))
@@ -480,12 +483,6 @@ fn binding(
                 resources,
             )
         },
-        StepKind::Algorithm => ScientificBinding::official_algorithm(
-            publication,
-            config.step,
-            profile.clone(),
-            resources,
-        )?,
         _ => return Err(ConfigurationError::Publication.into()),
     };
 

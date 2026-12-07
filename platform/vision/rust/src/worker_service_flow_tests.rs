@@ -642,6 +642,43 @@ impl Drop for TrackDispatchDrop<'_> {
 }
 
 impl ScientificRuntime for &Fixture {
+    async fn execute_plugin(
+        &self,
+        affinity: Affinity,
+        _: Requirements,
+        entrypoint: RuntimeName,
+        approved_artifact_sha256: &str,
+        input: Map<String, Value>,
+    ) -> Result<Map<String, Value>, RuntimeDispatchError> {
+        assert_eq!(affinity.model().as_str(), "no-model");
+        assert_eq!(entrypoint.as_str(), "count");
+        assert_eq!(approved_artifact_sha256, "a".repeat(64));
+        assert_eq!(input.len(), 3);
+        assert_eq!(input.get("data"), Some(&json!("one two")));
+        assert_eq!(input.get("parameters"), Some(&json!({})));
+        assert_eq!(
+            input
+                .get("plugin_binding")
+                .and_then(|binding| binding.get("artifact_sha256")),
+            Some(&json!(approved_artifact_sha256))
+        );
+        assert_eq!(
+            input
+                .get("plugin_binding")
+                .and_then(|binding| binding.get("capability_version")),
+            Some(&json!("7.2.1"))
+        );
+        self.state()
+            .map_err(|_| RuntimeDispatchError::Unavailable)?
+            .calls
+            .push("plugin_compute");
+
+        Ok(Map::from_iter([
+            ("type".to_owned(), json!("completed")),
+            ("output".to_owned(), json!({"proposal":{"words":2}})),
+        ]))
+    }
+
     async fn execute(
         &self,
         affinity: Affinity,
@@ -1889,11 +1926,14 @@ async fn resolver_entry_requires_exact_attestation_before_ledger_access()
     let fixture = Fixture::default();
     with_test_gateway(&fixture, |gate| async {
         let identity = PublicationId::new("tenant", "mail", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?;
+        let artifact = "a".repeat(64);
         let definition = json!({
             "sources": [{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
             "pipeline": [{
                 "step":"lookup", "type":"algorithm", "input_from":["mail"],
-                "capability_id":"utils.algorithm.email", "capability_version":"1.0.0",
+                "capability_id":"fixture.algorithm.lookup", "capability_version":"1.0.0",
+                "capability_binding":{"artifact_sha256":artifact,"projection_version":1,
+                    "input_path":"record.query","output_key":"lookup"},
                 "resource_resolver": {
                     "capability_id":"fixture.resource.search", "capability_version":"1.0.0"
                 },
@@ -1904,11 +1944,12 @@ async fn resolver_entry_requires_exact_attestation_before_ledger_access()
             identity.clone(),
             &serde_json::to_vec(&definition)?,
         )?;
-        let binding = ScientificBinding::official_algorithm(
+        let binding = ScientificBinding::plugin_algorithm(
             &publication,
             RuntimeName::try_from("lookup".to_owned())?,
             RuntimeName::try_from("cpu".to_owned())?,
             Requirements::try_from(vision_orchestration::wire::ResourceVector::new(1_000, 1_024, 0, 0))?,
+            &artifact,
         )?;
         let catalogue = PublicationCatalog::new([publication])?;
         let service = WorkerService::new(
@@ -1965,6 +2006,86 @@ async fn resolver_entry_requires_exact_attestation_before_ledger_access()
             .await;
         assert!(matches!(denied, Err(WorkerServiceError::Authorization(GolError::Denied))));
         assert_eq!(fixture.state()?.calls, ["authorize_lookup"; 4]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn neutral_algorithm_dispatches_only_the_approved_data_projection()
+-> Result<(), TestError> {
+    let identity = PublicationId::new(
+        "tenant",
+        "mail",
+        "0123456789abcdef0123456789abcdef",
+    )?;
+    let artifact = "a".repeat(64);
+    let publication = Publication::from_runtime_definition(
+        identity.clone(),
+        &serde_json::to_vec(&json!({
+            "sources":[{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+            "pipeline":[{"step":"count","type":"algorithm","input_from":["mail"],
+                "capability_id":"signalprobe.algorithm.count","capability_version":"7.2.1",
+                "capability_binding":{"artifact_sha256":artifact,"projection_version":1,
+                    "input_path":"record.raw_payload.content","output_key":"count"},
+                "params":{"gol_transfer_symbol_key":"mail::Document"}}]
+        }))?,
+    )?;
+    let binding = ScientificBinding::plugin_algorithm(
+        &publication,
+        RuntimeName::try_from("count")?,
+        RuntimeName::try_from("isolated-test-profile")?,
+        Requirements::try_from(
+            vision_orchestration::wire::ResourceVector::new(1000, 4096, 0, 0),
+        )?,
+        &artifact,
+    )?;
+    let catalogue = PublicationCatalog::new([publication])?;
+    let record = json!({
+        "storage_path":"s3://lake/tenant/raw/file","tenant_id":"tenant",
+        "raw_payload":{"content":"one two","credentials":"never dispatched"}
+    });
+    let wire = json!({
+        "schema_version":1,"event_id":"51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
+        "correlation_id":"7ff83e87-5017-40f3-b3d7-048ad68c89cd","occurred_at":"2026-12-05T10:00:00Z",
+        "tenant_id":"tenant","pipeline":identity.execution_identity(),"step":"count",
+        "step_type":"algorithm","resource_class":"cpu","lineage":"server-proof",
+        "payload":{"record":record}
+    });
+    let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+    let fixture = Fixture::default();
+    with_test_gateway(&fixture, |gate| async {
+        let service = WorkerService::new(
+            &fixture,
+            &fixture,
+            &fixture,
+            gate,
+            LeaseDuration::new(Duration::from_secs(30))?,
+            Duration::from_secs(5),
+        )?;
+        let completed = service
+            .handle(&catalogue, ResourceClass::Cpu, command, &binding)
+            .await?;
+        assert_eq!(completed, DeliveryOutcome::Completed);
+        let state = fixture.state()?;
+        assert!(state.calls.contains(&"plugin_compute"));
+        assert!(!state.calls.contains(&"compute"));
+
+        let (wire, _) = state
+            .completed
+            .as_ref()
+            .ok_or("missing signed plugin result")?;
+        let result: Value = serde_json::from_str(wire)?;
+        assert_eq!(
+            result.get("output").and_then(|output| output.get("record")),
+            Some(&record)
+        );
+        assert_eq!(
+            result
+                .get("output")
+                .and_then(|output| output.get("algorithm_results")),
+            Some(&json!({"count":{"words":2}}))
+        );
         Ok(())
     })
     .await

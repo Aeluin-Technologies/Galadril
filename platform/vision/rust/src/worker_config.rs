@@ -258,6 +258,10 @@ pub(crate) enum ConfigurationError {
         "the scientific route requires a runtime, profile and resource reservation"
     )]
     Runtime,
+    #[error(
+        "the algorithm requires a deployment-verified isolated plugin runtime"
+    )]
+    PluginIsolation,
     #[error("Ray driver or actor cessation is unconfirmed")]
     UnconfirmedShutdown,
     #[error(transparent)]

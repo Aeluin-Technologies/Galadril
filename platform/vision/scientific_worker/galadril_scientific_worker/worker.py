@@ -14,15 +14,14 @@ from uuid import UUID
 from galadril_inference.core.engine import InferenceEngine
 from galadril_ontology import GatewayGolClient, GolRuntimeManager
 from galadril_ontology.runtime import RuntimeGateway
+from galadril_pipeline.capabilities import builtin_catalog
 from galadril_pipeline.config import (
-    PipelineConfig,
     PipelineStep,
     RoutingStrategy,
     StepType,
 )
 from galadril_pipeline.events import Failure, PipelineCommand
 from galadril_pipeline.telemetry_contract import ErrorCode, VisionPhase
-from galadril_plugins import PluginRegistry, PluginScope
 from galadril_vision.adapters.builtin import BuiltinStepAdapter
 from galadril_vision.adapters.memory import MemorySink
 from galadril_vision.application.errors import execution_failure
@@ -36,6 +35,8 @@ from galadril_vision.connectors.postgres.fence import (
     ExecutionFence,
     ExecutionFenceLost,
 )
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from structlog.contextvars import bound_contextvars
 
@@ -48,7 +49,6 @@ NO_MODEL = "no-model"
 
 _SUPPORTED = frozenset(
     {
-        StepType.ALGORITHM,
         StepType.CAUSAL,
         StepType.INFERENCE,
         StepType.RESOLVE,
@@ -57,47 +57,36 @@ _SUPPORTED = frozenset(
     }
 )
 
-# These packaged algorithms only transform the admitted payload. Catalog
-# membership alone does not grant a worker permission to run external effects.
-_READ_ONLY_ALGORITHMS = frozenset(
-    {"law.algorithm.dossier", "utils.algorithm.email"}
-)
-
 
 class WorkerBindingError(ValueError):
     """The request or publication does not match the provisioned capability."""
 
 
-def _bind_algorithm(
-    profile: WorkerProfile, publication: PipelineConfig, step: PipelineStep
-) -> StepHandler:
-    if (
-        step.capability_id not in _READ_ONLY_ALGORITHMS
-        or step.capability_version is None
-        or step.model is not None
+def _validate_builtin(step: PipelineStep) -> None:
+    capability_id = step.capability_id
+    if capability_id is None:
+        return
+
+    capability = next(
+        (
+            item
+            for item in builtin_catalog().capabilities
+            if item.id == capability_id and item.step_type == step.type.value
+        ),
+        None,
+    )
+    if capability is None or (
+        step.capability_version is not None
+        and step.capability_version != capability.plugin_version
     ):
         raise WorkerBindingError("Profile capability is unsupported")
-
-    origin = step.origin
-    scope = PluginScope(
-        profile.tenant_id,
-        origin.pipeline_id if origin else profile.pipeline_id,
-        origin.revision_id if origin else profile.revision_id,
-        profile.execution_id,
-    )
-    selected = tuple(
-        dict.fromkeys(
-            item.capability_id
-            for item in (*publication.sources, *publication.pipeline)
-            if item.capability_id is not None
-        )
-    )
     try:
-        return PluginRegistry.discover().handler(
-            scope, step, selected_ids=selected
+        # The host catalog is packaged with the pipeline contracts.
+        Draft202012Validator(capability.parameters_schema).validate(
+            step.params.model_extra or {}
         )
-    except ValueError:
-        raise WorkerBindingError("Profile capability is unavailable") from None
+    except (ValidationError, RecursionError):
+        raise WorkerBindingError("Profile parameters are unsupported") from None
 
 
 class WorkerGateway(RuntimeGateway, Protocol):
@@ -159,6 +148,10 @@ class PublishedWorker:
             ),
             None,
         )
+        if step is not None and step.type is StepType.ALGORITHM:
+            raise WorkerBindingError(
+                "Algorithm requires an isolated plugin runtime"
+            )
         if step is None or step.type not in _SUPPORTED:
             raise WorkerBindingError("Profile step is unsupported")
         if step.type is StepType.ROUTE and step.routing not in {
@@ -166,15 +159,7 @@ class PublishedWorker:
             RoutingStrategy.SLM,
         }:
             raise WorkerBindingError("Profile route is unsupported")
-        if (
-            step.type is not StepType.ALGORITHM
-            and step.capability_id is not None
-            and not (
-                step.capability_id.startswith("core.")
-                and PluginRegistry.discover().validate_builtin(step)
-            )
-        ):
-            raise WorkerBindingError("Profile capability is unsupported")
+        _validate_builtin(step)
         if step.type is StepType.INFERENCE and step.model is None:
             raise WorkerBindingError("Profile does not bind an inference model")
 
@@ -189,9 +174,7 @@ class PublishedWorker:
             step.type is StepType.RESOLVE and config.identity_resolution.enabled
         )
         self._adapter: StepHandler | CausalStep
-        if step.type is StepType.ALGORITHM:
-            self._adapter = _bind_algorithm(profile, publication, step)
-        elif step.type is StepType.CAUSAL:
+        if step.type is StepType.CAUSAL:
             self._adapter = CausalStep(config)
         elif step.capability_id == "core.output.hipporag2":
             self._adapter = MemorySink(config)
