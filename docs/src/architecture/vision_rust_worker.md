@@ -149,6 +149,52 @@ process. The existing Python deployment continues to serve active pipelines
 while the remaining causal and plugin paths and the integrated topologies
 are qualified.
 
+## Unattended causal scheduling
+
+The legacy Python timer chooses an occurrence from the published cron and
+emits its time and target. The production publication gate requires an exact
+tenant source object. The timer supplies neither that source nor a Gateway
+admission, so the gate denies before opening a calculation or writing to Kafka.
+The timer's permit fixture tests successful dispatch under supplied authority.
+The production-gate case in `//platform/vision/tests/streaming:test_streaming_timer`
+checks that this authority is absent from the legacy timer.
+
+Gateway creates an input calculation during authenticated upload finalization.
+That path pins the actor, staged object revision and server-classified channel.
+The native input attestation likewise requires the isolated ingress workload
+and an original input calculation. The resume and checkpoint APIs consume
+proof of earlier authority. An unattended timer needs its own explicit
+delegation contract with the following properties.
+
+- An authenticated source owner opts into a bounded schedule. Gateway records
+  the actor and issuer, tenant, finalized object key and immutable version,
+  active pipeline revision and causal block, selected targets, activation
+  interval and revocation state. The grant remains under Gateway ownership.
+- Vision requests one occurrence by delegation identity, approved target and
+  claimed UTC instant. Gateway authenticates the scheduler workload,
+  re-evaluates the exact published cron and derives the existing command ID
+  from the approved coordinates. Gateway rejects a changed revision, early
+  execution and occurrences outside the grant or replay window.
+- At issuance Gateway rechecks live actor status, source ownership and
+  finalized revision, source and target access, pipeline execution permission,
+  ontology binding and the GOL transfer policy. Gateway signs the exact
+  block, command and source in the handoff. The signed evidence binds the
+  grant so subsequent verification checks its expiry and revocation.
+- Repeating an authorized occurrence preserves its command identity and the
+  same input scope. Gateway can recover an interrupted issuance without
+  extending the grant. Vision publishes behind the existing live transfer
+  permit and keeps the normal bounded replay and execution-claim rules.
+
+The issuer's service-level acceptance tests must cover these cases.
+
+| Case | Expected result |
+| --- | --- |
+| Correct actor, finalized source, active causal block, approved target and occurrence within the window | A command-specific handoff verifies through the normal worker path. The durable run and its result remain bound to the approved occurrence. |
+| Worker credential or publication alone, generic lineage, another actor, tenant, source revision, target, block or publication revision | Denial before issuance, broker send or ledger lookup. |
+| Expired or revoked grant, removed actor, changed source or revoked live permission | Refuse a new handoff and deny protected use of an earlier scheduled handoff after revalidation. |
+| Wrong cron instant, early request, changed command coordinates or retry outside the allowed replay window | Refuse issuance and leave the broker unchanged. |
+| Lost issuer response, repeat delivery or concurrent requests for the same occurrence | Preserve one logical command and effect scope. Recovery preserves the original authority boundary. |
+
 ## Authorization outbox relay
 
 PostgreSQL sink transactions also enqueue the relationship changes required by

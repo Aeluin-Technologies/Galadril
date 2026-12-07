@@ -58,6 +58,7 @@ py_test(
     deps = [
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
+        "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/streaming:core",
         "@pip//pytest",
         "@pip//anyio",  # keep: async pytest contracts run on the production event loop
