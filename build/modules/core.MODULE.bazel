@@ -23,6 +23,65 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
+# Manual Vision functional fixture. All three profiles load this exact SigLIP2 export.
+_SIGLIP2 = "https://huggingface.co/onnx-community/siglip2-base-patch16-384-ONNX/resolve/99f5d40afb5331b81eecee4bb02c360fbb9cdf8a/"
+
+http_file(
+    name = "vision_bench_siglip2_config",
+    downloaded_file_path = "config.json",
+    sha256 = "35f0939ab8ed255d62c437a96727c46624351ce7b7b83ef12f4c965d81af9405",
+    urls = [_SIGLIP2 + "config.json"],
+)
+
+http_file(
+    name = "vision_bench_siglip2_preprocessor",
+    downloaded_file_path = "preprocessor_config.json",
+    sha256 = "fb2817d3523ca3b666c859f15320c7138416bc38ffc515e2963f78c868c51c90",
+    urls = [_SIGLIP2 + "preprocessor_config.json"],
+)
+
+http_file(
+    name = "vision_bench_siglip2_special_tokens",
+    downloaded_file_path = "special_tokens_map.json",
+    sha256 = "baec30ea10906f16adb8c18af7a34023002c1746542612b8b41c9f09e1351351",
+    urls = [_SIGLIP2 + "special_tokens_map.json"],
+)
+
+http_file(
+    name = "vision_bench_siglip2_tokenizer_json",
+    downloaded_file_path = "tokenizer.json",
+    sha256 = "cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322",
+    urls = [_SIGLIP2 + "tokenizer.json"],
+)
+
+http_file(
+    name = "vision_bench_siglip2_tokenizer_model",
+    downloaded_file_path = "tokenizer.model",
+    sha256 = "61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2",
+    urls = [_SIGLIP2 + "tokenizer.model"],
+)
+
+http_file(
+    name = "vision_bench_siglip2_tokenizer_config",
+    downloaded_file_path = "tokenizer_config.json",
+    sha256 = "7c3a247599e741bceba1a3fe0285aea88d1044dc1fad2caa1e48cdd9fd25f630",
+    urls = [_SIGLIP2 + "tokenizer_config.json"],
+)
+
+http_file(
+    name = "vision_bench_siglip2_text",
+    downloaded_file_path = "text_model_int8.onnx",
+    sha256 = "30a94b43b9ddc39c04ab67f80cba4b808262682b2fa1a2a8b924bf1e7bd84c61",
+    urls = [_SIGLIP2 + "onnx/text_model_int8.onnx"],
+)
+
+http_file(
+    name = "vision_bench_siglip2_vision",
+    downloaded_file_path = "vision_model_int8.onnx",
+    sha256 = "ef04b4da38291ee770a401b6b86786393490b2aeda799c2a979afeb92ee7a6e9",
+    urls = [_SIGLIP2 + "onnx/vision_model_int8.onnx"],
+)
+
 http_file(
     name = "docker_compose_linux_amd64",
     downloaded_file_path = "docker-compose",

@@ -7,7 +7,7 @@ import ssl
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from threading import Event
 from typing import Protocol, cast, runtime_checkable
@@ -127,8 +127,9 @@ class DerivedPipelineState:
 class S3ObjectEvidence:
     """Trusted metadata and tags persisted by Gateway on the final object."""
 
-    metadata: Mapping[str, str]
+    metadata: Mapping[str, str] = field(repr=False)
     tags: Mapping[str, str]
+    etag: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1173,6 +1174,7 @@ async def read_s3_object(key: str) -> S3ObjectEvidence | None:
     return S3ObjectEvidence(
         metadata=head.get("Metadata", {}),
         tags={item["Key"]: item["Value"] for item in tagging.get("TagSet", [])},
+        etag=head.get("ETag"),
     )
 
 
