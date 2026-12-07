@@ -1,6 +1,6 @@
 # gazelle:ignore
 
-load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 
 package(default_visibility = ["//tests/e2e:__pkg__"])
@@ -65,4 +65,20 @@ genrule(
     cmd = "$(location :pack_signalprobe) $(location :signalprobe) $(location signalprobe-layout.tar) $(location signalprobe-manifest.sha256)",
     target_compatible_with = ["@platforms//os:linux"],
     tools = [":pack_signalprobe"],
+)
+
+py_test(
+    name = "signalprobe_launcher_test",
+    srcs = ["signalprobe_launcher_test.py"],
+    main = "signalprobe_launcher_test.py",
+    data = [
+        ":oci_layout",
+        "//platform/vision/plugin_launcher:isolated_plugin",
+    ],
+    exec_properties = {
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = ["@pip//pydantic"],
 )
