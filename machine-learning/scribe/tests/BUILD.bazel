@@ -357,9 +357,9 @@ py_test(
 )
 
 py_test(
-    name = "attachment_parse_test",
-    srcs = ["test_attachment_parse.py"],
-    main = "test_attachment_parse.py",
+    name = "document_parse_test",
+    srcs = ["test_document_parse.py"],
+    main = "test_document_parse.py",
     legacy_create_init = False,
     deps = [
         "//machine-learning/scribe/python/galadril_scribe",

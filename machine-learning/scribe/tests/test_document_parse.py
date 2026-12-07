@@ -1,9 +1,8 @@
-"""Check the exact attachment-capability boundary around the real decoder."""
+"""Check the exact document grant boundary around the real decoder."""
 
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import time
 from pathlib import Path
@@ -17,44 +16,43 @@ from galadril_ontology.effect_deadline import (
     EFFECT_DEADLINE_HEADER,
     EFFECT_REQUEST_HEADER,
 )
-from galadril_scribe.attachment_parse import install_scoped_attachment_parser
-from galadril_scribe.retrieval_contracts import ParsedDocument, ParseDocument
+from galadril_scribe.document_parse import install_document_parser
+from galadril_scribe.retrieval_contracts import DocumentMime, ParsedDocument
 from galadril_scribe.retrieval_runtime import DocumentRuntime
 from pydantic import TypeAdapter
 
-_UTILS_KEY = "u" * 48
+_CALLER_KEY = b"c" * 32
 _RECEIVER_KEY = b"r" * 32
-_GATEWAY = "http://gateway/internal/gol/attachment-receiver"
+_GATEWAY = "http://gateway/internal/gol/document-receiver"
 _REQUEST_ID = "a" * 32
 _GRANT = "b" * 48
-_TENANT = "tenant"
-_SOURCE = f"{_TENANT}/raw/email/folder/message-attachment-0"
-_BYTES = b"Authorized attachment."
+_BYTES = b"Authorized document."
 _HASH = hashlib.sha256(_BYTES).hexdigest()
 _JSON = TypeAdapter(dict[str, object])
 
 
 def _headers() -> dict[str, str]:
     return {
-        "x-utils-key": _UTILS_KEY,
+        "x-galadril-scribe-document-parse-key": _CALLER_KEY.hex(),
         EFFECT_REQUEST_HEADER: _REQUEST_ID,
         EFFECT_DEADLINE_HEADER: str(time.time_ns() // 1_000_000 + 5_000),
     }
 
 
-def _attachment(
-    *, content: bytes = _BYTES, tenant: str = _TENANT, source: str = _SOURCE
-) -> dict[str, object]:
+def _document() -> dict[str, object]:
     return {
         "grant": _GRANT,
-        "tenantId": tenant,
-        "sourceKey": source,
-        "document": {
-            "mime": "text/plain",
-            "content": base64.b64encode(content).decode(),
-            "checksum": _HASH,
-        },
+        "mime": "text/plain",
+        "sha256": _HASH,
     }
+
+
+def _raw_document(content: bytes = _BYTES) -> httpx.Response:
+    return httpx.Response(
+        200,
+        content=content,
+        headers={"Content-Type": "application/octet-stream"},
+    )
 
 
 @pytest.fixture
@@ -67,17 +65,21 @@ def gateway_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     key = tmp_path / "receiver-key"
+    caller = tmp_path / "caller-key"
     key.write_bytes(_RECEIVER_KEY)
-    monkeypatch.setenv("SCRIBE_GOL_ATTACHMENT_AUTHORITY_URL", _GATEWAY)
-    monkeypatch.setenv("SCRIBE_GOL_ATTACHMENT_KEY_FILE", str(key))
+    caller.write_bytes(_CALLER_KEY)
+    monkeypatch.setenv("SCRIBE_GOL_DOCUMENT_AUTHORITY_URL", _GATEWAY)
+    monkeypatch.setenv("SCRIBE_GOL_DOCUMENT_RECEIVER_KEY_FILE", str(key))
+    monkeypatch.setenv("SCRIBE_GOL_DOCUMENT_CALLER_KEY_FILE", str(caller))
 
 
 @pytest.mark.anyio
 async def test_scoped_route_is_disabled_without_receiver_mounts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("SCRIBE_GOL_ATTACHMENT_AUTHORITY_URL", raising=False)
-    monkeypatch.delenv("SCRIBE_GOL_ATTACHMENT_KEY_FILE", raising=False)
+    monkeypatch.delenv("SCRIBE_GOL_DOCUMENT_AUTHORITY_URL", raising=False)
+    monkeypatch.delenv("SCRIBE_GOL_DOCUMENT_RECEIVER_KEY_FILE", raising=False)
+    monkeypatch.delenv("SCRIBE_GOL_DOCUMENT_CALLER_KEY_FILE", raising=False)
 
     def unexpected(_request: httpx.Request) -> httpx.Response:
         pytest.fail("disabled receiver contacted the authority")
@@ -89,15 +91,29 @@ async def test_scoped_route_is_disabled_without_receiver_mounts(
             transport=httpx.ASGITransport(app=app), base_url="http://scribe"
         ) as client,
     ):
-        install_scoped_attachment_parser(
-            app, DocumentRuntime(), gateway, _UTILS_KEY, asyncio.Semaphore(2)
+        install_document_parser(
+            app, DocumentRuntime(), gateway, asyncio.Semaphore(2)
         )
         response = await client.post(
-            "/utils/parse-attachment", json=_attachment(), headers=_headers()
+            "/internal/documents/parse", json=_document(), headers=_headers()
         )
 
     assert response.status_code == 404
     assert EFFECT_COMPLETE_HEADER not in response.headers
+
+
+@pytest.mark.anyio
+async def test_partial_authority_configuration_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SCRIBE_GOL_DOCUMENT_AUTHORITY_URL", _GATEWAY)
+    monkeypatch.delenv("SCRIBE_GOL_DOCUMENT_RECEIVER_KEY_FILE", raising=False)
+    monkeypatch.delenv("SCRIBE_GOL_DOCUMENT_CALLER_KEY_FILE", raising=False)
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ValueError, match="Incomplete document parser"):
+            install_document_parser(
+                FastAPI(), DocumentRuntime(), client, asyncio.Semaphore(2)
+            )
 
 
 @pytest.mark.anyio
@@ -109,21 +125,21 @@ async def test_exact_receiver_claim_brackets_real_extraction() -> None:
     def authorize(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == _GATEWAY
         assert (
-            request.headers["x-galadril-scribe-attachment-key"]
+            request.headers["x-galadril-scribe-document-receiver-key"]
             == _RECEIVER_KEY.hex()
         )
         body = _JSON.validate_json(request.content)
         action = body.pop("action")
         assert body == {
             "grant": _GRANT,
-            "tenantId": _TENANT,
-            "sourceKey": _SOURCE,
             "sha256": _HASH,
             "mime": "text/plain",
             "requestId": _REQUEST_ID,
             "deadlineMs": int(headers[EFFECT_DEADLINE_HEADER]),
         }
         calls.append(action)
+        if action == "consume":
+            return _raw_document()
         return httpx.Response(200, json={"allowed": True})
 
     app = FastAPI()
@@ -133,19 +149,23 @@ async def test_exact_receiver_claim_brackets_real_extraction() -> None:
             transport=httpx.ASGITransport(app=app), base_url="http://scribe"
         ) as client,
     ):
-        install_scoped_attachment_parser(
-            app, DocumentRuntime(), gateway, _UTILS_KEY, asyncio.Semaphore(2)
+        install_document_parser(
+            app, DocumentRuntime(), gateway, asyncio.Semaphore(2)
         )
         response = await client.post(
-            "/utils/parse-attachment", json=_attachment(), headers=headers
+            "/internal/documents/parse", json=_document(), headers=headers
         )
+        old_route = await client.post(
+            "/utils/parse-attachment", json=_document(), headers=headers
+        )
+    assert old_route.status_code == 404
 
     assert response.status_code == 200
     assert response.headers.get_list(EFFECT_COMPLETE_HEADER) == [_REQUEST_ID]
     assert [
         unit.text
         for unit in ParsedDocument.model_validate_json(response.content).units
-    ] == ["Authorized attachment."]
+    ] == ["Authorized document."]
     assert calls == ["consume", "finish"]
 
 
@@ -153,14 +173,30 @@ async def test_exact_receiver_claim_brackets_real_extraction() -> None:
 @pytest.mark.usefixtures("gateway_credentials")
 @pytest.mark.parametrize(
     "reason",
-    ["key", "request", "expired", "denied", "invalid_ack", "bytes", "finish"],
+    [
+        "key",
+        "request",
+        "expired",
+        "caller_bytes",
+        "caller_url",
+        "caller_tenant",
+        "caller_path",
+        "mime",
+        "denied",
+        "invalid_ack",
+        "wrong_bytes",
+        "empty",
+        "size",
+        "finish",
+        "invalid_finish",
+    ],
 )
-async def test_unverified_or_unfinished_attachment_has_no_terminal_proof(
+async def test_unverified_or_unfinished_document_has_no_terminal_proof(
     reason: str,
 ) -> None:
     headers = _headers()
     if reason == "key":
-        headers["x-utils-key"] = "x" * 48
+        headers["x-galadril-scribe-document-parse-key"] = _RECEIVER_KEY.hex()
     if reason == "request":
         del headers[EFFECT_REQUEST_HEADER]
     if reason == "expired":
@@ -172,45 +208,70 @@ async def test_unverified_or_unfinished_attachment_has_no_terminal_proof(
         calls.append(action)
         if reason == "denied" or reason == "finish" and action == "finish":
             return httpx.Response(403)
-        if reason == "invalid_ack":
-            return httpx.Response(200, json={"allowed": 1})
-        return httpx.Response(200, json={"allowed": True})
+        if action == "consume":
+            if reason == "invalid_ack":
+                return httpx.Response(200, json={"allowed": 1})
+            if reason == "wrong_bytes":
+                return _raw_document(b"substituted bytes")
+            if reason == "empty":
+                return _raw_document(b"")
+            if reason == "size":
+                return _raw_document(b"x" * (12 * 1024 * 1024 + 1))
+            return _raw_document()
+        return httpx.Response(200, json={"allowed": reason != "invalid_finish"})
 
     app = FastAPI()
-    native = AsyncMock(wraps=DocumentRuntime().parse)
+    native = AsyncMock(wraps=DocumentRuntime().parse_local)
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(authorize)) as gateway,
         httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://scribe"
         ) as client,
     ):
-        with patch.object(DocumentRuntime, "parse", new=native):
-            install_scoped_attachment_parser(
+        with patch.object(DocumentRuntime, "parse_local", new=native):
+            install_document_parser(
                 app,
                 DocumentRuntime(),
                 gateway,
-                _UTILS_KEY,
                 asyncio.Semaphore(2),
             )
+            body = _document()
+            match reason:
+                case "caller_bytes":
+                    body["content"] = "Untrusted bytes"
+                case "caller_url":
+                    body["url"] = "https://not-the-authority.test/object"
+                case "caller_tenant":
+                    body["tenantId"] = "another-tenant"
+                case "caller_path":
+                    body["sourceKey"] = "tenant/remote/object"
+                case "mime":
+                    body["mime"] = "text/html"
+                case _:
+                    pass
             response = await client.post(
-                "/utils/parse-attachment",
-                json=_attachment(
-                    content=b"changed" if reason == "bytes" else _BYTES
-                ),
+                "/internal/documents/parse",
+                json=body,
                 headers=headers,
             )
 
     assert response.status_code != 200
     assert EFFECT_COMPLETE_HEADER not in response.headers
-    if reason in {"key", "request", "expired"}:
+    if reason in {
+        "key",
+        "request",
+        "expired",
+        "caller_bytes",
+        "caller_url",
+        "caller_tenant",
+        "caller_path",
+        "mime",
+    }:
         assert calls == []
         native.assert_not_awaited()
-    elif reason in {"denied", "invalid_ack"}:
+    elif reason in {"denied", "invalid_ack", "wrong_bytes", "empty", "size"}:
         assert calls == ["consume"]
         native.assert_not_awaited()
-    elif reason == "bytes":
-        assert calls == ["consume"]
-        native.assert_awaited_once()
     else:
         assert calls == ["consume", "finish"]
         native.assert_awaited_once()
@@ -218,19 +279,20 @@ async def test_unverified_or_unfinished_attachment_has_no_terminal_proof(
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("gateway_credentials")
-async def test_cancelled_attachment_holds_slot_until_native_decoder_settles() -> (
+async def test_cancelled_document_holds_slot_until_native_decoder_settles() -> (
     None
 ):
     calls: list[object] = []
 
     def authorize(request: httpx.Request) -> httpx.Response:
-        calls.append(_JSON.validate_json(request.content)["action"])
-        return httpx.Response(200, json={"allowed": True})
+        action = _JSON.validate_json(request.content)["action"]
+        calls.append(action)
+        return _raw_document()
 
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def hold(_request: ParseDocument) -> ParsedDocument:
+    async def hold(_content: bytes, _mime: DocumentMime) -> ParsedDocument:
         entered.set()
         await release.wait()
         return ParsedDocument(units=())
@@ -244,15 +306,13 @@ async def test_cancelled_attachment_holds_slot_until_native_decoder_settles() ->
         ) as client,
     ):
         with patch.object(
-            DocumentRuntime, "parse", new=AsyncMock(side_effect=hold)
+            DocumentRuntime, "parse_local", new=AsyncMock(side_effect=hold)
         ):
-            install_scoped_attachment_parser(
-                app, DocumentRuntime(), gateway, _UTILS_KEY, slots
-            )
+            install_document_parser(app, DocumentRuntime(), gateway, slots)
             pending = asyncio.create_task(
                 client.post(
-                    "/utils/parse-attachment",
-                    json=_attachment(),
+                    "/internal/documents/parse",
+                    json=_document(),
                     headers=_headers(),
                 )
             )

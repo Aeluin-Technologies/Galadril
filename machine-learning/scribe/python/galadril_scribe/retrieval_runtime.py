@@ -31,6 +31,7 @@ from galadril_scribe.model_residency import ModelResidency
 from galadril_scribe.private_context import PrivateContextProcessor
 from galadril_scribe.retrieval import Fact, fuse_ranks, structural_chunks
 from galadril_scribe.retrieval_contracts import (
+    DocumentMime,
     EmbeddedTexts,
     EmbedTexts,
     ExtractedFacts,
@@ -267,28 +268,33 @@ class DocumentRuntime:
                     units=units,
                     warnings=("pseudonymized_text",),
                 )
-            if request.mime in {"text/plain", "text/csv"}:
-                text = content.decode("utf-8-sig", errors="strict")
-                units = tuple(
-                    TextUnit(
-                        ordinal=index,
-                        text=chunk.text,
-                        start=chunk.start,
-                        end=chunk.end,
-                    )
-                    for index, chunk in enumerate(
-                        await asyncio.to_thread(structural_chunks, text)
-                    )
+            return await self.parse_local(content, request.mime)
+
+    async def parse_local(
+        self, content: bytes, mime: DocumentMime
+    ) -> ParsedDocument:
+        """Decode bytes whose size and integrity the ingress already verified."""
+        if mime in {"text/plain", "text/csv"}:
+            text = content.decode("utf-8-sig", errors="strict")
+            units = tuple(
+                TextUnit(
+                    ordinal=index,
+                    text=chunk.text,
+                    start=chunk.start,
+                    end=chunk.end,
                 )
-            elif self.parser is not None:
-                units = await self.parser.parse(content, request.mime)
-            else:
-                return ParsedDocument(
-                    units=(), warnings=("parser_unavailable",)
+                for index, chunk in enumerate(
+                    await asyncio.to_thread(structural_chunks, text)
                 )
-            return ParsedDocument(
-                units=units, warnings=() if units else ("no_extractable_text",)
             )
+        elif self.parser is not None:
+            units = await self.parser.parse(content, mime)
+        else:
+            return ParsedDocument(units=(), warnings=("parser_unavailable",))
+
+        return ParsedDocument(
+            units=units, warnings=() if units else ("no_extractable_text",)
+        )
 
     async def embed(self, request: EmbedTexts) -> EmbeddedTexts:
         if self.embedder is None:

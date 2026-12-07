@@ -2412,6 +2412,7 @@ def create_app(runtime: Runtime) -> FastAPI:
     from galadril_scribe.redaction_api import install_redaction
 
     install_redaction(app, RedactionRuntime())
+    from galadril_scribe.document_parse import install_document_parser
     from galadril_scribe.email import install_email_routes
     from galadril_scribe.routing import install_pipeline_routes
 
@@ -2419,7 +2420,9 @@ def create_app(runtime: Runtime) -> FastAPI:
     from galadril_scribe.generation import install_generation_routes
 
     install_generation_routes(app, runtime)
-    install_email_routes(app, runtime)
+    parse_slots = asyncio.Semaphore(2)
+    install_document_parser(app, runtime.documents, runtime.client, parse_slots)
+    install_email_routes(app, runtime, parse_slots=parse_slots)
     from galadril_scribe.chatgpt_api import install_chatgpt
     from galadril_scribe.plugins import install_validation
 
