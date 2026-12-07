@@ -72,6 +72,7 @@ def _bind_algorithm(
 ) -> StepHandler:
     if (
         step.capability_id not in _READ_ONLY_ALGORITHMS
+        or step.capability_version is None
         or step.model is not None
     ):
         raise WorkerBindingError("Profile capability is unsupported")

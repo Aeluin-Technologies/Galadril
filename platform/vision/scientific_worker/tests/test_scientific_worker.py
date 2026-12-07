@@ -856,7 +856,7 @@ def test_slm_worker_expires_stalled_scribe_without_a_successful_transfer(
 
 
 def _algorithm_config(
-    capability: str = "utils.algorithm.email", version: str = "1.0.0"
+    capability: str = "utils.algorithm.email", version: str | None = "1.0.0"
 ) -> VisionConfig:
     config = _config()
     config.pipeline = [
@@ -984,6 +984,7 @@ def test_published_dossier_preserves_validated_relationships(
     [
         ("law", "utils.algorithm.email", "1.0.0"),
         ("utils", "utils.algorithm.email", "2.0.0"),
+        ("utils", "utils.algorithm.email", None),
         ("utils", "utils.algorithm.email_context", "1.0.0"),
     ],
 )
@@ -991,7 +992,7 @@ def test_algorithm_cannot_bypass_deployment_capability_selection(
     monkeypatch: pytest.MonkeyPatch,
     allowlist: str,
     capability: str,
-    version: str,
+    version: str | None,
 ) -> None:
     monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", allowlist)
     gateway = _Gateway()
