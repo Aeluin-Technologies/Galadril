@@ -418,7 +418,7 @@ pub(super) struct NativeAuthorizationBinding<'a> {
 impl NativeAuthorizationBinding<'_> {
     fn check_origin(&self, origin: &LineageOrigin) -> Result<()> {
         ensure!(
-            self.command.input_digest.is_some() && self.attempt > 0,
+            self.command.input_digest.is_some(),
             "Exact Native command input unavailable"
         );
         CheckpointScope {

@@ -113,7 +113,6 @@ impl GolService {
                 scope.pipeline == request.pipeline_id &&
                 scope.revision == request.pipeline_revision_id &&
                 scope.block == request.block_id &&
-                input.attempt > 0 &&
                 !request.select_readable &&
                 effect.is_native_running(),
             "GOL Native running notification unavailable"

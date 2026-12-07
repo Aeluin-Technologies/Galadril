@@ -122,6 +122,7 @@ pub(crate) struct RestoreCheckpointRequest {
 pub(super) struct NativeRunning {
     pub lineage: String,
     pub input_digest: CommandInputDigest,
+    /// Exact Kafka attempt, starting at zero.
     pub attempt: u32,
     pub capability: NativeCapability,
 }
@@ -138,6 +139,7 @@ pub(crate) struct SealNativeRecoveryRequest {
     pub command_id: uuid::Uuid,
     pub(super) input_digest: CommandInputDigest,
     pub(super) capability: NativeCapability,
+    /// Exact Kafka attempt, starting at zero.
     pub attempt: u32,
     pub command_proof_hash: [u8; 32],
     pub native_authorization: String,
@@ -607,6 +609,71 @@ mod tests {
                 .require_handoff_issuer(EffectAuthority::BrokerIssuer)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn native_running_and_recovery_accept_the_same_zero_based_attempt()
+    -> Result<()> {
+        let digest = json!({"version": 1, "sha256": "a5".repeat(32)});
+        let running = |attempt: i64| {
+            json!({
+                "tenantId":"tenant_a", "pipelineId":"pipeline",
+                "pipelineRevisionId":"revision", "blockId":"stage",
+                "sourceObjectId":"raw:tenant_a/source", "admission":"admission",
+                "contextId":"context", "generationId":"generation",
+                "effects":[{"operation":"transfer", "target":"example::Observation",
+                            "destination":"kafka", "purpose":"pipeline_dispatch"}],
+                "nativeRunning":{"lineage":"proof", "inputDigest":digest,
+                                 "attempt":attempt, "capability":"filter"}
+            })
+        };
+        let recovery = |attempt: i64| {
+            json!({
+                "checkpointAction":"seal_native_recovery",
+                "tenantId":"tenant_a", "pipelineId":"pipeline",
+                "pipelineRevisionId":"revision", "blockId":"stage",
+                "sourceObjectId":"raw:tenant_a/source", "commandId":uuid::Uuid::from_u128(42),
+                "inputDigest":digest, "attempt":attempt, "capability":"filter",
+                "commandProofHash":vec![0; 32], "nativeAuthorization":"baseline",
+                "resultHash":vec![1; 32], "transferTarget":"example::Observation"
+            })
+        };
+
+        for attempt in [0, u32::MAX] {
+            let EffectRequest::Begin(begin) =
+                serde_json::from_value(running(attempt.into()))?
+            else {
+                anyhow::bail!("Expected a Native running effect");
+            };
+            begin.validate()?;
+            assert_eq!(
+                begin
+                    .native_running
+                    .context("Missing Native running input")?
+                    .attempt,
+                attempt
+            );
+            let RuntimeOpenRequest::Checkpoint(
+                StageCheckpointRequest::SealNativeRecovery(seal),
+            ) = serde_json::from_value(recovery(attempt.into()))?
+            else {
+                anyhow::bail!("Expected a Native recovery seal request");
+            };
+            assert_eq!(seal.attempt, attempt);
+        }
+        for invalid in [-1, i64::from(u32::MAX) + 1] {
+            assert!(
+                serde_json::from_value::<EffectRequest>(running(invalid))
+                    .is_err()
+            );
+            assert!(
+                serde_json::from_value::<RuntimeOpenRequest>(recovery(
+                    invalid
+                ))
+                .is_err()
+            );
+        }
         Ok(())
     }
 

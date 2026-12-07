@@ -795,7 +795,7 @@ fn native_baseline_preserves_context_under_an_isolated_exact_binding()
         revision: &origin.pipeline_revision_id,
         command: &command,
         command_proof_hash: [6; 32],
-        attempt: 3,
+        attempt: 0,
         capability: NativeCapability::Filter,
         transfer_target: "archive::Document",
     };
@@ -866,7 +866,7 @@ fn native_baseline_preserves_context_under_an_isolated_exact_binding()
             ..binding
         },
         NativeAuthorizationBinding {
-            attempt: 4,
+            attempt: 1,
             ..binding
         },
         NativeAuthorizationBinding {
