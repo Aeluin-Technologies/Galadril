@@ -21,7 +21,7 @@ from galadril_vision.connectors.kafka.producer import (
     KafkaJsonProducer,
     resolve_authz_dlq_topic,
 )
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, OperationalError
 from psycopg.rows import TupleRow
 from pydantic import JsonValue, TypeAdapter
 from structlog.stdlib import get_logger
@@ -31,6 +31,7 @@ _JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 _CLAIM_ROW = TypeAdapter(tuple[int, str, str, object, int, str])
 
 _OUTBOX_LEASE_SECONDS = 30.0
+_SPICEDB_WRITE_SECONDS = 10.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,7 +115,9 @@ class AuthzOutboxFlusher:
                     if _utcnow() < row.lease_until:
                         await self._flush_one(conn=conn, row=row)
 
-            except Exception:
+            except Exception as error:
+                if isinstance(error, OperationalError) and conn.closed:
+                    raise
                 logger.error("authz_outbox_loop_failed", outcome="unavailable")
                 await asyncio.sleep(1.0)
 
@@ -286,10 +289,17 @@ class AuthzOutboxFlusher:
         max_local = int(self._spicedb_cfg.max_local_retries)
         attempt_n = row.attempts + 1
 
+        lease_seconds = (row.lease_until - _utcnow()).total_seconds()
+        if lease_seconds <= 0:
+            return
+
         try:
-            zed_token = await self._writer.write_relationships(
-                row.tenant_id, row.tuples
-            )
+            async with asyncio.timeout(
+                min(_SPICEDB_WRITE_SECONDS, lease_seconds)
+            ):
+                zed_token = await self._writer.write_relationships(
+                    row.tenant_id, row.tuples
+                )
         except Exception:
             logger.warning(
                 "spicedb_write_failed",

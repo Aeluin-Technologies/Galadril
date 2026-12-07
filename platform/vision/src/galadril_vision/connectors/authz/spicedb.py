@@ -90,6 +90,7 @@ class SpiceDBWriter:
         self._subject_normalization_type = subject_normalization_type
 
         self._client: _PermissionsClient | None = None
+        self._channel: grpc.aio.Channel | None = None
         self._metadata = (
             (("authorization", f"Bearer {self._cfg.token}"),)
             if self._cfg.insecure
@@ -123,8 +124,17 @@ class SpiceDBWriter:
 
             # The generated stub declares synchronous calls even for an aio channel.
             stub = cast(object, PermissionsServiceStub(channel))
+            self._channel = channel
             self._client = cast(_PermissionsClient, stub)
             return self._client
+
+    async def close(self) -> None:
+        """Close the owned channel after its caller drains or cancels writes."""
+        async with self._lock:
+            channel, self._channel = self._channel, None
+            self._client = None
+        if channel is not None:
+            await channel.close()
 
     def _split_reference(self, value: str, field_name: str) -> tuple[str, str]:
         """Validates and partitions reference targets into type and identifier parts."""

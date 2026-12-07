@@ -36,6 +36,7 @@ py_test(
         "//platform/vision/tests/actors:test_actor_processor",
         "//platform/vision/tests/application:test_execution",
         "//platform/vision/tests/authz:test_flusher",
+        "//platform/vision/tests/authz:test_relay",
         "//platform/vision/tests/authz:test_writer",
         "//platform/vision/tests/causal:test_runner",
         "//platform/vision/tests/compute:test_helpers",

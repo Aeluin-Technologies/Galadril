@@ -1,3 +1,6 @@
+load("@aspect_rules_py//py:defs.bzl", "py_binary", "py_image_layer")
+load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")
 load("@rules_python//python:defs.bzl", "py_library")
 
 py_library(
@@ -18,4 +21,69 @@ py_library(
         "@pip//pydantic",
         "@pip//structlog",
     ],
+)
+
+# gazelle:exclude relay.py
+py_library(
+    name = "relay_lib",
+    srcs = ["relay.py"],
+    imports = ["../../.."],
+    visibility = ["//platform/vision/tests/authz:__pkg__"],
+    deps = [
+        ":authz",
+        "//platform/vision/src/galadril_vision/common",
+        "//platform/vision/src/galadril_vision/connectors/kafka",
+        "//platform/vision/src/galadril_vision/telemetry",
+        "@pip//faststream",
+        "@pip//opentelemetry_api",
+        "@pip//psycopg",
+        "@pip//pydantic",
+        "@pip//pyyaml",
+        "@pip//structlog",
+    ],
+)
+
+py_binary(
+    name = "relay",
+    srcs = ["relay.py"],
+    main = "relay.py",
+    visibility = ["//visibility:public"],
+    deps = [":relay_lib"],
+)
+
+py_image_layer(
+    name = "relay_layers",
+    binary = ":relay",
+)
+
+oci_image(
+    name = "relay_linux",
+    base = "@bristroless_python",
+    entrypoint = ["/app"],
+    env = {"PYTHONPATH": "/site-packages"},
+    tars = [":relay_layers"],
+    visibility = ["//tests/e2e:__pkg__"],
+)
+
+platform_transition_filegroup(
+    name = "relay_amd64",
+    srcs = [":relay_linux"],
+    target_platform = "//:linux_amd64",
+    visibility = ["//tests/e2e:__pkg__"],
+)
+
+platform_transition_filegroup(
+    name = "relay_arm64",
+    srcs = [":relay_linux"],
+    target_platform = "//:linux_arm64",
+    visibility = ["//tests/e2e:__pkg__"],
+)
+
+oci_load(
+    name = "relay_load",
+    image = select({
+        "@platforms//cpu:arm64": ":relay_arm64",
+        "//conditions:default": ":relay_amd64",
+    }),
+    repo_tags = ["galadril-vision-authz-relay:local"],
 )
