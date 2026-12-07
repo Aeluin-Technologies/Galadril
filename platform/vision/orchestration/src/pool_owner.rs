@@ -20,6 +20,12 @@ struct IdleWorker {
     expires_at: Instant,
 }
 
+struct Replacement {
+    retiring: WorkerId,
+    job: Job,
+    admission_error: LifecycleError,
+}
+
 enum Completion {
     Started {
         execution: Execution,
@@ -40,6 +46,7 @@ struct Owner {
     idle: HashMap<WorkerId, IdleWorker>,
     tasks: JoinSet<Completion>,
     assigned: HashMap<Id, WorkerId>,
+    replacement: Option<Replacement>,
     closing: bool,
     shutdown_error: Option<ExecutionError>,
     quarantined: bool,
@@ -59,6 +66,7 @@ pub(super) async fn run(
         idle: HashMap::new(),
         tasks: JoinSet::new(),
         assigned: HashMap::new(),
+        replacement: None,
         closing: false,
         shutdown_error: None,
         quarantined: false,
@@ -75,7 +83,7 @@ pub(super) async fn run(
             }
             () = wait_for_expiry(expires_at) => owner.expire_idle(),
             job = commands.recv() => match job {
-                Some(job) => owner.admit(job),
+                Some(job) => owner.admit(job, true),
                 None => break,
             }
         }
@@ -90,7 +98,7 @@ pub(super) async fn run(
 }
 
 impl Owner {
-    fn admit(&mut self, job: Job) {
+    fn admit(&mut self, job: Job, may_replace: bool) {
         let Job {
             affinity,
             requirements,
@@ -119,24 +127,37 @@ impl Owner {
             respond(execution.reply, Err(ExecutionError::UnknownProfile));
             return;
         };
-        let command = profile.command();
-        let profile = affinity.profile().clone();
+        let profile_name = affinity.profile().clone();
         let model = affinity.model().clone();
+        let replacement_affinity = (may_replace &&
+            self.replacement.is_none() &&
+            !self.idle.is_empty())
+        .then(|| affinity.clone());
         let worker = match self.supervisor.reserve(affinity, requirements) {
             Ok(worker) => worker,
             Err(error) => {
-                respond(execution.reply, Err(error.into()));
+                if let Some(affinity) = replacement_affinity {
+                    let job = Job {
+                        affinity,
+                        requirements,
+                        execution,
+                    };
+                    self.replace_idle(job, error);
+                } else {
+                    respond(execution.reply, Err(error.into()));
+                }
                 return;
             },
         };
 
+        let command = profile.command();
         let max_frame_bytes = self.policy.max_frame_bytes;
         let timeout = self.policy.lifecycle_timeout;
         let task = self.tasks.spawn(async move {
             let result = provision(
                 command,
                 worker,
-                profile,
+                profile_name,
                 requirements,
                 model,
                 max_frame_bytes,
@@ -146,6 +167,28 @@ impl Owner {
             Completion::Started { execution, result }
         });
         self.assigned.insert(task.id(), worker);
+    }
+
+    fn replace_idle(&mut self, job: Job, admission_error: LifecycleError) {
+        if matches!(
+            admission_error,
+            LifecycleError::WorkerLimit | LifecycleError::GlobalBudget
+        ) && let Some(worker) = self
+            .idle
+            .iter()
+            .min_by_key(|(_, idle)| idle.expires_at)
+            .map(|(&worker, _)| worker) &&
+            let Some(idle) = self.idle.remove(&worker)
+        {
+            self.retire(worker, idle.session);
+            self.replacement = Some(Replacement {
+                retiring: worker,
+                job,
+                admission_error,
+            });
+        } else {
+            respond(job.execution.reply, Err(admission_error.into()));
+        }
     }
 
     fn begin(
@@ -207,18 +250,43 @@ impl Owner {
             }) => {
                 self.executed(worker, ticket, reply, result);
             },
-            Ok(Completion::Retired(result)) => match result {
-                Ok(()) => self.stopped(worker, true),
-                Err(error) => {
-                    self.stopped(worker, error.cessation_confirmed());
-                    self.shutdown_error.get_or_insert(error);
-                },
+            Ok(Completion::Retired(result)) => {
+                let released = match result {
+                    Ok(()) => self.stopped(worker, true),
+                    Err(error) => {
+                        let released =
+                            self.stopped(worker, error.cessation_confirmed());
+                        self.shutdown_error.get_or_insert(error);
+                        released
+                    },
+                };
+                self.resume_replacement(worker, released);
             },
             Err(error) => {
                 self.quarantine(worker);
                 self.shutdown_error
                     .get_or_insert(ExecutionError::TaskLost(error));
+                self.resume_replacement(worker, false);
             },
+        }
+    }
+
+    fn resume_replacement(&mut self, worker: WorkerId, released: bool) {
+        if self
+            .replacement
+            .as_ref()
+            .is_some_and(|job| job.retiring == worker) &&
+            let Some(Replacement {
+                job,
+                admission_error,
+                ..
+            }) = self.replacement.take()
+        {
+            if released {
+                self.admit(job, false);
+            } else {
+                respond(job.execution.reply, Err(admission_error.into()));
+            }
         }
     }
 
@@ -350,10 +418,12 @@ impl Owner {
         self.assigned.insert(task.id(), worker);
     }
 
-    fn stopped(&mut self, worker: WorkerId, confirmed: bool) {
+    fn stopped(&mut self, worker: WorkerId, confirmed: bool) -> bool {
         if !confirmed {
             self.quarantine(worker);
-        } else if let Err(error) = self
+            return false;
+        }
+        if let Err(error) = self
             .supervisor
             .retire(worker)
             .and_then(|()| self.supervisor.confirm_terminated(worker))
@@ -361,7 +431,10 @@ impl Owner {
             self.shutdown_error
                 .get_or_insert(ExecutionError::State(error));
             self.quarantine(worker);
+            return false;
         }
+
+        true
     }
 
     fn quarantine(&mut self, worker: WorkerId) {
@@ -374,6 +447,12 @@ impl Owner {
 
     async fn drain(mut self) -> Result<(), ExecutionError> {
         self.closing = true;
+        if let Some(replacement) = self.replacement.take() {
+            respond(
+                replacement.job.execution.reply,
+                Err(ExecutionError::Closed),
+            );
+        }
         for &worker in self.assigned.values() {
             if let Err(error) = self.supervisor.retire(worker) {
                 self.shutdown_error

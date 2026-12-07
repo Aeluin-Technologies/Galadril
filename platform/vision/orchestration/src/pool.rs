@@ -93,6 +93,9 @@ impl LocalOrchestrator {
     /// resource budgets. Admitted work can additionally fail at the runtime
     /// boundary. Consult [`ExecutionError::cessation_confirmed`] before a
     /// retry.
+    ///
+    /// One command may wait outside the submission queue for an idle worker's
+    /// confirmed exit when controller capacity is exhausted.
     pub async fn execute(
         &self,
         affinity: Affinity,

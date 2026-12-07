@@ -24,6 +24,11 @@ const FIXTURE: &str = r#"
         *) ambient_path=absent ;;
     esac
 
+    wait_gate() {
+        printf '%s\n' active > "$VISION_MARKER"
+        while [ ! -s "$VISION_GATE" ]; do :; done
+    }
+
     while IFS= read -r frame; do
         id=${frame#*'"id":'}
         id=${id%%,*}
@@ -35,16 +40,17 @@ const FIXTURE: &str = r#"
         case "$frame" in
             *'"type":"execute"'*)
                 case "$frame" in
-                    *'"slow":true'*)
-                        printf '%s\n' active > "$VISION_MARKER"
-                        while [ ! -s "$VISION_GATE" ]; do :; done
-                        ;;
+                    *'"slow":true'*) wait_gate ;;
                 esac
                 case "$frame" in
                     *'"entrypoint":"malformed"'*) id=$((id + 1)) ;;
                 esac
                 printf '{"version":1,"id":%s,"outcome":{"type":"result","output":{"id":%s,"worker":"%s","explicit":"%s","ambient_path":"%s"}}}\n' \
                     "$id" "$id" "$worker" "$VISION_FIXTURE" "$ambient_path"
+                ;;
+            *'"type":"destroy"'*)
+                if [ "${VISION_BLOCK_DESTROY-}" = yes ]; then wait_gate; fi
+                printf '{"version":1,"id":%s,"outcome":{"type":"ack"}}\n' "$id"
                 ;;
             *)
                 printf '{"version":1,"id":%s,"outcome":{"type":"ack"}}\n' "$id"
@@ -89,6 +95,9 @@ fn start_with(
             OsString::from("VISION_GATE"),
             gate.release_path().into_os_string(),
         );
+        if gate.block_destroy {
+            environment.insert("VISION_BLOCK_DESTROY".into(), "yes".into());
+        }
     }
 
     let profile = LocalProfile::new(
@@ -109,7 +118,10 @@ fn start_with(
     Ok(LocalOrchestrator::start(supervisor, profiles, policy)?)
 }
 
-struct Gate(PathBuf);
+struct Gate {
+    directory: PathBuf,
+    block_destroy: bool,
+}
 
 impl Gate {
     fn new() -> std::io::Result<Self> {
@@ -117,15 +129,18 @@ impl Gate {
             .join(format!("vision-pool-{}", Uuid::new_v4()));
         fs::create_dir(&directory)?;
 
-        Ok(Self(directory))
+        Ok(Self {
+            directory,
+            block_destroy: false,
+        })
     }
 
     fn marker(&self) -> PathBuf {
-        self.0.join("active")
+        self.directory.join("active")
     }
 
     fn release_path(&self) -> PathBuf {
-        self.0.join("release")
+        self.directory.join("release")
     }
 
     fn release(&self) -> std::io::Result<()> {
@@ -142,7 +157,7 @@ impl Gate {
 
 impl Drop for Gate {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.0) {
+        if let Err(error) = fs::remove_dir_all(&self.directory) {
             eprintln!("failed to remove worker test directory: {error}");
         }
     }
@@ -432,6 +447,56 @@ async fn shutdown_drains_an_active_execution_after_the_caller_leaves()
     );
     gate.release()?;
     timeout(Duration::from_secs(3), pool.shutdown()).await??;
+    pool.shutdown().await?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn cold_tenant_replaces_an_incompatible_idle_worker_before_ttl()
+-> Result<(), Box<dyn Error>> {
+    let mut gate = Gate::new()?;
+    gate.block_destroy = true;
+    let mut pool =
+        start_with(Duration::from_secs(60), 1, Some(&gate), "/bin/sh")?;
+    let requirements =
+        Requirements::try_from(ResourceVector::new(1_000, 1_024, 0, 0))?;
+    let entrypoint = RuntimeName::try_from("run")?;
+    let first = pool
+        .execute(affinity()?, requirements, entrypoint.clone(), Map::new())
+        .await?;
+
+    let other_tenant = Affinity::new(
+        RuntimeName::try_from("other-tenant")?,
+        RuntimeName::try_from("binding")?,
+        RuntimeName::try_from("profile")?,
+        RuntimeName::try_from("model")?,
+    );
+    let second = {
+        let replacement = pool.execute(
+            other_tenant,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        );
+        tokio::pin!(replacement);
+        tokio::select! {
+            biased;
+            result = &mut replacement => return Err(format!("replacement completed before retirement: {result:?}").into()),
+            active = timeout(Duration::from_secs(2), gate.wait_until_active()) => active?,
+        }
+
+        assert!(matches!(
+            pool.execute(affinity()?, requirements, entrypoint, Map::new())
+                .await,
+            Err(ExecutionError::Admission(LifecycleError::WorkerLimit))
+        ));
+        gate.release()?;
+        timeout(Duration::from_secs(2), replacement).await??
+    };
+
+    assert_eq!(second.get("id"), Some(&3.into()));
+    assert_ne!(first.get("worker"), second.get("worker"));
     pool.shutdown().await?;
 
     Ok(())
