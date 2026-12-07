@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import os
 import re
@@ -29,6 +28,11 @@ from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.usage import UsageLimits
 
 from galadril_scribe.activity import EmailDraftActivity
+from galadril_scribe.attachment_parse import (
+    authorize_utils_request,
+    install_scoped_attachment_parser,
+    read_utils_payload,
+)
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.mcp_transport import dependency_request
 
@@ -428,47 +432,23 @@ async def generate_draft(
         runtime.release()
 
 
-def _authorize_email_request(incoming: Request, key: str) -> None:
-    """Require one ASCII workload credential for either private operation.
-
-    The constant-time comparison accepts only ASCII strings.
-    """
-    supplied = incoming.headers.getlist("x-utils-key")
-    if (
-        len(key) < 32
-        or not key.isascii()
-        or len(supplied) != 1
-        or not supplied[0].isascii()
-        or not hmac.compare_digest(key, supplied[0])
-    ):
-        raise HTTPException(403, "Email inference unavailable")
-
-
-async def _email_payload(incoming: Request, limit: int) -> bytearray:
-    """Bounds input before decoding so large attachments cannot exhaust the worker."""
-    body = bytearray()
-    async with asyncio.timeout(10):
-        async for chunk in incoming.stream():
-            if len(body) + len(chunk) > limit:
-                raise HTTPException(413, "Request exceeds limit")
-            body.extend(chunk)
-    return body
-
-
 def install_email_routes(app: FastAPI, runtime: Runtime) -> None:
     key_file = os.environ.get("UTILS_SERVICE_KEY_FILE")
     key = Path(key_file).read_text().strip() if key_file else ""
     parse_slots = asyncio.Semaphore(2)
+    install_scoped_attachment_parser(
+        app, runtime.documents, runtime.client, key, parse_slots
+    )
 
     @app.post("/utils/parse")
     async def parse_attachment(incoming: Request) -> dict[str, object]:
         """Uses native document parsing without publishing, indexing or model tool authority."""
-        _authorize_email_request(incoming, key)
+        authorize_utils_request(incoming, key)
         from galadril_scribe.retrieval_contracts import ParseDocument
 
         try:
             async with asyncio.timeout(120), parse_slots:
-                body = await _email_payload(incoming, 17 * 1024 * 1024)
+                body = await read_utils_payload(incoming, 17 * 1024 * 1024)
                 parsed = await runtime.documents.parse(
                     ParseDocument.model_validate_json(body)
                 )
@@ -480,9 +460,9 @@ def install_email_routes(app: FastAPI, runtime: Runtime) -> None:
 
     @app.post("/utils/draft")
     async def draft(incoming: Request) -> DraftResult:
-        _authorize_email_request(incoming, key)
+        authorize_utils_request(incoming, key)
         try:
-            body = await _email_payload(incoming, 65536)
+            body = await read_utils_payload(incoming, 65536)
             value = DraftRequest.model_validate_json(body)
             return await generate_draft(runtime, value)
         except (ValidationError, ValueError, RuntimeError, TimeoutError):

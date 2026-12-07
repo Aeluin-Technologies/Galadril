@@ -355,3 +355,19 @@ py_test(
     legacy_create_init = False,
     deps = ["//machine-learning/scribe/python/galadril_scribe:redaction", "@pip//pdf_oxide", "@pip//google_re2", "@pip//pytest", "@pip//anyio", "@pip//httpx", "@pip//fastapi"],
 )
+
+py_test(
+    name = "attachment_parse_test",
+    srcs = ["test_attachment_parse.py"],
+    main = "test_attachment_parse.py",
+    legacy_create_init = False,
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/ontology/src/galadril_ontology",
+        "@pip//anyio",  # keep: pytest loads the plugin
+        "@pip//fastapi",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
