@@ -9,6 +9,11 @@ from galadril_plugins.ingestion import (
     IngestionError,
     IngestionSettings,
 )
+from pydantic import JsonValue, TypeAdapter
+
+_JSON = TypeAdapter(dict[str, JsonValue])
+_NONCE = "aB" * 16
+_FINALIZED = f"tenant/raw/email/{_NONCE}/message.txt"
 
 
 @pytest.mark.parametrize("service", [False, True])
@@ -30,9 +35,7 @@ def test_ingestion_stages_without_credentials_and_finalizes_before_receipt(
         if service:
             assert request.headers["x-utils-key"] == "private-token"
             assert "authorization" not in request.headers
-            import json
-
-            envelope = json.loads(request.content)
+            envelope = _JSON.validate_json(request.content)
             assert envelope["tenant"] == "tenant" and envelope["user"] == "user"
         else:
             assert request.headers["authorization"] == "Bearer private-token"
@@ -46,7 +49,7 @@ def test_ingestion_stages_without_credentials_and_finalizes_before_receipt(
                 json={
                     "data": {
                         "requestStagingUpload": {
-                            "stagingKey": "tenant/user/email/" + "a" * 32,
+                            "stagingKey": "tenant/user/email/" + _NONCE,
                             "uploadUrl": "https://storage/staging?signature=private",
                         }
                     }
@@ -54,9 +57,10 @@ def test_ingestion_stages_without_credentials_and_finalizes_before_receipt(
             )
         calls.append("complete")
         assert b'"group":"email"' in request.content
+        assert ("tenant/user/email/" + _NONCE).encode() in request.content
         return httpx.Response(
             200,
-            json={"data": {"completeUpload": "tenant/raw/email/message.txt"}},
+            json={"data": {"completeUpload": _FINALIZED}},
         )
 
     async def run() -> None:
@@ -84,7 +88,7 @@ def test_ingestion_stages_without_credentials_and_finalizes_before_receipt(
             receipt = await client.upload(
                 b"document", name="message.txt", content_type="text/plain"
             )
-            assert receipt.key == "tenant/raw/email/message.txt"
+            assert receipt.key == _FINALIZED
 
     asyncio.run(run())
     assert calls == ["stage", "put", "complete"]
@@ -92,7 +96,19 @@ def test_ingestion_stages_without_credentials_and_finalizes_before_receipt(
 
 @pytest.mark.parametrize(
     "failure",
-    ["denied", "scope", "origin", "redirect", "finalize", "oversized"],
+    [
+        "denied",
+        "scope",
+        "origin",
+        "redirect",
+        "finalize",
+        "oversized",
+        "foreign-receipt",
+        "wrong-group",
+        "wrong-nonce",
+        "wrong-name",
+        "mutable-receipt",
+    ],
 )
 def test_ingestion_fails_closed_without_receipts_or_private_errors(
     failure: str,
@@ -124,13 +140,24 @@ def test_ingestion_fails_closed_without_receipts_or_private_errors(
                                 "other" if failure == "scope" else "tenant"
                             )
                             + "/user/email/"
-                            + "a" * 32,
+                            + _NONCE,
                             "uploadUrl": "https://"
                             + ("evil" if failure == "origin" else "storage")
                             + "/staging?secret=private",
                         }
                     }
                 },
+            )
+        returned = {
+            "foreign-receipt": f"other/raw/email/{_NONCE}/message.txt",
+            "wrong-group": f"tenant/raw/private/{_NONCE}/message.txt",
+            "wrong-nonce": f"tenant/raw/email/{_NONCE.lower()}/message.txt",
+            "wrong-name": f"tenant/raw/email/{_NONCE}/replacement.txt",
+            "mutable-receipt": "tenant/raw/email/message.txt",
+        }.get(failure)
+        if returned is not None:
+            return httpx.Response(
+                200, json={"data": {"completeUpload": returned}}
             )
         return httpx.Response(
             200, json={"errors": [{"message": "private-provider-details"}]}

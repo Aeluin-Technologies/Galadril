@@ -1377,7 +1377,6 @@ class MailService:
                 message = await asyncio.to_thread(
                     self.store.message, actor, identifier, key, "use"
                 )
-                # Stable names make re-delivery overwrite the same authorized source.
                 envelope = {
                     "content": message.body,
                     "metadata": {

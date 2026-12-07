@@ -695,6 +695,7 @@ class ServiceSecurity(unittest.TestCase):
                 )
                 committed: list[str] = []
                 contents: list[bytes] = []
+                staging_nonces = iter(("a" * 32, "b" * 32))
 
                 def gateway(request: httpx.Request) -> httpx.Response:
                     if request.method == "PUT":
@@ -710,18 +711,22 @@ class ServiceSecurity(unittest.TestCase):
                                 "data": {
                                     "requestStagingUpload": {
                                         "stagingKey": "t/service/email/"
-                                        + "a" * 32,
+                                        + next(staging_nonces),
                                         "uploadUrl": "http://storage/staging",
                                     }
                                 }
                             },
                         )
                     name = json_at(body, "variables", "name", expected=str)
+                    staged = json_at(body, "variables", "staging", expected=str)
+                    nonce = staged.rsplit("/", 1)[-1]
                     committed.append(name)
                     return httpx.Response(
                         200,
                         json={
-                            "data": {"completeUpload": "t/raw/email/" + name}
+                            "data": {
+                                "completeUpload": f"t/raw/email/{nonce}/{name}"
+                            }
                         },
                     )
 
