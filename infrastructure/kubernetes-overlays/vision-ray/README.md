@@ -246,6 +246,20 @@ totals sum the compressed blob sizes recorded in each manifest. These builds
 provide Linux amd64 artifact evidence. The container and cluster runtime cases
 are tracked separately.
 
+BuildBuddy used the same locked Bazel configuration for Linux arm64 with the
+exact patch to `2a4f1b8f1d1f45883be437702fe359266a635417` on
+`ffe570391fd4347d4486e36fb5f8dde76ed6c85a`.
+
+| CPU image | Manifest SHA-256 | Layers | Compressed layer bytes | BuildBuddy |
+| --- | --- | ---: | ---: | --- |
+| Local arm64 | `dc82edd8dffada031fdc7761f4fbdc55eda94f2c0e87cb2cde14cafcede570a9` | 78 | 849,786,458 | [Invocation][local-arm64-build] |
+| Ray arm64 | `1f15c2a6a4de215dc9f899a64e4a7082dad3f17707cdc4bf1212e807bb7af756` | 79 | 931,265,351 | [Invocation][ray-arm64-build] |
+
+Separate retrieval verified each arm64 manifest and configuration digest.
+Both image configurations declare Linux arm64. The images were built from
+different revisions on the two architectures, so the byte totals describe
+those artifacts with their recorded provenance.
+
 Distributed activation still requires an end-to-end KubeRay run with the actual
 controller and scientific images. Exercise controller access, blocked access
 from unrelated pods, denied untrusted credentials, authenticated actor startup,
@@ -272,3 +286,5 @@ deployment.
 [kubernetes-openapi]: https://github.com/kubernetes/kubernetes/blob/v1.33.9/api/openapi-spec/swagger.json
 [local-amd64-build]: https://app.buildbuddy.io/invocation/c97a4136-f13f-4c8f-84da-0a84020672ba
 [ray-amd64-build]: https://app.buildbuddy.io/invocation/59b45584-519f-4b22-a86b-690828cd0510
+[local-arm64-build]: https://app.buildbuddy.io/invocation/8507b869-c5a1-4e04-b3d9-a55d0e4d7b7e
+[ray-arm64-build]: https://app.buildbuddy.io/invocation/66096a35-b1d5-45c9-95b1-b6164da32f7a
