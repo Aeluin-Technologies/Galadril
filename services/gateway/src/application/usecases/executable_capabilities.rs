@@ -340,7 +340,9 @@ mod tests {
             "parser":"json", "source_kind":"signal"
         });
         let mut original = graph(managed("1.0.0"));
-        original["sources"][0] = source.clone();
+        *original
+            .pointer_mut("/sources/0")
+            .context("Fixture source missing")? = source.clone();
         let LegacyValidation::Projected(validation) =
             legacy_validation(&CurrentAuthority, "tenant_a", &original)
                 .await?
@@ -367,14 +369,20 @@ mod tests {
             ("source_schema_document", json!("untrusted")),
         ] {
             let mut tampered = original.clone();
-            tampered["sources"][0][field] = invalid;
+            tampered
+                .pointer_mut("/sources/0")
+                .and_then(Value::as_object_mut)
+                .context("Fixture source missing")?
+                .insert(field.into(), invalid);
             assert!(
                 legacy_validation(&CurrentAuthority, "tenant_a", &tampered)
                     .await
                     .is_err()
             );
         }
-        original["pipeline"][0]["capability_id"] =
+        *original
+            .pointer_mut("/pipeline/0/capability_id")
+            .context("Fixture step capability missing")? =
             json!("fixture.input.signal");
         assert!(
             legacy_validation(&CurrentAuthority, "tenant_a", &original)
