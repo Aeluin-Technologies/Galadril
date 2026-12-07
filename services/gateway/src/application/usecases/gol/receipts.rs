@@ -379,7 +379,70 @@ pub(super) struct StageCheckpointBinding<'a> {
     pub transfer_target: &'a str,
 }
 
-impl StageCheckpointBinding<'_> {
+impl<'a> StageCheckpointBinding<'a> {
+    fn scope(&self) -> CheckpointScope<'a> {
+        CheckpointScope {
+            tenant: self.tenant,
+            source: self.source,
+            pipeline: self.pipeline,
+            revision: self.revision,
+            command: self.command,
+            transfer_target: self.transfer_target,
+        }
+    }
+}
+
+/// The exact built-in calculation that may resume without scientific I/O.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum NativeCapability {
+    Forward,
+    Filter,
+    Metadata,
+}
+
+/// Authenticated broker input and exact attempt of a Native calculation.
+#[derive(Clone, Copy)]
+pub(super) struct NativeAuthorizationBinding<'a> {
+    pub tenant: &'a str,
+    pub source: &'a str,
+    pub pipeline: &'a str,
+    pub revision: &'a str,
+    pub command: &'a CommandHandoff,
+    pub command_proof_hash: [u8; 32],
+    pub attempt: u32,
+    pub capability: NativeCapability,
+    pub transfer_target: &'a str,
+}
+
+impl NativeAuthorizationBinding<'_> {
+    fn check_origin(&self, origin: &LineageOrigin) -> Result<()> {
+        ensure!(
+            self.command.input_digest.is_some() && self.attempt > 0,
+            "Exact Native command input unavailable"
+        );
+        CheckpointScope {
+            tenant: self.tenant,
+            source: self.source,
+            pipeline: self.pipeline,
+            revision: self.revision,
+            command: self.command,
+            transfer_target: self.transfer_target,
+        }
+        .check_origin(origin)
+    }
+}
+
+struct CheckpointScope<'a> {
+    tenant: &'a str,
+    source: &'a str,
+    pipeline: &'a str,
+    revision: &'a str,
+    command: &'a CommandHandoff,
+    transfer_target: &'a str,
+}
+
+impl CheckpointScope<'_> {
     fn check_origin(&self, origin: &LineageOrigin) -> Result<()> {
         ensure!(
             !self.tenant.is_empty() &&
@@ -430,6 +493,31 @@ pub(super) struct StageCheckpoint<Dependencies = BTreeSet<Dependency>> {
     tenant: String,
     command_proof_hash: [u8; 32],
     result_hash: [u8; 32],
+    transfer_target: String,
+    pub origin: LineageOrigin,
+    pub flow: Flow,
+    #[serde(
+        serialize_with = "serialize_dependencies",
+        deserialize_with = "deserialize_dependencies"
+    )]
+    pub dependencies: Dependencies,
+}
+
+/// Complete authorization history captured before a Native result is prepared.
+#[derive(Serialize, Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    bound(
+        serialize = "Dependencies: Borrow<BTreeSet<Dependency>>",
+        deserialize = "Dependencies: From<BTreeSet<Dependency>>"
+    )
+)]
+pub(super) struct NativeAuthorization<Dependencies = BTreeSet<Dependency>> {
+    format: u8,
+    tenant: String,
+    command_proof_hash: [u8; 32],
+    attempt: u32,
+    capability: NativeCapability,
     transfer_target: String,
     pub origin: LineageOrigin,
     pub flow: Flow,
@@ -496,7 +584,7 @@ impl ReceiptSigner {
         binding: &StageCheckpointBinding<'_>,
         evidence: &StageCheckpointEvidence<'_>,
     ) -> Result<String> {
-        binding.check_origin(evidence.origin)?;
+        binding.scope().check_origin(evidence.origin)?;
         ensure!(
             evidence.dependencies.len() <= MAX_DEPENDENCIES,
             "GOL checkpoint exceeds dependency limit"
@@ -524,7 +612,7 @@ impl ReceiptSigner {
             &authenticate(&self.stage_checkpoint_key(), token)?,
         )
         .context("GOL checkpoint unavailable")?;
-        binding.check_origin(&checkpoint.origin)?;
+        binding.scope().check_origin(&checkpoint.origin)?;
         ensure!(
             checkpoint.format == 1 &&
                 checkpoint.tenant == binding.tenant &&
@@ -535,6 +623,62 @@ impl ReceiptSigner {
         );
 
         Ok(checkpoint)
+    }
+
+    /// Signs context for a confirmed Native running notification, with no
+    /// permission to execute a handler, perform effects or release results.
+    pub fn issue_native_authorization(
+        &self,
+        binding: &NativeAuthorizationBinding<'_>,
+        evidence: &StageCheckpointEvidence<'_>,
+    ) -> Result<String> {
+        binding.check_origin(evidence.origin)?;
+        ensure!(
+            evidence.dependencies.len() <= MAX_DEPENDENCIES,
+            "GOL Native authorization exceeds dependency limit"
+        );
+        let authorization = NativeAuthorization {
+            format: 1,
+            tenant: binding.tenant.to_owned(),
+            command_proof_hash: binding.command_proof_hash,
+            attempt: binding.attempt,
+            capability: binding.capability,
+            transfer_target: binding.transfer_target.to_owned(),
+            origin: evidence.origin.clone(),
+            flow: evidence.flow.clone(),
+            dependencies: evidence.dependencies,
+        };
+        sign(&self.native_authorization_key(), &authorization)
+    }
+
+    /// Verifies the immutable input binding. The complete recovered context
+    /// still requires live authorization before it can seal a result.
+    pub fn verify_native_authorization(
+        &self,
+        token: &str,
+        binding: &NativeAuthorizationBinding<'_>,
+    ) -> Result<NativeAuthorization> {
+        let authorization: NativeAuthorization = serde_json::from_slice(
+            &authenticate(&self.native_authorization_key(), token)?,
+        )
+        .context("GOL Native authorization unavailable")?;
+        binding.check_origin(&authorization.origin)?;
+        ensure!(
+            authorization.format == 1 &&
+                authorization.tenant == binding.tenant &&
+                authorization.command_proof_hash ==
+                    binding.command_proof_hash &&
+                authorization.attempt == binding.attempt &&
+                authorization.capability == binding.capability &&
+                authorization.transfer_target == binding.transfer_target,
+            "GOL Native authorization binding unavailable"
+        );
+        Ok(authorization)
+    }
+
+    fn native_authorization_key(&self) -> hmac::Key {
+        let domain = hmac::sign(&self.key, b"galadril.gol.native-auth.v1");
+        hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref())
     }
 
     fn stage_checkpoint_key(&self) -> hmac::Key {

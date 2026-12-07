@@ -16,6 +16,7 @@ struct Permit {
     invalid: Arc<AtomicBool>,
     expires: Instant,
     completed: bool,
+    native_authorization: Option<String>,
     _boundary: OwnedMutexGuard<()>,
 }
 
@@ -34,6 +35,10 @@ pub(super) struct Permits {
     entries: Mutex<HashMap<Uuid, Permit>>,
     capacity: usize,
     lifetime: Duration,
+}
+
+pub(super) struct CompletedPermit {
+    pub native_authorization: Option<String>,
 }
 
 impl Permits {
@@ -60,6 +65,7 @@ impl Permits {
         invalid: Arc<AtomicBool>,
         boundary: OwnedMutexGuard<()>,
         now: Instant,
+        native_authorization: Option<String>,
     ) -> Result<String> {
         ensure!(
             !tenant.is_empty() &&
@@ -87,6 +93,7 @@ impl Permits {
                 .checked_add(self.lifetime)
                 .context("GOL effect lifetime unavailable")?,
             completed: false,
+            native_authorization,
             _boundary: boundary,
         });
         Ok(id.simple().to_string())
@@ -100,27 +107,27 @@ impl Permits {
         calculation: &str,
         succeeded: bool,
         now: Instant,
-    ) -> Result<bool> {
+    ) -> Result<Option<CompletedPermit>> {
         if token.len() != 32 ||
             !token.bytes().all(|value| value.is_ascii_hexdigit())
         {
-            return Ok(false);
+            return Ok(None);
         }
         let Ok(id) = Uuid::parse_str(token) else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut entries = self
             .entries
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL effects unavailable"))?;
         let Entry::Occupied(slot) = entries.entry(id) else {
-            return Ok(false);
+            return Ok(None);
         };
         let permit = slot.get();
         if permit.tenant.as_ref() != tenant ||
             permit.calculation.as_ref() != calculation
         {
-            return Ok(false);
+            return Ok(None);
         }
         let mut permit = slot.remove();
         let live = now < permit.expires;
@@ -129,8 +136,15 @@ impl Permits {
             // outcome.
             permit.completed = true;
         }
+        let outcome = live.then(|| CompletedPermit {
+            native_authorization: if permit.completed {
+                permit.native_authorization.take()
+            } else {
+                None
+            },
+        });
         drop(permit);
-        Ok(live)
+        Ok(outcome)
     }
 
     /// Expiration poisons retained state before allowing queued requests to
@@ -140,6 +154,61 @@ impl Permits {
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL effects unavailable"))?
             .retain(|_, permit| now < permit.expires);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_native_authorization_is_released_only_on_confirmed_completion()
+    -> Result<()> {
+        let permits = Permits::new(1, Duration::from_secs(30))?;
+        let now = Instant::now();
+        for (succeeded, finished_at, expected) in [
+            (true, now, Some("signed-baseline")),
+            (false, now, None),
+            (true, now + Duration::from_secs(31), None),
+        ] {
+            let gate = Arc::new(tokio::sync::Mutex::new(()));
+            let invalid = Arc::new(AtomicBool::new(false));
+            let permit = permits.begin(
+                "tenant",
+                "calculation",
+                Arc::clone(&invalid),
+                Arc::clone(&gate).try_lock_owned()?,
+                now,
+                Some("signed-baseline".into()),
+            )?;
+            assert!(
+                permits
+                    .complete(&permit, "other", "calculation", true, now)?
+                    .is_none()
+            );
+            assert!(gate.try_lock().is_err());
+            let completed = permits.complete(
+                &permit,
+                "tenant",
+                "calculation",
+                succeeded,
+                finished_at,
+            )?;
+            assert_eq!(
+                completed
+                    .and_then(|outcome| outcome.native_authorization)
+                    .as_deref(),
+                expected
+            );
+            assert_eq!(invalid.load(Ordering::Acquire), expected.is_none());
+            assert!(gate.try_lock().is_ok());
+            assert!(
+                permits
+                    .complete(&permit, "tenant", "calculation", true, now)?
+                    .is_none()
+            );
+        }
         Ok(())
     }
 }

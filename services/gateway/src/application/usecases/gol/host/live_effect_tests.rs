@@ -284,6 +284,7 @@ fn open_fixture_worker(
             .context("Missing fixture admission")?,
         gate: Arc::new(AsyncMutex::new(())),
         invalid: Arc::new(AtomicBool::new(false)),
+        effects: Mutex::new(EffectHistory::Pristine),
         facts: QueryContext {
             region: Some("europe".into()),
             ..Default::default()
@@ -382,6 +383,7 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
         source_revision: publication.source_revision,
         archive,
         targets: BTreeSet::from([target.clone()]),
+        execution_metadata_opened: AtomicBool::new(false),
     });
     let (admission, worker) = open_fixture_worker(
         &service,
@@ -465,6 +467,7 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
         Arc::clone(&worker.invalid),
         boundary,
         Instant::now(),
+        None,
     )?;
     let complete = || {
         serde_json::from_value(json!({

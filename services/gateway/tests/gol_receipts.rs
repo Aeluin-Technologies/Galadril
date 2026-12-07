@@ -740,3 +740,177 @@ fn command_input_digest_accepts_only_the_canonical_versioned_sha256() {
         );
     }
 }
+
+#[test]
+fn native_baseline_preserves_context_under_an_isolated_exact_binding()
+-> Result<()> {
+    use receipts::{
+        CommandInputDigest, NativeAuthorizationBinding, NativeCapability,
+        StageCheckpointBinding, StageCheckpointEvidence,
+    };
+
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let input_digest: CommandInputDigest = serde_json::from_value(
+        json!({"version": 1, "sha256": "9f".repeat(32)}),
+    )?;
+    let command = CommandHandoff {
+        block_id: "filter".into(),
+        command_id: Uuid::from_u128(42),
+        input_digest: Some(input_digest),
+    };
+    let origin = LineageOrigin {
+        issuer: "issuer".into(),
+        subject_id: "worker-user".into(),
+        source_object_id: "raw:tenant_a/source".into(),
+        source_revision: "original_etag".into(),
+        source_marker: [1; 32],
+        pipeline_id: "pipeline".into(),
+        pipeline_revision_id: "rev1".into(),
+        pins: [("archive".into(), "abcdef0123456789abcdef0123456789".into())]
+            .into(),
+        handoff: Some(command.clone()),
+    };
+    let dependencies = [
+        Dependency {
+            ontology: "archive".into(),
+            target: "archive::Document.content".into(),
+            instance_id: "__schema".into(),
+            revision: "archive_revision".into(),
+            operation: Operation::Describe,
+        },
+        Dependency {
+            ontology: "archive".into(),
+            target: "archive::Document".into(),
+            instance_id: "document_1".into(),
+            revision: "document_revision".into(),
+            operation: Operation::Read,
+        },
+    ]
+    .into();
+    let flow = Flow::new(Classification::Restricted);
+    let binding = NativeAuthorizationBinding {
+        tenant: "tenant_a",
+        source: &origin.source_object_id,
+        pipeline: &origin.pipeline_id,
+        revision: &origin.pipeline_revision_id,
+        command: &command,
+        command_proof_hash: [6; 32],
+        attempt: 3,
+        capability: NativeCapability::Filter,
+        transfer_target: "archive::Document",
+    };
+    let evidence = StageCheckpointEvidence {
+        origin: &origin,
+        flow: &flow,
+        dependencies: &dependencies,
+    };
+    let token = signer.issue_native_authorization(&binding, &evidence)?;
+    let verified = signer.verify_native_authorization(&token, &binding)?;
+    assert_eq!(verified.origin, origin);
+    assert_eq!(verified.flow, flow);
+    assert!(verified.dependencies == dependencies);
+
+    let other_input = CommandHandoff {
+        input_digest: Some(serde_json::from_value(
+            json!({"version": 1, "sha256": "3f".repeat(32)}),
+        )?),
+        ..command.clone()
+    };
+    let legacy = CommandHandoff {
+        input_digest: None,
+        ..command.clone()
+    };
+    let other_command = CommandHandoff {
+        command_id: Uuid::from_u128(43),
+        ..command.clone()
+    };
+    let other_block = CommandHandoff {
+        block_id: "another-block".into(),
+        ..command.clone()
+    };
+    for changed in [
+        NativeAuthorizationBinding {
+            tenant: "tenant_b",
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            source: "raw:tenant_a/other",
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            pipeline: "other-pipeline",
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            revision: "rev2",
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            command: &other_input,
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            command: &legacy,
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            command: &other_command,
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            command: &other_block,
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            command_proof_hash: [8; 32],
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            attempt: 4,
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            capability: NativeCapability::Forward,
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            transfer_target: "archive::Another",
+            ..binding
+        },
+    ] {
+        assert!(
+            signer
+                .verify_native_authorization(&token, &changed)
+                .is_err()
+        );
+    }
+    let stage = StageCheckpointBinding {
+        tenant: binding.tenant,
+        source: binding.source,
+        pipeline: binding.pipeline,
+        revision: binding.revision,
+        command: binding.command,
+        command_proof_hash: binding.command_proof_hash,
+        result_hash: [5; 32],
+        transfer_target: binding.transfer_target,
+    };
+    assert!(signer.verify_stage_checkpoint(&token, &stage).is_err());
+    let sealed = signer.issue_stage_checkpoint(&stage, &evidence)?;
+    assert!(
+        signer
+            .verify_native_authorization(&sealed, &binding)
+            .is_err()
+    );
+    assert!(
+        signer
+            .verify_lineage(
+                &token,
+                binding.tenant,
+                binding.source,
+                binding.pipeline,
+                binding.revision,
+            )
+            .is_err()
+    );
+    Ok(())
+}

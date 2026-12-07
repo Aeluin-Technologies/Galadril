@@ -8,7 +8,7 @@ use galadril_ontology::authorization::Operation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::receipts::{CommandHandoff, CommandInputDigest};
+use super::receipts::{CommandHandoff, CommandInputDigest, NativeCapability};
 
 /// Payload-free errors prevent disclosure of private dependency metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,12 +116,42 @@ pub(crate) struct RestoreCheckpointRequest {
     pub transfer_target: String,
 }
 
+/// Exact business input that the ingress had Gateway attest.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct NativeRunning {
+    pub lineage: String,
+    pub input_digest: CommandInputDigest,
+    pub attempt: u32,
+    pub capability: NativeCapability,
+}
+
+/// Private recovery may seal the recomputed result for broker release only.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SealNativeRecoveryRequest {
+    pub tenant_id: String,
+    pub pipeline_id: String,
+    pub pipeline_revision_id: String,
+    pub block_id: String,
+    pub source_object_id: String,
+    pub command_id: uuid::Uuid,
+    pub(super) input_digest: CommandInputDigest,
+    pub(super) capability: NativeCapability,
+    pub attempt: u32,
+    pub command_proof_hash: [u8; 32],
+    pub native_authorization: String,
+    pub result_hash: [u8; 32],
+    pub transfer_target: String,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "checkpointAction", rename_all = "snake_case")]
 pub(crate) enum StageCheckpointRequest {
     AuthorizeLookup(ResumeRequest),
     Issue(IssueCheckpointRequest),
     Restore(RestoreCheckpointRequest),
+    SealNativeRecovery(SealNativeRecoveryRequest),
 }
 
 #[derive(Serialize)]
@@ -229,8 +259,16 @@ impl RequestedEffect {
     /// Frozen stages may release only the admitted source to the same broker
     /// target.
     pub(super) fn is_checkpoint_release(&self, transfer_target: &str) -> bool {
+        self.target == transfer_target && self.is_broker_source_transfer()
+    }
+
+    /// The running notification must not create another command handoff.
+    pub(super) fn is_native_running(&self) -> bool {
+        self.handoff.is_none() && self.is_broker_source_transfer()
+    }
+
+    fn is_broker_source_transfer(&self) -> bool {
         self.operation == EffectOperation::Transfer &&
-            self.target == transfer_target &&
             self.destination == "kafka" &&
             self.purpose == "pipeline_dispatch" &&
             self.instance_id.is_none() &&
@@ -289,6 +327,7 @@ pub(crate) struct BeginEffects {
     pub effects: Vec<RequestedEffect>,
     #[serde(default)]
     pub select_readable: bool,
+    pub(super) native_running: Option<NativeRunning>,
 }
 
 /// Authenticated workload role for private effect requests.
@@ -405,6 +444,8 @@ pub(crate) struct EffectResponse {
     pub receipts: Vec<Option<String>>,
     #[serde(rename = "allowedReads", skip_serializing_if = "Option::is_none")]
     pub allowed_reads: Option<Vec<bool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_authorization: Option<String>,
 }
 
 #[cfg(test)]

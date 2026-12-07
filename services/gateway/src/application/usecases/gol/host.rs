@@ -2,6 +2,7 @@
 
 mod business;
 mod checkpoint;
+mod native_authorization;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -54,6 +55,7 @@ struct Lease {
     source_revision: String,
     archive: RemoteArchive,
     targets: BTreeSet<String>,
+    execution_metadata_opened: AtomicBool,
 }
 
 struct WorkerMetadata {
@@ -82,12 +84,22 @@ enum CheckedArchive {
     Active,
 }
 
+enum EffectHistory {
+    Pristine,
+    Ordinary,
+    NativeRunning {
+        context_id: String,
+        transfer_target: String,
+    },
+}
+
 struct Worker {
     admission: Arc<Admission>,
     // An effect permit owns the gate after the request returns.
     gate: Arc<AsyncMutex<()>>,
     // Permits can invalidate their worker even after registry eviction.
     invalid: Arc<AtomicBool>,
+    effects: Mutex<EffectHistory>,
     facts: QueryContext,
     leases: Mutex<BTreeMap<String, Arc<Lease>>>,
     dependencies: Mutex<BTreeSet<Dependency>>,
@@ -96,6 +108,33 @@ struct Worker {
     resume: Option<ResumedScope>,
     sealed: Mutex<Option<SealedStage>>,
     expires: Instant,
+}
+
+impl Worker {
+    fn accepts_effect(&self, native_running: bool) -> Result<bool> {
+        let history = self
+            .effects
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL effect history unavailable"))?;
+        Ok(matches!(
+            (&*history, native_running),
+            (EffectHistory::Pristine, _) | (EffectHistory::Ordinary, false)
+        ))
+    }
+
+    fn accepts_checkpoint(&self, context: &str, target: &str) -> Result<bool> {
+        let history = self
+            .effects
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL effect history unavailable"))?;
+        match &*history {
+            EffectHistory::NativeRunning {
+                context_id,
+                transfer_target,
+            } => Ok(context_id == context && transfer_target == target),
+            _ => Ok(true),
+        }
+    }
 }
 
 struct SealedStage {
@@ -304,6 +343,7 @@ impl GolService {
                 admission: admitted,
                 gate: Arc::new(AsyncMutex::new(())),
                 invalid: Arc::new(AtomicBool::new(false)),
+                effects: Mutex::new(EffectHistory::Pristine),
                 facts,
                 leases: Mutex::new(BTreeMap::new()),
                 dependencies: Mutex::new(BTreeSet::from([Dependency {
@@ -534,6 +574,7 @@ impl GolService {
                 admission,
                 gate: Arc::new(AsyncMutex::new(())),
                 invalid: Arc::new(AtomicBool::new(false)),
+                effects: Mutex::new(EffectHistory::Pristine),
                 facts,
                 leases: Mutex::new(BTreeMap::new()),
                 dependencies: Mutex::new(pending.dependencies),
@@ -575,10 +616,11 @@ impl GolService {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
                 .as_ref()
-                .is_none_or(|sealed| {
-                    request.metadata_target.as_deref() ==
-                        Some(&sealed.transfer_target)
-                }),
+                .map_or_else(
+                    || worker.accepts_effect(false),
+                    |sealed| Ok(request.metadata_target.as_deref() ==
+                        Some(&sealed.transfer_target)),
+                )?,
             "GOL sealed stage only opens its transfer projection"
         );
 
@@ -678,6 +720,7 @@ impl GolService {
                 source_revision: binding.source_revision,
                 targets,
                 archive,
+                execution_metadata_opened: AtomicBool::new(false),
             });
             leases.insert(id.clone(), Arc::clone(&lease));
             (id, lease)
@@ -758,6 +801,11 @@ impl GolService {
             .context("GOL module unavailable")?
             .version()
             .to_string();
+        if request.metadata_target.is_none() {
+            reader_lease
+                .execution_metadata_opened
+                .store(true, Ordering::Release);
+        }
         Ok(RuntimeLease {
             tenant_id: request.tenant_id,
             ontology_id: lease.ontology.clone(),
@@ -925,6 +973,9 @@ impl GolService {
             source_revision: lease.source_revision.clone(),
             archive,
             targets: lease.targets.clone(),
+            execution_metadata_opened: AtomicBool::new(
+                lease.execution_metadata_opened.load(Ordering::Acquire),
+            ),
         });
         worker
             .leases
@@ -1439,7 +1490,7 @@ impl GolService {
                 {
                     return Err(RuntimeError::Denied);
                 }
-                if !self
+                let outcome = self
                     .workers
                     .permits
                     .complete(
@@ -1450,14 +1501,13 @@ impl GolService {
                         Instant::now(),
                     )
                     .map_err(|_| RuntimeError::Unavailable)?
-                {
-                    return Err(RuntimeError::Denied);
-                }
+                    .ok_or(RuntimeError::Denied)?;
                 Ok(EffectResponse {
                     allowed: true,
                     permit: None,
                     receipts: Vec::new(),
                     allowed_reads: None,
+                    native_authorization: outcome.native_authorization,
                 })
             },
             EffectRequest::Begin(request) => {
@@ -1502,9 +1552,14 @@ impl GolService {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
                 .as_ref()
-                .is_none_or(|sealed| request.effects.iter().all(|effect| {
-                    effect.is_checkpoint_release(&sealed.transfer_target)
-                })),
+                .map_or_else(
+                    || worker.accepts_effect(request.native_running.is_some()),
+                    |sealed| Ok(request.native_running.is_none() &&
+                        request.effects.iter().all(|effect| {
+                            effect
+                                .is_checkpoint_release(&sealed.transfer_target)
+                        })),
+                )?,
             "GOL sealed stage only authorizes its broker transfer"
         );
 
@@ -1524,6 +1579,8 @@ impl GolService {
                     request.generation_id,
             "GOL lease unavailable"
         );
+        let native_running =
+            self.check_native_running(&worker, &request, &lease).await?;
         if lease.binding_pipeline != lease.pipeline {
             self.verify_pipeline_execute(&worker, &lease.binding_pipeline)
                 .await?;
@@ -1584,19 +1641,38 @@ impl GolService {
                 None,
             )
         };
+        let native_authorization = native_running
+            .as_ref()
+            .map(|attestation| {
+                self.sign_native_running(&worker, &lease, attestation)
+            })
+            .transpose()?;
         *phase = "release";
+        let mut history = worker
+            .effects
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL effect history unavailable"))?;
         let permit = self.workers.permits.begin(
             &request.tenant_id,
             &request.context_id,
             Arc::clone(&worker.invalid),
             boundary,
             Instant::now(),
+            native_authorization,
         )?;
+        *history =
+            native_running.map_or(EffectHistory::Ordinary, |attestation| {
+                EffectHistory::NativeRunning {
+                    context_id: request.context_id.clone(),
+                    transfer_target: attestation.target.to_owned(),
+                }
+            });
         Ok(EffectResponse {
             allowed: true,
             permit: Some(permit),
             receipts,
             allowed_reads,
+            native_authorization: None,
         })
     }
 
@@ -2523,6 +2599,7 @@ mod tests {
                 .context("Fixture admission missing")?,
             gate: Arc::new(AsyncMutex::new(())),
             invalid: Arc::new(AtomicBool::new(false)),
+            effects: Mutex::new(EffectHistory::Pristine),
             facts: QueryContext::default(),
             leases: Mutex::new(BTreeMap::new()),
             dependencies: Mutex::new(BTreeSet::new()),
@@ -2608,6 +2685,40 @@ mod tests {
                 checkpoint: proof.into(),
             }),
         })
+    }
+
+    #[tokio::test]
+    async fn native_running_freezes_the_worker_until_its_exact_context_is_sealed()
+    -> Result<()> {
+        let (_, _, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        assert!(worker.accepts_effect(true)?);
+        assert!(worker.accepts_effect(false)?);
+        let set_history = |state| -> Result<()> {
+            *worker.effects.lock().map_err(|_| {
+                anyhow::anyhow!("Fixture effects unavailable")
+            })? = state;
+            Ok(())
+        };
+        set_history(EffectHistory::Ordinary)?;
+        assert!(!worker.accepts_effect(true)?);
+        assert!(worker.accepts_effect(false)?);
+        set_history(EffectHistory::NativeRunning {
+            context_id: "running-context".into(),
+            transfer_target: "fixture::Source".into(),
+        })?;
+        assert!(!worker.accepts_effect(true)?);
+        assert!(!worker.accepts_effect(false)?);
+        assert!(
+            worker.accepts_checkpoint("running-context", "fixture::Source")?
+        );
+        assert!(
+            !worker.accepts_checkpoint("other-context", "fixture::Source")?
+        );
+        assert!(
+            !worker.accepts_checkpoint("running-context", "fixture::Other")?
+        );
+        Ok(())
     }
 
     #[tokio::test]

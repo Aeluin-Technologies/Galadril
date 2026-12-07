@@ -40,6 +40,11 @@ impl GolService {
                     allowed: true,
                     input_verified: input_verified.then_some(true),
                 }),
+            StageCheckpointRequest::SealNativeRecovery(request) => {
+                self.seal_native_recovery(request).await.map(|checkpoint| {
+                    StageCheckpointResponse::Issue { checkpoint }
+                })
+            },
             StageCheckpointRequest::Issue(request) => self
                 .issue_worker_checkpoint(request)
                 .await
@@ -118,6 +123,13 @@ impl GolService {
         // An incomplete effect owns this gate. Failure or expiry poisons the
         // worker before it can be sealed.
         let _boundary = self.worker_boundary(&worker).await?;
+        ensure!(
+            worker.accepts_checkpoint(
+                &request.context_id,
+                &request.transfer_target
+            )?,
+            "GOL Native checkpoint binding unavailable"
+        );
         let lease = checkpoint_lease(&worker, &request)?;
         self.verify_worker(&worker, &request.pipeline_id).await?;
         if lease.binding_pipeline != lease.pipeline {
@@ -250,7 +262,7 @@ impl GolService {
         })
     }
 
-    async fn verify_checkpoint_state(
+    pub(super) async fn verify_checkpoint_state(
         &self,
         authority: &mut ResumeAuthority,
         origin: &LineageOrigin,
