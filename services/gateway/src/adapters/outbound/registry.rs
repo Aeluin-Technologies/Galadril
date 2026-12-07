@@ -578,14 +578,38 @@ impl ControlPlaneStore for RegistryStore {
         limit: usize,
     ) -> Result<Vec<PipelineExecution>> {
         let mut tx = self.database.tenant(tenant).await?;
+        // A runtime coordinate carries an immutable revision. Authorization
+        // and navigation use the authored pipeline ID, which spans revisions.
+        // Keep revision-scoped responses metadata-only until the caller can
+        // present a live GOL disclosure decision. Preserve existing bare-ID
+        // responses for pre-publication execution rows.
         let rows = sqlx::query(
             r#"
-            SELECT idempotency_key, command_id, correlation_id, pipeline,
-                   step, status, attempt, lease_expires_at, result, error,
+            SELECT idempotency_key, command_id, correlation_id,
+                   authoring.pipeline_id, step, status, attempt,
+                   lease_expires_at,
+                   CASE WHEN coordinate.parts IS NULL THEN result END AS result,
+                   CASE WHEN coordinate.parts IS NULL THEN error END AS error,
                    created_at, updated_at
-            FROM pipeline_executions
+            FROM public.pipeline_executions
+            CROSS JOIN LATERAL (VALUES (
+                regexp_match(pipeline COLLATE "C",
+                    '^([A-Za-z0-9_-]{1,64})/([A-Za-z0-9_-]{1,128})/([A-Za-z0-9_-]{20,128})$')
+            )) AS coordinate(parts)
+            CROSS JOIN LATERAL (VALUES (
+                CASE
+                    WHEN coordinate.parts[1] = tenant_id
+                         AND (publication_revision IS NULL
+                              OR publication_revision = coordinate.parts[3])
+                        THEN coordinate.parts[2]
+                    WHEN publication_revision IS NULL
+                         AND pipeline COLLATE "C" ~ '^[A-Za-z0-9_-]{1,128}$'
+                        THEN pipeline
+                END
+            )) AS authoring(pipeline_id)
             WHERE tenant_id = $1
-              AND ($2::text IS NULL OR pipeline = $2)
+              AND authoring.pipeline_id IS NOT NULL
+              AND ($2::text IS NULL OR authoring.pipeline_id = $2)
             ORDER BY updated_at DESC, idempotency_key DESC
             LIMIT $3
             "#,
@@ -611,7 +635,7 @@ impl ControlPlaneStore for RegistryStore {
                 idempotency_key: row.try_get("idempotency_key")?,
                 command_id: row.try_get("command_id")?,
                 correlation_id: row.try_get("correlation_id")?,
-                pipeline_id: row.try_get("pipeline")?,
+                pipeline_id: row.try_get("pipeline_id")?,
                 step: row.try_get("step")?,
                 status: row.try_get("status")?,
                 attempt: row.try_get("attempt")?,
@@ -629,6 +653,205 @@ impl ControlPlaneStore for RegistryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pipeline_execution_listing_projects_only_valid_author_ids()
+    -> Result<()> {
+        use galadril_registry::grpc::registry_client;
+        use testcontainers_modules::postgres::Postgres;
+        use testcontainers_modules::testcontainers::ImageExt as _;
+        use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
+
+        const ROLE: &str = "
+            CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS
+                PASSWORD 'galadril_app';
+            GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;
+        ";
+        const MIGRATION: &str = include_str!(
+            "../../../../../platform/vision/src/galadril_vision/connectors/postgres/sql/005_execution_lease_fence.sql"
+        );
+        const REV_A: &str = "revision-00000000001";
+        const REV_B: &str = "revision-00000000002";
+        let container = Postgres::default()
+            .with_init_sql(ROLE.as_bytes().to_vec())
+            .with_tag("18.6-alpine")
+            .start()
+            .await?;
+        let host = container.get_host().await?;
+        let port = container.get_host_port_ipv4(5432).await?;
+        let admin = sqlx::PgPool::connect(&format!(
+            "postgres://postgres:postgres@{host}:{port}/postgres"
+        ))
+        .await?;
+        sqlx::raw_sql(MIGRATION).execute(&admin).await?;
+
+        let database = Database::connect(&format!(
+            "postgres://galadril_app:galadril_app@{host}:{port}/postgres"
+        ))
+        .await?;
+        let cases = [
+            ("legacy", "tenant_a", "mail_import".into(), None),
+            (
+                "native-a",
+                "tenant_a",
+                format!("tenant_a/mail_import/{REV_A}"),
+                Some(REV_A),
+            ),
+            (
+                "native-b",
+                "tenant_a",
+                format!("tenant_a/mail_import/{REV_B}"),
+                Some(REV_B),
+            ),
+            (
+                "prefix-collision",
+                "tenant_a",
+                format!("tenant_a/mail_import_backfill/{REV_B}"),
+                Some(REV_B),
+            ),
+            (
+                "foreign-claim",
+                "tenant_a",
+                format!("tenant_b/mail_import/{REV_B}"),
+                Some(REV_B),
+            ),
+            (
+                "foreign-legacy-claim",
+                "tenant_a",
+                format!("tenant_b/mail_import/{REV_B}"),
+                None,
+            ),
+            (
+                "foreign-tenant",
+                "tenant_b",
+                format!("tenant_b/mail_import/{REV_B}"),
+                Some(REV_B),
+            ),
+            (
+                "wrong-revision",
+                "tenant_a",
+                format!("tenant_a/mail_import/{REV_A}"),
+                Some(REV_B),
+            ),
+            (
+                "nested",
+                "tenant_a",
+                format!("tenant_a/mail_import/{REV_B}/other"),
+                Some(REV_B),
+            ),
+            (
+                "short-revision",
+                "tenant_a",
+                "tenant_a/mail_import/short".into(),
+                Some("short"),
+            ),
+            (
+                "legacy-scoped",
+                "tenant_a",
+                format!("tenant_a/mail_import/{REV_B}"),
+                None,
+            ),
+        ];
+        for (key, tenant, coordinate, revision) in cases {
+            let mut tx = database.tenant(tenant).await?;
+            sqlx::query(
+                "INSERT INTO public.pipeline_executions (
+                    idempotency_key, command_id, correlation_id, tenant_id,
+                    pipeline, publication_revision, step, status, attempt,
+                    lease_expires_at, updated_at, result, error
+                ) VALUES ($1, $1, $1, $2, $3, $4, 'test', 'completed', 0,
+                          now(), '2026-01-01'::timestamptz,
+                          '{\"private\":\"synthetic\"}'::jsonb, 'synthetic error')",
+            )
+            .bind(key)
+            .bind(tenant)
+            .bind(coordinate)
+            .bind(revision)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        }
+
+        let unscoped_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM public.pipeline_executions",
+        )
+        .fetch_one(database.system())
+        .await?;
+        assert_eq!(unscoped_rows, 0, "RLS must fail closed without a tenant");
+
+        let store = RegistryStore::new(
+            registry_client("http://127.0.0.1:1")?,
+            database,
+        );
+        let selected = store
+            .list_pipeline_executions("tenant_a", Some("mail_import"), 4)
+            .await?;
+        assert_eq!(
+            selected
+                .iter()
+                .map(|row| (
+                    row.idempotency_key.as_str(),
+                    row.pipeline_id.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("native-b", "mail_import"),
+                ("native-a", "mail_import"),
+                ("legacy-scoped", "mail_import"),
+                ("legacy", "mail_import"),
+            ],
+        );
+
+        for execution in &selected {
+            if execution.idempotency_key == "legacy" {
+                assert_eq!(
+                    execution.result.as_ref(),
+                    Some(&serde_json::json!({"private": "synthetic"})),
+                );
+                assert_eq!(execution.error.as_deref(), Some("synthetic error"));
+            } else {
+                assert!(execution.result.is_none());
+                assert!(execution.error.is_none());
+            }
+        }
+
+        let catalog =
+            store.list_pipeline_executions("tenant_a", None, 10).await?;
+        assert_eq!(
+            catalog
+                .iter()
+                .map(|row| (
+                    row.idempotency_key.as_str(),
+                    row.pipeline_id.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("prefix-collision", "mail_import_backfill"),
+                ("native-b", "mail_import"),
+                ("native-a", "mail_import"),
+                ("legacy-scoped", "mail_import"),
+                ("legacy", "mail_import"),
+            ],
+        );
+
+        let other_tenant = store
+            .list_pipeline_executions("tenant_b", Some("mail_import"), 10)
+            .await?;
+        assert_eq!(
+            other_tenant
+                .iter()
+                .map(|row| row.idempotency_key.as_str())
+                .collect::<Vec<_>>(),
+            ["foreign-tenant"],
+        );
+        assert!(
+            store
+                .list_pipeline_executions("tenant_a", Some("mail%"), 10)
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    }
 
     #[test]
     fn pipeline_conversion_preserves_opaque_registry_revisions() -> Result<()>
