@@ -12,6 +12,7 @@ from typing import Annotated, cast
 
 from galadril_execution_adapter.local import LocalWorkerSession
 from galadril_execution_adapter.wire import protocol_stdout, serve
+from galadril_pipeline.capabilities import CapabilityId
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from galadril_plugins import PluginRegistry
@@ -19,6 +20,7 @@ from galadril_plugins.registry import PluginExecutionError
 
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:/-]{1,128}$")]
+CapabilityVersion = Annotated[str, Field(pattern=r"^[A-Za-z0-9._+-]{1,64}$")]
 type ProposalFunction = Callable[
     [JsonValue, dict[str, JsonValue]], Coroutine[object, None, object]
 ]
@@ -35,8 +37,8 @@ class _Contract(BaseModel):
 class ProposalBinding(_Contract):
     """Names one plugin release, OCI artifact and Registry publication."""
 
-    capability_id: Identifier
-    capability_version: Identifier
+    capability_id: CapabilityId
+    capability_version: CapabilityVersion
     publication_sha256: Digest
     artifact_sha256: Digest
 

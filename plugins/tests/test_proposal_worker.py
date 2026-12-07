@@ -11,7 +11,7 @@ from galadril_execution_adapter.wire import Response, serve
 from galadril_plugins import PluginRegistry
 from galadril_plugins import registry as module
 from galadril_plugins.proposal_worker import ProposalBinding, ProposalWorker
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 _BINDING = ProposalBinding(
     capability_id="workbench.algorithm.count",
@@ -19,6 +19,32 @@ _BINDING = ProposalBinding(
     publication_sha256="a" * 64,
     artifact_sha256="b" * 64,
 )
+
+
+def test_proposal_binding_matches_published_capability_identity_bounds() -> (
+    None
+):
+    binding = _BINDING.model_dump(mode="json")
+    longest = "probe." + "a" * 122
+    assert len(longest) == 128
+    approved = ProposalBinding.model_validate(
+        {
+            **binding,
+            "capability_id": longest,
+            "capability_version": "1.0.0-rc.2+build.5",
+        }
+    )
+    assert approved.capability_id == longest
+    assert approved.capability_version == "1.0.0-rc.2+build.5"
+    for wrong in (
+        {"capability_id": longest + "a"},
+        {"capability_id": "probe..count"},
+        {"capability_id": "probe/algorithm/count"},
+        {"capability_version": "v/1.0"},
+        {"capability_version": "v" * 65},
+    ):
+        with pytest.raises(ValidationError):
+            ProposalBinding.model_validate({**binding, **wrong})
 
 
 def _registry() -> PluginRegistry:

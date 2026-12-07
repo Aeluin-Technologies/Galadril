@@ -36,6 +36,7 @@ py_library(
     visibility = ["//plugins/tests:__pkg__"],
     deps = [
         ":galadril_plugins",
+        "//platform/pipeline/src/galadril_pipeline",
         "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
         "@pip//pydantic",
     ],
