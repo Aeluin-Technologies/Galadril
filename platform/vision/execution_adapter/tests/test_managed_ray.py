@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from uuid import uuid4
@@ -54,6 +55,19 @@ class FixtureWorker:
             "model": self._model,
             **payload,
         }
+        own = payload.get("barrier_own")
+        peer = payload.get("barrier_peer")
+        if isinstance(own, str) and isinstance(peer, str):
+            Path(own).touch()
+            deadline = time.monotonic() + 15
+            while not Path(peer).is_file():
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        "Independent actor did not reach the barrier"
+                    )
+                time.sleep(0.01)
+            result["overlap_observed"] = True
+
         if payload.get("check_affinity") is True:
             result["instance_id"] = self._instance_id
         return result
@@ -215,7 +229,7 @@ class ExternalRayReconciliationTest(unittest.TestCase):
 if __name__ == "__main__":
     if sys.argv[1:] == [_FIXTURE]:
         run_ray_bridge(
-            RaySettings(mode="managed", call_timeout_seconds=20, max_workers=1),
+            RaySettings(mode="managed", call_timeout_seconds=20, max_workers=2),
             {"fixture": FixtureWorker},
         )
     elif len(sys.argv) == 3 and sys.argv[1] == _DISTRIBUTED_FIXTURE:

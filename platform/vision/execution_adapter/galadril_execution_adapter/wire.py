@@ -103,6 +103,20 @@ class Execute(_WorkerOperation):
     input: dict[str, JsonValue]
 
 
+class BeginExecution(_WorkerOperation):
+    """Submit one execution to the generation without waiting for completion."""
+
+    type: Literal["begin_execution"]
+    entrypoint: Identifier
+    input: dict[str, JsonValue]
+
+
+class PollExecution(_WorkerOperation):
+    """Collect the only execution in flight for this generation."""
+
+    type: Literal["poll_execution"]
+
+
 class Destroy(_WorkerOperation):
     """Drain and terminate a worker."""
 
@@ -122,6 +136,8 @@ type Operation = Annotated[
     | Reconcile
     | Load
     | Execute
+    | BeginExecution
+    | PollExecution
     | Destroy
     | Status,
     Field(discriminator="type"),
@@ -163,6 +179,12 @@ class StatusResult(_Message):
     state: Literal["absent", "ready", "unknown"]
 
 
+class Pending(_Message):
+    """The execution has yet to complete."""
+
+    type: Literal["pending"] = "pending"
+
+
 class IdentityResult(_Message):
     """Return positively identified Ray generation evidence."""
 
@@ -178,7 +200,7 @@ class Error(_Message):
 
 
 type Outcome = Annotated[
-    Ack | Result | StatusResult | IdentityResult | Error,
+    Ack | Result | StatusResult | Pending | IdentityResult | Error,
     Field(discriminator="type"),
 ]
 

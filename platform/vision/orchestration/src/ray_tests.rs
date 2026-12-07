@@ -25,6 +25,8 @@ use crate::wire::{
 const FIXTURE: &str = r#"
 loads=0
 executions=0
+held=
+late=
 while IFS= read -r request; do
     id=${request#*\"id\":}
     id=${id%%,*}
@@ -36,6 +38,33 @@ while IFS= read -r request; do
         *'"type":"load"'*)
             loads=$((loads + 1))
             outcome='{"type":"ack"}' ;;
+        *'"type":"begin_execution"'*)
+            case "$request" in
+                *'"block":true'*)
+                    held="$worker"
+                    : > "$1.started" ;;
+                *'"release":true'*) : > "$1.release" ;;
+                *'"late":true'*)
+                    late="$worker"
+                    sleep 0.18 ;;
+                *'"corrupt":true'*) id=$((id + 1)) ;;
+                *'"unavailable":true'*)
+                    printf '{"version":1,"id":%s,"outcome":{"type":"error","code":"unavailable"}}\n' "$id"
+                    continue ;;
+            esac
+            outcome='{"type":"ack"}' ;;
+        *'"type":"poll_execution"'*)
+            if [ "$worker" = "$late" ]; then
+                sleep 0.18
+                late=
+            fi
+            if [ "$worker" = "$held" ] && [ ! -f "$1.release" ]; then
+                outcome='{"type":"pending"}'
+            else
+                executions=$((executions + 1))
+                output=$(printf '{"worker":"%s","loads":%s,"executions":%s}' "$worker" "$loads" "$executions")
+                outcome=$(printf '{"type":"result","output":%s}' "$output")
+            fi ;;
         *'"type":"execute"'*)
             case "$request" in
                 *'"block":true'*)
@@ -90,6 +119,22 @@ fn fixture_with_idle_timeout(
     worker_count: NonZeroUsize,
     idle_timeout: Duration,
 ) -> Result<(RayOrchestrator, Requirements, RuntimeName), Box<dyn Error>> {
+    fixture_with_timeouts(
+        marker,
+        uncertain,
+        worker_count,
+        idle_timeout,
+        Duration::from_secs(5),
+    )
+}
+
+fn fixture_with_timeouts(
+    marker: Option<&PathBuf>,
+    uncertain: bool,
+    worker_count: NonZeroUsize,
+    idle_timeout: Duration,
+    operation_timeout: Duration,
+) -> Result<(RayOrchestrator, Requirements, RuntimeName), Box<dyn Error>> {
     let markers = marker.map_or_else(PathBuf::new, PathBuf::from);
     let mut command = Command::new("/bin/sh");
     command
@@ -106,7 +151,7 @@ fn fixture_with_idle_timeout(
         queue_capacity: NonZeroU16::MIN,
         max_frame_bytes: NonZeroUsize::new(1024)
             .ok_or("invalid frame limit")?,
-        operation_timeout: Duration::from_secs(5),
+        operation_timeout,
     };
     Ok((
         RayOrchestrator::spawn(command, limits)?,
@@ -352,6 +397,118 @@ async fn dropping_a_caller_does_not_cancel_native_work_or_relaunch_the_driver()
     assert_eq!(output.get("loads"), Some(&Value::from(1)));
     assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn independent_actor_runs_while_a_cancelled_caller_still_holds_its_generation()
+-> Result<(), Box<dyn Error>> {
+    let markers = Markers::new();
+    let (mut driver, requirements, entrypoint) =
+        fixtures(Some(&markers.0), false, NonZeroUsize::try_from(2)?)?;
+    {
+        let active = driver.execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::from_iter([("block".to_owned(), Value::Bool(true))]),
+        );
+        tokio::pin!(active);
+        tokio::select! {
+            result = &mut active => return Err(format!("blocked operation replied: {result:?}").into()),
+            arrived = timeout(Duration::from_secs(2), async {
+                while !markers.started().is_file() {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            }) => arrived?,
+        }
+    }
+
+    let second = timeout(
+        Duration::from_secs(2),
+        driver.execute(
+            affinity("tenant-b")?,
+            requirements,
+            entrypoint.clone(),
+            Map::from_iter([("release".to_owned(), Value::Bool(true))]),
+        ),
+    )
+    .await??;
+    assert_eq!(second.get("loads"), Some(&Value::from(2)));
+    let report = driver.shutdown().await?;
+    assert!(report.unconfirmed_workers().is_empty());
+    assert_eq!(report.driver_exit(), DriverExit::Graceful);
+    Ok(())
+}
+
+#[tokio::test]
+async fn asynchronous_deadline_keeps_capacity_reserved_until_physical_stop()
+-> Result<(), Box<dyn Error>> {
+    let markers = Markers::new();
+    let (mut driver, requirements, entrypoint) = fixture_with_timeouts(
+        Some(&markers.0),
+        true,
+        NonZeroUsize::try_from(2)?,
+        Duration::from_secs(60),
+        Duration::from_millis(100),
+    )?;
+    let timed_out = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::from_iter([("block".to_owned(), Value::Bool(true))]),
+        )
+        .await;
+    assert!(matches!(timed_out, Err(RayError::InvocationDeadline)));
+
+    driver
+        .execute(
+            affinity("tenant-b")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+    let over_capacity = driver
+        .execute(affinity("tenant-c")?, requirements, entrypoint, Map::new())
+        .await;
+    assert!(matches!(
+        over_capacity,
+        Err(RayError::Admission(
+            crate::supervisor::LifecycleError::WorkerLimit
+        ))
+    ));
+    let report = driver.shutdown().await?;
+    assert_eq!(report.unconfirmed_workers().len(), 2);
+    assert_eq!(report.driver_exit(), DriverExit::Graceful);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_late_result_is_discarded_after_confirming_execution_settlement()
+-> Result<(), Box<dyn Error>> {
+    let (mut driver, requirements, entrypoint) = fixture_with_timeouts(
+        None,
+        false,
+        NonZeroUsize::try_from(2)?,
+        Duration::from_secs(60),
+        Duration::from_millis(300),
+    )?;
+    let late = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::from_iter([("late".to_owned(), Value::Bool(true))]),
+        )
+        .await;
+    assert!(matches!(late, Err(RayError::DeadlineSettled)));
+    let reused = driver
+        .execute(affinity("tenant-a")?, requirements, entrypoint, Map::new())
+        .await?;
+    assert_eq!(reused.get("loads"), Some(&Value::from(1)));
+    assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
     Ok(())
 }
 
@@ -728,5 +885,82 @@ async fn rust_drives_external_cpu_ray_actors_without_stopping_the_head()
 
     let _alive = TcpStream::connect_timeout(&gcs, Duration::from_secs(2))?;
 
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an installed Ray 2.59 environment and local loopback sockets"]
+async fn real_cpu_ray_actors_reach_shared_barrier_concurrently()
+-> Result<(), Box<dyn Error>> {
+    let markers = Markers::new();
+    let mut command = ray_fixture_command()?;
+    match std::env::var("VISION_RAY_TEST_ADDRESS") {
+        Ok(address) => {
+            let endpoint: SocketAddr =
+                address.trim_start_matches("ray://").parse()?;
+            if !endpoint.ip().is_loopback() {
+                return Err(
+                    "the external Ray fixture must use a loopback endpoint"
+                        .into(),
+                );
+            }
+            command.arg("--run-distributed-ray").arg(address);
+        },
+        Err(std::env::VarError::NotPresent) => {
+            command
+                .arg("--run-managed-ray")
+                .env("RAY_AUTH_TOKEN", Uuid::new_v4().to_string());
+        },
+        Err(error) => return Err(error.into()),
+    }
+
+    let mut limits = ray_fixture_limits(NonZeroUsize::try_from(2)?)?;
+    limits.queue_capacity = NonZeroU16::try_from(2)?;
+    let journal = TestJournal::default();
+    let mut driver = RayOrchestrator::spawn_recoverable(
+        command,
+        limits,
+        Box::new(journal.clone()),
+    )
+    .await?;
+    let resources =
+        Requirements::try_from(ResourceVector::new(100, 1024, 0, 0))?;
+    let start = markers.started();
+    let release = markers.release();
+    let payload = |own: &Path, peer: &Path| {
+        Map::from_iter([
+            (
+                "barrier_own".to_owned(),
+                Value::from(own.to_string_lossy().into_owned()),
+            ),
+            (
+                "barrier_peer".to_owned(),
+                Value::from(peer.to_string_lossy().into_owned()),
+            ),
+            ("check_affinity".to_owned(), Value::Bool(true)),
+        ])
+    };
+    let (a, b) = tokio::join!(
+        driver.execute(
+            affinity("tenant-a")?,
+            resources,
+            RuntimeName::try_from("predict")?,
+            payload(&start, &release),
+        ),
+        driver.execute(
+            affinity("tenant-b")?,
+            resources,
+            RuntimeName::try_from("predict")?,
+            payload(&release, &start),
+        )
+    );
+    let (a, b) = (a?, b?);
+    assert_eq!(a.get("overlap_observed"), Some(&Value::Bool(true)));
+    assert_eq!(b.get("overlap_observed"), Some(&Value::Bool(true)));
+    assert_ne!(a.get("instance_id"), b.get("instance_id"));
+    let stopped = driver.shutdown().await?;
+    assert_eq!(stopped.driver_exit(), DriverExit::Graceful);
+    assert!(stopped.unconfirmed_workers().is_empty());
+    assert!(journal.claims()?.is_empty());
     Ok(())
 }

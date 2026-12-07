@@ -278,6 +278,20 @@ pub enum Operation {
         /// Capability-specific command. Large values travel by reference.
         input: Map<String, Value>,
     },
+    /// Submits one execution without waiting for its scientific result.
+    BeginExecution {
+        /// Generation that exclusively owns the in-flight call.
+        worker: WorkerId,
+        /// Trusted capability selected by the controller.
+        entrypoint: RuntimeName,
+        /// Capability-specific command.
+        input: Map<String, Value>,
+    },
+    /// Collects the sole execution assigned to a generation, without waiting.
+    PollExecution {
+        /// Generation with one admitted execution.
+        worker: WorkerId,
+    },
     /// Drains the generation and confirms it has stopped.
     Destroy {
         /// Generation to retire.
@@ -387,6 +401,8 @@ pub enum Outcome {
         /// State observed by the adapter.
         state: WorkerStatus,
     },
+    /// The requested execution remains in flight.
+    Pending,
     /// Identity evidence for a journaled actor.
     Identity {
         /// Concrete Ray identity tied to the requested worker and nonce.
@@ -433,10 +449,15 @@ impl Response {
                 Operation::Start { .. } |
                 Operation::Load { .. } |
                 Operation::Destroy { .. } |
-                Operation::Reconcile { .. },
+                Operation::Reconcile { .. } |
+                Operation::BeginExecution { .. },
                 Outcome::Ack,
             ) |
-            (Operation::Execute { .. }, Outcome::Result { .. }) |
+            (
+                Operation::Execute { .. } | Operation::PollExecution { .. },
+                Outcome::Result { .. },
+            ) |
+            (Operation::PollExecution { .. }, Outcome::Pending) |
             (Operation::Status { .. }, Outcome::Status { .. }) |
             (
                 Operation::Inspect { .. } | Operation::StartRecoverable { .. },

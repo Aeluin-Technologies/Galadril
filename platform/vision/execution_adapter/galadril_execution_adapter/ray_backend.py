@@ -19,6 +19,7 @@ from ray.exceptions import ActorDiedError, RayTaskError
 from .wire import (
     DEFAULT_FRAME_BYTES,
     Ack,
+    BeginExecution,
     Destroy,
     Error,
     Execute,
@@ -27,6 +28,8 @@ from .wire import (
     Load,
     Operation,
     Outcome,
+    Pending,
+    PollExecution,
     RayActorIdentity,
     Reconcile,
     Resources,
@@ -81,6 +84,14 @@ class Actor(Protocol):
         """Wait for scientific execution or report an uncertain outcome."""
         ...
 
+    def begin(self, entrypoint: str, payload: dict[str, JsonValue]) -> None:
+        """Submit an execution without waiting for the result."""
+        ...
+
+    def poll(self) -> dict[str, JsonValue] | None:
+        """Return the execution result once it is ready."""
+        ...
+
     def terminate(self) -> bool:
         """Return true only after a worker drain and confirmed termination."""
         ...
@@ -107,6 +118,7 @@ class ActorFactory(Protocol):
 class _State(Enum):
     STARTING = "starting"
     READY = "ready"
+    EXECUTING = "executing"
     QUARANTINED = "quarantined"
     TERMINATING = "terminating"
 
@@ -162,6 +174,10 @@ class RayBridge:
         slot = self._slots.get(operation.worker)
         if isinstance(operation, (Load, Execute)):
             return self._run(operation, slot)
+        if isinstance(operation, BeginExecution):
+            return self._begin(operation, slot)
+        if isinstance(operation, PollExecution):
+            return self._poll(slot)
         if isinstance(operation, Destroy):
             return self._destroy(operation.worker, slot)
 
@@ -267,6 +283,44 @@ class RayBridge:
         except BackendUnavailable:
             slot.state = _State.QUARANTINED
             return Error(code="unavailable")
+
+    @staticmethod
+    def _begin(operation: BeginExecution, slot: _Slot | None) -> Outcome:
+        if slot is None:
+            return Error(code="unknown_worker")
+        if slot.actor is None or slot.state is not _State.READY:
+            return Error(code="invalid_state")
+
+        try:
+            slot.actor.begin(operation.entrypoint, operation.input)
+        except BackendUnavailable:
+            slot.state = _State.QUARANTINED
+            return Error(code="unavailable")
+
+        slot.state = _State.EXECUTING
+        return Ack()
+
+    @staticmethod
+    def _poll(slot: _Slot | None) -> Outcome:
+        if slot is None:
+            return Error(code="unknown_worker")
+        if slot.actor is None or slot.state is not _State.EXECUTING:
+            return Error(code="invalid_state")
+
+        try:
+            output = slot.actor.poll()
+            if output is None:
+                return Pending()
+            result = Result(output=output)
+        except (WorkerFailure, ValidationError):
+            slot.state = _State.READY
+            return Error(code="worker_failure")
+        except BackendUnavailable:
+            slot.state = _State.QUARANTINED
+            return Error(code="unavailable")
+
+        slot.state = _State.READY
+        return result
 
     def _destroy(self, worker: str, slot: _Slot | None) -> Outcome:
         if worker in self._confirmed_stops:
@@ -406,6 +460,10 @@ class _RayRuntime(Protocol):
 
     def get(self, ref: object, /, *, timeout: float) -> object: ...
 
+    def wait(
+        self, refs: list[object], /, *, timeout: float
+    ) -> tuple[list[object], list[object]]: ...
+
     def get_actor(self, name: str, *, namespace: str) -> object: ...
 
     def shutdown(self) -> None: ...
@@ -436,6 +494,7 @@ class _RayActor:
         self._drained = False
         self._identity: RayActorIdentity | None = None
         self._exit_ref: object | None = None
+        self._execution_ref: object | None = None
 
     def _submit(self, name: str, *args: object) -> object:
         method = _attribute(self._handle, name)
@@ -487,6 +546,40 @@ class _RayActor:
     ) -> dict[str, JsonValue]:
         """Wait for and validate the remote scientific output object."""
         output = self._call("execute", entrypoint, payload)
+        return Result.model_validate({"output": output}).output
+
+    def begin(self, entrypoint: str, payload: dict[str, JsonValue]) -> None:
+        """Retain the public Ray ObjectRef for this generation's only call."""
+        if self._execution_ref is not None:
+            raise BackendUnavailable("An actor execution is already in flight")
+
+        try:
+            self._execution_ref = self._submit("execute", entrypoint, payload)
+        except Exception:
+            raise BackendUnavailable(
+                "Ray submission outcome is unknown"
+            ) from None
+
+    def poll(self) -> dict[str, JsonValue] | None:
+        """Collect scientific output only after Ray reports the reference ready."""
+        reference = self._execution_ref
+        if reference is None:
+            raise BackendUnavailable("Missing actor execution reference")
+
+        try:
+            ready, _waiting = self._runtime.wait([reference], timeout=0)
+            if not ready:
+                return None
+            output = self._resolve(reference)
+        except RayTaskError:
+            self._execution_ref = None
+            raise WorkerFailure("Worker operation failed") from None
+        except Exception:
+            raise BackendUnavailable(
+                "Ray execution outcome is unknown"
+            ) from None
+
+        self._execution_ref = None
         return Result.model_validate({"output": output}).output
 
     def terminate(self) -> bool:

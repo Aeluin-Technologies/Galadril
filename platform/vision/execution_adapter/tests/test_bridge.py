@@ -12,12 +12,15 @@ from galadril_execution_adapter.ray_backend import (
 )
 from galadril_execution_adapter.wire import (
     Ack,
+    BeginExecution,
     Destroy,
     Error,
     Execute,
     IdentityResult,
     Inspect,
     Load,
+    Pending,
+    PollExecution,
     RayActorIdentity,
     Reconcile,
     Resources,
@@ -49,6 +52,7 @@ class FakeActor:
         self.terminate_calls = 0
         self.models: list[str] = []
         self.nonce: str | None = None
+        self.pending: tuple[str, dict[str, JsonValue]] | None = None
 
     def ready(self) -> bool:
         return self.started
@@ -65,6 +69,16 @@ class FakeActor:
         if self.outcome_unknown:
             raise BackendUnavailable("Unknown operation outcome")
         return {"entrypoint": entrypoint, **payload}
+
+    def begin(self, entrypoint: str, payload: dict[str, JsonValue]) -> None:
+        self.pending = (entrypoint, payload)
+
+    def poll(self) -> dict[str, JsonValue] | None:
+        if self.pending is None or not self.completed:
+            return None
+        entrypoint, payload = self.pending
+        self.pending = None
+        return self.execute(entrypoint, payload)
 
     def terminate(self) -> bool:
         self.terminate_calls += 1
@@ -318,6 +332,33 @@ class RayBridgeTest(unittest.TestCase):
             self.bridge.dispatch(Status(type="status", worker="w1")),
             StatusResult(state="unknown"),
         )
+
+    def test_deferred_execution_is_single_flight_and_reusable_only_after_settlement(
+        self,
+    ) -> None:
+        self.start()
+        self.factory.actor.completed = False
+        begin = BeginExecution(
+            type="begin_execution",
+            worker="w1",
+            entrypoint="predict",
+            input={"batch": 1},
+        )
+        poll = PollExecution(type="poll_execution", worker="w1")
+        self.assertEqual(self.bridge.dispatch(begin), Ack())
+        self.assertEqual(
+            self.bridge.dispatch(begin), Error(code="invalid_state")
+        )
+        self.assertEqual(self.bridge.dispatch(poll), Pending())
+        self.factory.actor.completed = True
+        self.assertEqual(
+            self.bridge.dispatch(poll),
+            Result(output={"entrypoint": "predict", "batch": 1}),
+        )
+        self.assertEqual(
+            self.bridge.dispatch(poll), Error(code="invalid_state")
+        )
+        self.assertEqual(self.bridge.dispatch(begin), Ack())
 
     def test_restart_retires_only_the_original_generation(self) -> None:
         start = StartRecoverable(

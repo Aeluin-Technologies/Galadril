@@ -14,7 +14,9 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{Instant, sleep_until};
 
 use crate::session::{ProcessLink, SessionError};
-use crate::supervisor::{Affinity, LifecycleError, Supervisor};
+use crate::supervisor::{
+    Affinity, ExecutionTicket, LifecycleError, Supervisor,
+};
 use crate::wire::{
     AdapterError, Operation, Outcome, RayActorIdentity, Requirements,
     ResourceVector, RuntimeName, WireError, WorkerId,
@@ -24,6 +26,7 @@ use crate::wire::{
 mod journal;
 pub use journal::{RayClaim, RayJournal, RayJournalError, RayJournalFuture};
 
+const EXECUTION_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const RETIREMENT_RETRIES: u8 = 8;
 const RETIREMENT_INITIAL_DELAY: Duration = Duration::from_millis(250);
 const RETIREMENT_MAX_DELAY: Duration = Duration::from_secs(30);
@@ -98,6 +101,12 @@ pub enum RayError {
     /// The driver disappeared after accepting the invocation.
     #[error("Ray invocation completion was lost")]
     CompletionLost,
+    /// An admitted actor exceeded the elapsed execution deadline.
+    #[error("Ray invocation deadline elapsed without completion evidence")]
+    InvocationDeadline,
+    /// A result arrived after the deadline and was discarded after settlement.
+    #[error("Ray invocation settled after its execution deadline")]
+    DeadlineSettled,
     /// The caller abandoned its result before the invocation completed.
     #[error("Ray invocation was cancelled")]
     Cancelled,
@@ -134,6 +143,7 @@ impl RayError {
                 Self::InvalidTimeout |
                 Self::QueueFull |
                 Self::DriverUnavailable |
+                Self::DeadlineSettled |
                 Self::Admission(_) |
                 Self::Settled(_)
         )
@@ -152,10 +162,12 @@ struct Invocation {
 
 /// Owns admission and actor lifecycles for one Ray driver process.
 ///
-/// The owner maintains one correlated exchange at a time. Dropping a caller
-/// discards its result without cancelling the active exchange or releasing
-/// its generation. If the driver link fails, all remaining worker reservations
-/// are quarantined. No replacement driver is started by this owner.
+/// One correlated control exchange can submit and collect work from
+/// independent actor generations. Each generation holds at most one executing
+/// call. Dropping a caller discards the result and leaves its reservation
+/// active until the runtime proves completion or physical cessation. If the
+/// driver link fails, all remaining worker reservations are quarantined. No
+/// replacement driver is started by this owner.
 pub struct RayOrchestrator {
     queue: mpsc::Sender<Invocation>,
     stop: Option<oneshot::Sender<()>>,
@@ -233,6 +245,8 @@ impl RayOrchestrator {
             available: true,
             supervisor,
             workers,
+            active: HashMap::new(),
+            execution_limit: limits.worker_limit,
             journal,
             journal_fenced: false,
             idle_timeout: limits.idle_timeout,
@@ -333,11 +347,20 @@ impl Generation {
     }
 }
 
+struct ActiveExecution {
+    ticket: ExecutionTicket,
+    reply: oneshot::Sender<Result<Payload, RayError>>,
+    deadline: Instant,
+    poll_at: Instant,
+}
+
 struct DriverOwner {
     link: ProcessLink,
     available: bool,
     supervisor: Supervisor,
     workers: HashMap<WorkerId, Generation>,
+    active: HashMap<WorkerId, ActiveExecution>,
+    execution_limit: NonZeroUsize,
     journal: Option<Box<dyn RayJournal>>,
     journal_fenced: bool,
     idle_timeout: Duration,
@@ -353,13 +376,18 @@ impl DriverOwner {
         self.retire_tracked(true).await;
         loop {
             let next_expiry = self.next_expiry();
+            let next_poll = self.next_poll();
             let invocation = tokio::select! {
                 _ = &mut stop => break,
                 worker = expired_worker(next_expiry) => {
                     self.retire_with_retry(worker).await;
                     continue;
                 },
-                invocation = waiting.recv() => invocation,
+                worker = expired_worker(next_poll) => {
+                    self.collect(worker).await;
+                    continue;
+                },
+                invocation = waiting.recv(), if self.active.len() < self.execution_limit.get() => invocation,
             };
             let Some(invocation) = invocation else {
                 break;
@@ -369,6 +397,10 @@ impl DriverOwner {
         }
 
         drop(waiting);
+        while let Some(next) = self.next_poll() {
+            let worker = expired_worker(Some(next)).await;
+            self.collect(worker).await;
+        }
         self.drain().await
     }
 
@@ -381,6 +413,13 @@ impl DriverOwner {
             .min_by_key(|(_, deadline)| *deadline)
     }
 
+    fn next_poll(&self) -> Option<(WorkerId, Instant)> {
+        self.active
+            .iter()
+            .map(|(&worker, execution)| (worker, execution.poll_at))
+            .min_by_key(|(_, due)| *due)
+    }
+
     async fn invoke(&mut self, invocation: Invocation) {
         let Invocation {
             affinity,
@@ -389,33 +428,41 @@ impl DriverOwner {
             input,
             reply,
         } = invocation;
+        if reply.is_closed() {
+            return;
+        }
+        let (worker, ticket) =
+            match self.admit(affinity, requirements, &reply).await {
+                Ok(admission) => admission,
+                Err(error) => {
+                    let _delivered = reply.send(Err(error));
+                    return;
+                },
+            };
 
-        if !reply.is_closed() {
-            let result = self
-                .execute_on_worker(
-                    affinity,
-                    requirements,
+        if self.execution_limit == NonZeroUsize::MIN {
+            let outcome = self
+                .call(Operation::Execute {
+                    worker,
                     entrypoint,
                     input,
-                    &reply,
-                )
+                })
                 .await;
-            let _delivered = reply.send(result);
+            self.deliver(worker, ticket, outcome, reply);
+        } else {
+            self.submit(worker, ticket, entrypoint, input, reply).await;
         }
     }
 
-    async fn execute_on_worker(
+    async fn admit(
         &mut self,
         affinity: Affinity,
         requirements: Requirements,
-        entrypoint: RuntimeName,
-        input: Payload,
         reply: &oneshot::Sender<Result<Payload, RayError>>,
-    ) -> Result<Payload, RayError> {
+    ) -> Result<(WorkerId, ExecutionTicket), RayError> {
         if !self.available {
             return Err(RayError::DriverUnavailable);
         }
-
         let worker = match self.supervisor.warm_worker(&affinity, requirements)
         {
             Some(worker) => worker,
@@ -428,14 +475,105 @@ impl DriverOwner {
         self.ensure_owner().await?;
         let ticket = self.supervisor.begin(worker)?;
         self.set_expiry(worker, None)?;
+        Ok((worker, ticket))
+    }
 
-        let outcome = self
-            .call(Operation::Execute {
-                worker,
-                entrypoint,
-                input,
-            })
-            .await;
+    async fn submit(
+        &mut self,
+        worker: WorkerId,
+        ticket: ExecutionTicket,
+        entrypoint: RuntimeName,
+        input: Payload,
+        reply: oneshot::Sender<Result<Payload, RayError>>,
+    ) {
+        let result = self.submit_on_actor(worker, entrypoint, input).await;
+        match result {
+            Ok(deadline) => {
+                self.active.insert(
+                    worker,
+                    ActiveExecution {
+                        ticket,
+                        reply,
+                        deadline,
+                        poll_at: Instant::now(),
+                    },
+                );
+            },
+            Err(outcome) => self.deliver(worker, ticket, Err(outcome), reply),
+        }
+    }
+
+    async fn submit_on_actor(
+        &mut self,
+        worker: WorkerId,
+        entrypoint: RuntimeName,
+        input: Payload,
+    ) -> Result<Instant, RayError> {
+        let deadline = Instant::now()
+            .checked_add(self.operation_timeout)
+            .ok_or(RayError::InvalidTimeout)?;
+        self.ack(Operation::BeginExecution {
+            worker,
+            entrypoint,
+            input,
+        })
+        .await?;
+        Ok(deadline)
+    }
+
+    async fn collect(&mut self, worker: WorkerId) {
+        let Some(mut execution) = self.active.remove(&worker) else {
+            return;
+        };
+        let outcome = if Instant::now() >= execution.deadline {
+            Err(RayError::InvocationDeadline)
+        } else {
+            self.call(Operation::PollExecution { worker }).await
+        };
+        if matches!(outcome, Ok(Outcome::Pending)) {
+            execution.poll_at = Instant::now()
+                .checked_add(EXECUTION_POLL_INTERVAL)
+                .map_or(execution.deadline, |poll_at| {
+                    poll_at.min(execution.deadline)
+                });
+            self.active.insert(worker, execution);
+            return;
+        }
+
+        let result = self.finish(
+            worker,
+            execution.ticket,
+            outcome,
+            execution.reply.is_closed(),
+        );
+        let reply = result.and_then(|payload| {
+            if Instant::now() >= execution.deadline {
+                Err(RayError::DeadlineSettled)
+            } else {
+                Ok(payload)
+            }
+        });
+        let _delivered = execution.reply.send(reply);
+    }
+
+    fn deliver(
+        &mut self,
+        worker: WorkerId,
+        ticket: ExecutionTicket,
+        outcome: Result<Outcome, RayError>,
+        reply: oneshot::Sender<Result<Payload, RayError>>,
+    ) {
+        let result = self.finish(worker, ticket, outcome, reply.is_closed());
+        let _delivered = reply.send(result);
+    }
+
+    fn finish(
+        &mut self,
+        worker: WorkerId,
+        ticket: ExecutionTicket,
+        outcome: Result<Outcome, RayError>,
+        cancelled: bool,
+    ) -> Result<Payload, RayError> {
         if !execution_settled(&outcome) {
             self.supervisor.quarantine(worker)?;
             return match outcome {
@@ -447,12 +585,11 @@ impl DriverOwner {
             };
         }
 
-        if reply.is_closed() {
+        if cancelled {
             self.supervisor.cancel(ticket)?;
         }
         let result_allowed = self.supervisor.finish(ticket)?;
         self.mark_warm(worker)?;
-
         if !result_allowed {
             return Err(RayError::Cancelled);
         }
@@ -641,7 +778,8 @@ impl DriverOwner {
     fn schedule_retirement(&mut self, worker: WorkerId, error: &RayError) {
         if !matches!(
             error,
-            RayError::Journal(RayJournalError::Unavailable) |
+            RayError::InvocationDeadline |
+                RayError::Journal(RayJournalError::Unavailable) |
                 RayError::Session(SessionError::Adapter(
                     AdapterError::Unavailable |
                         AdapterError::TerminationUnconfirmed
@@ -767,6 +905,10 @@ impl DriverOwner {
 
     fn quarantine_all(&mut self) -> Result<(), RayError> {
         self.available = false;
+        for (_, execution) in self.active.drain() {
+            let _delivered =
+                execution.reply.send(Err(RayError::CompletionLost));
+        }
         for (&worker, generation) in &mut self.workers {
             self.supervisor.quarantine(worker)?;
             if self.journal_fenced || !generation.cessation_confirmed {

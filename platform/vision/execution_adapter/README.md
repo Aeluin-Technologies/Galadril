@@ -2,8 +2,13 @@
 
 The private execution link uses bounded UTF-8 JSON records over stdin and
 stdout. Each request carries protocol version 1 and a 64-bit correlation ID.
-The bridge processes one request at a time and reserves stdout for responses.
-Large scientific data should travel between workers through a separately
+The bridge processes one control request at a time and reserves stdout for
+responses. With more than one worker slot, Vision can submit independent actors'
+work and collect ready results over that same link. A generation keeps its only
+in-flight execution until it settles. A waiting caller can abandon its result
+while the actor retains its reservation. Worker provisioning, retirement and
+result polls still share the control link. Large scientific data should travel
+between workers through a separately
 authorized data channel.
 
 Vision assigns worker IDs, trusted profile IDs, model IDs and resource
