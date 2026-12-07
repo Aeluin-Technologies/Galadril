@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import os
 from pathlib import Path
@@ -22,14 +23,16 @@ from structlog.stdlib import get_logger
 from galadril_scribe.gol_transport import scientific_effect_window
 from galadril_scribe.retrieval_contracts import (
     Contract,
+    DocumentMime,
     ParsedDocument,
-    ParseDocument,
 )
 from galadril_scribe.retrieval_runtime import DocumentRuntime
 
 _RECEIVER_PATH = "/internal/gol/attachment-receiver"
 _RECEIVER_HEADER = "x-galadril-scribe-attachment-key"
-_ATTACHMENT_LIMIT = 17 * 1024 * 1024
+_ATTACHMENT_LIMIT = 12 * 1024 * 1024
+_CLAIM_LIMIT = 8192
+_ACK_LIMIT = 1024
 logger = get_logger(__name__)
 
 
@@ -41,7 +44,8 @@ class _AttachmentParse(Contract):
     source_key: str = Field(
         alias="sourceKey", min_length=1, max_length=1024, repr=False
     )
-    document: ParseDocument = Field(repr=False)
+    mime: DocumentMime
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
 
 
 class _ReceiverAck(Contract):
@@ -87,16 +91,55 @@ class _AttachmentAuthority:
             raise ValueError("Invalid attachment receiver credential")
         return cls(client, url, receiver_key)
 
-    async def verify(
+    async def claim(
+        self, attachment: _AttachmentParse, *, request_id: str, deadline_ms: int
+    ) -> bytes:
+        """Receive the exact admitted bytes from the authenticated authority."""
+        content = await self._exchange(
+            "consume",
+            attachment,
+            request_id=request_id,
+            deadline_ms=deadline_ms,
+        )
+        if (
+            not content
+            or hashlib.sha256(content).hexdigest() != attachment.sha256
+        ):
+            raise HTTPException(503, "Attachment integrity unavailable")
+        return bytes(content)
+
+    async def finish(
+        self, attachment: _AttachmentParse, *, request_id: str, deadline_ms: int
+    ) -> None:
+        """Require an authenticated terminal acknowledgement for this claim."""
+        result = await self._exchange(
+            "finish", attachment, request_id=request_id, deadline_ms=deadline_ms
+        )
+        try:
+            allowed = _ReceiverAck.model_validate_json(result).allowed
+        except ValidationError:
+            raise HTTPException(
+                503, "Attachment authorization unavailable"
+            ) from None
+        if not allowed:
+            raise HTTPException(403, "Attachment authorization denied")
+
+    async def _exchange(
         self,
         action: Literal["consume", "finish"],
         attachment: _AttachmentParse,
         *,
         request_id: str,
         deadline_ms: int,
-    ) -> None:
+    ) -> bytearray:
+        limit, media_type = (
+            (_ATTACHMENT_LIMIT, "application/octet-stream")
+            if action == "consume"
+            else (_ACK_LIMIT, "application/json")
+        )
         try:
-            response = await self._client.post(
+            async with self._client.stream(
+                "POST",
                 self._url,
                 headers=self._header,
                 json={
@@ -104,24 +147,33 @@ class _AttachmentAuthority:
                     "grant": attachment.grant,
                     "tenantId": attachment.tenant_id,
                     "sourceKey": attachment.source_key,
-                    "sha256": attachment.document.checksum,
-                    "mime": attachment.document.mime,
+                    "sha256": attachment.sha256,
+                    "mime": attachment.mime,
                     "requestId": request_id,
                     "deadlineMs": deadline_ms,
                 },
                 follow_redirects=False,
                 timeout=5.0,
-            )
-            if response.status_code in {401, 403, 404, 409}:
-                raise HTTPException(403, "Attachment authorization denied")
-            if response.status_code != 200 or len(response.content) > 1024:
-                raise HTTPException(503, "Attachment authorization unavailable")
-            if (
-                _ReceiverAck.model_validate_json(response.content).allowed
-                is not True
-            ):
-                raise HTTPException(403, "Attachment authorization denied")
-        except (httpx.HTTPError, ValidationError):
+            ) as response:
+                if response.status_code in {401, 403, 404, 409}:
+                    raise HTTPException(403, "Attachment authorization denied")
+                if (
+                    response.status_code != 200
+                    or response.headers.get_list("content-type") != [media_type]
+                    or "content-encoding" in response.headers
+                ):
+                    raise HTTPException(
+                        503, "Attachment authorization unavailable"
+                    )
+                body = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=65536):
+                    if len(body) + len(chunk) > limit:
+                        raise HTTPException(
+                            503, "Attachment authorization exceeds limit"
+                        )
+                    body.extend(chunk)
+                return body
+        except httpx.HTTPError:
             raise HTTPException(
                 503, "Attachment authorization unavailable"
             ) from None
@@ -152,10 +204,10 @@ async def read_utils_payload(incoming: Request, limit: int) -> bytearray:
 
 
 async def _parse_owned(
-    runtime: DocumentRuntime, document: ParseDocument
+    runtime: DocumentRuntime, content: bytes, mime: DocumentMime
 ) -> ParsedDocument:
     # Keep the HTTP admission slot while the native decoder still owns work.
-    task = asyncio.create_task(runtime.parse(document))
+    task = asyncio.create_task(runtime.parse_local(content, mime))
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
@@ -196,30 +248,23 @@ def install_scoped_attachment_parser(
             deadline_ms = int(raw_deadline)
             async with slots:
                 try:
-                    body = await read_utils_payload(incoming, _ATTACHMENT_LIMIT)
+                    body = await read_utils_payload(incoming, _CLAIM_LIMIT)
                     attachment = _AttachmentParse.model_validate_json(body)
-                    if attachment.document.model_fields_set != {
-                        "mime",
-                        "content",
-                        "checksum",
-                    }:
-                        raise ValueError(
-                            "Attachment extraction is local decoding only"
-                        )
-                except (ValidationError, ValueError):
+                except ValidationError:
                     raise HTTPException(
                         422, "Attachment request rejected"
                     ) from None
 
-                await authority.verify(
-                    "consume",
+                content = await authority.claim(
                     attachment,
                     request_id=request_id,
                     deadline_ms=deadline_ms,
                 )
                 effect_request_timeout(raw_deadline)
                 try:
-                    parsed = await _parse_owned(runtime, attachment.document)
+                    parsed = await _parse_owned(
+                        runtime, content, attachment.mime
+                    )
                     response = Response(
                         parsed.model_dump_json(), media_type="application/json"
                     )
@@ -227,8 +272,7 @@ def install_scoped_attachment_parser(
                     raise HTTPException(
                         503, "Attachment parsing unavailable"
                     ) from None
-                await authority.verify(
-                    "finish",
+                await authority.finish(
                     attachment,
                     request_id=request_id,
                     deadline_ms=deadline_ms,
