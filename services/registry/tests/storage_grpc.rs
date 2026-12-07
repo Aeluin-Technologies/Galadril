@@ -363,7 +363,7 @@ async fn run_registry(
 
 const PEOPLE_SOURCE: &str = r#"ontology people version "1.0.0" {
         entity Person { field name: String; }
-        struct MetadataOnly { field name: String; }
+        struct MetadataOnly {}
         access MetadataOnly {
             resource: "gol_resource";
             permission read_access { relation: "read"; cedar: "Gol::Action::\"read\""; }
