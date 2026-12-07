@@ -561,6 +561,19 @@ services:
     extends:
       service: vision
 
+  vision-postgres-admin:
+    image: local/galadril-vision-postgres-admin:e2e
+    pull_policy: never
+    command: ["--config", "/e2e/connectors.yaml"]
+    volumes:
+      - type: volume
+        source: e2e-application
+        target: /e2e
+        read_only: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   vision-authz-relay:
     image: local/galadril-vision-authz-relay:e2e
     pull_policy: never

@@ -7,6 +7,7 @@ import os
 from structlog.stdlib import get_logger
 
 from galadril_vision.common.config import VisionConfig
+from galadril_vision.connectors.postgres.admin import provision_database
 from galadril_vision.connectors.postgres.client import PostgresClient
 from galadril_vision.telemetry.logging import configure_logging
 from galadril_vision.telemetry.tracing import configure_telemetry
@@ -20,20 +21,7 @@ async def prepare_database(config: VisionConfig) -> None:
     Preserve the provisioning failure or cancellation if releasing the
     temporary client also fails.
     """
-    client = PostgresClient(config.postgres)
-    try:
-        await client.connect(initialize_database_infrastructure=True)
-    except BaseException:
-        try:
-            await client.close()
-        except Exception as error:
-            logger.warning(
-                "vision_database_startup_cleanup_failed",
-                error_type=type(error).__name__,
-            )
-        raise
-    else:
-        await client.close()
+    await provision_database(PostgresClient(config.postgres))
 
 
 def configure_runtime(

@@ -4,18 +4,20 @@ load("@rules_oci//oci:defs.bzl", "oci_load")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES")
 
-def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False, vision = False, tags = [], extra_images = [], environment = {}):
+def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False, vision = False, tags = [], extra_images = [], environment = {}, vision_database = False):
     """Declares only the images the scenario can start."""
     images = ["gateway", "registry", "studio"]
     if intake:
         images.append("intake")
     if vision:
         images.append("vision")
+    if vision_database:
+        images.append("vision_postgres_admin")
     if scribe:
         images += ["scribe", "mcp", "chat_model"]
     images += extra_images
 
-    streaming = intake or vision
+    streaming = intake or vision or vision_database
     streaming_data = [
         "//schemas:avro_schema",
         "//tests/e2e/fixtures:e2e_inference_model.py",
@@ -47,6 +49,16 @@ def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False
 
 def vision_cpu_e2e_tests():
     """Run the same CPU scenario in independently isolated test actions."""
+    oci_load(
+        name = "load_vision_postgres_admin",
+        image = select({
+            "@platforms//cpu:arm64": "//platform/vision/src/galadril_vision/connectors/postgres:database_admin_arm64",
+            "@platforms//cpu:x86_64": "//platform/vision/src/galadril_vision/connectors/postgres:database_admin_amd64",
+            "//conditions:default": "//platform/vision/src/galadril_vision/connectors/postgres:database_admin_amd64",
+        }),
+        repo_tags = ["local/galadril-vision-postgres-admin:e2e"],
+    )
+
     for profile in ["ingress", "local", "ray_cpu", "local_fixture", "ray_cpu_fixture"]:
         oci_load(
             name = "load_vision_native_" + profile,
@@ -81,7 +93,8 @@ def vision_cpu_e2e_tests():
                 name = prefix + mode.replace("-", "_"),
                 src = "test_vision_cpu_lifecycle.py",
                 intake = True,
-                vision = True,
+                vision = mode == "python",
+                vision_database = mode != "python",
                 extra_images = extras,
                 data = ["//platform/vision/rust:sql/ray_runtime_journal.sql"] if mode == "rust-ray-managed" else [],
                 environment = dict(environment, GALADRIL_E2E_VISION_CPU_MODE = mode),
@@ -120,7 +133,8 @@ def vision_kafka_smoke_tests():
         pipeline_e2e_test(
             name = "vision_kafka_smoke_" + mode.replace("-", "_"),
             src = "test_vision_kafka_smoke.py",
-            vision = True,
+            vision = mode == "python",
+            vision_database = mode != "python",
             extra_images = extras,
             data = ["//tests/e2e/fixtures:vision_kafka_siglip2.py"] + (
                 ["//platform/vision/rust:sql/ray_runtime_journal.sql"] if mode == "rust-ray-managed" else []

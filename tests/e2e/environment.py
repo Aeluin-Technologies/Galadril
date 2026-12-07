@@ -648,7 +648,8 @@ class ComposeEnvironment:
             ),
             input_bytes=configuration_archive(
                 streaming=any(
-                    service in self._images for service in ("vision", "intake")
+                    service in self._images
+                    for service in ("vision", "vision_postgres_admin", "intake")
                 )
             ),
         )
@@ -818,6 +819,19 @@ class ComposeEnvironment:
 
         Returns the monotonic startup instant after configuration setup.
         """
+        if settings.native is not None:
+            if "vision_postgres_admin" not in self._images:
+                raise AssertionError(
+                    "Vision PostgreSQL admin must be declared in Bazel"
+                )
+            provision = ("vision-postgres-admin",)
+        else:
+            provision = (
+                "vision",
+                "--bootstrap-config",
+                "/e2e/connectors.yaml",
+                "--prepare-database-only",
+            )
         await _run(
             (
                 *self._command,
@@ -825,10 +839,7 @@ class ComposeEnvironment:
                 "--rm",
                 "--no-deps",
                 "--no-TTY",
-                "vision",
-                "--bootstrap-config",
-                "/e2e/connectors.yaml",
-                "--prepare-database-only",
+                *provision,
             ),
             environment=self._environment,
         )
