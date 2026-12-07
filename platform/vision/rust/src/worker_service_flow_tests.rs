@@ -20,6 +20,7 @@ mod kafka;
 const RESTORED_ADMISSION: &str = "fedcba9876543210fedcba9876543210";
 const CHECKPOINT: &str = "signed-checkpoint";
 const TEST_ADMISSION: &str = "0123456789abcdef0123456789abcdef";
+const RESTARTED_ADMISSION: &str = "abababababababababababababababab";
 type TestError = Box<dyn Error + Send + Sync>;
 
 #[derive(Default)]
@@ -45,6 +46,7 @@ struct Fixture {
     reject_lookup: AtomicBool,
     reject_scheduled: AtomicBool,
     lose_issue: AtomicBool,
+    gateway_restarted: AtomicBool,
     identity_busy: AtomicBool,
     hold_queued_execution: AtomicBool,
     runtime_queued: AtomicBool,
@@ -126,10 +128,17 @@ impl Fixture {
             } else {
                 state.calls.push("resume");
             }
-            return Ok(json!({"admission": TEST_ADMISSION}));
+            let admission = if self.gateway_restarted.load(Ordering::Relaxed) {
+                RESTARTED_ADMISSION
+            } else {
+                TEST_ADMISSION
+            };
+            return Ok(json!({"admission": admission}));
         }
         let active = if state.calls.contains(&"restore") {
             RESTORED_ADMISSION
+        } else if self.gateway_restarted.load(Ordering::Relaxed) {
+            RESTARTED_ADMISSION
         } else {
             TEST_ADMISSION
         };
@@ -210,8 +219,17 @@ impl ExecutionLedger for &Fixture {
         wire: &ResultWire,
         admission: &str,
     ) -> Result<(), LedgerError> {
-        self.state()?.prepared =
-            Some((admission.to_owned(), wire.as_str().to_owned()));
+        let mut state = self.state()?;
+        if let Some((original_admission, original_wire)) = &state.prepared {
+            if original_admission != admission ||
+                original_wire != wire.as_str()
+            {
+                return Err(LedgerError::ScopeConflict);
+            }
+        } else {
+            state.prepared =
+                Some((admission.to_owned(), wire.as_str().to_owned()));
+        }
         Ok(())
     }
 
@@ -220,12 +238,14 @@ impl ExecutionLedger for &Fixture {
         _: &ExecutionLease,
         admission: &str,
     ) -> Result<Option<ResultWire>, LedgerError> {
-        self.state()?
-            .prepared
-            .as_ref()
-            .filter(|(stored, _)| stored == admission)
-            .map(|(_, wire)| ResultWire::from_stored(wire.clone()))
-            .transpose()
+        let state = self.state()?;
+        let Some((stored, wire)) = &state.prepared else {
+            return Ok(None);
+        };
+        if stored != admission {
+            return Err(LedgerError::ScopeConflict);
+        }
+        Ok(Some(ResultWire::from_stored(wire.clone())?))
     }
 
     async fn claim(
@@ -626,6 +646,58 @@ async fn lost_checkpoint_reply_resumes_exact_candidate_before_release()
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn restarted_gateway_cannot_replace_a_prepared_native_result()
+-> Result<(), TestError> {
+    let fixture = Fixture::default();
+    fixture.lose_issue.store(true, Ordering::Relaxed);
+    with_test_gateway(&fixture, |gate| async {
+        let source = command().map_err(|error| io::Error::other(error.to_string()))?;
+        let definition = json!({
+            "sources":[{"id":"mail","topic":"raw","schema_path":"record.avsc"}],
+            "pipeline":[{"step":"forward","type":"forward","input_from":["mail"],
+                "params":{"gol_transfer_symbol_key":"mail::Document"}}]
+        });
+        let publication = Publication::from_runtime_definition(
+            source.identity().clone(), &serde_json::to_vec(&definition)?,
+        )?;
+        let binding = NativeBinding::compile(&publication, "forward")?;
+        let catalogue = PublicationCatalog::new([publication])?;
+        let mut wire = serde_json::to_value(source)?;
+        let envelope = wire.as_object_mut().ok_or("command envelope is missing")?;
+        envelope.insert("step".to_owned(), json!("forward"));
+        envelope.insert("step_type".to_owned(), json!("forward"));
+        envelope.insert("resource_class".to_owned(), json!("cpu"));
+        let original = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+
+        let service = WorkerService::new(&fixture, &fixture, &fixture, gate,
+            LeaseDuration::new(Duration::from_secs(30))?,
+            Duration::from_secs(5))?;
+        let first = service.handle(&catalogue, ResourceClass::Cpu, original, &binding).await;
+        assert!(matches!(first, Err(WorkerServiceError::Authorization(GolError::Unavailable))));
+        let prepared = fixture.state()?.prepared.clone().ok_or("candidate was not staged")?;
+        fixture.gateway_restarted.store(true, Ordering::Relaxed);
+
+        let unchanged = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+        let payload = wire.get_mut("payload").and_then(Value::as_object_mut).ok_or("payload required")?;
+        payload.insert("data".to_owned(), json!(["different input"]));
+        let changed = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+        assert_eq!(changed.event_id(), unchanged.event_id());
+        assert_eq!(changed.lineage(), unchanged.lineage());
+
+        for command in [unchanged, changed] {
+            let restarted = service.handle(&catalogue, ResourceClass::Cpu, command, &binding).await;
+            assert!(matches!(restarted, Err(WorkerServiceError::Ledger(LedgerError::ScopeConflict))));
+        }
+        let state = fixture.state()?;
+        assert_eq!(state.prepared.as_ref(), Some(&prepared));
+        assert!(state.completed.is_none());
+        assert_eq!(state.calls.iter().filter(|&&call| call == "issue").count(), 1);
+        assert_eq!(state.published, [WorkerDestination::Lineage]);
+        Ok(())
+    }).await
 }
 
 #[tokio::test]

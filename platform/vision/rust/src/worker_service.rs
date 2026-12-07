@@ -882,6 +882,10 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         work: Work<'_>,
         command: CheckpointCommand<'_>,
     ) -> Result<DeliveryOutcome, WorkerServiceError> {
+        // A handoff proves the command ID and source scope. It carries no
+        // hash of the broker payload. A staged candidate can already have a
+        // signed checkpoint whose reply was lost, so even native work must
+        // keep the exact candidate and its issuing admission.
         if let Some(wire) = self
             .ledger
             .prepared_completion(&lease, delivery.gol.admission())
