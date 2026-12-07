@@ -10,7 +10,8 @@ use galadril_vision::ledger::{
     ResultWire,
 };
 use galadril_vision::ledger_postgres::{
-    EXECUTION_SCHEMA_SQL, PostgresExecutionLedger,
+    EXECUTION_SCHEMA_SQL, IDENTITY_OWNERSHIP_SCHEMA_SQL,
+    PostgresExecutionLedger,
 };
 use galadril_vision::publication::PublicationId;
 use serde_json::{Map, Value, json};
@@ -46,6 +47,9 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
         .execute(&migration)
         .await?;
     sqlx::raw_sql(EXECUTION_SCHEMA_SQL)
+        .execute(&migration)
+        .await?;
+    sqlx::raw_sql(IDENTITY_OWNERSHIP_SCHEMA_SQL)
         .execute(&migration)
         .await?;
     let lease_duration = LeaseDuration::new(Duration::from_secs(60))?;
@@ -183,6 +187,7 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
     verify_numeric_wire_recovery(&admin, &restarted).await?;
     verify_completed_lookup(&restarted).await?;
     verify_prepared_completion(&admin, &restarted).await?;
+    verify_identity_crash_recovery(&admin, &restarted).await?;
     Ok(())
 }
 
@@ -422,6 +427,80 @@ async fn verify_sink_crash_recovery(
             .await,
         Err(LedgerError::SinkEffectCommitted)
     ));
+    Ok(())
+}
+
+async fn verify_identity_crash_recovery(
+    admin: &PgPool,
+    ledger: &PostgresExecutionLedger,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let source = Map::from_iter([("data".to_owned(), json!([1.0, 0.0]))]);
+    let command = command_for("identity", 0)?
+        .with_sink_scope("identity-admission", &source)?;
+    let Claim::Acquired(first) = ledger.claim(&command).await? else {
+        return Err("identity requires a fresh lease".into());
+    };
+    assert!(ledger.identity_output(&first).await?.is_none());
+
+    let mut owned = ledger.effect_transaction(&first).await?;
+    let entered: bool = sqlx::query_scalar(
+        "SELECT public.vision_enter_identity_work(
+             idempotency_key, lease_token, tenant_id, publication_revision,
+             attempt, sink_admission_sha256
+         )
+         FROM public.pipeline_executions
+         WHERE idempotency_key = $1 AND tenant_id = $2",
+    )
+    .bind(command.idempotency_key())
+    .bind(command.publication().tenant_id())
+    .fetch_one(&mut *owned)
+    .await?;
+    assert!(entered);
+
+    let wire = r#"{"data":[{"resolution_probability":0.000099999999999}],"record":{}}"#;
+    let committed: bool = sqlx::query_scalar(
+        "SELECT public.vision_finish_identity_work(
+             idempotency_key, lease_token, tenant_id, publication_revision,
+             attempt, sink_admission_sha256, $3
+         )
+         FROM public.pipeline_executions
+         WHERE idempotency_key = $1 AND tenant_id = $2",
+    )
+    .bind(command.idempotency_key())
+    .bind(command.publication().tenant_id())
+    .bind(wire)
+    .fetch_one(&mut *owned)
+    .await?;
+    assert!(committed);
+    owned.commit().await?;
+
+    sqlx::query(
+        "UPDATE public.pipeline_executions
+         SET lease_expires_at = pg_catalog.clock_timestamp() - INTERVAL '1 second'
+         WHERE tenant_id = 'identity' AND idempotency_key = $1",
+    )
+    .bind(command.idempotency_key())
+    .execute(admin)
+    .await?;
+    assert!(matches!(
+        ledger.identity_output(&first).await,
+        Err(LedgerError::LeaseLost)
+    ));
+    let different_admission = command_for("identity", 0)?
+        .with_sink_scope("different-admission", &source)?;
+    assert!(matches!(
+        ledger.claim(&different_admission).await,
+        Err(LedgerError::ScopeConflict)
+    ));
+    let Claim::Acquired(recovered) = ledger.claim(&command).await? else {
+        return Err("a worker crash must preserve the identity output".into());
+    };
+    assert!(recovered.sink_effect_was_committed());
+    assert_eq!(
+        ledger.identity_output(&recovered).await?.map(Value::Object),
+        Some(serde_json::from_str(wire)?)
+    );
+
     Ok(())
 }
 

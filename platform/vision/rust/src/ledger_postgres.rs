@@ -7,6 +7,8 @@ use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::identity_ownership;
+pub use crate::identity_ownership::IDENTITY_OWNERSHIP_SCHEMA_SQL;
 use crate::ledger::{
     Claim, CompletedResult, ExecutionCommand, ExecutionDiagnostic,
     ExecutionLease, ExecutionLedger, FailureDisposition, LeaseDuration,
@@ -404,6 +406,21 @@ impl ExecutionLedger for PostgresExecutionLedger {
             None => Ok(None),
             Some(_) => Err(LedgerError::InvalidState),
         }
+    }
+
+    async fn identity_output(
+        &self,
+        lease: &ExecutionLease,
+    ) -> Result<Option<Map<String, Value>>, LedgerError> {
+        let mut transaction = self.effect_transaction(lease).await?;
+        let output = identity_ownership::recover_result(
+            &mut transaction,
+            lease.command(),
+        )
+        .await?;
+        transaction.commit().await?;
+
+        Ok(output)
     }
 
     async fn stage_completion(

@@ -555,6 +555,20 @@ pub trait ExecutionLedger: Send + Sync {
         lease: &ExecutionLease,
     ) -> impl Future<Output = Result<Option<Map<String, Value>>, LedgerError>> + Send;
 
+    /// Reads the exact identity result committed with its tenant catalogue.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a missing active fence, a scope conflict, or a marker without
+    /// its journaled result.
+    fn identity_output(
+        &self,
+        _lease: &ExecutionLease,
+    ) -> impl Future<Output = Result<Option<Map<String, Value>>, LedgerError>> + Send
+    {
+        async { Err(LedgerError::InvalidState) }
+    }
+
     /// Persists an exact result before invoking Gateway's checkpoint issuer.
     ///
     /// # Errors

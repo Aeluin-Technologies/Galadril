@@ -11,6 +11,7 @@ rust_library(
     compile_data = [
         "sql/ray_runtime_journal.sql",
         "//platform/vision/src/galadril_vision/connectors/postgres:sql/005_execution_lease_fence.sql",
+        "//platform/vision/src/galadril_vision/connectors/postgres:sql/007_identity_runtime_fence.sql",
     ],
     crate_name = "galadril_vision",
     proc_macro_deps = all_crate_deps(proc_macro = True),

@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod identity_ownership;
+
 pub mod gol;
 pub mod ledger;
 pub mod ledger_postgres;
