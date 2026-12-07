@@ -1933,7 +1933,7 @@ async fn resolver_entry_requires_exact_attestation_before_ledger_access()
                 "step":"lookup", "type":"algorithm", "input_from":["mail"],
                 "capability_id":"fixture.algorithm.lookup", "capability_version":"1.0.0",
                 "capability_binding":{"artifact_sha256":artifact,"projection_version":1,
-                    "input_path":"record.query","output_key":"lookup"},
+                    "input_path":"record.raw_payload.query","output_key":"lookup"},
                 "resource_resolver": {
                     "capability_id":"fixture.resource.search", "capability_version":"1.0.0"
                 },
@@ -1969,7 +1969,7 @@ async fn resolver_entry_requires_exact_attestation_before_ledger_access()
             "pipeline":identity.execution_identity(), "step":"lookup",
             "step_type":"algorithm", "resource_class":"cpu",
             "lineage":"server-proof", "attributes":{"source_id":"mail"},
-            "payload":{"record":{"storage_path":"s3://lake/tenant/raw/file","tenant_id":"tenant","query":"expected"}}
+            "payload":{"record":{"storage_path":"s3://lake/tenant/raw/file","tenant_id":"tenant","raw_payload":{"query":"expected"}}}
         });
         let decode = |value: &Value| -> Result<_, TestError> {
             Ok(PipelineCommand::decode(&serde_json::to_vec(value)?)?)
@@ -1997,7 +1997,7 @@ async fn resolver_entry_requires_exact_attestation_before_ledger_access()
 
         let mut tampered = wire;
         let record = tampered
-            .pointer_mut("/payload/record")
+            .pointer_mut("/payload/record/raw_payload")
             .and_then(Value::as_object_mut)
             .ok_or("Missing fixture payload")?;
         record.insert("query".to_owned(), json!("altered"));
