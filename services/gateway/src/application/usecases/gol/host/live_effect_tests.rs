@@ -180,6 +180,11 @@ async fn publish(
     } else {
         source
     };
+    let expected_head = if previous.is_some() {
+        Some(registry.tenant(TENANT).await?.head_revision_id)
+    } else {
+        None
+    };
     let source = registry
         .save_gol_ontology(SaveGolOntology {
             tenant_id: TENANT,
@@ -190,8 +195,7 @@ async fn publish(
                 text: source,
             }],
             author: USER,
-            expected_revision: previous
-                .map(|publication| publication.source_revision.as_str()),
+            expected_revision: expected_head.as_deref(),
             origin: None,
         })
         .await?;
@@ -511,7 +515,9 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
     let backend = service.backend()?;
     let generation = publication.generation.clone();
     let archive = backend.open(TENANT, PACKAGE, Some(&generation)).await?;
-    let replacement = publish(&registry, Some(&publication), PACKAGE).await?;
+    let replacement = publish(&registry, Some(&publication), PACKAGE)
+        .await
+        .context("Publish replacement from current fixture tenant head")?;
     let current = backend.open(TENANT, PACKAGE, None).await?;
     assert_eq!(current.generation().to_string(), replacement.generation);
     assert_ne!(archive.generation(), current.generation());
@@ -615,9 +621,16 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
             "effects": [{"operation":"transfer","target": target,"destination":"kafka","purpose":"pipeline_dispatch"}]
         }))
     };
+    let EffectRequest::Begin(request) = begin()? else {
+        anyhow::bail!("Missing fixture Begin request");
+    };
+    let mut phase = "fixture";
     let accepted = service
-        .runtime_effect(begin()?, EffectAuthority::Worker)
-        .await?;
+        .begin_effects(request, &mut phase)
+        .await
+        .with_context(|| {
+            format!("Initial permitted Begin stopped at {phase}")
+        })?;
     let completion =
         accepted.permit.context("Missing live transfer permit")?;
     let revoked = authority_service
