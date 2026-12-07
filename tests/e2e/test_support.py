@@ -1849,6 +1849,7 @@ def test_cpu_timeout_reports_scoped_kafka_offsets() -> None:
             return (0, 3) if partition.topic == "e2e.raw" else (0, 2)
 
     assert e2e_clients.cpu_topic_offsets(Probe()) == {
+        "s3-notification": (0, 2),
         "e2e.raw": (0, 3),
         "pipeline.commands.gpu.v1": (0, 2),
         "pipeline.results.v1": None,

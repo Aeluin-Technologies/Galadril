@@ -1241,6 +1241,7 @@ def cpu_topic_offsets(
     """Returns Kafka end-to-end fixture offsets without reading record contents."""
     offsets: dict[str, tuple[int, int] | None] = {}
     for topic in (
+        "s3-notification",
         "e2e.raw",
         "pipeline.commands.gpu.v1",
         "pipeline.results.v1",
@@ -1264,6 +1265,7 @@ def _consume_cpu_result(
             "group.id": f"galadril-e2e-cpu-output-{uuid4()}",
             "enable.auto.commit": False,
             "enable.auto.offset.store": False,
+            "allow.auto.create.topics": False,
         }
     )
     deadline = time.monotonic() + 120.0
