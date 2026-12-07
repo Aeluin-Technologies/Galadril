@@ -29,7 +29,15 @@ Build the appropriate image index from the locked Bazel configuration.
 | --- | --- |
 | `//platform/vision/rust:ingress_images` | Native Vision ingress on the pinned C/C++ runtime base. |
 | `//platform/vision/rust:local_images` | Native Vision and the Ray-free `local_worker` launcher on the pinned Python base. This launcher currently serves CPU profiles. |
+| `//platform/vision/rust:ray_cpu_images` | Native Vision and the Ray launcher with the Local CPU text and embedding model bundle. Use for comparable CPU qualification. |
 | `//platform/vision/rust:ray_images` | Native Vision and the scientific `worker` launcher for Ray Managed and Distributed. |
+
+The CPU images keep Eru, GLM OCR, GOT OCR and the embedding sources. They
+use the existing Linux CPU Torch and Torchvision locks and reuse the exact
+GLiNER wheel with its remaining locked dependencies. The configured
+`{local_cpu,ray_cpu}_dependencies_{amd64,arm64}_test` gates require the
+CPU Torch wheel and reject stock Torch and CUDA packages. Use the full
+Ray image for the other scientific model families and GPU execution.
 
 Each image starts `/usr/local/bin/worker` as UID and GID 1000 and passes
 `/etc/galadril/vision.json` as its sole argument. Mount the JSON read-only.
@@ -64,7 +72,7 @@ image and provide the files expected by its role.
 | --- | --- |
 | Ingress | Start from `ingress.example.json` with the native ingress image. |
 | Local | Start from `worker-local.example.json` with the Local image. |
-| Ray Managed | Apply `worker-managed.patch.json` to the Local JSON and select the Ray image. The launcher owns the Ray head for this controller session. |
+| Ray Managed | Apply `worker-managed.patch.json` to the Local JSON and select the Ray CPU image for CPU qualification. The launcher owns the Ray head for this controller session. |
 | External Ray | Apply `worker-external.patch.json` and select the Ray image. The controller disconnects from the external head at shutdown. |
 | KubeRay | Use the External Ray controller settings together with the separate `ray-cluster.yaml` and network overlay. The cluster controller owns the head and the autoscaler owns worker Pod counts. |
 
@@ -184,10 +192,10 @@ configuration. The CPU template also passed validation against the KubeRay
 These commands validate configuration without starting a cluster. The
 previous combined OCI invocation exhausted the BuildBuddy command runner's
 disk while fetching the Linux arm64 Torch and CUDA closure. Build
-`ingress_amd64`, `local_amd64` and `ray_amd64` separately from their arm64
+`ingress_amd64`, `local_amd64`, `ray_cpu_amd64` and `ray_amd64` separately from their arm64
 counterparts to attribute failures and avoid fetching both dependency sets
 into one worker. On a host with a local container engine, the explicit
-`{ingress,local,ray}_load` targets load only the matching architecture.
+`{ingress,local,ray_cpu,ray}_load` targets load only the matching architecture.
 
 ```sh
 kubectl kustomize infrastructure/kubernetes-overlays/vision-ray

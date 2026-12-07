@@ -1,7 +1,7 @@
 # gazelle:python_root
 load("@aspect_rules_py//py:defs.bzl", "py_binary")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
-load(":cpu_dependencies.bzl", "linux_amd64_local_cpu_test", "linux_arm64_local_cpu_test")
+load(":cpu_dependencies.bzl", "scientific_cpu_dependencies_tests")
 
 py_library(
     name = "worker_lib",
@@ -31,27 +31,33 @@ py_library(
     ],
 )
 
+_CPU_MODEL_DEPS = [
+    ":worker_lib",
+    "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:embedding",  # keep: model discovery
+    "//machine-learning/galadril-inference/src/galadril_inference/models/text:text_cpu",  # keep: model discovery
+]
+
 py_binary(
     name = "local_worker",
     srcs = ["galadril_scientific_worker/local_cli.py"],
     main = "galadril_scientific_worker/local_cli.py",
     visibility = ["//visibility:public"],
-    deps = [
-        ":worker_lib",
-        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:embedding",  # keep: model discovery
-        "//machine-learning/galadril-inference/src/galadril_inference/models/text:text_cpu",  # keep: model discovery
+    deps = _CPU_MODEL_DEPS,
+)
+
+py_binary(
+    name = "ray_cpu_worker",
+    srcs = ["galadril_scientific_worker/__main__.py"],
+    main = "galadril_scientific_worker/__main__.py",
+    visibility = ["//visibility:public"],
+    deps = _CPU_MODEL_DEPS + [
+        "//platform/vision/execution_adapter/galadril_execution_adapter:ray_backend",
     ],
 )
 
-linux_amd64_local_cpu_test(
-    name = "local_cpu_dependencies_amd64_test",
-    target_under_test = ":local_worker",
-)
+scientific_cpu_dependencies_tests(name = "local_cpu", worker = ":local_worker")
 
-linux_arm64_local_cpu_test(
-    name = "local_cpu_dependencies_arm64_test",
-    target_under_test = ":local_worker",
-)
+scientific_cpu_dependencies_tests(name = "ray_cpu", worker = ":ray_cpu_worker")
 
 py_binary(
     name = "worker",

@@ -19,6 +19,7 @@ def vision_images():
         ("ingress", None),
         ("local", "//platform/vision/scientific_worker:local_worker"),
         ("ray", "//platform/vision/scientific_worker:worker"),
+        ("ray_cpu", "//platform/vision/scientific_worker:ray_cpu_worker"),
     ]:
         layers = [":native_image_layer"]
         if child != None:

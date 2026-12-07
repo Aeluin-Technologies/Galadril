@@ -1,4 +1,4 @@
-"""Guards the configured Local scientific worker's Linux dependencies."""
+"""Guards the configured CPU scientific workers' Linux dependencies."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 
@@ -50,30 +50,52 @@ _dependencies = aspect(
     attr_aspects = _RUNTIME_EDGES,
 )
 
-def _local_cpu_impl(ctx):
+def _cpu_dependencies_test_impl(ctx):
     env = analysistest.begin(ctx)
     dependencies = analysistest.target_under_test(env)[_ScientificDependencies]
     asserts.equals(
         env,
         [],
         dependencies.accelerators.to_list(),
-        "Local scientific workers must exclude CUDA libraries",
+        "CPU scientific workers must exclude CUDA libraries",
     )
     asserts.true(
         env,
         bool(dependencies.cpu_torch.to_list()),
-        "Local scientific workers must include the locked CPU Torch wheel",
+        "CPU scientific workers must include the locked CPU Torch wheel",
     )
     return analysistest.end(env)
 
-linux_amd64_local_cpu_test = analysistest.make(
-    _local_cpu_impl,
-    config_settings = {"//command_line_option:platforms": str(Label("//:linux_amd64"))},
+_EXECUTION_PLATFORMS = [
+    str(Label("//build:rbe_network_linux_x86_64")),
+    str(Label("//build:rbe_network_linux_arm64")),
+]
+
+_linux_amd64_cpu_test = analysistest.make(
+    _cpu_dependencies_test_impl,
+    config_settings = {
+        "//command_line_option:extra_execution_platforms": _EXECUTION_PLATFORMS,
+        "//command_line_option:platforms": str(Label("//:linux_amd64")),
+    },
     extra_target_under_test_aspects = [_dependencies],
 )
 
-linux_arm64_local_cpu_test = analysistest.make(
-    _local_cpu_impl,
-    config_settings = {"//command_line_option:platforms": str(Label("//:linux_arm64"))},
+_linux_arm64_cpu_test = analysistest.make(
+    _cpu_dependencies_test_impl,
+    config_settings = {
+        "//command_line_option:extra_execution_platforms": _EXECUTION_PLATFORMS,
+        "//command_line_option:platforms": str(Label("//:linux_arm64")),
+    },
     extra_target_under_test_aspects = [_dependencies],
 )
+
+def scientific_cpu_dependencies_tests(name, worker):
+    """Creates closure tests for both supported Linux architectures."""
+    _linux_amd64_cpu_test(
+        name = name + "_dependencies_amd64_test",
+        target_under_test = worker,
+    )
+    _linux_arm64_cpu_test(
+        name = name + "_dependencies_arm64_test",
+        target_under_test = worker,
+    )
