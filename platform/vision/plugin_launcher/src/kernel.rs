@@ -168,10 +168,10 @@ pub(super) fn replace_child(
     fcntl(
         &executable,
         FcntlArg::F_ADD_SEALS(
-            SealFlag::F_SEAL_WRITE
-                | SealFlag::F_SEAL_GROW
-                | SealFlag::F_SEAL_SHRINK
-                | SealFlag::F_SEAL_SEAL,
+            SealFlag::F_SEAL_WRITE |
+                SealFlag::F_SEAL_GROW |
+                SealFlag::F_SEAL_SHRINK |
+                SealFlag::F_SEAL_SEAL,
         ),
     )?;
 
@@ -179,8 +179,8 @@ pub(super) fn replace_child(
 
     let mut threads = read_dir("/proc/self/task")?;
     ensure!(
-        threads.next().transpose()?.is_some()
-            && threads.next().transpose()?.is_none(),
+        threads.next().transpose()?.is_some() &&
+            threads.next().transpose()?.is_none(),
         "Plugin launcher must be single-threaded"
     );
     drop(threads);

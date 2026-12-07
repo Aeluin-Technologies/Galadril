@@ -37,8 +37,8 @@ struct Manifest {
 }
 
 fn validated_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
+    value.len() == 64 &&
+        value
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -52,18 +52,18 @@ fn verified_blob(
     let blob = File::from(openat(
         dir,
         digest,
-        OFlag::O_RDONLY
-            | OFlag::O_NOFOLLOW
-            | OFlag::O_CLOEXEC
-            | OFlag::O_NONBLOCK,
+        OFlag::O_RDONLY |
+            OFlag::O_NOFOLLOW |
+            OFlag::O_CLOEXEC |
+            OFlag::O_NONBLOCK,
         Mode::empty(),
     )?);
     ensure!(blob.metadata()?.is_file(), "Blob must be a regular file");
     let mut bytes = Vec::new();
     blob.take(max_bytes + 1).read_to_end(&mut bytes)?;
     ensure!(
-        u64::try_from(bytes.len())? <= max_bytes
-            && format!("{:x}", Sha256::digest(&bytes)) == digest,
+        u64::try_from(bytes.len())? <= max_bytes &&
+            format!("{:x}", Sha256::digest(&bytes)) == digest,
         "Artifact digest or size mismatch"
     );
     Ok(bytes)
@@ -76,8 +76,8 @@ fn descriptor_bytes(
     limit: u64,
 ) -> Result<Vec<u8>> {
     ensure!(
-        descriptor.media_type == expected_media_type
-            && descriptor.size <= limit,
+        descriptor.media_type == expected_media_type &&
+            descriptor.size <= limit,
         "Unsupported artifact descriptor"
     );
     let digest = descriptor
@@ -103,16 +103,17 @@ fn bytes_at<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N]> {
 }
 
 fn verify_elf(data: &[u8]) -> Result<()> {
-    // An interpreter would let the kernel load executable bytes outside the sealed blob.
+    // An interpreter would let the kernel load executable bytes outside the
+    // sealed blob.
     let machine = match std::env::consts::ARCH {
         "x86_64" => 62,
         "aarch64" => 183,
         _ => anyhow::bail!("Unsupported plugin architecture"),
     };
     ensure!(
-        data.starts_with(b"\x7fELF\x02\x01\x01")
-            && matches!(u16::from_le_bytes(bytes_at(data, 16)?), 2 | 3)
-            && u16::from_le_bytes(bytes_at(data, 18)?) == machine,
+        data.starts_with(b"\x7fELF\x02\x01\x01") &&
+            matches!(u16::from_le_bytes(bytes_at(data, 16)?), 2 | 3) &&
+            u16::from_le_bytes(bytes_at(data, 18)?) == machine,
         "Expected native ELF64 executable"
     );
     let table = usize::try_from(u64::from_le_bytes(bytes_at(data, 32)?))?;
@@ -142,19 +143,19 @@ pub(super) fn verified_executable(
     digest: &str,
 ) -> Result<Vec<u8>> {
     ensure!(layout.is_absolute(), "Artifact layout must be absolute");
-    let flags = OFlag::O_RDONLY
-        | OFlag::O_NOFOLLOW
-        | OFlag::O_DIRECTORY
-        | OFlag::O_CLOEXEC;
+    let flags = OFlag::O_RDONLY |
+        OFlag::O_NOFOLLOW |
+        OFlag::O_DIRECTORY |
+        OFlag::O_CLOEXEC;
     let layout = open(layout, flags, Mode::empty())?;
     let blobs = openat(&layout, "blobs", flags, Mode::empty())?;
     let dir = openat(&blobs, "sha256", flags, Mode::empty())?;
     let bytes = verified_blob(&dir, digest, MAX_MANIFEST)?;
     let manifest: Manifest = serde_json::from_slice(&bytes)?;
     ensure!(
-        manifest.schema_version == 2
-            && manifest.media_type == MANIFEST
-            && manifest.artifact_type == ARTIFACT,
+        manifest.schema_version == 2 &&
+            manifest.media_type == MANIFEST &&
+            manifest.artifact_type == ARTIFACT,
         "Unsupported OCI artifact type"
     );
     ensure!(
