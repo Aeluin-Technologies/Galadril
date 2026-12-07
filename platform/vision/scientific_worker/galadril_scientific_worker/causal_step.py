@@ -4,11 +4,6 @@ from __future__ import annotations
 
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
-from galadril_vision.causal.runner import (
-    AmarthCausalRunner,
-    CausalJobError,
-    build_slice_spec_from_step_params,
-)
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.connectors.postgres.client import PostgresClient
 from galadril_vision.connectors.postgres.fence import ExecutionFence
@@ -34,6 +29,12 @@ class CausalStep:
         execution_fence: ExecutionFence,
     ) -> dict[str, JsonValue]:
         """Run the immutable occurrence and preserve its admitted source."""
+        from galadril_vision.causal.runner import (
+            AmarthCausalRunner,
+            CausalJobError,
+            build_slice_spec_from_step_params,
+        )
+
         record = command.payload.get("record")
         if not isinstance(record, dict):
             raise CausalJobError(
