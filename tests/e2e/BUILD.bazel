@@ -675,8 +675,11 @@ py_test(
     name = "vision_cpu_load_test",
     srcs = ["test_vision_cpu_load.py"],
     legacy_create_init = False,
+    data = ["//tests/e2e/fixtures:retail_local_load.csv"],
     main = "test_vision_cpu_load.py",
     deps = [
+        ":empirical_data_support",
+        ":vision_command_load",
         ":vision_cpu_load",
         "//platform/pipeline/src/galadril_pipeline",
         "@pip//pytest",
@@ -740,6 +743,34 @@ py_library(
         ":vision_kafka_input",
         "@pip//aioboto3",  # keep
         "@rules_python//python/runfiles",  # keep
+    ],
+)
+
+py_library(
+    name = "vision_command_load",
+    testonly = True,
+    srcs = ["vision_command_load.py"],
+    imports = ["."],
+    deps = ["//platform/pipeline/src/galadril_pipeline"],
+)
+
+py_library(
+    name = "vision_kafka_load",
+    testonly = True,
+    srcs = ["vision_kafka_load.py"],
+    imports = ["."],
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":empirical_data_support",
+        ":gateway_scenario",
+        ":vision_command_load",
+        ":vision_cpu_fixture",
+        ":vision_cpu_load",
+        ":vision_kafka_input",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//psycopg",
+        "@pip//pydantic",
     ],
 )
 

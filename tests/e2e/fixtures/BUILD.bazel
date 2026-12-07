@@ -27,6 +27,7 @@ py_test(
 exports_files([
     "e2e_inference_model.py",
     "hotpotqa.json",
+    "retail_local_load.csv",
     "retrieval_official.json",
     "vision_kafka_siglip2.py",
     "vision_sitecustomize.py",

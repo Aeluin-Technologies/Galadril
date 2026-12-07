@@ -28,7 +28,7 @@ from clients import (
     read_pipeline_state,
     vision_runtime_ready,
 )
-from empirical_data import load_retail_rows
+from empirical_data import load_retail_load_cohort, load_retail_rows
 from environment import runfile
 from galadril_pipeline.config import StepType
 from galadril_pipeline.events import EventStatus, Failure, StepResult
@@ -50,6 +50,7 @@ from vision_kafka_input import (
     kafka_pipeline_fixture,
     prepare_kafka_input,
 )
+from vision_kafka_load import run_rust_local_load
 
 _STAGES = (
     ("infer", StepType.INFERENCE, VisionResourceClass.GPU),
@@ -265,6 +266,10 @@ async def test_gateway_admitted_kafka_observation_reaches_durable_vision_sink() 
 ):
     """Verify one authorized scientific observation and its durable graph effect."""
     mode = VisionCpuMode(os.environ["GALADRIL_E2E_VISION_CPU_MODE"])
+    load = os.environ.get("GALADRIL_E2E_VISION_KAFKA_LOAD") == "1"
+    if load and mode is not VisionCpuMode.LOCAL:
+        raise ValueError("The durable CPU load scenario requires Rust Local")
+    cohort = load_retail_load_cohort() if load else ()
     row = load_retail_rows()[0]
     async with gateway_scenario() as scenario:
         publication = await publish_fixture_pipeline(
@@ -294,14 +299,35 @@ async def test_gateway_admitted_kafka_observation_reaches_durable_vision_sink() 
             description="Vision ingress, inference and sink consumers",
         )
 
+        pipeline = f"{TENANT_ID}/{PIPELINE_ID}/{publication.revision}"
         async with prepare_kafka_input(
             scenario, publication.revision
         ) as fixture:
+            if cohort:
+                report = await run_rust_local_load(
+                    scenario,
+                    settings,
+                    fixture,
+                    pipeline,
+                    cohort,
+                    check_embedding=_check_embedding,
+                    assert_vector=_assert_stored_vector,
+                )
+                artifact = (json.dumps(report, sort_keys=True) + "\n").encode()
+                if output := os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR"):
+                    (Path(output) / "vision-kafka-load.json").write_bytes(
+                        artifact
+                    )
+                print(
+                    f"vision_kafka_load sha256={hashlib.sha256(artifact).hexdigest()} "
+                    f"{artifact.decode().strip()}",
+                    flush=True,
+                )
+                return
             prepared = await fixture.prepare(0, row)
             source_key = await fixture.send(prepared)
         assert source_key == prepared.source_key
 
-        pipeline = f"{TENANT_ID}/{PIPELINE_ID}/{publication.revision}"
         results = await _observe_results(pipeline, source_key)
         embedding = _check_embedding(results[0], row.stock_code)
         state = await eventually(

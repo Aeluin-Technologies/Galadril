@@ -125,25 +125,30 @@ def vision_kafka_smoke_tests():
         repo_tags = ["local/galadril-vision-authz-relay:e2e"],
     )
 
-    for mode, extras in [
-        ("python", []),
-        ("rust-local", ["vision_native_ingress", "vision_native_local_fixture", "vision_authz_relay"]),
-        ("rust-ray-managed", ["vision_native_ingress", "vision_native_ray_cpu_fixture", "vision_authz_relay"]),
+    local_images = ["vision_native_ingress", "vision_native_local_fixture", "vision_authz_relay"]
+    for mode, extras, workload in [
+        ("python", [], False),
+        ("rust-local", local_images, False),
+        ("rust-ray-managed", ["vision_native_ingress", "vision_native_ray_cpu_fixture", "vision_authz_relay"], False),
+        ("rust-local", local_images, True),
     ]:
+        environment = {
+            "GALADRIL_E2E_VISION_CPU_MODE": mode,
+            "GALADRIL_E2E_VISION_SIGLIP": "1",
+        }
+        if workload:
+            environment["GALADRIL_E2E_VISION_KAFKA_LOAD"] = "1"
         pipeline_e2e_test(
-            name = "vision_kafka_smoke_" + mode.replace("-", "_"),
+            name = ("vision_kafka_load_" if workload else "vision_kafka_smoke_") + mode.replace("-", "_"),
             src = "test_vision_kafka_smoke.py",
             vision = mode == "python",
             vision_database = mode != "python",
             extra_images = extras,
             data = ["//tests/e2e/fixtures:vision_kafka_siglip2.py"] + (
                 ["//platform/vision/rust:sql/ray_runtime_journal.sql"] if mode == "rust-ray-managed" else []
-            ),
-            environment = {
-                "GALADRIL_E2E_VISION_CPU_MODE": mode,
-                "GALADRIL_E2E_VISION_SIGLIP": "1",
-            },
-            tags = ["manual"],
+            ) + (["//tests/e2e/fixtures:retail_local_load.csv"] if workload else []),
+            environment = environment,
+            tags = ["manual"] + (["benchmark"] if workload else []),
             deps = [
                 ":e2e_assertions",
                 ":e2e_clients",
@@ -153,6 +158,7 @@ def vision_kafka_smoke_tests():
                 ":vision_cpu_fixture",
                 ":vision_kafka_artifacts",
                 ":vision_kafka_input",
+                ":vision_kafka_load",
                 "//platform/pipeline/src/galadril_pipeline",
                 "@pip//psycopg",
                 "@pip//pydantic",
