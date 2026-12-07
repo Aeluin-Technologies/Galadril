@@ -103,6 +103,21 @@ impl PostgresExecutionLedger {
         })
     }
 
+    /// Verifies the provisioned tenant catalogue and identity journal on startup.
+    ///
+    /// Call before consuming the first fenced identity-resolution delivery.
+    /// Schema migration remains an operator-owned operation.
+    ///
+    /// # Errors
+    ///
+    /// Fails if tenant isolation, signed catalogue revisions or ownership
+    /// fencing are unavailable to the runtime database role.
+    pub async fn verify_identity_ownership_schema(
+        &self,
+    ) -> Result<(), LedgerError> {
+        identity_ownership::verify_schema(&self.pool).await
+    }
+
     /// Opens a tenant transaction holding the active fence through commit.
     ///
     /// The caller performs durable effects in this transaction. Keep the

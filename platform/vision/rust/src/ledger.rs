@@ -46,6 +46,9 @@ pub enum LedgerError {
     /// A database role cannot satisfy the table's row security policy.
     #[error("execution ledger requires an RLS subject")]
     UnsafeDatabaseRole,
+    /// LI-ESKG catalogue, RLS or ownership migration is missing or unsafe.
+    #[error("identity ownership schema is missing or unsafe")]
+    IdentitySchemaUnprovisioned,
     /// The store operation failed without publishing private database details.
     #[error("execution ledger storage operation failed")]
     Storage,

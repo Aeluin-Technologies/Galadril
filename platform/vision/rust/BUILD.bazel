@@ -53,6 +53,10 @@ rust_test(
     name = "ledger_postgres_test",
     size = "large",
     srcs = ["tests/ledger_postgres.rs"],
+    compile_data = [
+        "//platform/vision/src/galadril_vision/connectors/postgres:sql/003_identity_provenance.sql",
+        "//platform/vision/src/galadril_vision/connectors/postgres:sql/004_identity_prototype_revision.sql",
+    ],
     exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
     proc_macro_deps = all_crate_deps(proc_macro = True),
     tags = [

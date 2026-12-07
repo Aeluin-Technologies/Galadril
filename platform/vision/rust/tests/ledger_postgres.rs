@@ -187,6 +187,7 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
     verify_numeric_wire_recovery(&admin, &restarted).await?;
     verify_completed_lookup(&restarted).await?;
     verify_prepared_completion(&admin, &restarted).await?;
+    verify_identity_startup_contract(&migration, &restarted).await?;
     verify_identity_crash_recovery(&admin, &restarted).await?;
     Ok(())
 }
@@ -427,6 +428,73 @@ async fn verify_sink_crash_recovery(
             .await,
         Err(LedgerError::SinkEffectCommitted)
     ));
+    Ok(())
+}
+
+async fn verify_identity_startup_contract(
+    migration: &PgPool,
+    ledger: &PostgresExecutionLedger,
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert!(matches!(
+        ledger.verify_identity_ownership_schema().await,
+        Err(LedgerError::IdentitySchemaUnprovisioned)
+    ));
+    sqlx::raw_sql(
+        r#"
+        CREATE TABLE public.identity_prototypes (
+            tenant_id VARCHAR NOT NULL, entity_id VARCHAR NOT NULL,
+            modality VARCHAR NOT NULL, licorne_identity_id BIGINT NOT NULL,
+            observation_key VARCHAR NOT NULL, embedding FLOAT8[] NOT NULL,
+            PRIMARY KEY (tenant_id, entity_id)
+        );
+        ALTER TABLE public.identity_prototypes ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE public.identity_prototypes FORCE ROW LEVEL SECURITY;
+        CREATE POLICY tenant_isolation ON public.identity_prototypes FOR ALL
+            USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''))
+            WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''));
+        "#,
+    )
+    .execute(migration)
+    .await?;
+    sqlx::raw_sql(include_str!(
+        "../../src/galadril_vision/connectors/postgres/sql/003_identity_provenance.sql"
+    ))
+    .execute(migration)
+    .await?;
+    assert!(matches!(
+        ledger.verify_identity_ownership_schema().await,
+        Err(LedgerError::IdentitySchemaUnprovisioned)
+    ));
+    sqlx::raw_sql(include_str!(
+        "../../src/galadril_vision/connectors/postgres/sql/004_identity_prototype_revision.sql"
+    ))
+    .execute(migration)
+    .await?;
+    ledger.verify_identity_ownership_schema().await?;
+
+    sqlx::raw_sql(
+        "ALTER TABLE public.identity_prototypes
+             DISABLE TRIGGER identity_prototype_revision",
+    )
+    .execute(migration)
+    .await?;
+    assert!(matches!(
+        ledger.verify_identity_ownership_schema().await,
+        Err(LedgerError::IdentitySchemaUnprovisioned)
+    ));
+    sqlx::raw_sql(
+        "ALTER TABLE public.identity_prototypes
+             ENABLE TRIGGER identity_prototype_revision;
+         CREATE POLICY unexpected_permissive ON public.identity_prototypes
+             USING (true);",
+    )
+    .execute(migration)
+    .await?;
+    assert!(matches!(
+        ledger.verify_identity_ownership_schema().await,
+        Err(LedgerError::IdentitySchemaUnprovisioned)
+    ));
+
     Ok(())
 }
 
