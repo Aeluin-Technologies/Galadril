@@ -1835,6 +1835,27 @@ def test_failure_artifact_keeps_pipeline_progress_without_payloads(
     assert artifact["pipeline"] == progress
 
 
+def test_cpu_timeout_reports_scoped_kafka_offsets() -> None:
+    """Keep the other offset observations if one topic is unavailable."""
+
+    class Probe:
+        def get_watermark_offsets(
+            self, partition: e2e_clients.TopicPartition, timeout: float
+        ) -> tuple[int, int]:
+            assert partition.partition == 0
+            assert timeout == 1.0
+            if partition.topic == "pipeline.results.v1":
+                raise e2e_clients.KafkaException("unavailable")
+            return (0, 3) if partition.topic == "e2e.raw" else (0, 2)
+
+    assert e2e_clients.cpu_topic_offsets(Probe()) == {
+        "e2e.raw": (0, 3),
+        "pipeline.commands.gpu.v1": (0, 2),
+        "pipeline.results.v1": None,
+        "pipeline.lineage.v1": (0, 2),
+    }
+
+
 @pytest.mark.parametrize("state", ["restarting 1", "exited 0", "running 1"])
 def test_vision_startup_rejects_restarts(
     monkeypatch: pytest.MonkeyPatch, state: str

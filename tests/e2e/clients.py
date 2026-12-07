@@ -1229,6 +1229,32 @@ async def consume_dead_letter() -> StepResult:
     return await _run_kafka_consumer(_consume_dead_letter)
 
 
+class _CpuOffsetProbe(Protocol):
+    def get_watermark_offsets(
+        self, partition: TopicPartition, timeout: float
+    ) -> tuple[int, int] | None: ...
+
+
+def cpu_topic_offsets(
+    consumer: _CpuOffsetProbe,
+) -> dict[str, tuple[int, int] | None]:
+    """Returns Kafka end-to-end fixture offsets without reading record contents."""
+    offsets: dict[str, tuple[int, int] | None] = {}
+    for topic in (
+        "e2e.raw",
+        "pipeline.commands.gpu.v1",
+        "pipeline.results.v1",
+        "pipeline.lineage.v1",
+    ):
+        try:
+            offsets[topic] = consumer.get_watermark_offsets(
+                TopicPartition(topic, 0), 1.0
+            )
+        except KafkaException:
+            offsets[topic] = None
+    return offsets
+
+
 def _consume_cpu_result(
     offset: int, pipeline: str, stopped: Event
 ) -> tuple[int, StepResult]:
@@ -1267,11 +1293,16 @@ def _consume_cpu_result(
                     "Unexpected CPU fixture publication"
                 )
             return position + 1, result
+        error = PipelineExecutionError(
+            "CPU fixture did not publish its inference result"
+        )
+        if not stopped.is_set():
+            error.add_note(
+                f"CPU fixture Kafka watermarks: {cpu_topic_offsets(consumer)}"
+            )
+        raise error
     finally:
         consumer.close()
-    raise PipelineExecutionError(
-        "CPU fixture did not publish its inference result"
-    )
 
 
 async def consume_cpu_result(
