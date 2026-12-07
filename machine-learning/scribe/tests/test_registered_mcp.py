@@ -6,6 +6,8 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from galadril_pipeline.capabilities import Capability
+from galadril_plugins import PluginRegistry
 from galadril_scribe.contracts import (
     GenerationRequest,
     RegisteredMcpRoute,
@@ -13,13 +15,19 @@ from galadril_scribe.contracts import (
     Settings,
 )
 from galadril_scribe.dependencies import Dependencies
+from galadril_scribe.extensions import ToolExtension
 from galadril_scribe.media import StorageMedia
-from galadril_scribe.registered_mcp import registered_mcp_toolsets
+from galadril_scribe.registered_mcp import (
+    registered_mcp_ids,
+    registered_mcp_toolsets,
+)
+from galadril_scribe.runtime import Runtime
 from pydantic import JsonValue, ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.messages import ModelRequest, ToolReturnPart
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RunUsage
 
 _AUDIENCE = "https://mcp.example/observation/mcp"
@@ -73,6 +81,74 @@ class RegisteredMcpTest(unittest.IsolatedAsyncioTestCase):
             _PAYLOAD | {"execution_context": "observation.context.private"}
         )
         self.assertEqual(registered_mcp_toolsets(protected, {}), [])
+        self.assertEqual(
+            registered_mcp_ids(protected), {"observation.mcp.inspect"}
+        )
+
+    async def test_runtime_keeps_managed_ids_out_of_specialists_and_legacy_setup(
+        self,
+    ) -> None:
+        request = GenerationRequest.model_validate(_PAYLOAD)
+        hosted = Capability.model_validate(
+            {
+                "id": "observation.mcp.inspect",
+                "plugin_id": "observation",
+                "plugin_version": "7.2.1",
+                "kind": "mcp",
+                "targets": ["scribe"],
+                "name": "Inspect observations",
+                "description": "Count observations.",
+                "parameters_schema": {
+                    "type": "object",
+                    "x-galadril-mcp": {"available_by_default": True},
+                },
+            }
+        )
+
+        def legacy() -> FunctionToolset[Dependencies]:
+            raise AssertionError(
+                "A managed binding must never construct its legacy toolset"
+            )
+
+        settings = Settings(
+            gateway_tools_url="http://gateway/tools",
+            registered_mcp_routes={
+                "observations-712": RegisteredMcpRoute(
+                    audience=_AUDIENCE,
+                    endpoint=_ENDPOINT,
+                )
+            },
+        )
+        async with httpx.AsyncClient() as client:
+            runtime = Runtime(
+                settings,
+                client,
+                model=TestModel(),
+                plugins=PluginRegistry(()),
+                extensions=(ToolExtension(hosted, legacy),),
+            )
+            self.assertEqual(runtime.chat_tool_ids(request), ())
+            self.assertIn(
+                hosted.id,
+                runtime.chat_tool_ids(
+                    RunRequest(
+                        prompt=request.prompt, capability=request.capability
+                    )
+                ),
+            )
+            self.assertIn(
+                hosted.id,
+                {toolset.id for toolset in runtime.toolsets(request, "local")},
+            )
+            self.assertNotIn(
+                hosted.id,
+                {
+                    toolset.id
+                    for toolset in runtime.toolsets(
+                        request, "local", allow_registered_mcp=False
+                    )
+                },
+            )
 
     async def test_generation_discovers_and_executes_only_its_operator_route(
         self,

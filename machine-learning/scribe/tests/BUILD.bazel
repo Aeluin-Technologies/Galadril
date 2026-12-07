@@ -66,6 +66,8 @@ py_test(
     legacy_create_init = False,
     deps = [
         "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//plugins:galadril_plugins",
         "@pip//httpx",
         "@pip//pydantic",
         "@pip//pydantic_ai_slim",

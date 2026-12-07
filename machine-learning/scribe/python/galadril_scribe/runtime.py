@@ -138,7 +138,10 @@ from galadril_scribe.interactions import InteractionBroker
 from galadril_scribe.media import StorageMedia
 from galadril_scribe.media import content as content
 from galadril_scribe.private_context import PrivateContextProcessor
-from galadril_scribe.registered_mcp import registered_mcp_toolsets
+from galadril_scribe.registered_mcp import (
+    registered_mcp_ids,
+    registered_mcp_toolsets,
+)
 from galadril_scribe.sandbox import Sandbox, SandboxFailure
 from galadril_scribe.step_store import GatewayStepStore, serialized_state_access
 from galadril_scribe.teams import (
@@ -1382,9 +1385,15 @@ class Runtime:
             ):
                 raise ValueError("Private contexts require mediated tools")
         self.extensions.validate(request.tool_ids, model=alias)
+        registered = registered_mcp_ids(request)
+        compatibility_ids = tuple(
+            item.id
+            for item in self.capabilities.capabilities
+            if item.id in registered and item.kind is CapabilityKind.MCP
+        )
         self.teams.validate(
             request.team_id,
-            request.tool_ids,
+            (*request.tool_ids, *compatibility_ids),
             alias,
             self.capabilities,
             request.team,
@@ -1464,12 +1473,15 @@ class Runtime:
 
     def chat_tool_ids(self, request: RunRequest) -> tuple[str, ...]:
         """Offer shared MCP tools without enrolling the chat in a workflow."""
+        registered = registered_mcp_ids(request)
         return (
             *request.tool_ids,
             *(
                 item.id
                 for item in self.extensions.capabilities
-                if item.default_mcp() and item.id not in request.tool_ids
+                if item.default_mcp()
+                and item.id not in request.tool_ids
+                and item.id not in registered
             ),
         )
 
@@ -1492,6 +1504,7 @@ class Runtime:
             tools=[propose_email, search_contacts, search_emails, read_email]
         )
         tool_ids = self.chat_tool_ids(request)
+        registered = registered_mcp_ids(request)
         if request.execution_context is not None:
             tools = [Tool[Dependencies](date_interval), *self.document_tools]
             if request.library_enabled:
@@ -1584,6 +1597,7 @@ class Runtime:
                         for item in self.extensions.capabilities
                         if item.id == "utils.mcp.email"
                         and item.id not in tool_ids
+                        and item.id not in registered
                     ),
                     *tool_ids,
                 ),

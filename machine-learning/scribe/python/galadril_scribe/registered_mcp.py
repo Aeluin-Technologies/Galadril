@@ -125,6 +125,15 @@ class _RegisteredToolset(MediatedToolset):
         return await super().get_tools(ctx)
 
 
+def registered_mcp_ids(request: RunRequest) -> frozenset[str]:
+    """The registered path owns its IDs even when its toolset is unavailable."""
+    if not isinstance(request, GenerationRequest):
+        return frozenset()
+    return frozenset(
+        binding.capability_id for binding in request.registered_mcp
+    )
+
+
 def registered_mcp_toolsets(
     request: RunRequest, routes: Mapping[str, RegisteredMcpRoute]
 ) -> list[AvailableToolset]:
@@ -136,6 +145,7 @@ def registered_mcp_toolsets(
         or request.history
         or request.resume_state is not None
         or request.project_instructions
+        or request.user_instructions
     ):
         return []
     result: list[AvailableToolset] = []
