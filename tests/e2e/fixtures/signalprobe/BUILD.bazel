@@ -1,0 +1,68 @@
+# gazelle:ignore
+
+load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+package(default_visibility = ["//tests/e2e:__pkg__"])
+
+filegroup(
+    name = "descriptor",
+    testonly = True,
+    srcs = [
+        "plugin.json",
+        "text.gol",
+    ],
+)
+
+rust_binary(
+    name = "signalprobe",
+    testonly = True,
+    srcs = ["signalprobe.rs"],
+    crate_root = "signalprobe.rs",
+    edition = "2024",
+    features = ["-default_link_flags"],
+    rustc_flags = [
+        "-Crelocation-model=static",
+        "-Ctarget-feature=+crt-static",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "signalprobe_test",
+    srcs = [
+        "signalprobe.rs",
+        "signalprobe_test.rs",
+    ],
+    crate_root = "signalprobe.rs",
+    edition = "2024",
+    deps = [
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
+py_binary(
+    name = "pack_signalprobe",
+    testonly = True,
+    srcs = ["pack_signalprobe.py"],
+    visibility = ["//visibility:private"],
+)
+
+genrule(
+    name = "oci_layout",
+    testonly = True,
+    srcs = [":signalprobe"],
+    outs = [
+        "signalprobe-layout.tar",
+        "signalprobe-manifest.sha256",
+    ],
+    cmd = "$(location :pack_signalprobe) $(location :signalprobe) $(location signalprobe-layout.tar) $(location signalprobe-manifest.sha256)",
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [":pack_signalprobe"],
+)

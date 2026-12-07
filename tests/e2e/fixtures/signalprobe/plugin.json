@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "signalprobe",
+  "version": "7.2.1",
+  "capabilities": [
+    {
+      "id": "signalprobe.algorithm.count",
+      "plugin_id": "signalprobe",
+      "plugin_version": "7.2.1",
+      "name": "Count words",
+      "description": "Compute a word count without infrastructure access.",
+      "kind": "algorithm",
+      "targets": [
+        "pipeline"
+      ],
+      "step_type": "algorithm",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      }
+    }
+  ],
+  "bindings": {
+    "signalprobe.algorithm.count": {
+      "proposal": "galadril_plugins.signalprobe.handlers.propose",
+      "proposal_schema": {
+        "type": "object",
+        "properties": {
+          "words": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "words"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "ontologies": [
+    {
+      "id": "signalprobe.text",
+      "name": "Independent text observations",
+      "version": "1.0.0",
+      "files": [
+        "text.gol"
+      ],
+      "contracts": {
+        "signalprobe.algorithm.count": {
+          "mode": "required",
+          "targets": [
+            "signalprobe.text::Document"
+          ]
+        }
+      }
+    }
+  ]
+}
