@@ -5,9 +5,13 @@ import sys
 import pytest
 from assertions import require_mapping, require_sequence
 from vision_cpu_fixture import (
+    VISION_CAUSAL_GROUP,
+    VISION_CAUSAL_SERVICE,
+    CpuStepProfile,
     VisionCpuMode,
     cpu_pipeline_fixture,
     vision_cpu_configuration,
+    vision_streaming_ingress_configuration,
 )
 
 
@@ -16,6 +20,10 @@ def test_cpu_pipeline_uses_the_lifecycle_inference_model() -> None:
     assert [source["id"] for source in pipeline["sources"]] == ["e2e_text"]
     assert [step["step"] for step in pipeline["pipeline"]] == ["infer"]
     assert pipeline["pipeline"][0]["model"] == "e2e_deterministic"
+
+
+def test_cpu_qualification_keeps_only_the_two_native_modes() -> None:
+    assert tuple(VisionCpuMode) == ("rust-local", "rust-ray-managed")
 
 
 def test_cpu_modes_keep_equal_limits_and_pin_the_native_worker() -> None:
@@ -31,28 +39,22 @@ def test_cpu_modes_keep_equal_limits_and_pin_the_native_worker() -> None:
             config.compose["services"]["vision-cpu-ingress"]["mem_limit"]
             == "4g"
         )
-        if mode is not VisionCpuMode.PYTHON:
-            assert config.native is not None
-            worker = config.native.worker
-            [publication] = require_sequence(
-                worker["publications"], "publications"
-            )
-            assert (
-                require_mapping(publication, "publication")["revision"]
-                == revision
-            )
-            runtime = require_mapping(worker["runtime"], "runtime")
-            child = require_mapping(runtime["environment"], "child environment")
-            assert "VISION_RAY_JOURNAL_DATABASE_URL" not in child
-            assert ("journal_scope" in runtime) is (mode is VisionCpuMode.RAY)
-            assert (
-                require_mapping(runtime["capacity"], "capacity")["gpu_millis"]
-                == 0
-            )
-            assert runtime["mode"] == mode.value.removeprefix("rust-")
+        worker = config.native.worker
+        [publication] = require_sequence(worker["publications"], "publications")
+        assert (
+            require_mapping(publication, "publication")["revision"] == revision
+        )
+        runtime = require_mapping(worker["runtime"], "runtime")
+        child = require_mapping(runtime["environment"], "child environment")
+        assert "VISION_RAY_JOURNAL_DATABASE_URL" not in child
+        assert ("journal_scope" in runtime) is (mode is VisionCpuMode.RAY)
+        assert (
+            require_mapping(runtime["capacity"], "capacity")["gpu_millis"] == 0
+        )
+        assert runtime["mode"] == mode.value.removeprefix("rust-")
 
 
-@pytest.mark.parametrize("mode", (VisionCpuMode.LOCAL, VisionCpuMode.RAY))
+@pytest.mark.parametrize("mode", tuple(VisionCpuMode))
 def test_native_cpu_load_has_two_equal_execution_slots(
     mode: VisionCpuMode,
 ) -> None:
@@ -61,7 +63,6 @@ def test_native_cpu_load_has_two_equal_execution_slots(
     )
     assert configuration.execution_slots == 2
     assert configuration.command_partitions == 2
-    assert configuration.native is not None
     worker = configuration.native.worker
     assert worker["command_concurrency"] == 2
     runtime = require_mapping(worker["runtime"], "runtime")
@@ -71,17 +72,6 @@ def test_native_cpu_load_has_two_equal_execution_slots(
     assert capacity["cpu_millis"] == 2000
     assert capacity["memory_bytes"] == 2 << 30
     assert configuration.compose["services"]["vision-cpu-worker"]["cpus"] == 3
-
-
-def test_legacy_cpu_load_requires_its_existing_single_slot() -> None:
-    with pytest.raises(ValueError, match="requires one execution slot"):
-        vision_cpu_configuration(
-            VisionCpuMode.PYTHON,
-            "tenant",
-            "pipeline",
-            "a" * 32,
-            execution_slots=2,
-        )
 
 
 def test_durable_cpu_fixture_uses_three_roles_and_isolates_ray_journals() -> (
@@ -102,25 +92,6 @@ def test_durable_cpu_fixture_uses_three_roles_and_isolates_ray_journals() -> (
             (3, 4 << 30)
         ] * 3
 
-        if mode is VisionCpuMode.PYTHON:
-            for service in ("vision-cpu-worker", "vision-cpu-command-worker"):
-                environment = require_mapping(
-                    services[service]["environment"],
-                    "legacy worker environment",
-                )
-                assert environment["RAY_METRICS_EXPORT_PORT"] == ""
-            assert services["vision-cpu-command-worker"]["command"] == [
-                "--bootstrap-config",
-                "/e2e/connectors.yaml",
-                "--role",
-                "cpu",
-                "--revision-id",
-                "a" * 32,
-            ]
-            assert settings.native is None
-            continue
-
-        assert settings.native is not None
         name = "local" if mode is VisionCpuMode.LOCAL else "ray-cpu"
         assert services["vision-cpu-worker"]["image"] == (
             f"local/galadril-vision-native-{name}-fixture:e2e"
@@ -158,6 +129,87 @@ def test_durable_cpu_fixture_uses_three_roles_and_isolates_ray_journals() -> (
             assert "PYTHONPATH" not in environment
         if mode is VisionCpuMode.RAY:
             assert runtime["journal_scope"] != gpu_runtime["journal_scope"]
+
+
+@pytest.mark.parametrize("mode", tuple(VisionCpuMode))
+def test_compiled_cpu_profiles_pin_each_lane_without_enabling_siglip(
+    mode: VisionCpuMode,
+) -> None:
+    profiles = (
+        CpuStepProfile("infer", "core-infer", "gpu"),
+        CpuStepProfile("resolve", "core-resolve", "cpu"),
+        CpuStepProfile("sink", "core-sink", "cpu"),
+        CpuStepProfile("causal", "core-causal", "causal"),
+        CpuStepProfile("empirical_infer", "empirical-infer", "gpu"),
+        CpuStepProfile("empirical_resolve", "empirical-resolve", "cpu"),
+        CpuStepProfile("empirical_sink", "empirical-sink", "cpu"),
+    )
+    revision = "d" * 32
+    configuration = vision_cpu_configuration(
+        mode, "tenant", "pipeline", revision, compiled_profiles=profiles
+    )
+    assert (
+        configuration.cpu_command_topic and configuration.causal_command_topic
+    )
+    assert (
+        configuration.native.ingress
+        == vision_streaming_ingress_configuration("tenant")
+    )
+    assert configuration.native.ingress["tenants"] == ["tenant"]
+    assert "publications" not in configuration.native.ingress
+    assert VISION_CAUSAL_SERVICE in configuration.services
+    command = configuration.native.command_worker
+    causal = configuration.native.causal_worker
+    assert command is not None and causal is not None
+    assert causal["consumer_group"] == VISION_CAUSAL_GROUP
+    journals: set[object] = set()
+    for lane, worker in (
+        ("gpu", configuration.native.worker),
+        ("cpu", command),
+        ("causal", causal),
+    ):
+        assert worker["lane"] == lane
+        publications = [
+            require_mapping(item, "stable publication")
+            for item in require_sequence(worker["publications"], "publications")
+        ]
+        for binding, publication in zip(
+            (item for item in profiles if item.lane == lane),
+            publications,
+            strict=True,
+        ):
+            assert publication["step"] == binding.step
+            assert publication["profile"] == binding.profile
+            assert publication["revision"] == revision
+            assert configuration.native.profiles[binding.profile] == {
+                "tenant_id": "tenant",
+                "pipeline_id": "pipeline",
+                "revision_id": revision,
+                "step_id": binding.step,
+            }
+        runtime = require_mapping(worker["runtime"], "worker runtime")
+        environment = require_mapping(
+            runtime["environment"], "child environment"
+        )
+        assert "GALADRIL_E2E_VISION_SIGLIP" not in environment
+        assert environment["PYTHONPATH"] == "/e2e/site-packages"
+        if mode is VisionCpuMode.RAY:
+            journals.add(runtime["journal_scope"])
+        else:
+            assert "journal_scope" not in runtime
+    assert len(journals) == (3 if mode is VisionCpuMode.RAY else 0)
+
+
+def test_exact_cpu_profile_mapping_rejects_duplicate_bindings() -> None:
+    binding = CpuStepProfile("infer", "inference", "gpu")
+    with pytest.raises(ValueError, match="Duplicate compiled fixture"):
+        vision_cpu_configuration(
+            VisionCpuMode.LOCAL,
+            "tenant",
+            "pipeline",
+            "a" * 32,
+            compiled_profiles=(binding, binding),
+        )
 
 
 if __name__ == "__main__":

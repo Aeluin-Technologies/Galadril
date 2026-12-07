@@ -15,6 +15,8 @@ from pydantic import JsonValue
 VISION_CPU_GROUPS = ("galadril-e2e-ingress", "galadril-e2e-gpu")
 VISION_CPU_SERVICES = ("vision-cpu-ingress", "vision-cpu-worker")
 VISION_DURABLE_CPU_GROUPS = (*VISION_CPU_GROUPS, "galadril-e2e-cpu")
+VISION_CAUSAL_GROUP = "galadril-e2e-causal"
+VISION_CAUSAL_SERVICE = "vision-cpu-causal-worker"
 _CPU_COMMAND_SERVICE = "vision-cpu-command-worker"
 _CPU_GIB = 1 << 30
 _CPU_LIMIT = 3
@@ -35,11 +37,27 @@ _KEY_FILE = "/run/gol-worker-secrets/worker-key"
 
 
 class VisionCpuMode(StrEnum):
-    """The reference and candidate execution modes for the same workload."""
+    """The Rust execution modes for the same CPU workload."""
 
-    PYTHON = "python"
     LOCAL = "rust-local"
     RAY = "rust-ray-managed"
+
+
+@dataclass(frozen=True, slots=True)
+class CpuStepProfile:
+    """An exact fixture step and its operator-provisioned worker profile."""
+
+    step: str
+    profile: str
+    lane: Literal["cpu", "gpu", "causal"]
+
+
+_INFERENCE_PROFILE = CpuStepProfile("infer", "cpu-inference", "gpu")
+_DURABLE_PROFILES = (
+    _INFERENCE_PROFILE,
+    CpuStepProfile("resolve", "cpu-resolve", "cpu"),
+    CpuStepProfile("sink", "cpu-sink", "cpu"),
+)
 
 
 class CpuPipeline(TypedDict):
@@ -80,6 +98,7 @@ class NativeCpuFiles:
     worker: dict[str, JsonValue]
     profiles: dict[str, JsonValue]
     command_worker: dict[str, JsonValue] | None = None
+    causal_worker: dict[str, JsonValue] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,10 +120,11 @@ class VisionCpuConfiguration:
     """Selects only the execution mode and its exact immutable binding."""
 
     compose: dict[str, dict[str, dict[str, JsonValue]]]
-    native: NativeCpuFiles | None
+    native: NativeCpuFiles
     ray_journal: RayJournalFixture | None
     execution_slots: Literal[1, 2] = 1
     cpu_command_topic: bool = False
+    causal_command_topic: bool = False
 
     @property
     def services(self) -> tuple[str, ...]:
@@ -130,21 +150,37 @@ class VisionCpuConfiguration:
         return self.execution_slots
 
 
+def _gateway_endpoints() -> dict[str, JsonValue]:
+    return {
+        "registry_endpoint": _REGISTRY,
+        "gateway_origin": _GATEWAY,
+        "gateway_key_file": _KEY_FILE,
+        "brokers": "redpanda:9092",
+    }
+
+
+def vision_streaming_ingress_configuration(tenant: str) -> dict[str, JsonValue]:
+    """Configure Rust ingress before any pipeline revision is published."""
+    return _gateway_endpoints() | {
+        "role": "ingress",
+        "consumer_group": VISION_CPU_GROUPS[0],
+        "tenants": [tenant],
+        "schema_registry": "http://redpanda:8081",
+        "schema_directory": "/schemas/avro",
+        "schema_capacity": 16,
+    }
+
+
 def _native_cpu_files(
     mode: VisionCpuMode,
     tenant: str,
     pipeline: str,
     revision: str,
     execution_slots: Literal[1, 2],
+    profiles: tuple[CpuStepProfile, ...],
     *,
     durable_workload: bool,
 ) -> NativeCpuFiles:
-    endpoint: dict[str, JsonValue] = {
-        "registry_endpoint": _REGISTRY,
-        "gateway_origin": _GATEWAY,
-        "gateway_key_file": _KEY_FILE,
-        "brokers": "redpanda:9092",
-    }
     resources: dict[str, JsonValue] = {
         "cpu_millis": 1000,
         "memory_bytes": 1 << 30,
@@ -174,19 +210,6 @@ def _native_cpu_files(
             RAY_raylet_start_wait_time_s="60",
         )
 
-    ingress: dict[str, JsonValue] = {
-        "role": "ingress",
-        "consumer_group": VISION_CPU_GROUPS[0],
-        "tenants": [tenant],
-        "schema_registry": "http://redpanda:8081",
-        "schema_directory": "/schemas/avro",
-        "schema_capacity": 16,
-    }
-    capacity = dict(
-        resources,
-        cpu_millis=1000 * execution_slots,
-        memory_bytes=(1 << 30) * execution_slots,
-    )
     runtime: dict[str, JsonValue] = {
         "mode": mode.value.removeprefix("rust-"),
         "program": "/app",
@@ -197,81 +220,94 @@ def _native_cpu_files(
             "/e2e/connectors.yaml",
         ],
         "environment": child_env,
-        "capacity": capacity,
-        "tenant_capacity": capacity,
-        "worker_limit": execution_slots,
-        "queue_capacity": execution_slots,
         "idle_seconds": 300,
         "lifecycle_seconds": 60,
         "execution_seconds": 60,
     }
-    if mode is VisionCpuMode.RAY:
-        runtime["journal_scope"] = "e2e-vision-cpu-ray"
 
-    def publication(step: str, profile: str) -> dict[str, JsonValue]:
-        return {
-            "tenant": tenant,
-            "pipeline": pipeline,
-            "revision": revision,
-            "step": step,
-            "profile": profile,
-            "resources": resources,
-        }
-
-    worker: dict[str, JsonValue] = {
-        "role": "worker",
-        "consumer_group": VISION_CPU_GROUPS[1],
-        "lane": "gpu",
-        "database_connections": 2,
-        "command_concurrency": execution_slots,
-        "lease_seconds": 120,
-        "renew_seconds": 30,
-        "publications": [publication("infer", "cpu-inference")],
-        "runtime": runtime,
-    }
-    steps = {"cpu-inference": "infer"}
-    command_worker: dict[str, JsonValue] | None = None
-    if durable_workload:
-        steps.update({"cpu-resolve": "resolve", "cpu-sink": "sink"})
-        # Resolve and sink have distinct capabilities and can both stay warm.
-        # The Kafka lane still owns a single serial command execution.
-        command_capacity = dict(
-            resources, cpu_millis=2000, memory_bytes=2 * _CPU_GIB
+    def worker(
+        lane: Literal["gpu", "cpu", "causal"],
+        group: str,
+        journal_scope: str,
+        concurrency: int,
+        resident_slots: int,
+    ) -> dict[str, JsonValue]:
+        capacity = dict(
+            resources,
+            cpu_millis=1000 * resident_slots,
+            memory_bytes=_CPU_GIB * resident_slots,
         )
-        command_runtime = dict(
+        lane_runtime = dict(
             runtime,
-            capacity=command_capacity,
-            tenant_capacity=command_capacity,
-            worker_limit=2,
-            queue_capacity=1,
+            capacity=capacity,
+            tenant_capacity=capacity,
+            worker_limit=resident_slots,
+            queue_capacity=concurrency,
         )
         if mode is VisionCpuMode.RAY:
-            command_runtime["journal_scope"] = "e2e-vision-durable-cpu-ray"
-        command_overrides: dict[str, JsonValue] = {
-            "consumer_group": VISION_DURABLE_CPU_GROUPS[2],
-            "lane": "cpu",
-            "command_concurrency": 1,
-            "publications": [
-                publication("resolve", "cpu-resolve"),
-                publication("sink", "cpu-sink"),
-            ],
-            "runtime": command_runtime,
-        }
-        command_worker = endpoint | worker | command_overrides
+            lane_runtime["journal_scope"] = journal_scope
 
+        return _gateway_endpoints() | {
+            "role": "worker",
+            "consumer_group": group,
+            "lane": lane,
+            "database_connections": 2,
+            "command_concurrency": concurrency,
+            "lease_seconds": 120,
+            "renew_seconds": 30,
+            "publications": [
+                {
+                    "tenant": tenant,
+                    "pipeline": pipeline,
+                    "revision": revision,
+                    "step": binding.step,
+                    "profile": binding.profile,
+                    "resources": resources,
+                }
+                for binding in profiles
+                if binding.lane == lane
+            ],
+            "runtime": lane_runtime,
+        }
+
+    lanes = {binding.lane for binding in profiles}
     return NativeCpuFiles(
-        ingress=endpoint | ingress,
-        worker=endpoint | worker,
+        ingress=vision_streaming_ingress_configuration(tenant),
+        worker=worker(
+            "gpu",
+            VISION_CPU_GROUPS[1],
+            "e2e-vision-cpu-ray",
+            execution_slots,
+            execution_slots,
+        ),
         profiles={
-            profile: {
+            binding.profile: {
                 "tenant_id": tenant,
                 "pipeline_id": pipeline,
                 "revision_id": revision,
-                "step_id": step,
+                "step_id": binding.step,
             }
-            for profile, step in steps.items()
+            for binding in profiles
         },
-        command_worker=command_worker,
+        # Allow two CPU profiles to stay warm while one serial command runs.
+        command_worker=worker(
+            "cpu",
+            VISION_DURABLE_CPU_GROUPS[2],
+            "e2e-vision-durable-cpu-ray",
+            1,
+            2,
+        )
+        if "cpu" in lanes
+        else None,
+        causal_worker=worker(
+            "causal",
+            VISION_CAUSAL_GROUP,
+            "e2e-vision-causal-ray",
+            1,
+            1,
+        )
+        if "causal" in lanes
+        else None,
     )
 
 
@@ -283,21 +319,40 @@ def vision_cpu_configuration(
     *,
     execution_slots: Literal[1, 2] = 1,
     durable_workload: bool = False,
+    compiled_profiles: tuple[CpuStepProfile, ...] | None = None,
 ) -> VisionCpuConfiguration:
     """Provision matched CPU limits and one dedicated lane per command class."""
     if re.fullmatch(r"[A-Za-z0-9_-]{20,128}", revision) is None:
         raise ValueError("CPU qualification requires an immutable publication")
-    if mode is VisionCpuMode.PYTHON and execution_slots != 1:
-        raise ValueError("The legacy CPU fixture requires one execution slot")
-
     if durable_workload and execution_slots != 1:
         raise ValueError("Durable parity requires one matched execution slot")
 
-    roles: dict[str, str] = dict(
-        zip(VISION_CPU_SERVICES, ("ingress", "gpu"), strict=True)
+    profiles = compiled_profiles
+    if profiles is None:
+        profiles = (
+            _DURABLE_PROFILES if durable_workload else (_INFERENCE_PROFILE,)
+        )
+    if len({item.profile for item in profiles}) != len(profiles) or len(
+        {item.step for item in profiles}
+    ) != len(profiles):
+        raise ValueError("Duplicate compiled fixture step or profile")
+    if not any(item.lane == "gpu" for item in profiles):
+        raise ValueError("CPU qualification requires an inference publication")
+
+    native = _native_cpu_files(
+        mode,
+        tenant,
+        pipeline,
+        revision,
+        execution_slots,
+        profiles,
+        durable_workload=durable_workload,
     )
-    if durable_workload:
+    roles = dict(zip(VISION_CPU_SERVICES, ("ingress", "gpu"), strict=True))
+    if native.command_worker is not None:
         roles[_CPU_COMMAND_SERVICE] = "cpu"
+    if native.causal_worker is not None:
+        roles[VISION_CAUSAL_SERVICE] = "causal"
 
     services: dict[str, dict[str, JsonValue]] = {}
     for service, role in roles.items():
@@ -310,55 +365,31 @@ def vision_cpu_configuration(
             "restart": "no",
             "environment": environment,
         }
-        if mode is VisionCpuMode.PYTHON:
-            if durable_workload and role != "ingress":
-                # Both Ray heads share the proxy network namespace.
-                environment["RAY_METRICS_EXPORT_PORT"] = ""
-            common["command"] = [
-                "--bootstrap-config",
-                "/e2e/connectors.yaml",
-                "--role",
-                role,
-                "--revision-id",
-                revision,
-            ]
-        else:
-            profile = (
-                "ingress"
-                if role == "ingress"
-                else "local"
-                if mode is VisionCpuMode.LOCAL
-                else "ray-cpu"
+        image_profile = (
+            "ingress"
+            if role == "ingress"
+            else "local"
+            if mode is VisionCpuMode.LOCAL
+            else "ray-cpu"
+        )
+        if durable_workload and role != "ingress":
+            image_profile += "-fixture"
+        common.update(
+            image=f"local/galadril-vision-native-{image_profile}:e2e",
+            entrypoint=["/usr/local/bin/worker"],
+            command=[f"/e2e/{service}.json"],
+        )
+        if role != "ingress":
+            environment["VISION_DATABASE_URL"] = (
+                "postgresql://galadril_app:galadril_app@postgres:5432/galadril_dev"
             )
-            if durable_workload and role != "ingress":
-                profile += "-fixture"
-            common.update(
-                image=f"local/galadril-vision-native-{profile}:e2e",
-                entrypoint=["/usr/local/bin/worker"],
-                command=[f"/e2e/{service}.json"],
-            )
-            if role != "ingress":
-                environment["VISION_DATABASE_URL"] = (
-                    "postgresql://galadril_app:galadril_app@postgres:5432/galadril_dev"
-                )
         services[service] = common
 
-    native = (
-        None
-        if mode is VisionCpuMode.PYTHON
-        else _native_cpu_files(
-            mode,
-            tenant,
-            pipeline,
-            revision,
-            execution_slots,
-            durable_workload=durable_workload,
-        )
-    )
     return VisionCpuConfiguration(
         {"services": services},
         native,
         RayJournalFixture() if mode is VisionCpuMode.RAY else None,
         execution_slots,
-        cpu_command_topic=durable_workload,
+        cpu_command_topic=native.command_worker is not None,
+        causal_command_topic=native.causal_worker is not None,
     )

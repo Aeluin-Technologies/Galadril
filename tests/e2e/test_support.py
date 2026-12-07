@@ -1777,8 +1777,10 @@ def test_compose_startup_includes_cold_image_pull_budget(
     assert deadlines == [1200.0, 1200.0]
 
 
+@pytest.mark.parametrize("mode", tuple(VisionCpuMode))
 def test_cpu_vision_provisions_input_and_result_topics_before_starting(
     monkeypatch: pytest.MonkeyPatch,
+    mode: VisionCpuMode,
 ) -> None:
     """Starts the fixture independently of implicit Kafka topic creation."""
     commands: list[tuple[str, ...]] = []
@@ -1789,13 +1791,14 @@ def test_cpu_vision_provisions_input_and_result_topics_before_starting(
 
     monkeypatch.setattr(e2e_environment, "_run", record_run)
     monkeypatch.setattr(e2e_environment, "runfile", Path)
-    settings = vision_cpu_configuration(
-        VisionCpuMode.PYTHON, "tenant", "pipeline", "a" * 32
-    )
+    monkeypatch.setenv("GALADRIL_E2E_IMAGES", "vision_postgres_admin")
+    settings = vision_cpu_configuration(mode, "tenant", "pipeline", "a" * 32)
 
     asyncio.run(ComposeEnvironment().start_cpu_vision(settings))
 
-    _, create_topics, startup = commands
+    provision, create_topics, configuration, startup = commands
+    assert provision[-1] == "vision-postgres-admin"
+    assert configuration[:2] == ("docker", "run")
     assert "e2e.raw" in create_topics
     assert "pipeline.commands.gpu.v1" in create_topics
     assert "pipeline.results.v1" in create_topics

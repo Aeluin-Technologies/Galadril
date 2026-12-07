@@ -32,7 +32,6 @@ from clients import (
 from empirical_data import RetailRow, load_retail_rows
 from environment import runfile
 from galadril_pipeline.events import EventStatus, StepResult
-from galadril_pipeline.telemetry_contract import SPAN_VISION_STEP_EXECUTE
 from gateway_scenario import GatewayScenario, gateway_scenario
 from pipeline_ingestion import upload_fixture_text
 from pipeline_publication import publish_fixture_pipeline
@@ -112,7 +111,7 @@ async def _sample(
     return next_offset, result, elapsed
 
 
-async def _trace_seconds(mode: VisionCpuMode, result: StepResult) -> float:
+async def _trace_seconds(result: StepResult) -> float:
     lineage = await consume_lineage(
         {"infer": frozenset({"accepted", "running", "completed"})},
         str(result.correlation_id),
@@ -124,11 +123,6 @@ async def _trace_seconds(mode: VisionCpuMode, result: StepResult) -> float:
         if isinstance(candidate, str):
             trace_ids.add(candidate)
     (trace_id,) = trace_ids
-    span_name = (
-        SPAN_VISION_STEP_EXECUTE
-        if mode is VisionCpuMode.PYTHON
-        else "vision.command.handle"
-    )
     services = frozenset({"galadril-intake", "galadril-vision"})
 
     async def sample_span() -> Mapping[str, object] | None:
@@ -136,7 +130,9 @@ async def _trace_seconds(mode: VisionCpuMode, result: StepResult) -> float:
         if trace is None:
             return None
         spans = [
-            span for span in tempo_spans(trace) if span.get("name") == span_name
+            span
+            for span in tempo_spans(trace)
+            if span.get("name") == "vision.command.handle"
         ]
         if not spans:
             return None
@@ -252,7 +248,7 @@ async def test_cpu_vision_published_inference() -> None:
             if index > _WARMUP:
                 latencies.append(elapsed)
 
-        trace_seconds = await _trace_seconds(mode, result)
+        trace_seconds = await _trace_seconds(result)
         await scenario.environment.assert_cpu_vision_stable()
 
     ordered = sorted(latencies)
