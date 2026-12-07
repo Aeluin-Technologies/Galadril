@@ -434,12 +434,73 @@ async fn registered_source_exposes_only_its_activated_immutable_avro_schema()
             .await
             .is_err()
     );
-    service
+    let other = registry
+        .put_pipeline(PutPipeline {
+            tenant_id: "tenant_a",
+            pipeline_id: "zz_compatible",
+            name: "Compatible",
+            owner_id: "owner",
+            definition: json!({"name":"Compatible", "sources":[{"id":"plain"}],
+                "pipeline":[{"step":"terminal", "type":"sink", "input_from":["plain"]}]}),
+            author: "owner",
+            message: "Open independent source",
+            expected_revision_id: None,
+            create_only: true,
+        })
+        .await?;
+    registry
+        .publish_pipeline("tenant_a", "zz_compatible", &other.head_revision_id)
+        .await?;
+    let revoked = service
         .set_executable_capability_activation(transition(
             ExecutableCapabilityState::Revoked,
-            active.activation_revision,
+            active.activation_revision.clone(),
         )?)
+        .await?
+        .into_inner();
+    let remaining = registry.list_published_pipelines("tenant_a", 1).await?;
+    ensure!(
+        remaining.len() == 1 &&
+            remaining.first().is_some_and(|entry| {
+                entry.record.pipeline_id == "zz_compatible"
+            }),
+        "Revoking one pipeline must not consume the limit or hide another pipeline"
+    );
+    let error = service
+        .get_runtime_pipeline(tonic::Request::new(
+            galadril_registry::proto::GetRuntimePipelineRequest {
+                tenant_id: "tenant_a".into(),
+                pipeline_id: "signal".into(),
+                revision_id: candidate.head_revision_id.clone(),
+            },
+        ))
+        .await
+        .err()
+        .context("Revoked source still available by exact runtime lookup")?;
+    ensure!(error.code() == tonic::Code::FailedPrecondition);
+    let archived = registry
+        .pipeline_revision("tenant_a", "signal", &candidate.head_revision_id)
         .await?;
+    ensure!(archived.record.definition == definition);
+
+    let reactivated = service
+        .set_executable_capability_activation(transition(
+            ExecutableCapabilityState::Active,
+            revoked.activation_revision.clone(),
+        )?)
+        .await?
+        .into_inner();
+    ensure!(
+        reactivated.activation_revision != active.activation_revision &&
+            reactivated.activation_revision != revoked.activation_revision
+    );
+    ensure!(
+        registry
+            .list_published_pipelines("tenant_a", 2)
+            .await?
+            .len() ==
+            2
+    );
     ensure!(
         registry
             .runtime_pipeline(
@@ -447,8 +508,9 @@ async fn registered_source_exposes_only_its_activated_immutable_avro_schema()
                 "signal",
                 &candidate.head_revision_id
             )
-            .await
-            .is_err()
+            .await?
+            .definition ==
+            compiled.definition
     );
     Ok(())
 }

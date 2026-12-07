@@ -5,6 +5,7 @@ use chrono::Utc;
 use serde_json::Value;
 
 use crate::capabilities::{ExecutableCapabilityCatalog, SourcePins};
+use crate::capability_service::PipelineReleaseRevoked;
 use crate::semantics::{
     PipelineBinding, validate_pipeline, validate_pipeline_structure,
 };
@@ -655,10 +656,6 @@ where
                 if let Some(approved) =
                     self.executable_capabilities.source_selection(source)?
                 {
-                    self.executable_capabilities.require_active_release(
-                        source,
-                        &current.state.capability_activations,
-                    )?;
                     let release = approved.source()?;
                     projected_bytes = projected_bytes
                         .saturating_add(release.avro_json().len());
@@ -675,10 +672,12 @@ where
 
     /// Resolves production pipelines to their immutable published revisions.
     ///
+    /// Releases with a revoked capability are omitted from runtime discovery.
+    ///
     /// # Errors
     ///
     /// Returns an error if the tenant ID is invalid, its head cannot be read,
-    /// or any selected published revision cannot be loaded or compiled.
+    /// or any selected revision fails validation for another reason.
     pub async fn list_published_pipelines(
         &self,
         tenant_id: &str,
@@ -686,19 +685,23 @@ where
     ) -> Result<Vec<PipelineView>> {
         ensure!(valid_tenant(tenant_id), "invalid tenant ID");
         let current = self.store.load(tenant_id, None).await?;
-        let published: Vec<(String, String)> = current
-            .state
-            .pipelines
-            .into_values()
-            .filter_map(|pipeline| {
-                pipeline
-                    .published_revision_id
-                    .map(|revision| (pipeline.pipeline_id, revision))
-            })
-            .take(limit.min(100))
-            .collect();
-        let mut result = Vec::with_capacity(published.len());
+        let limit = limit.min(100);
+        let mut result =
+            Vec::with_capacity(limit.min(current.state.pipelines.len()));
+        let published =
+            current
+                .state
+                .pipelines
+                .into_values()
+                .filter_map(|pipeline| {
+                    pipeline
+                        .published_revision_id
+                        .map(|revision| (pipeline.pipeline_id, revision))
+                });
         for (pipeline_id, revision) in published {
+            if result.len() == limit {
+                break;
+            }
             let record = self
                 .compile_pipeline_revision(
                     tenant_id,
@@ -706,11 +709,15 @@ where
                     &revision,
                     PipelineValidation::Runtime,
                 )
-                .await?;
-            result.push(PipelineView {
-                head_revision_id: revision,
-                record,
-            });
+                .await;
+            match record {
+                Ok(record) => result.push(PipelineView {
+                    head_revision_id: revision,
+                    record,
+                }),
+                Err(error) if error.is::<PipelineReleaseRevoked>() => {},
+                Err(error) => return Err(error),
+            }
         }
         Ok(result)
     }

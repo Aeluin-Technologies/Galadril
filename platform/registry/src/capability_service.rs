@@ -97,6 +97,20 @@ impl std::fmt::Display for ActivationConflict {
 
 impl std::error::Error for ActivationConflict {}
 
+#[derive(Debug)]
+pub(crate) struct PipelineReleaseRevoked;
+
+impl std::fmt::Display for PipelineReleaseRevoked {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter.write_str("Pipeline executable capability revoked")
+    }
+}
+
+impl std::error::Error for PipelineReleaseRevoked {}
+
 impl ExecutableCapabilityCatalog {
     fn resolution<'catalog>(
         &'catalog self,
@@ -148,26 +162,42 @@ impl ExecutableCapabilityCatalog {
         definition: &Value,
         current: &CapabilityActivations,
     ) -> Result<()> {
-        for step in definition
+        let algorithms = definition
             .get("pipeline")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-        {
-            if step.get("capability_binding").is_none_or(Value::is_null) {
-                continue;
-            }
-            self.require_active_release(step, current)?;
+            .filter(|step| {
+                step.get("capability_binding")
+                    .is_some_and(|binding| !binding.is_null())
+            });
+        // Finish validating every binding before classifying a revoked
+        // pipeline.
+        let mut revoked = false;
+        for node in algorithms {
+            revoked |= self.release_revoked(node, current)?;
         }
-
+        for source in definition
+            .get("sources")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if self.source_selection(source)?.is_some() {
+                revoked |= self.release_revoked(source, current)?;
+            }
+        }
+        if revoked {
+            return Err(PipelineReleaseRevoked.into());
+        }
         Ok(())
     }
 
-    pub(crate) fn require_active_release(
+    fn release_revoked(
         &self,
         node: &Value,
         current: &CapabilityActivations,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let id = node
             .get("capability_id")
             .and_then(Value::as_str)
@@ -181,15 +211,15 @@ impl ExecutableCapabilityCatalog {
             .get(id)
             .and_then(|versions| versions.get(version))
             .context("Executable capability is not approved")?;
+        let activation = current
+            .get(id)
+            .and_then(|versions| versions.get(version))
+            .context("Executable capability is inactive in this tenant")?;
         ensure!(
-            current
-                .get(id)
-                .and_then(|versions| versions.get(version))
-                .is_some_and(|activation| activation.active &&
-                    activation.binding.matches(approved)),
-            "Executable capability is inactive in this tenant"
+            activation.binding.matches(approved),
+            "Executable capability activation does not match the approved release"
         );
-        Ok(())
+        Ok(!activation.active)
     }
 }
 
