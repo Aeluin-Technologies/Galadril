@@ -271,8 +271,6 @@ impl LabelReceipt {
 }
 
 /// Binds private stage provenance to the exact durable command and result.
-/// This contract remains test-only until the host can seal and restore it.
-#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(super) struct StageCheckpointBinding<'a> {
     pub tenant: &'a str,
@@ -285,7 +283,6 @@ pub(super) struct StageCheckpointBinding<'a> {
     pub transfer_target: &'a str,
 }
 
-#[cfg(test)]
 impl StageCheckpointBinding<'_> {
     fn check_origin(&self, origin: &LineageOrigin) -> Result<()> {
         ensure!(
@@ -317,7 +314,6 @@ impl StageCheckpointBinding<'_> {
 }
 
 /// Stage state captured under the live Gateway calculation boundary.
-#[cfg(test)]
 pub(super) struct StageCheckpointEvidence<'a> {
     pub origin: &'a LineageOrigin,
     pub flow: &'a Flow,
@@ -325,7 +321,6 @@ pub(super) struct StageCheckpointEvidence<'a> {
 }
 
 /// Authenticated provenance must be rechecked before a new permit is issued.
-#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(
     deny_unknown_fields,
@@ -400,7 +395,6 @@ impl ReceiptSigner {
     /// The caller attests that the completed stage has no pending effects.
     /// The authenticated workload has to supply hashes of the signed original
     /// command proof and exact stored result.
-    #[cfg(test)]
     pub fn issue_stage_checkpoint(
         &self,
         binding: &StageCheckpointBinding<'_>,
@@ -425,7 +419,6 @@ impl ReceiptSigner {
     }
 
     /// Verifies an isolated token that cannot authorize a value or a handoff.
-    #[cfg(test)]
     pub fn verify_stage_checkpoint(
         &self,
         token: &str,
@@ -448,7 +441,6 @@ impl ReceiptSigner {
         Ok(checkpoint)
     }
 
-    #[cfg(test)]
     fn stage_checkpoint_key(&self) -> hmac::Key {
         let domain =
             hmac::sign(&self.key, b"galadril.gol.stage-checkpoint.v1");

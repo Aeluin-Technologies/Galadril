@@ -293,6 +293,7 @@ fn open_fixture_worker(
         pins: Mutex::new(BTreeMap::new()),
         source_marker: [53; 32],
         resume: None,
+        sealed: Mutex::new(None),
         expires: now
             .checked_add(Duration::from_secs(30))
             .context("Fixture clock overflow")?,

@@ -74,11 +74,59 @@ pub(crate) struct ResumeRequest {
 pub(crate) enum RuntimeOpenRequest {
     Open(RuntimeRequest),
     Resume(ResumeRequest),
+    Checkpoint(StageCheckpointRequest),
 }
 
 #[derive(Serialize)]
 pub(crate) struct ResumeResponse {
     pub admission: String,
+}
+
+/// Completes a calculation's provenance before a durable result is committed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct IssueCheckpointRequest {
+    pub tenant_id: String,
+    pub pipeline_id: String,
+    pub pipeline_revision_id: String,
+    pub block_id: String,
+    pub source_object_id: String,
+    pub admission: String,
+    pub context_id: String,
+    pub command_id: uuid::Uuid,
+    pub result_hash: [u8; 32],
+    pub transfer_target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RestoreCheckpointRequest {
+    pub tenant_id: String,
+    pub pipeline_id: String,
+    pub pipeline_revision_id: String,
+    pub block_id: String,
+    pub source_object_id: String,
+    pub command_id: uuid::Uuid,
+    pub checkpoint: String,
+    pub command_proof_hash: [u8; 32],
+    pub result_hash: [u8; 32],
+    pub transfer_target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "checkpointAction", rename_all = "snake_case")]
+pub(crate) enum StageCheckpointRequest {
+    AuthorizeLookup(ResumeRequest),
+    Issue(IssueCheckpointRequest),
+    Restore(RestoreCheckpointRequest),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum StageCheckpointResponse {
+    Lookup { allowed: bool },
+    Issue { checkpoint: String },
+    Restore(ResumeResponse),
 }
 
 /// The worker transport represents only intents implemented by the effect
@@ -164,6 +212,19 @@ impl RequestedEffect {
         }
 
         Ok(subject)
+    }
+
+    /// Frozen stages may release only the admitted source to the same broker
+    /// target.
+    pub(super) fn is_checkpoint_release(&self, transfer_target: &str) -> bool {
+        self.operation == EffectOperation::Transfer &&
+            self.target == transfer_target &&
+            self.destination == "kafka" &&
+            self.purpose == "pipeline_dispatch" &&
+            self.instance_id.is_none() &&
+            self.proposal.is_none() &&
+            self.receipt.is_none() &&
+            self.read_fields.is_none()
     }
 
     /// Selects fields only after the caller treats the whole proposal as
@@ -393,6 +454,103 @@ mod tests {
             let missing: RequestedEffect =
                 serde_json::from_value(effect(operation, None))?;
             assert!(missing.subject().is_err());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_actions_have_distinct_private_wire_shapes() -> Result<()> {
+        let scope = || {
+            json!({
+                "tenantId":"tenant_a", "pipelineId":"pipeline",
+                "pipelineRevisionId":"revision", "blockId":"stage",
+                "sourceObjectId":"raw:tenant_a/source", "commandId":uuid::Uuid::from_u128(42)
+            })
+        };
+        let with_fields = |fields: serde_json::Value| -> Result<_> {
+            let mut value = scope();
+            value.as_object_mut().context("missing scope")?.extend(
+                fields.as_object().context("missing action fields")?.clone(),
+            );
+            Ok(value)
+        };
+        let lookup = with_fields(json!({
+            "checkpointAction":"authorize_lookup", "lineage":"proof"
+        }))?;
+        assert!(matches!(
+            serde_json::from_value::<RuntimeOpenRequest>(lookup)?,
+            RuntimeOpenRequest::Checkpoint(
+                StageCheckpointRequest::AuthorizeLookup(_)
+            )
+        ));
+        let issue = with_fields(json!({
+            "checkpointAction":"issue", "admission":"admission",
+            "contextId":"context", "resultHash": vec![0; 32],
+            "transferTarget":"example::Observation"
+        }))?;
+        assert!(matches!(
+            serde_json::from_value::<RuntimeOpenRequest>(issue)?,
+            RuntimeOpenRequest::Checkpoint(StageCheckpointRequest::Issue(_))
+        ));
+        let restore = with_fields(json!({
+            "checkpointAction":"restore", "checkpoint":"proof",
+            "commandProofHash":vec![1; 32], "resultHash":vec![0; 32],
+            "transferTarget":"example::Observation"
+        }))?;
+        assert!(matches!(
+            serde_json::from_value::<RuntimeOpenRequest>(restore)?,
+            RuntimeOpenRequest::Checkpoint(StageCheckpointRequest::Restore(_))
+        ));
+
+        let invalid = with_fields(json!({
+            "checkpointAction":"authorize_lookup", "lineage":"proof", "admission":"extra"
+        }))?;
+        assert!(
+            serde_json::from_value::<RuntimeOpenRequest>(invalid).is_err()
+        );
+        assert_eq!(
+            serde_json::to_value(StageCheckpointResponse::Lookup {
+                allowed: true
+            })?,
+            json!({"allowed":true})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sealed_stage_can_only_release_the_original_source_to_its_broker_target()
+    -> Result<()> {
+        let wire = json!({
+            "operation": "transfer",
+            "target": "example::Observation",
+            "destination": "kafka",
+            "purpose": "pipeline_dispatch",
+        });
+        let accepted: RequestedEffect = serde_json::from_value(wire.clone())?;
+        assert!(accepted.is_checkpoint_release("example::Observation"));
+        assert!(!accepted.is_checkpoint_release("example::Other"));
+        for changed in [
+            json!({"operation":"read"}),
+            json!({"operation":"write"}),
+            json!({"destination":"other"}),
+            json!({"instanceId":"document"}),
+            json!({"proposal":{"private":"field"}}),
+            json!({"receipt":"other-proof"}),
+            json!({"readFields":["private"]}),
+        ] {
+            let mut effect = wire.clone();
+            effect
+                .as_object_mut()
+                .context("missing effect object")?
+                .extend(
+                    changed
+                        .as_object()
+                        .context("missing override object")?
+                        .clone(),
+                );
+            let rejected: RequestedEffect = serde_json::from_value(effect)?;
+            assert!(!rejected.is_checkpoint_release("example::Observation"));
         }
 
         Ok(())

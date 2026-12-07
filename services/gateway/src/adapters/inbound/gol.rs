@@ -53,6 +53,15 @@ pub async fn open(
                 Err(error) => failure(error),
             }
         },
+        RuntimeOpenRequest::Checkpoint(request) => {
+            match services.gol.runtime_checkpoint(request).await {
+                Ok(checkpoint) => {
+                    ([(header::CACHE_CONTROL, "no-store")], Json(checkpoint))
+                        .into_response()
+                },
+                Err(error) => failure(error),
+            }
+        },
     }
 }
 

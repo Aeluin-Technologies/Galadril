@@ -1,6 +1,7 @@
 //! Retain trusted input and authorization provenance across worker requests.
 
 mod business;
+mod checkpoint;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -30,7 +31,8 @@ use uuid::Uuid;
 use super::admission::{Actor, Admission, VerifiedInput};
 use super::effect_scope::Permits;
 use super::receipts::{
-    Dependency, LineageOrigin, MAX_DEPENDENCIES, ReceiptScope, ReceiptSigner,
+    Dependency, LabelReceipt, LineageOrigin, MAX_DEPENDENCIES, ReceiptScope,
+    ReceiptSigner,
 };
 use super::runtime::{
     BeginEffects, EffectRequest, EffectResponse, EffectSubject,
@@ -59,6 +61,12 @@ struct WorkerMetadata {
     fields: BTreeSet<Name>,
 }
 
+struct DependencyAuthority<'a> {
+    actor: &'a Actor,
+    calculation: &'a Arc<ExecutionContext>,
+    facts: &'a QueryContext,
+}
+
 struct EffectBatch<'a> {
     worker: &'a Worker,
     lease: &'a Lease,
@@ -85,11 +93,36 @@ struct Worker {
     pins: Mutex<BTreeMap<String, String>>,
     source_marker: [u8; 32],
     resume: Option<ResumedScope>,
+    sealed: Mutex<Option<SealedStage>>,
     expires: Instant,
+}
+
+struct SealedStage {
+    result_hash: [u8; 32],
+    transfer_target: String,
+    checkpoint: String,
+}
+
+struct ResumeAuthority {
+    actor: Actor,
+    input: VerifiedInput,
+    facts: QueryContext,
+}
+
+struct ResumedWorker {
+    authority: ResumeAuthority,
+    scope: ResumedScope,
+    dependencies: BTreeSet<Dependency>,
+    pins: BTreeMap<String, String>,
+    source_marker: [u8; 32],
+    sealed: Option<SealedStage>,
 }
 
 struct ResumedScope {
     key: [u8; 32],
+    command_id: Uuid,
+    proof_hash: [u8; 32],
+    exact_handoff: bool,
     pipeline: String,
     revision: String,
     block: String,
@@ -242,7 +275,7 @@ impl GolService {
             .entries
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-        entries.retain(|_, value| now < value.expires);
+        entries.retain(|_, value| checkpoint::worker_is_retained(value, now));
         ensure!(entries.len() < 1024, "GOL runtime capacity reached");
         entries.insert(
             token.clone(),
@@ -262,6 +295,7 @@ impl GolService {
                 pins: Mutex::new(BTreeMap::new()),
                 source_marker: Sha256::digest(token.as_bytes()).into(),
                 resume: None,
+                sealed: Mutex::new(None),
                 expires: now
                     .checked_add(Duration::from_secs(900))
                     .context("GOL runtime unavailable")?,
@@ -337,12 +371,49 @@ impl GolService {
         request: ResumeRequest,
         phase: &mut &'static str,
     ) -> Result<String> {
+        let receipt = self.command_lineage(&request)?;
+        let origin = receipt.lineage.context("GOL lineage unavailable")?;
+        *phase = "principal_and_input";
+        let authority = self
+            .resume_authority(&request.tenant_id, &origin, &receipt.flow)
+            .await?;
+
+        *phase = "admission";
+        let mut key = Sha256::new();
+        key.update(request.command_id.as_bytes());
+        let proof_hash: [u8; 32] =
+            Sha256::digest(request.lineage.as_bytes()).into();
+        key.update(proof_hash);
+        key.update(request.block_id.as_bytes());
+        let key = key.finalize().into();
+        self.admit_resumed(ResumedWorker {
+            authority,
+            scope: ResumedScope {
+                key,
+                command_id: request.command_id,
+                proof_hash,
+                exact_handoff: origin.handoff.is_some(),
+                pipeline: request.pipeline_id,
+                revision: request.pipeline_revision_id,
+                block: request.block_id,
+            },
+            dependencies: receipt.dependencies,
+            pins: origin.pins,
+            source_marker: origin.source_marker,
+            sealed: None,
+        })
+    }
+
+    fn command_lineage(
+        &self,
+        request: &ResumeRequest,
+    ) -> Result<LabelReceipt> {
         ensure!(
             !request.block_id.is_empty() && request.block_id.len() <= 128,
             "GOL lineage scope rejected"
         );
-        let backend = self.backend()?;
-        let receipt = backend
+        let receipt = self
+            .backend()?
             .signer
             .as_ref()
             .context("GOL provenance unavailable")?
@@ -354,14 +425,22 @@ impl GolService {
                 &request.pipeline_revision_id,
             )?;
         receipt.verify_command(&request.block_id, request.command_id)?;
-        let origin = receipt.lineage.context("GOL lineage unavailable")?;
-        *phase = "principal_and_input";
-        let actor = self.actor(&request.tenant_id, &origin.subject_id).await?;
+
+        Ok(receipt)
+    }
+
+    async fn resume_authority(
+        &self,
+        tenant: &str,
+        origin: &LineageOrigin,
+        flow: &Flow,
+    ) -> Result<ResumeAuthority> {
+        let actor = self.actor(tenant, &origin.subject_id).await?;
         ensure!(actor.issuer.as_ref() == origin.issuer, "GOL issuer changed");
         let input = VerifiedInput {
-            source_object_id: origin.source_object_id.into(),
-            revision: origin.source_revision.into(),
-            flow: receipt.flow.join(&backend.profile.context_floor),
+            source_object_id: origin.source_object_id.as_str().into(),
+            revision: origin.source_revision.as_str().into(),
+            flow: flow.join(&self.backend()?.profile.context_floor),
         };
         let facts = QueryContext {
             hour_utc: i64::from(chrono::Utc::now().hour()),
@@ -374,42 +453,48 @@ impl GolService {
             &facts,
         )
         .await?;
-        self.verify_actor_execute(&actor, &facts, &request.pipeline_id)
+        self.verify_actor_execute(&actor, &facts, &origin.pipeline_id)
             .await?;
 
-        *phase = "admission";
-        let mut key = Sha256::new();
-        key.update(request.command_id.as_bytes());
-        key.update(Sha256::digest(request.lineage.as_bytes()));
-        key.update(request.block_id.as_bytes());
-        let key: [u8; 32] = key.finalize().into();
+        Ok(ResumeAuthority {
+            actor,
+            input,
+            facts,
+        })
+    }
+
+    fn admit_resumed(&self, pending: ResumedWorker) -> Result<String> {
         let now = Instant::now();
+        self.workers.permits.reap(now)?;
         let mut entries = self
             .workers
             .entries
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-        entries.retain(|_, worker| now < worker.expires);
-        if let Some((token, worker)) = entries.iter().find(|(_, worker)| {
-            worker.resume.as_ref().is_some_and(|scope| scope.key == key)
-        }) {
-            ensure!(
-                !worker.invalid.load(Ordering::Acquire),
-                "GOL admission unavailable"
-            );
-            return Ok(token.clone());
+        entries
+            .retain(|_, worker| checkpoint::worker_is_retained(worker, now));
+        if let Some(token) =
+            checkpoint::current_admission(&mut entries, &pending, now)?
+        {
+            return Ok(token);
         }
         ensure!(entries.len() < 1024, "GOL runtime capacity reached");
+
+        let ResumeAuthority {
+            actor,
+            input,
+            facts,
+        } = pending.authority;
+        let tenant = actor.tenant.clone();
+        let source = input.source_object_id.clone();
         let token = self.admissions.admit(actor, input, now)?;
         let admission = self
             .admissions
-            .resolve(
-                &token,
-                &request.tenant_id,
-                &request.source_object_id,
-                now,
-            )?
+            .resolve(&token, &tenant, &source, now)?
             .context("GOL admission unavailable")?;
+        let expires = now
+            .checked_add(Duration::from_secs(900))
+            .context("GOL runtime unavailable")?;
         entries.insert(
             token.clone(),
             Arc::new(Worker {
@@ -418,21 +503,16 @@ impl GolService {
                 invalid: Arc::new(AtomicBool::new(false)),
                 facts,
                 leases: Mutex::new(BTreeMap::new()),
-                dependencies: Mutex::new(receipt.dependencies),
-                pins: Mutex::new(origin.pins),
-                source_marker: origin.source_marker,
-                resume: Some(ResumedScope {
-                    key,
-                    pipeline: request.pipeline_id,
-                    revision: request.pipeline_revision_id,
-                    block: request.block_id,
-                }),
-                expires: now
-                    .checked_add(Duration::from_secs(900))
-                    .context("GOL runtime unavailable")?,
+                dependencies: Mutex::new(pending.dependencies),
+                pins: Mutex::new(pending.pins),
+                source_marker: pending.source_marker,
+                resume: Some(pending.scope),
+                sealed: Mutex::new(pending.sealed),
+                expires,
             }),
         );
         tracing::debug!(event.name = "gol.worker.resume.admitted");
+
         Ok(token)
     }
 
@@ -456,6 +536,19 @@ impl GolService {
         }
         *phase = "boundary";
         let _boundary = self.worker_boundary(&worker).await?;
+        ensure!(
+            worker
+                .sealed
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
+                .as_ref()
+                .is_none_or(|sealed| {
+                    request.metadata_target.as_deref() ==
+                        Some(&sealed.transfer_target)
+                }),
+            "GOL sealed stage only opens its transfer projection"
+        );
+
         *phase = "principal_and_input";
         self.verify_worker(&worker, &request.pipeline_id).await?;
         *phase = "binding";
@@ -968,6 +1061,28 @@ impl GolService {
                 &worker.admission.actor.subject_id,
             )
             .await?;
+        self.recheck_dependency_set(
+            DependencyAuthority {
+                actor: &actor,
+                calculation: &worker.admission.context,
+                facts: &worker.facts,
+            },
+            &dependencies,
+            archives,
+            snapshot,
+        )
+        .await?;
+
+        Ok(dependencies)
+    }
+
+    async fn recheck_dependency_set(
+        &self,
+        context: DependencyAuthority<'_>,
+        dependencies: &BTreeSet<Dependency>,
+        archives: &mut BTreeMap<String, RemoteArchive>,
+        snapshot: Option<&DecisionProvider<'_>>,
+    ) -> Result<()> {
         let local;
         let relationships = if let Some(snapshot) = snapshot {
             snapshot
@@ -975,7 +1090,7 @@ impl GolService {
             let authority = &self.backend()?.provider;
             local = if dependencies.len() > 1 {
                 authority
-                    .read_snapshot(&actor.subject_id)
+                    .read_snapshot(&context.actor.subject_id)
                     .await
                     .ok_or(RuntimeError::Unavailable)?
             } else {
@@ -983,18 +1098,19 @@ impl GolService {
             };
             &local
         };
-        for dependency in &dependencies {
+        for dependency in dependencies {
             self.recheck_dependency(
-                &actor,
-                &worker.admission.context,
-                &worker.facts,
+                context.actor,
+                context.calculation,
+                context.facts,
                 dependency,
                 archives,
                 relationships,
             )
             .await?;
         }
-        Ok(dependencies)
+
+        Ok(())
     }
 
     /// Releases the selected fields only while the result and all its inputs
@@ -1339,6 +1455,18 @@ impl GolService {
             &request.source_object_id,
         )?;
         let boundary = self.worker_boundary(&worker).await?;
+        ensure!(
+            worker
+                .sealed
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
+                .as_ref()
+                .is_none_or(|sealed| request.effects.iter().all(|effect| {
+                    effect.is_checkpoint_release(&sealed.transfer_target)
+                })),
+            "GOL sealed stage only authorizes its broker transfer"
+        );
+
         self.verify_worker(&worker, &request.pipeline_id).await?;
         let lease = worker
             .leases
@@ -2033,25 +2161,7 @@ impl GolService {
             }
             retained.clone()
         };
-        let lineage = LineageOrigin {
-            issuer: actor.issuer.to_string(),
-            subject_id: actor.subject_id.to_string(),
-            source_object_id: worker
-                .admission
-                .input
-                .source_object_id
-                .to_string(),
-            source_revision: worker.admission.input.revision.to_string(),
-            source_marker: worker.source_marker,
-            pipeline_id: lease.pipeline.clone(),
-            pipeline_revision_id: lease.revision.clone(),
-            pins: worker
-                .pins
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
-                .clone(),
-            handoff: None,
-        };
+        let lineage = worker_origin(worker, lease, actor)?;
         let generation = pinned.generation().to_string();
         issue_effect_receipts(
             backend.signer.as_ref(),
@@ -2142,6 +2252,28 @@ impl GolService {
             },
         }
     }
+}
+
+fn worker_origin(
+    worker: &Worker,
+    lease: &Lease,
+    actor: &Actor,
+) -> Result<LineageOrigin> {
+    Ok(LineageOrigin {
+        issuer: actor.issuer.to_string(),
+        subject_id: actor.subject_id.to_string(),
+        source_object_id: worker.admission.input.source_object_id.to_string(),
+        source_revision: worker.admission.input.revision.to_string(),
+        source_marker: worker.source_marker,
+        pipeline_id: lease.pipeline.clone(),
+        pipeline_revision_id: lease.revision.clone(),
+        pins: worker
+            .pins
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
+            .clone(),
+        handoff: None,
+    })
 }
 
 /// Provenance from the completed authorization pass and its retained inputs.
@@ -2341,10 +2473,14 @@ mod tests {
             source_marker: [0; 32],
             resume: Some(ResumedScope {
                 key: [0; 32],
+                command_id: Uuid::from_u128(42),
+                proof_hash: [1; 32],
+                exact_handoff: true,
                 pipeline: PIPELINE.into(),
                 revision: REVISION.into(),
                 block: BLOCK.into(),
             }),
+            sealed: Mutex::new(None),
             expires: now
                 .checked_add(Duration::from_secs(30))
                 .context("Fixture clock overflow")?,
@@ -2368,6 +2504,131 @@ mod tests {
             admission: token.into(),
             metadata_target: None,
         }
+    }
+
+    fn prepared_checkpoint(
+        worker: &Worker,
+        proof: &str,
+    ) -> Result<ResumedWorker> {
+        let actor = &worker.admission.actor;
+        let input = &worker.admission.input;
+        let original = worker
+            .resume
+            .as_ref()
+            .context("fixture resume unavailable")?;
+        Ok(ResumedWorker {
+            authority: ResumeAuthority {
+                actor: Actor {
+                    issuer: actor.issuer.clone(),
+                    tenant: actor.tenant.clone(),
+                    subject_type: actor.subject_type.clone(),
+                    subject_id: actor.subject_id.clone(),
+                    cedar: actor.cedar.clone(),
+                    clearance: actor.clearance.clone(),
+                },
+                input: VerifiedInput {
+                    source_object_id: input.source_object_id.clone(),
+                    revision: input.revision.clone(),
+                    flow: input.flow.clone(),
+                },
+                facts: worker.facts.clone(),
+            },
+            scope: ResumedScope {
+                key: [2; 32],
+                command_id: original.command_id,
+                proof_hash: original.proof_hash,
+                exact_handoff: true,
+                pipeline: original.pipeline.clone(),
+                revision: original.revision.clone(),
+                block: original.block.clone(),
+            },
+            dependencies: BTreeSet::new(),
+            pins: BTreeMap::new(),
+            source_marker: worker.source_marker,
+            sealed: Some(SealedStage {
+                result_hash: [9; 32],
+                transfer_target: "fixture::Source".into(),
+                checkpoint: proof.into(),
+            }),
+        })
+    }
+
+    #[tokio::test]
+    async fn checkpoint_restore_keeps_one_exact_owner_until_its_effect_settles()
+    -> Result<()> {
+        let (_, token, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let mut entries =
+            BTreeMap::from([(token.clone(), Arc::clone(&worker))]);
+        let restore = prepared_checkpoint(&worker, "signed-exact-checkpoint")?;
+        let different =
+            prepared_checkpoint(&worker, "signed-other-checkpoint")?;
+        let now = Instant::now();
+
+        assert!(
+            checkpoint::current_admission(&mut entries, &restore, now)
+                .is_err()
+        );
+        *worker.sealed.lock().map_err(|_| {
+            anyhow::anyhow!("fixture checkpoint unavailable")
+        })? = prepared_checkpoint(&worker, "signed-exact-checkpoint")?.sealed;
+        assert!(
+            checkpoint::current_admission(&mut entries, &different, now)
+                .is_err()
+        );
+        assert_eq!(
+            checkpoint::current_admission(&mut entries, &restore, now)?,
+            Some(token.clone())
+        );
+
+        let active = worker.gate.lock().await;
+        assert!(
+            checkpoint::current_admission(&mut entries, &restore, now)
+                .is_err()
+        );
+
+        worker.invalid.store(true, Ordering::Release);
+        let expired = worker.expires + Duration::from_secs(1);
+        assert!(checkpoint::worker_is_retained(&worker, expired));
+        assert!(
+            checkpoint::current_admission(&mut entries, &restore, now)
+                .is_err()
+        );
+        assert!(entries.contains_key(&token));
+
+        drop(active);
+        assert!(!checkpoint::worker_is_retained(&worker, expired));
+        assert_eq!(
+            checkpoint::current_admission(&mut entries, &restore, now)?,
+            None
+        );
+        assert!(entries.is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_stage_cannot_issue_checkpoint_before_authority_checks()
+    -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, admission, worker) =
+            runtime_fixture(Arc::clone(&directory))?;
+        worker.invalid.store(true, Ordering::Release);
+        let request = serde_json::from_value(serde_json::json!({
+            "checkpointAction":"issue",
+            "tenantId":TENANT, "pipelineId":PIPELINE,
+            "pipelineRevisionId":REVISION, "blockId":BLOCK,
+            "sourceObjectId":SOURCE, "commandId":Uuid::from_u128(42),
+            "admission":admission, "contextId":"fixture_context",
+            "resultHash":vec![9;32], "transferTarget":"fixture::Source"
+        }))?;
+
+        assert!(matches!(
+            service.runtime_checkpoint(request).await,
+            Err(RuntimeError::Denied)
+        ));
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
+        Ok(())
     }
 
     #[tokio::test]
