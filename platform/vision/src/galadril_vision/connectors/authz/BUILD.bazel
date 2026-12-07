@@ -1,6 +1,6 @@
 load("@aspect_rules_py//py:defs.bzl", "py_binary", "py_image_layer")
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
-load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_load", "oci_push")
 load("@rules_python//python:defs.bzl", "py_library")
 
 py_library(
@@ -28,7 +28,10 @@ py_library(
     name = "relay_lib",
     srcs = ["relay.py"],
     imports = ["../../.."],
-    visibility = ["//platform/vision/tests/authz:__pkg__"],
+    visibility = [
+        "//platform/vision/tests:__pkg__",
+        "//platform/vision/tests/authz:__pkg__",
+    ],
     deps = [
         ":authz",
         "//platform/vision/src/galadril_vision/common",
@@ -86,4 +89,20 @@ oci_load(
         "//conditions:default": ":relay_amd64",
     }),
     repo_tags = ["galadril-vision-authz-relay:local"],
+)
+
+oci_image_index(
+    name = "relay_images",
+    images = [
+        ":relay_amd64",
+        ":relay_arm64",
+    ],
+)
+
+oci_push(
+    name = "push_relay",
+    image = ":relay_images",
+    remote_tags = "//:stamped_tags",
+    repository = "ghcr.io/aeluin-technologies/galadril-vision-authz-relay",
+    visibility = ["//visibility:public"],
 )

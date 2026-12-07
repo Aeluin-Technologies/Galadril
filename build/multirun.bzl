@@ -9,7 +9,6 @@ def define_multirun():
         commands = [
             "//services/gateway:gateway",
             "//services/intake:intake",
-            "//platform/vision/src/galadril_vision:vision",
         ],
         jobs = 0,
     )
@@ -27,9 +26,11 @@ def define_multirun():
             "//machine-learning/scribe/python/galadril_scribe:push",
             "//machine-learning/scribe/python/galadril_sandbox:push_service",
             "//machine-learning/scribe/python/galadril_sandbox:push_worker",
-            "//platform/vision/src/galadril_vision:push",
+            "//platform/vision/rust:push_ingress",
+            "//platform/vision/rust:push_local",
+            "//platform/vision/src/galadril_vision/connectors/authz:push_relay",
+            "//platform/vision/src/galadril_vision/connectors/postgres:push_database_admin",
             "//plugins:push",
-            "//plugins/utils/tracker:push",
             "//front/dashboard:image_push",
         ],
         jobs = 0,

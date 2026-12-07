@@ -8,6 +8,7 @@ from pathlib import Path
 from infrastructure.docker.tests.configuration import (
     load_json,
     load_yaml,
+    load_yaml_documents,
     mapping,
     records,
     strings,
@@ -15,6 +16,104 @@ from infrastructure.docker.tests.configuration import (
 
 ROOT = Path(__file__).resolve().parents[2]
 RAY = ROOT / "kubernetes-overlays/vision-ray"
+
+
+class VisionLocalDeploymentTest(unittest.TestCase):
+    def test_compose_separates_local_ingress_worker_relay_and_migrations(
+        self,
+    ) -> None:
+        services = mapping(
+            load_yaml(ROOT / "docker/streaming.yaml")["services"]
+        )
+        ingress = mapping(services["vision"])
+        worker = mapping(services["vision-worker"])
+        relay = mapping(services["vision-authz-relay"])
+        admin = mapping(services["vision-postgres-admin"])
+        self.assertIn("galadril-vision-native-ingress", str(ingress["image"]))
+        self.assertIn("galadril-vision-native-local", str(worker["image"]))
+        self.assertIn("galadril-vision-authz-relay", str(relay["image"]))
+        self.assertIn("galadril-vision-postgres-admin", str(admin["image"]))
+        for workload in (worker, relay):
+            dependencies = mapping(workload["depends_on"])
+            self.assertEqual(
+                mapping(dependencies["vision-postgres-admin"])["condition"],
+                "service_completed_successfully",
+            )
+        self.assertNotIn("VISION_DATABASE_URL", mapping(ingress["environment"]))
+        self.assertIn("VISION_DATABASE_URL", mapping(worker["environment"]))
+        for workload in (ingress, worker, relay, admin):
+            self.assertNotIn("ports", workload)
+            self.assertNotIn("shm_size", workload)
+            self.assertNotIn("UTILS_SERVICE", str(workload))
+            self.assertNotIn("RAY_", str(workload))
+
+    def test_kubernetes_preserves_transport_identity_without_shared_secrets(
+        self,
+    ) -> None:
+        manifests = load_yaml_documents(ROOT / "kubernetes/vision.yaml")
+        deployments = {
+            str(mapping(manifest["metadata"])["name"]): mapping(
+                manifest["spec"]
+            )
+            for manifest in manifests
+            if manifest["kind"] == "Deployment"
+        }
+        self.assertEqual(
+            set(deployments), {"vision", "vision-worker", "vision-authz-relay"}
+        )
+        for name, spec in deployments.items():
+            template = mapping(spec["template"])
+            pod = mapping(template["spec"])
+            (container,) = records(pod["containers"])
+            self.assertFalse(pod["automountServiceAccountToken"])
+            self.assertNotIn("ports", container)
+            self.assertNotIn("envFrom", container)
+            secrets = {
+                mapping(volume["secret"])["secretName"]
+                for volume in records(pod["volumes"])
+                if "secret" in volume
+            }
+            if name == "vision-authz-relay":
+                self.assertEqual(secrets, {"vision-authz-relay"})
+                self.assertNotEqual(pod["serviceAccountName"], "vision")
+            else:
+                self.assertEqual(pod["serviceAccountName"], "vision")
+                self.assertIn("gol-worker-key", secrets)
+                self.assertNotIn("vision-authz-relay", secrets)
+                self.assertFalse(
+                    any("ray" in str(secret) for secret in secrets)
+                )
+
+    def test_kubernetes_migration_is_explicit_and_credentials_rotate_by_role(
+        self,
+    ) -> None:
+        kube = ROOT / "kubernetes"
+        migration_manifest = "vision-postgres-job.yaml"
+        self.assertNotIn(
+            migration_manifest,
+            strings(load_yaml(kube / "kustomization.yaml")["resources"]),
+        )
+        (job,) = (
+            manifest
+            for manifest in load_yaml_documents(kube / migration_manifest)
+            if manifest["kind"] == "Job"
+        )
+        self.assertEqual(mapping(job["spec"])["backoffLimit"], 0)
+        vault_secrets = {
+            mapping(secret["metadata"])["name"]: mapping(secret["spec"])
+            for secret in load_yaml_documents(kube / "vault/secrets.yaml")
+            if secret["kind"] == "VaultStaticSecret"
+        }
+        for secret, deployment in (
+            ("vision-local-scientific", "vision-worker"),
+            ("vision-local-worker", "vision-worker"),
+            ("vision-runtime", "vision-worker"),
+            ("vision-authz-relay", "vision-authz-relay"),
+        ):
+            self.assertEqual(
+                records(vault_secrets[secret]["rolloutRestartTargets"]),
+                [{"kind": "Deployment", "name": deployment}],
+            )
 
 
 class VisionRayDeploymentTest(unittest.TestCase):

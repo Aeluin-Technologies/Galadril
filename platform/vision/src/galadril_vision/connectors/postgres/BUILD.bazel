@@ -1,6 +1,6 @@
 load("@aspect_rules_py//py:defs.bzl", "py_binary", "py_image_layer")
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
-load("@rules_oci//oci:defs.bzl", "oci_image")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_push")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
@@ -105,4 +105,20 @@ py_test(
         "@pip//pytest",
         "@pip//testcontainers",
     ],
+)
+
+oci_image_index(
+    name = "database_admin_images",
+    images = [
+        ":database_admin_amd64",
+        ":database_admin_arm64",
+    ],
+)
+
+oci_push(
+    name = "push_database_admin",
+    image = ":database_admin_images",
+    remote_tags = "//:stamped_tags",
+    repository = "ghcr.io/aeluin-technologies/galadril-vision-postgres-admin",
+    visibility = ["//visibility:public"],
 )

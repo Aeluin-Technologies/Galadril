@@ -63,6 +63,7 @@ filegroup(
     name = "compose_configuration",
     srcs = glob([
         "*.yaml",
+        "vision-ingress.json",
         "init-scripts/*.sh",
         "searxng/*.yml",
     ]),
@@ -86,6 +87,7 @@ filegroup(
         "s3-notifications.yaml",
         "s3.yaml",
         "streaming.yaml",
+        "vision-ingress.json",
     ],
     visibility = ["//tests/e2e:__pkg__"],
 )

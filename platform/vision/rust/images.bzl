@@ -1,4 +1,4 @@
-"""Builds opt-in Vision controller images from the existing pinned bases."""
+"""Builds the Vision controller images from the pinned runtime bases."""
 
 load("//build:oci_test.bzl", "multiarch_index_test")
 load("//machine-learning/galadril-inference/src/galadril_inference/models:onnx_runtime.bzl", "onnx_cuda_layer")
@@ -6,7 +6,7 @@ load("//platform/vision/scientific_worker:cpu_dependencies.bzl", "onnx_dependenc
 load("@aspect_rules_py//py:defs.bzl", "py_image_layer")
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
-load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_load")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_load", "oci_push")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 
 def vision_images():
@@ -117,6 +117,14 @@ def vision_images():
             images = [":" + profile + "_amd64", ":" + profile + "_arm64"],
             visibility = ["//visibility:public"],
         )
+        if profile in ["ingress", "local"]:
+            oci_push(
+                name = "push_" + profile,
+                image = ":" + profile + "_images",
+                remote_tags = "//:stamped_tags",
+                repository = "ghcr.io/aeluin-technologies/galadril-vision-native-" + profile,
+                visibility = ["//visibility:public"],
+            )
         oci_load(
             name = profile + "_load",
             image = select({

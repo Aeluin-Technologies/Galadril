@@ -97,6 +97,7 @@ py_test(
     name = "test_vision_runtime_deployment",
     srcs = ["test_vision_runtime_deployment.py"],
     data = [
+        "//infrastructure/docker:compose_configuration",
         "//infrastructure/kubernetes:configuration",
         "//infrastructure/kubernetes-overlays:configuration",
     ],
