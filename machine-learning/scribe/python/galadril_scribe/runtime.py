@@ -1289,6 +1289,7 @@ class Runtime:
                 ),
                 *mcp_capabilities,
                 *self.extensions.capabilities,
+                *registry.registered_mcp_capabilities(),
                 *(
                     item
                     for item in registry.catalog.capabilities
@@ -1474,15 +1475,30 @@ class Runtime:
     def chat_tool_ids(self, request: RunRequest) -> tuple[str, ...]:
         """Offer shared MCP tools without enrolling the chat in a workflow."""
         registered = registered_mcp_ids(request)
-        return (
-            *request.tool_ids,
-            *(
-                item.id
-                for item in self.extensions.capabilities
-                if item.default_mcp()
-                and item.id not in request.tool_ids
-                and item.id not in registered
-            ),
+        legacy = (
+            item.id
+            for item in self.extensions.capabilities
+            if request.execution_context is None
+            and item.kind is CapabilityKind.MCP
+            and item.plugin_version is not None
+            and self.settings.legacy_chat_mcp.get(item.id)
+            == item.plugin_version
+            and item.id not in registered
+        )
+        return tuple(
+            dict.fromkeys(
+                (
+                    *legacy,
+                    *request.tool_ids,
+                    *(
+                        item.id
+                        for item in self.extensions.capabilities
+                        if item.default_mcp()
+                        and item.id not in request.tool_ids
+                        and item.id not in registered
+                    ),
+                )
+            )
         )
 
     def toolsets(
@@ -1504,7 +1520,6 @@ class Runtime:
             tools=[propose_email, search_contacts, search_emails, read_email]
         )
         tool_ids = self.chat_tool_ids(request)
-        registered = registered_mcp_ids(request)
         if request.execution_context is not None:
             tools = [Tool[Dependencies](date_interval), *self.document_tools]
             if request.library_enabled:
@@ -1590,19 +1605,7 @@ class Runtime:
                 if allow_registered_mcp
                 else ()
             ),
-            *self.extensions.toolsets(
-                (
-                    *(
-                        item.id
-                        for item in self.extensions.capabilities
-                        if item.id == "utils.mcp.email"
-                        and item.id not in tool_ids
-                        and item.id not in registered
-                    ),
-                    *tool_ids,
-                ),
-                model=alias,
-            ),
+            *self.extensions.toolsets(tool_ids, model=alias),
         ]
 
     async def stream(self, request: RunRequest) -> AsyncGenerator[Chunk]:

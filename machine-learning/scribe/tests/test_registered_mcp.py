@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -10,6 +14,7 @@ from galadril_pipeline.capabilities import Capability
 from galadril_plugins import PluginRegistry
 from galadril_scribe.contracts import (
     GenerationRequest,
+    ModelConfig,
     RegisteredMcpRoute,
     RunRequest,
     Settings,
@@ -85,6 +90,158 @@ class RegisteredMcpTest(unittest.IsolatedAsyncioTestCase):
             registered_mcp_ids(protected), {"observation.mcp.inspect"}
         )
 
+    async def test_data_only_plugin_is_discoverable_without_its_namespace(
+        self,
+    ) -> None:
+        descriptor = {
+            "id": "luminance.mcp.measure",
+            "plugin_id": "luminance",
+            "plugin_version": "3.0.0",
+            "kind": "mcp",
+            "targets": ["scribe"],
+            "name": "Measure luminance",
+            "description": "Count luminance measurements.",
+            "parameters_schema": {
+                "type": "object",
+                "x-galadril-mcp": {
+                    "resource": _AUDIENCE,
+                    "scopes": ["measure:read"],
+                },
+            },
+        }
+        skill = {
+            "id": "luminance.skill.compare",
+            "plugin_id": "luminance",
+            "plugin_version": "3.0.0",
+            "kind": "skill",
+            "targets": ["scribe"],
+            "name": "Compare luminance",
+            "description": "Compare authorized measurements.",
+            "parameters_schema": {"type": "object"},
+            "compatibility": {"requires": ["luminance.mcp.measure"]},
+        }
+        bindings = {
+            "luminance.mcp.measure": {"mcp": "registry"},
+            "luminance.skill.compare": {"skill": "compare.md"},
+        }
+        package_data = {
+            "id": "luminance",
+            "version": "3.0.0",
+            "capabilities": [descriptor, skill],
+            "bindings": bindings,
+        }
+        for annotation in ("binding", "available_by_default", "endpoint"):
+            forged = descriptor | {
+                "parameters_schema": {
+                    "type": "object",
+                    "x-galadril-mcp": {
+                        "resource": _AUDIENCE,
+                        "scopes": ["measure:read"],
+                        annotation: "forged",
+                    },
+                }
+            }
+            with (
+                self.subTest(annotation=annotation),
+                self.assertRaises(ValidationError),
+            ):
+                PluginRegistry.from_manifests(
+                    [package_data | {"capabilities": [forged, skill]}]
+                )
+        with self.assertRaises(ValidationError):
+            PluginRegistry.from_manifests(
+                [
+                    package_data
+                    | {
+                        "bindings": bindings
+                        | {
+                            "luminance.mcp.measure": {
+                                "mcp": "registry",
+                                "scribe": "galadril_plugins.luminance.fake.create",
+                            }
+                        }
+                    }
+                ]
+            )
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = root / "luminance"
+            package.mkdir()
+            (package / "plugin.json").write_text(json.dumps(package_data))
+            (package / "compare.md").write_text(
+                "Compare authorized measurements."
+            )
+
+            def package_resources(module: str) -> Path:
+                self.assertEqual(module, "galadril_plugins")
+                return root
+
+            with (
+                patch.dict(
+                    os.environ, {"GALADRIL_PLUGIN_ALLOWLIST": "luminance"}
+                ),
+                patch(
+                    "galadril_plugins.registry.files",
+                    side_effect=package_resources,
+                ),
+                patch.object(PluginRegistry, "_factory") as importer,
+            ):
+                plugin = PluginRegistry.discover()
+                self.assertFalse(plugin.unavailable)
+                self.assertEqual(plugin.toolsets(), ())
+                async with httpx.AsyncClient() as client:
+                    runtime = Runtime(
+                        Settings(
+                            gateway_tools_url="http://gateway/tools",
+                            default_model="local",
+                            models={
+                                "local": ModelConfig(
+                                    model="local", base_url="http://model/v1"
+                                )
+                            },
+                        ),
+                        client,
+                        model=TestModel(),
+                        plugins=plugin,
+                    )
+                self.assertEqual(importer.call_count, 0)
+                (metadata,) = plugin.registered_mcp_capabilities()
+                self.assertEqual(
+                    metadata.parameters_schema["x-galadril-mcp"],
+                    {
+                        "resource": _AUDIENCE,
+                        "scopes": ["measure:read"],
+                        "binding": "registry",
+                    },
+                )
+                self.assertFalse(plugin.unavailable)
+                self.assertTrue(
+                    {
+                        "luminance.mcp.measure",
+                        "luminance.skill.compare",
+                    }.issubset(
+                        item.id for item in runtime.capabilities.capabilities
+                    )
+                )
+                unapproved = RunRequest(
+                    prompt="Inspect luminance.",
+                    capability=GenerationRequest.model_validate(
+                        _PAYLOAD
+                    ).capability,
+                    tool_ids=("luminance.mcp.measure",),
+                )
+                self.assertFalse(
+                    runtime.chat_tool_ids(
+                        RunRequest(
+                            prompt=unapproved.prompt,
+                            capability=unapproved.capability,
+                        )
+                    )
+                )
+                with self.assertRaises(ValueError):
+                    runtime.select_model(unapproved)
+
     async def test_runtime_keeps_managed_ids_out_of_specialists_and_legacy_setup(
         self,
     ) -> None:
@@ -151,6 +308,55 @@ class RegisteredMcpTest(unittest.IsolatedAsyncioTestCase):
                 ]
                 self.assertEqual(len(matching), int(enabled))
             self.assertEqual(legacy_setups, 0)
+
+    async def test_operator_pins_legacy_chat_defaults_without_trusting_the_plugin(
+        self,
+    ) -> None:
+        hosted = Capability.model_validate(
+            {
+                "id": "echoes.mcp.timing",
+                "plugin_id": "echoes",
+                "plugin_version": "3.0.0",
+                "kind": "mcp",
+                "targets": ["scribe"],
+                "name": "Echo timing",
+                "description": "Measure echo timing.",
+                "parameters_schema": {
+                    "type": "object",
+                    "x-galadril-mcp": {"standard_chat_default": True},
+                },
+            }
+        )
+        unbound = "missing.mcp.optional"
+        request = RunRequest(
+            prompt="Measure echo timing.",
+            capability=GenerationRequest.model_validate(_PAYLOAD).capability,
+        )
+        async with httpx.AsyncClient() as client:
+            runtime = Runtime(
+                Settings(gateway_tools_url="http://gateway/tools"),
+                client,
+                model=TestModel(),
+                plugins=PluginRegistry(()),
+                extensions=(
+                    ToolExtension(hosted, FunctionToolset[Dependencies]),
+                ),
+            )
+            self.assertEqual(runtime.chat_tool_ids(request), ())
+            runtime.settings = Settings(
+                gateway_tools_url=runtime.settings.gateway_tools_url,
+                legacy_chat_mcp={hosted.id: "2.0.0", unbound: "3.0.0"},
+            )
+            self.assertEqual(runtime.chat_tool_ids(request), ())
+            runtime.settings = Settings(
+                gateway_tools_url=runtime.settings.gateway_tools_url,
+                legacy_chat_mcp={hosted.id: "3.0.0", unbound: "3.0.0"},
+            )
+            self.assertEqual(runtime.chat_tool_ids(request), (hosted.id,))
+            private = request.model_copy(
+                update={"execution_context": "echoes.context.private"}
+            )
+            self.assertEqual(runtime.chat_tool_ids(private), ())
 
     async def test_generation_discovers_and_executes_only_its_operator_route(
         self,

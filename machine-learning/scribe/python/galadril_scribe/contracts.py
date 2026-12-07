@@ -182,6 +182,7 @@ McpUrl = Annotated[
 ]
 McpWorkloadAlias = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
 McpArtifactDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+McpCapabilityVersion = Annotated[str, Field(pattern=r"^[A-Za-z0-9.+_-]{1,64}$")]
 
 
 class RegisteredMcpRoute(BaseModel):
@@ -202,7 +203,7 @@ class RegisteredMcpDescriptor(BaseModel):
         extra="forbid", frozen=True, hide_input_in_errors=True
     )
     capability_id: CapabilityId
-    capability_version: str = Field(pattern=r"^[A-Za-z0-9.+_-]{1,64}$")
+    capability_version: McpCapabilityVersion
     artifact_sha256: McpArtifactDigest
     activation_revision: str = Field(
         pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
@@ -384,6 +385,9 @@ class Settings(BaseSettings):
         default="gpt-5.6-terra", min_length=1, max_length=128
     )
     mcp_urls: list[str] = Field(default_factory=list, max_length=8)
+    legacy_chat_mcp: dict[CapabilityId, McpCapabilityVersion] = Field(
+        default_factory=dict, max_length=32
+    )
     registered_mcp_routes: dict[McpWorkloadAlias, RegisteredMcpRoute] = Field(
         default_factory=dict, max_length=64
     )

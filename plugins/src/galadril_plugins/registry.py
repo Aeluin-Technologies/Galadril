@@ -10,6 +10,7 @@ from importlib.resources.abc import Traversable
 from os import environ
 from types import MappingProxyType
 from typing import Literal, Protocol, cast
+from urllib.parse import urlsplit
 
 from galadril_pipeline.capabilities import (
     Capability,
@@ -119,6 +120,7 @@ class Binding(BaseModel):
     proposal: str | None = None
     proposal_schema: dict[str, JsonValue] | None = None
     scribe: str | None = None
+    mcp: Literal["registry"] | None = None
     model: str | None = None
     skill: str | None = None
     skill_references: tuple[str, ...] = Field(default=(), max_length=8)
@@ -140,6 +142,24 @@ class Binding(BaseModel):
                 )
             ):
                 raise ValueError("Invalid packaged skill reference")
+        return self
+
+    @model_validator(mode="after")
+    def separate_registered_mcp(self) -> Binding:
+        """A Registry-dispatched tool never creates a local factory."""
+        if self.mcp is not None and any(
+            value is not None
+            for value in (
+                self.pipeline,
+                self.proposal,
+                self.proposal_schema,
+                self.scribe,
+                self.model,
+                self.skill,
+                self.service,
+            )
+        ):
+            raise ValueError("Registry MCP requires a metadata-only binding")
         return self
 
     @model_validator(mode="after")
@@ -187,6 +207,45 @@ class NativeService(BaseModel):
             raise ValueError(
                 "Native service requires an absolute packaged executable"
             )
+        return self
+
+
+class _RegistryMcpRequirements(BaseModel):
+    """Requests an audience and scopes without assigning their authority."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True
+    )
+    resource: str = Field(min_length=1, max_length=2048)
+    scopes: tuple[str, ...] = Field(min_length=1, max_length=32)
+
+    @model_validator(mode="after")
+    def valid_requirements(self) -> _RegistryMcpRequirements:
+        try:
+            parts = urlsplit(self.resource)
+            port = parts.port
+        except ValueError:
+            raise ValueError("Invalid Registry MCP requirements") from None
+        if (
+            not self.resource.startswith("https://")
+            or parts.hostname is None
+            or parts.username is not None
+            or port == 0
+            or any(
+                not ch.isascii()
+                or not ch.isprintable()
+                or ch.isspace()
+                or ch in "?#\\"
+                for ch in self.resource
+            )
+            or len(set(self.scopes)) != len(self.scopes)
+            or any(
+                not 1 <= len(scope) <= 128
+                or any(not 33 <= ord(ch) <= 126 for ch in scope)
+                for scope in self.scopes
+            )
+        ):
+            raise ValueError("Invalid Registry MCP requirements")
         return self
 
 
@@ -264,6 +323,18 @@ class PluginManifest(BaseModel):
                     "Plugin capability ownership or version mismatch"
                 )
             binding = self.bindings[item.id]
+            mcp = item.parameters_schema.get("x-galadril-mcp")
+            if isinstance(mcp, dict) and "binding" in mcp:
+                raise ValueError("Only the host can annotate the MCP binding")
+            if binding.mcp is not None:
+                if item.kind is not CapabilityKind.MCP or item.targets != (
+                    CapabilityTarget.SCRIBE,
+                ):
+                    raise ValueError(
+                        "Registry MCP requires a Scribe MCP capability"
+                    )
+                _RegistryMcpRequirements.model_validate(mcp)
+                continue
             if binding.proposal is not None:
                 if (
                     item.kind is not CapabilityKind.ALGORITHM
@@ -1002,7 +1073,7 @@ class PluginRegistry:
             binding = manifest.bindings[capability.id]
             path = binding.skill
             if path is not None:
-                package = files(f"galadril_plugins.{manifest.id}")
+                package = files("galadril_plugins").joinpath(manifest.id)
                 parts = [
                     package.joinpath(resource).read_text(encoding="utf-8")
                     for resource in (path, *binding.skill_references)
@@ -1015,6 +1086,24 @@ class PluginRegistry:
                     raise ValueError("Packaged Skill exceeds limit or is empty")
                 result.append(PackagedSkill(capability, instructions))
         return tuple(result)
+
+    def registered_mcp_capabilities(self) -> tuple[Capability, ...]:
+        """Publishes Registry-only metadata without loading any plugin module."""
+        capabilities: list[Capability] = []
+        for item in self.catalog.capabilities:
+            if self._bindings[item.id].mcp is None:
+                continue
+            capability = item.model_copy(deep=True)
+            requirements = _RegistryMcpRequirements.model_validate(
+                capability.parameters_schema.get("x-galadril-mcp")
+            )
+            capability.parameters_schema["x-galadril-mcp"] = {
+                "resource": requirements.resource,
+                "scopes": list(requirements.scopes),
+                "binding": "registry",
+            }
+            capabilities.append(capability)
+        return tuple(capabilities)
 
     def toolsets(self) -> tuple[tuple[Capability, Callable[[], object]], ...]:
         return self._collect("tools", self._toolsets)
