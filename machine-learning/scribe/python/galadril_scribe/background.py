@@ -9,7 +9,7 @@ from contextlib import (
     aclosing,
     asynccontextmanager,
 )
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -96,6 +96,7 @@ async def deliver(
 async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
     """Own the model stream and callback tasks for the admitted generation."""
     worker = asyncio.current_task()
+    phase: Literal["heartbeat", "model", "callback", "settlement"] = "model"
 
     async def heartbeat() -> None:
         try:
@@ -126,7 +127,7 @@ async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
 
     async def emit(kind: str, content: str = "") -> None:
         """Reserve callback envelope space within a 4 KiB Gateway body limit."""
-        nonlocal pending_bytes
+        nonlocal pending_bytes, phase
         async with lock:
             if kind == "content":
                 # One JSON character can expand to six bytes after escaping.
@@ -146,6 +147,10 @@ async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
                         await flush()
             else:
                 await flush()
+                # Only the owning stream publishes terminal events. Buffered
+                # output flushes still belong to the preceding callback phase.
+                if kind in {"completed", "failed"}:
+                    phase = "settlement"
                 await persist(kind, content)
 
     async def interval_flush() -> None:
@@ -166,9 +171,14 @@ async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
             flusher = asyncio.create_task(interval_flush())
             runtime.progress[request.id] = progress
             try:
+                phase = "heartbeat"
                 await deliver(runtime, request, 0, "heartbeat")
+                phase = "model"
                 async for chunk in chunks:
+                    phase = "callback"
                     await emit(chunk.kind, chunk.content)
+                    phase = "model"
+                phase = "settlement"
             finally:
                 runtime.progress.pop(request.id, None)
                 monitor.cancel()
@@ -177,7 +187,7 @@ async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
     except asyncio.CancelledError:
         logger.info("scribe.background.cancelled")
     except Exception:
-        logger.warning("scribe.background.failed")
+        logger.warning("scribe.background.failed", phase=phase)
         try:
             await deliver(runtime, request, sequence + 1, "failed")
         except Exception:
