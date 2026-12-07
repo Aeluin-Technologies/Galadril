@@ -843,6 +843,7 @@ class _SinkObservation:
 async def _write_observation_outbox(
     conn: AsyncConnection[TupleRow], observation: _SinkObservation
 ) -> None:
+    """Replace source grants and preserve pending links admitted for that source."""
     relationships = observation.relationships
     if relationships is None:
         return
@@ -882,7 +883,50 @@ async def _write_observation_outbox(
             next_retry_at, created_at, updated_at
         ) VALUES (%s, %s, %s, 0, NOW(), NOW(), NOW())
         ON CONFLICT (tenant_id, object_id) DO UPDATE
-        SET tuples_json = EXCLUDED.tuples_json, updated_at = NOW()
+        SET tuples_json = (
+            WITH incoming AS MATERIALIZED (
+                SELECT value, position
+                FROM jsonb_array_elements(EXCLUDED.tuples_json) WITH ORDINALITY
+                     AS incoming_tuple(value, position)
+            ), source AS (
+                SELECT DISTINCT value->>'subject' AS subject FROM incoming
+                WHERE value->>'relation' = 'source'
+                  AND starts_with(value->>'resource', 'event:' || EXCLUDED.tenant_id || '/')
+            ), pending_entities AS (
+                SELECT pending.value->>'resource' AS resource, source.subject
+                FROM jsonb_array_elements(authz_outbox.tuples_json) AS pending
+                CROSS JOIN source
+                WHERE pending.value->>'tenant_id' = EXCLUDED.tenant_id
+                  AND starts_with(pending.value->>'resource', 'entity_state:' || EXCLUDED.tenant_id || '/')
+                  AND (
+                    (pending.value->>'relation' = 'source' AND pending.value->>'subject' = source.subject)
+                    OR
+                    (pending.value->>'relation' = 'parent' AND pending.value->>'subject' = 'tenant:' || EXCLUDED.tenant_id)
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM incoming
+                    WHERE incoming.value->>'resource' = pending.value->>'resource'
+                  )
+                GROUP BY pending.value->>'resource', source.subject
+                HAVING count(DISTINCT pending.value->>'relation') = 2
+            )
+            SELECT jsonb_agg(relationship.value ORDER BY relationship.position, relationship.value)
+            FROM (
+                SELECT value, position FROM incoming
+                UNION ALL
+                SELECT jsonb_build_object(
+                    'tenant_id', EXCLUDED.tenant_id,
+                    'resource', pending_entities.resource,
+                    'relation', link.relation,
+                    'subject', link.subject
+                ), NULL::bigint
+                FROM pending_entities
+                CROSS JOIN LATERAL (
+                    VALUES ('source', pending_entities.subject),
+                           ('parent', 'tenant:' || EXCLUDED.tenant_id)
+                ) AS link(relation, subject)
+            ) AS relationship
+        ), updated_at = NOW()
         """,
         (tenant, observation.record_id, orjson.dumps(tuples).decode("utf-8")),
     )
@@ -1061,8 +1105,24 @@ def _prepare_sink_entity(
     if vector is not None:
         if projection.embedding_target is None:
             raise GolDenied("ESKG writes require an embedding GOL target")
+        # Ordinals are local to a single inference result. Distinct fan-out
+        # projections for the same event must not overwrite one another.
+        embedding_id = hashlib.sha256(
+            orjson.dumps(
+                (
+                    event_id,
+                    entity_id,
+                    ordinal,
+                    modality_key,
+                    state_name,
+                    item.get("model_name"),
+                    item.get("model_version"),
+                    projection.embedding_target,
+                )
+            )
+        ).hexdigest()
         embedding = EntityEmbedding(
-            embedding_id=f"{event_id}:{ordinal}",
+            embedding_id=embedding_id,
             modality=modality_key,
             vector=vector,
             tenant_id=tenant,
