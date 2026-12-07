@@ -355,7 +355,7 @@ async fn registered_source_exposes_only_its_activated_immutable_avro_schema()
             "topic":"raw", "match_pattern":".*", "schema_path":SCHEMA_PATH,
             "parser":"text","source_kind":"object_store"
         }],
-        "pipeline":[{"step":"copy","type":"forward","input_from":["source"]}]
+        "pipeline":[{"step":"terminal","type":"sink","input_from":["source"]}]
     });
     for (field, invalid) in [
         ("parser", json!("metadata")),
