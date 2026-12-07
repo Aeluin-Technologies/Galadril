@@ -128,6 +128,11 @@ impl Worker {
         ))
     }
 
+    fn covers_native_pending_window(&self, now: Instant) -> bool {
+        self.expires.saturating_duration_since(now) >=
+            Duration::from_secs(u64::from(NATIVE_PENDING_SECONDS))
+    }
+
     fn accepts_checkpoint(&self, context: &str, target: &str) -> Result<bool> {
         let history = self
             .effects
@@ -1719,6 +1724,10 @@ impl GolService {
             native_running.as_ref(),
             native_authorization.as_deref(),
         ) {
+            ensure!(
+                worker.covers_native_pending_window(Instant::now()),
+                RuntimeError::Denied
+            );
             let id = Uuid::new_v4();
             let hash = request
                 .completion_hash(&id.simple().to_string())
@@ -1731,7 +1740,8 @@ impl GolService {
 
             // The durable clock starts before the local hold. Until both
             // exist the worker gate is held here and no permit leaves Gateway.
-            let issued = if Instant::now() < worker.expires {
+            let issued = if worker.covers_native_pending_window(Instant::now())
+            {
                 self.workers.permits.begin_reserved_native(
                     &request.tenant_id,
                     &request.context_id,
@@ -2867,6 +2877,24 @@ mod tests {
         assert!(
             !worker.accepts_checkpoint("running-context", "fixture::Other")?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn native_reservation_requires_the_full_original_worker_window()
+    -> Result<()> {
+        let (_, _, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let window = Duration::from_secs(u64::from(NATIVE_PENDING_SECONDS));
+        let last_allowed = worker
+            .expires
+            .checked_sub(window)
+            .context("fixture clock underflow")?;
+        assert!(worker.covers_native_pending_window(last_allowed));
+        assert!(!worker.covers_native_pending_window(
+            last_allowed + Duration::from_nanos(1)
+        ));
+        assert!(!worker.covers_native_pending_window(worker.expires));
         Ok(())
     }
 
