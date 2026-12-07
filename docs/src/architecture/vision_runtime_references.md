@@ -28,6 +28,13 @@ at this revision, so a deployable distributed mode also needs an explicit operat
 and image compatibility check.
 [Python lockfile](../../../uv.lock) · [Rust lockfile](../../../Cargo.lock) · [Registry crate](../../../platform/registry/Cargo.toml) · [Vision connectors](../../../infrastructure/kubernetes/connectors.yaml)
 
+The migration adds a staged CPU `RayCluster` and checks its schema against
+KubeRay 1.7.2. The Ray Core backend is shared by Managed and external modes.
+Use `RayCluster` for the continuous Kafka consumers. Evaluate a finite entry
+point before `RayJob` can own a temporary cluster for a bounded workload.
+The staged manifests and CPU OCI evidence are tracked with the topology.
+[Ray deployment and qualification](../../../infrastructure/kubernetes-overlays/vision-ray/README.md)
+
 ## Evidence from other systems
 
 | Source | Published design | Implication for Vision |
