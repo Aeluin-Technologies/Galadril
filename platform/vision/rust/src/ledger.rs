@@ -624,6 +624,20 @@ pub trait ExecutionLedger: Send + Sync {
         disposition: FailureDisposition,
     ) -> impl Future<Output = Result<(), LedgerError>> + Send;
 
+    /// Commits terminal failure for an exact, durably journaled causal failure.
+    ///
+    /// Retains the worker journal and prevents execution retries.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a missing or invalid journal, an inactive lease, or unavailable
+    /// storage.
+    fn fail_committed_causal(
+        &self,
+        lease: ExecutionLease,
+        diagnostic: ExecutionDiagnostic,
+    ) -> impl Future<Output = Result<(), LedgerError>> + Send;
+
     /// Releases the lease before dispatch or after confirmed external drain.
     ///
     /// # Errors

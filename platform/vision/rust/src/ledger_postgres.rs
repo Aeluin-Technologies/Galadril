@@ -585,6 +585,37 @@ impl ExecutionLedger for PostgresExecutionLedger {
         Ok(())
     }
 
+    async fn fail_committed_causal(
+        &self,
+        lease: ExecutionLease,
+        diagnostic: ExecutionDiagnostic,
+    ) -> Result<(), LedgerError> {
+        let command = lease.command();
+        let mut transaction = self.effect_transaction(&lease).await?;
+        let updated = sqlx::query(
+            r#"UPDATE public.pipeline_executions
+               SET status = 'failed', error = $3, retry_pending = FALSE,
+                   updated_at = pg_catalog.clock_timestamp()
+               WHERE idempotency_key = $1 AND tenant_id = $2
+                 AND sink_effect_committed
+                 AND prepared_result_wire IS NULL
+                 AND effect_result - 'cache_key' = '{"status":"failed"}'::jsonb
+                 AND pg_catalog.jsonb_typeof(effect_result -> 'cache_key') = 'string'
+                 AND effect_result ->> 'cache_key' ~ '^[0-9a-f]{64}$'"#,
+        )
+        .bind(command.idempotency_key())
+        .bind(command.publication().tenant_id())
+        .bind(diagnostic.wire_value().to_string())
+        .execute(&mut *transaction)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(LedgerError::InvalidState);
+        }
+        transaction.commit().await?;
+
+        Ok(())
+    }
+
     async fn defer(
         &self,
         lease: ExecutionLease,

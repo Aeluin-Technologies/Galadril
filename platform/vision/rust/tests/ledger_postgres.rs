@@ -189,6 +189,73 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
     verify_prepared_completion(&admin, &restarted).await?;
     verify_identity_startup_contract(&migration, &restarted).await?;
     verify_identity_crash_recovery(&admin, &restarted).await?;
+    verify_committed_causal_failure(&admin, &restarted).await?;
+    Ok(())
+}
+
+async fn verify_committed_causal_failure(
+    admin: &PgPool,
+    ledger: &PostgresExecutionLedger,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let diagnostic =
+        ExecutionDiagnostic::new(ErrorCode::Internal, VisionPhase::Execute);
+    for (tenant, journal, terminal) in [
+        (
+            "causal-failed",
+            json!({"status":"failed","cache_key":"a".repeat(64)}),
+            true,
+        ),
+        (
+            "causal-succeeded",
+            json!({"status":"success","cache_key":"a".repeat(64)}),
+            false,
+        ),
+        (
+            "causal-malformed",
+            json!({"status":"failed","cache_key":"unproved"}),
+            false,
+        ),
+    ] {
+        let command = command_for(tenant, 0)?
+            .with_sink_scope("admission", &Map::new())?;
+        let Claim::Acquired(lease) = ledger.claim(&command).await? else {
+            return Err("causal fixture requires one active lease".into());
+        };
+        let mut transaction = ledger.effect_transaction(&lease).await?;
+        assert!(begin_sink_effect(&mut transaction, &lease).await?);
+        assert!(
+            record_effect_result(&mut transaction, &lease, &journal).await?
+        );
+        transaction.commit().await?;
+
+        let result = ledger.fail_committed_causal(lease, diagnostic).await;
+        if terminal {
+            result?;
+            assert!(matches!(
+                ledger.claim(&command).await?,
+                Claim::Failed(failure)
+                    if failure.next_attempt().is_none()
+                    && failure.diagnostic() == &diagnostic.wire_value()
+            ));
+        } else {
+            assert!(matches!(result, Err(LedgerError::InvalidState)));
+            assert!(matches!(
+                ledger.claim(&command).await?,
+                Claim::InProgress
+            ));
+        }
+
+        let persisted: Value = sqlx::query_scalar(
+            "SELECT effect_result FROM public.pipeline_executions
+             WHERE idempotency_key = $1 AND tenant_id = $2",
+        )
+        .bind(command.idempotency_key())
+        .bind(tenant)
+        .fetch_one(admin)
+        .await?;
+        assert_eq!(persisted, journal);
+    }
+
     Ok(())
 }
 
