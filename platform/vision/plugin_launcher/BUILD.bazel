@@ -3,6 +3,7 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary")
+load(":launcher_coverage.bzl", "launcher_coverage_tools")
 
 rust_binary(
     name = "isolated_plugin",
@@ -33,14 +34,60 @@ cc_binary(
     target_compatible_with = ["@platforms//os:linux"],
 )
 
+config_setting(
+    name = "coverage",
+    values = {"collect_code_coverage": "true"},
+)
+
+launcher_coverage_tools(
+    name = "launcher_coverage_tools",
+    testonly = True,
+)
+
+filegroup(
+    name = "launcher_llvm_cov",
+    testonly = True,
+    srcs = [":launcher_coverage_tools"],
+    output_group = "cov",
+)
+
+filegroup(
+    name = "launcher_llvm_profdata",
+    testonly = True,
+    srcs = [":launcher_coverage_tools"],
+    output_group = "profdata",
+)
+
 py_test(
     name = "launcher_test",
     srcs = ["tests/test_launcher.py"],
     main = "tests/test_launcher.py",
-    data = [":isolated_plugin", ":kernel_probe"],
+    data = [
+        ":isolated_plugin",
+        ":kernel_probe",
+    ] + select({
+        ":coverage": [
+            ":launcher_coverage_tools",
+            ":launcher_llvm_cov",
+            ":launcher_llvm_profdata",
+            "@rules_rust//util/collect_coverage",
+        ],
+        "//conditions:default": [],
+    }),
+    env = select({
+        # The test is a Python driver, but this profile belongs to its Rust child.
+        ":coverage": {
+            "CC_CODE_COVERAGE_SCRIPT": "TEST_BINARY=$(rootpath :isolated_plugin) $(execpath @rules_rust//util/collect_coverage)",
+            "GENERATE_LLVM_LCOV": "1",
+            "RUST_LLVM_COV": "$(rlocationpath :launcher_llvm_cov)",
+            "RUST_LLVM_PROFDATA": "$(rlocationpath :launcher_llvm_profdata)",
+        },
+        "//conditions:default": {},
+    }),
     exec_properties = {
         "test.network": "off",
         "test.workload-isolation-type": "firecracker",
     },
     target_compatible_with = ["@platforms//os:linux"],
+    deps = ["//tests/e2e/fixtures:unprivileged_supervisor"],
 )

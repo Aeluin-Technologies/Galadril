@@ -16,6 +16,7 @@ from typing import Final
 from uuid import uuid4
 
 from pydantic import JsonValue, TypeAdapter
+from unprivileged_supervisor import drop_supervisor_privileges
 
 _JSON = TypeAdapter(JsonValue)
 _PUBLICATION: Final = "1" * 64
@@ -188,9 +189,5 @@ class SignalprobeLauncherTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    # Match the production launcher contract even when the test VM starts as root.
-    if os.getuid() == 0:
-        os.setgroups([])
-        os.setgid(65534)
-        os.setuid(65534)
+    drop_supervisor_privileges()
     unittest.main()

@@ -12,6 +12,8 @@ import unittest
 from io import BufferedReader
 from pathlib import Path
 
+from unprivileged_supervisor import drop_supervisor_privileges
+
 
 def digest(contents: bytes) -> str:
     return hashlib.sha256(contents).hexdigest()
@@ -156,10 +158,5 @@ class LauncherTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    # Firecracker tests can start as root. The test owns this one process,
-    # and exercises the production launcher as an unprivileged supervisor.
-    if os.getuid() == 0:
-        os.setgroups([])
-        os.setgid(65534)
-        os.setuid(65534)
+    drop_supervisor_privileges()
     unittest.main()
