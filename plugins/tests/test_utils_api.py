@@ -7,6 +7,7 @@ import unittest
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 from galadril_plugins.ingestion import IngestionSettings
@@ -225,7 +226,7 @@ class ServiceSecurity(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_read_only_mail_access_can_open_threads_and_draft_pages(
+    def test_ingestion_service_does_not_open_threads_or_draft_pages(
         self,
     ) -> None:
         async def run() -> None:
@@ -287,7 +288,7 @@ class ServiceSecurity(unittest.TestCase):
                                 "x-utils-user": "reader",
                             },
                         )
-                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.status_code, 403)
 
         asyncio.run(run())
 
@@ -571,7 +572,9 @@ class ServiceSecurity(unittest.TestCase):
                 service.lock(actor, f"{index:032x}")
             self.assertIs(service.lock(actor, "a" * 32), first)
 
-    def test_draft_on_demand_does_not_generate_for_collected_mail(self) -> None:
+    def test_collection_does_not_reply_even_with_a_persisted_automatic_profile(
+        self,
+    ) -> None:
         class InboxTransport(MailTransport):
             def sync(
                 self,
@@ -619,7 +622,11 @@ class ServiceSecurity(unittest.TestCase):
                 store.save_profile(
                     actor,
                     identifier,
-                    ResponseProfile(model="local", mode="draft"),
+                    ResponseProfile(
+                        model="local",
+                        mode="automatic",
+                        allowed_senders=("alice@example.org",),
+                    ),
                 )
                 service = FixtureMailService(
                     store, InboxTransport(), "x" * 48, "http://scribe", {}
@@ -630,7 +637,12 @@ class ServiceSecurity(unittest.TestCase):
                     )
                 ) as client:
                     service.fixture = client
-                    self.assertEqual(await service.sync(actor, identifier), 1)
+                    with patch.object(MailService, "generate") as generate:
+                        self.assertEqual(
+                            await service.sync(actor, identifier), 1
+                        )
+                        generate.assert_not_called()
+                self.assertEqual(len(store.messages(actor, identifier)), 1)
                 self.assertEqual(store.drafts(actor, identifier), [])
 
         asyncio.run(run())
@@ -1050,12 +1062,7 @@ class ServiceSecurity(unittest.TestCase):
                         headers={**headers, "x-utils-delegated": "true"},
                         json={"operation": "accounts"},
                     )
-                    visible = json_at(_JSON.validate_json(delegated.content), 0)
-                    if not isinstance(visible, dict):
-                        self.fail(
-                            "Expected an object for the delegated account"
-                        )
-                    self.assertEqual(set(visible), {"id", "rights"})
+                    self.assertEqual(delegated.status_code, 403)
                     self.assertNotIn("private-user", delegated.text)
                     self.assertNotIn("example.org", delegated.text)
 

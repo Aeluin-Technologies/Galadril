@@ -1,9 +1,8 @@
 # Local Python proposal package
 
 `//plugins:proposal_linux` builds a Linux OCI image for the existing stdio
-proposal protocol. The image contains Python, the proposal SDK, the Utils mail
-observation and Law dossier projections, and their bundled metadata. The
-artifact runs with UID and GID 65532.
+proposal protocol. The image contains Python, the proposal SDK, the Law dossier
+projection, and its bundled metadata. The artifact runs with UID and GID 65532.
 
 The qualification harness checks the OCI manifest, configuration, and layers
 before import. It verifies the loaded Docker image configuration and root
@@ -24,4 +23,3 @@ bazel test --config=ci --config=ci-test --lockfile_mode=error \
 
 Production use requires an operator-approved OCI release and a Local host
 adapter that enforces the confinement policy and confirms physical termination.
-The tenant-scoped mail projection also requires the approved v2 host context.

@@ -587,7 +587,7 @@ class History(unittest.TestCase):
             )
         )
 
-    def test_delegated_thread_and_attachment_reads_enforce_live_mailbox_rights(
+    def test_ingestion_service_does_not_offer_delegated_thread_or_attachment_reads(
         self,
     ) -> None:
         async def run() -> None:
@@ -600,7 +600,7 @@ class History(unittest.TestCase):
                 base_url="http://mail",
             ) as client:
                 for user, tenant, status in (
-                    ("reader", "one", 200),
+                    ("reader", "one", 403),
                     ("outsider", "one", 403),
                     ("owner", "other", 403),
                 ):
@@ -630,20 +630,7 @@ class History(unittest.TestCase):
                         self.assertEqual(
                             response.status_code, status, response.text
                         )
-                        if (
-                            status == 200
-                            and operation["operation"] == "attachment"
-                        ):
-                            payload = _JSON.validate_json(response.content)
-                            if not isinstance(payload, dict):
-                                self.fail(
-                                    "Attachment response must be an object"
-                                )
-                            self.assertIn(
-                                "Private attachment",
-                                json_at(payload, "text", expected=str),
-                            )
-                            self.assertNotIn("content", payload)
+                        self.assertNotIn("Private attachment", response.text)
                 with self.assertRaises(ValidationError):
                     Operation(
                         operation="attachment",
@@ -1042,7 +1029,7 @@ class History(unittest.TestCase):
             [self.message.message_id, early.message_id, late.message_id],
         )
 
-    def test_source_only_pipeline_can_read_ingested_evidence_without_reply_authority(
+    def test_source_only_pipeline_does_not_expose_a_mail_context_or_reply_route(
         self,
     ) -> None:
         from galadril_plugins.utils.models import DeployedMailPipeline
@@ -1079,25 +1066,14 @@ class History(unittest.TestCase):
                         json=payload,
                         headers={"x-utils-key": "k" * 48},
                     )
-                    self.assertEqual(response.status_code, 200, response.text)
-                    self.assertIn(
-                        "Private attachment",
-                        json_at(
-                            _JSON.validate_json(response.content),
-                            "messages",
-                            0,
-                            "attachments",
-                            0,
-                            "text",
-                            expected=str,
-                        ),
-                    )
+                    self.assertEqual(response.status_code, 404, response.text)
+                    self.assertNotIn("Private attachment", response.text)
                     denied = await client.post(
                         "/pipeline/reply",
                         json=payload,
                         headers={"x-utils-key": "k" * 48},
                     )
-                    self.assertEqual(denied.status_code, 403)
+                    self.assertEqual(denied.status_code, 404)
             self.assertEqual(self.store.drafts(self.owner, self.account), [])
 
         asyncio.run(run())

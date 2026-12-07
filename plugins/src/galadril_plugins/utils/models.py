@@ -90,9 +90,9 @@ class ConnectionInput(Contract):
     )
     imap_port: Literal[993] = 993
     smtp_host: str = Field(
-        min_length=1,
+        default="",
         max_length=253,
-        pattern=r"^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$",
+        pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9])?$",
     )
     smtp_port: SmtpPort = 465
     folders: tuple[str, ...] = Field(

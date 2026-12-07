@@ -60,13 +60,10 @@ py_library(
         "src/galadril_plugins/law/dossier.py",
         "src/galadril_plugins/ontologies.py",
         "src/galadril_plugins/registry.py",
-        "src/galadril_plugins/utils/models.py",
-        "src/galadril_plugins/utils/observations.py",
         "src/galadril_plugins/validation.py",
     ],
     data = [
         "src/galadril_plugins/law/plugin.json",
-        "src/galadril_plugins/utils/plugin.json",
     ],
     imports = ["src"],
     precompile = "disabled",

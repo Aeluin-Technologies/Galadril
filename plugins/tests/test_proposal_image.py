@@ -150,7 +150,7 @@ def _container(
     *,
     entrypoint: str = "/app",
     name: str,
-    allowlist: str = "utils",
+    allowlist: str = "law",
 ) -> str:
     """Create a confined container and retain its stable cleanup identity."""
     identifier = _run(
@@ -207,7 +207,7 @@ class Isolated(Protocol):
         arguments: tuple[str, ...],
         *,
         entrypoint: str = "/app",
-        allowlist: str = "utils",
+        allowlist: str = "law",
     ) -> str: ...
 
 
@@ -219,7 +219,7 @@ def isolated(image: VerifiedImage) -> Iterator[Isolated]:
         arguments: tuple[str, ...],
         *,
         entrypoint: str = "/app",
-        allowlist: str = "utils",
+        allowlist: str = "law",
     ) -> str:
         identifier = _container(
             image,
@@ -326,9 +326,8 @@ for base, dirs, _ in Path('/').walk():
         dirs[:] = [name for name in dirs if name not in {'proc', 'sys', 'dev'}]
     if 'galadril_plugins' in dirs:
         packages.append(base / 'galadril_plugins')
-assert any((package / 'utils/observations.py').is_file() for package in packages)
 assert any((package / 'law/dossier.py').is_file() for package in packages)
-private = ('utils/service.py', 'utils/store.py', 'law/tools.py')
+private = ('utils', 'law/tools.py')
 assert not any((package / module).exists() for package in packages for module in private)
 print(json.dumps({'confined': True}))
 """
@@ -372,15 +371,11 @@ def test_timed_out_container_is_reaped_exactly(isolated: Isolated) -> None:
         _run("docker", "container", "wait", identifier, timeout=2)
 
 
-@pytest.mark.parametrize("plugin", ["law", "utils"])
 def test_packaged_proposal_requires_exact_binding_and_returns_domain_result(
-    image: VerifiedImage, isolated: Isolated, plugin: str
+    image: VerifiedImage, isolated: Isolated
 ) -> None:
-    capability = {
-        "law": "law.algorithm.normalize_dossier",
-        "utils": "utils.algorithm.observe_mail",
-    }[plugin]
-    version = {"law": "0.3.0", "utils": "1.0.0"}[plugin]
+    capability = "law.algorithm.normalize_dossier"
+    version = "0.3.0"
     publish_digest = "a" * 64
     artifact_digest = image.manifest.removeprefix("sha256:")
     binding: dict[str, JsonValue] = {
@@ -389,40 +384,26 @@ def test_packaged_proposal_requires_exact_binding_and_returns_domain_result(
         "publication_sha256": publish_digest,
         "artifact_sha256": artifact_digest,
     }
-    data: dict[str, JsonValue] = (
-        {
-            "id": "dossier",
-            "parties": [{"id": "target", "name": "  Party  "}],
-            "proceedings": [
-                {
-                    "id": "merits",
-                    "court": "Court",
-                    "regime": "fond",
-                    "defendant_ids": ["target"],
-                }
-            ],
-            "petition": {
-                "id": "petition",
-                "proceeding_id": "merits",
-                "subject": "Test",
-                "facts": "Facts",
-                "discussion": "Discussion",
-                "relief": "Relief",
-            },
-        }
-        if plugin == "law"
-        else {
-            "metadata": {
-                "source_kind": "email",
-                "account_id": "a" * 32,
-                "email_id": "b" * 32,
-                "message_id": "<fixture@example.org>",
-                "sender": "Alice@example.org",
-                "recipients": ["alice@example.org", "bob@example.org"],
-                "date": "Mon, 26 Oct 2026 10:30:00 +0100",
+    data: dict[str, JsonValue] = {
+        "id": "dossier",
+        "parties": [{"id": "target", "name": "  Party  "}],
+        "proceedings": [
+            {
+                "id": "merits",
+                "court": "Court",
+                "regime": "fond",
+                "defendant_ids": ["target"],
             }
-        }
-    )
+        ],
+        "petition": {
+            "id": "petition",
+            "proceeding_id": "merits",
+            "subject": "Test",
+            "facts": "Facts",
+            "discussion": "Discussion",
+            "relief": "Relief",
+        },
+    }
     identifier = isolated(
         (
             "--profile",
@@ -438,7 +419,7 @@ def test_packaged_proposal_requires_exact_binding_and_returns_domain_result(
             "--artifact-sha256",
             artifact_digest,
         ),
-        allowlist=plugin,
+        allowlist="law",
     )
     invocation: dict[str, JsonValue] = {
         "plugin_binding": binding,
@@ -484,21 +465,9 @@ def test_packaged_proposal_requires_exact_binding_and_returns_domain_result(
     assert completed["type"] == "completed"
     payload = _JSON.validate_python(completed["output"])
     projected = _JSON.validate_python(payload["proposal"])
-    if plugin == "law":
-        assert _JSON.validate_python(projected["law_dossier"])["parties"] == [
-            {"id": "target", "name": "Party", "public_postal_address": None}
-        ]
-    else:
-        assert (
-            _JSON.validate_python(projected["message"])["timestamp"]
-            == "2026-10-26T09:30:00+00:00"
-        )
-        participants = projected["participants"]
-        assert isinstance(participants, list)
-        assert _JSON.validate_python(participants[0])["roles"] == [
-            "sender",
-            "recipient",
-        ]
+    assert _JSON.validate_python(projected["law_dossier"])["parties"] == [
+        {"id": "target", "name": "Party", "public_postal_address": None}
+    ]
 
 
 if __name__ == "__main__":

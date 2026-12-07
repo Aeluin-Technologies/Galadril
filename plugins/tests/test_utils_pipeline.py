@@ -370,14 +370,6 @@ class EmailPipeline(unittest.TestCase):
     def test_proposed_mail_observations_preserve_domain_facts_before_identity_assignment(
         self,
     ) -> None:
-        registry = PluginRegistry.discover()
-        contract = registry.proposal_contract(
-            "utils.algorithm.observe_mail", "1.0.0"
-        )
-        self.assertEqual(
-            contract.path,
-            "galadril_plugins.utils.observations.propose_mail_observation",
-        )
         from galadril_plugins.utils.observations import propose_mail_observation
 
         raw: dict[str, JsonValue] = {
@@ -420,9 +412,7 @@ class EmailPipeline(unittest.TestCase):
         )
         participants = legacy["data"]
         assert isinstance(participants, list)
-        proposed = contract.validate_output(
-            asyncio.run(propose_mail_observation(raw, {}))
-        )
+        proposed = asyncio.run(propose_mail_observation(raw, {}))
         self.assertEqual(
             proposed["participants"],
             [
@@ -453,11 +443,11 @@ class EmailPipeline(unittest.TestCase):
             "timestamp", _JSON_OBJECT.validate_python(no_date["message"])
         )
 
-    def test_extraction_is_discoverable_and_does_not_accept_an_injected_header(
+    def test_deferred_extraction_still_rejects_an_injected_header(
         self,
     ) -> None:
         registry = PluginRegistry.discover()
-        self.assertTrue(
+        self.assertFalse(
             any(
                 item.id == "utils.algorithm.email"
                 for item in registry.catalog.capabilities
