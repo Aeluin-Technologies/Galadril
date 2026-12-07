@@ -57,6 +57,6 @@
   - [Intake Service](architecture/intake_service.md)
   - [Vision Service](architecture/vision_service.md)
     - [Vision Rust service](architecture/vision_rust_worker.md)
-    - [Vision migration benchmarks](architecture/vision_benchmark.md)
+    - [Vision Rust qualification and performance](architecture/vision_benchmark.md)
   - [Data Sinks](architecture/data_sinks.md)
   - [Eru](architecture/eru.md)
