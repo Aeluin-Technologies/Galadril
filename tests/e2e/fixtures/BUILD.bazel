@@ -8,6 +8,7 @@ exports_files([
     "e2e_inference_model.py",
     "hotpotqa.json",
     "retrieval_official.json",
+    "vision_kafka_siglip2.py",
     "vision_sitecustomize.py",
 ], visibility = ["//tests/e2e:__pkg__"])
 
@@ -151,6 +152,17 @@ py_test(
         "//tests/e2e:hotpot_benchmark",
         "//tests/e2e:retrieval_benchmark",
         "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "vision_kafka_siglip2_test",
+    srcs = ["test_vision_kafka_siglip2.py", "vision_kafka_siglip2.py"],
+    main = "test_vision_kafka_siglip2.py",
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding",
         "@pip//pytest",
     ],
 )

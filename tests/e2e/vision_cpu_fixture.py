@@ -14,6 +14,21 @@ from pydantic import JsonValue
 
 VISION_CPU_GROUPS = ("galadril-e2e-ingress", "galadril-e2e-gpu")
 VISION_CPU_SERVICES = ("vision-cpu-ingress", "vision-cpu-worker")
+VISION_DURABLE_CPU_GROUPS = (*VISION_CPU_GROUPS, "galadril-e2e-cpu")
+_CPU_COMMAND_SERVICE = "vision-cpu-command-worker"
+_CPU_GIB = 1 << 30
+_CPU_LIMIT = 3
+_MEMORY_LIMIT = "4g"
+_MODEL_ENV: dict[str, JsonValue] = {
+    "GALADRIL_DEVICE": "cpu",
+    "GALADRIL_E2E_VISION_SIGLIP": "1",
+    "GALADRIL_ONNX_INTRA_OP_THREADS": "1",
+    "GALADRIL_ONNX_INTER_OP_THREADS": "1",
+    "HF_HUB_OFFLINE": "1",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "TOKENIZERS_PARALLELISM": "false",
+}
 _REGISTRY = "http://127.0.0.1:50054"
 _GATEWAY = "http://127.0.0.1:8082"
 _KEY_FILE = "/run/gol-worker-secrets/worker-key"
@@ -64,6 +79,7 @@ class NativeCpuFiles:
     ingress: dict[str, JsonValue]
     worker: dict[str, JsonValue]
     profiles: dict[str, JsonValue]
+    command_worker: dict[str, JsonValue] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +104,25 @@ class VisionCpuConfiguration:
     native: NativeCpuFiles | None
     ray_journal: RayJournalFixture | None
     execution_slots: Literal[1, 2] = 1
+    cpu_command_topic: bool = False
+
+    @property
+    def services(self) -> tuple[str, ...]:
+        """Return every Vision process tree included in the Docker setup."""
+        return tuple(self.compose["services"])
+
+    def limits(self, service: str) -> tuple[int, int]:
+        """Return the Compose declaration as CPU cores and memory bytes."""
+        limits = self.compose["services"][service]
+        cpus = limits["cpus"]
+        memory = limits["mem_limit"]
+        if (
+            type(cpus) is not int
+            or not isinstance(memory, str)
+            or not memory.endswith("g")
+        ):
+            raise ValueError("Invalid CPU benchmark container limits")
+        return cpus, int(memory[:-1]) * _CPU_GIB
 
     @property
     def command_partitions(self) -> Literal[1, 2]:
@@ -101,6 +136,8 @@ def _native_cpu_files(
     pipeline: str,
     revision: str,
     execution_slots: Literal[1, 2],
+    *,
+    durable_workload: bool,
 ) -> NativeCpuFiles:
     endpoint: dict[str, JsonValue] = {
         "registry_endpoint": _REGISTRY,
@@ -125,6 +162,8 @@ def _native_cpu_files(
         "RAY_USAGE_STATS_ENABLED": "0",
         "RAY_ENABLE_UV_RUN_RUNTIME_ENV": "0",
     }
+    if durable_workload:
+        child_env.update(_MODEL_ENV)
     if mode is VisionCpuMode.RAY:
         child_env.update(
             RAY_AUTH_MODE="token",
@@ -168,6 +207,16 @@ def _native_cpu_files(
     if mode is VisionCpuMode.RAY:
         runtime["journal_scope"] = "e2e-vision-cpu-ray"
 
+    def publication(step: str, profile: str) -> dict[str, JsonValue]:
+        return {
+            "tenant": tenant,
+            "pipeline": pipeline,
+            "revision": revision,
+            "step": step,
+            "profile": profile,
+            "resources": resources,
+        }
+
     worker: dict[str, JsonValue] = {
         "role": "worker",
         "consumer_group": VISION_CPU_GROUPS[1],
@@ -176,29 +225,47 @@ def _native_cpu_files(
         "command_concurrency": execution_slots,
         "lease_seconds": 120,
         "renew_seconds": 30,
-        "publications": [
-            {
-                "tenant": tenant,
-                "pipeline": pipeline,
-                "revision": revision,
-                "step": "infer",
-                "profile": "cpu-inference",
-                "resources": resources,
-            }
-        ],
+        "publications": [publication("infer", "cpu-inference")],
         "runtime": runtime,
     }
+    steps = {"cpu-inference": "infer"}
+    command_worker: dict[str, JsonValue] | None = None
+    if durable_workload:
+        steps.update({"cpu-resolve": "resolve", "cpu-sink": "sink"})
+        command_runtime = dict(
+            runtime,
+            capacity=resources,
+            tenant_capacity=resources,
+            worker_limit=1,
+            queue_capacity=1,
+        )
+        if mode is VisionCpuMode.RAY:
+            command_runtime["journal_scope"] = "e2e-vision-durable-cpu-ray"
+        command_overrides: dict[str, JsonValue] = {
+            "consumer_group": VISION_DURABLE_CPU_GROUPS[2],
+            "lane": "cpu",
+            "command_concurrency": 1,
+            "publications": [
+                publication("resolve", "cpu-resolve"),
+                publication("sink", "cpu-sink"),
+            ],
+            "runtime": command_runtime,
+        }
+        command_worker = endpoint | worker | command_overrides
+
     return NativeCpuFiles(
         ingress=endpoint | ingress,
         worker=endpoint | worker,
         profiles={
-            "cpu-inference": {
+            profile: {
                 "tenant_id": tenant,
                 "pipeline_id": pipeline,
                 "revision_id": revision,
-                "step_id": "infer",
+                "step_id": step,
             }
+            for profile, step in steps.items()
         },
+        command_worker=command_worker,
     )
 
 
@@ -209,22 +276,33 @@ def vision_cpu_configuration(
     revision: str,
     *,
     execution_slots: Literal[1, 2] = 1,
+    durable_workload: bool = False,
 ) -> VisionCpuConfiguration:
-    """Use one producer and one worker with identical limits in all modes."""
+    """Provision matched CPU limits and one dedicated lane per command class."""
     if re.fullmatch(r"[A-Za-z0-9_-]{20,128}", revision) is None:
         raise ValueError("CPU qualification requires an immutable publication")
     if mode is VisionCpuMode.PYTHON and execution_slots != 1:
         raise ValueError("The legacy CPU fixture requires one execution slot")
 
+    if durable_workload and execution_slots != 1:
+        raise ValueError("Durable parity requires one matched execution slot")
+
+    roles: dict[str, str] = dict(
+        zip(VISION_CPU_SERVICES, ("ingress", "gpu"), strict=True)
+    )
+    if durable_workload:
+        roles[_CPU_COMMAND_SERVICE] = "cpu"
+
     services: dict[str, dict[str, JsonValue]] = {}
-    for service, role in zip(
-        VISION_CPU_SERVICES, ("ingress", "gpu"), strict=True
-    ):
+    for service, role in roles.items():
+        environment: dict[str, JsonValue] = {"CUDA_VISIBLE_DEVICES": ""}
+        if durable_workload:
+            environment.update(_MODEL_ENV)
         common: dict[str, JsonValue] = {
-            "cpus": 3,
-            "mem_limit": "4g",
+            "cpus": _CPU_LIMIT,
+            "mem_limit": _MEMORY_LIMIT,
             "restart": "no",
-            "environment": {"CUDA_VISIBLE_DEVICES": ""},
+            "environment": environment,
         }
         if mode is VisionCpuMode.PYTHON:
             common["command"] = [
@@ -248,18 +326,22 @@ def vision_cpu_configuration(
                 entrypoint=["/usr/local/bin/worker"],
                 command=[f"/e2e/{service}.json"],
             )
-            if role == "gpu":
-                common["environment"] = {
-                    "CUDA_VISIBLE_DEVICES": "",
-                    "VISION_DATABASE_URL": "postgresql://galadril_app:galadril_app@postgres:5432/galadril_dev",
-                }
+            if role != "ingress":
+                environment["VISION_DATABASE_URL"] = (
+                    "postgresql://galadril_app:galadril_app@postgres:5432/galadril_dev"
+                )
         services[service] = common
 
     native = (
         None
         if mode is VisionCpuMode.PYTHON
         else _native_cpu_files(
-            mode, tenant, pipeline, revision, execution_slots
+            mode,
+            tenant,
+            pipeline,
+            revision,
+            execution_slots,
+            durable_workload=durable_workload,
         )
     )
     return VisionCpuConfiguration(
@@ -267,4 +349,5 @@ def vision_cpu_configuration(
         native,
         RayJournalFixture() if mode is VisionCpuMode.RAY else None,
         execution_slots,
+        cpu_command_topic=durable_workload,
     )

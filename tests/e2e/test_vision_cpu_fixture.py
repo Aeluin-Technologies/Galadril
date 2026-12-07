@@ -84,5 +84,59 @@ def test_legacy_cpu_load_requires_its_existing_single_slot() -> None:
         )
 
 
+def test_durable_cpu_fixture_uses_three_roles_and_isolates_ray_journals() -> (
+    None
+):
+    for mode in VisionCpuMode:
+        settings = vision_cpu_configuration(
+            mode, "tenant", "pipeline", "a" * 32, durable_workload=True
+        )
+        assert settings.cpu_command_topic
+        assert settings.services == (
+            "vision-cpu-ingress",
+            "vision-cpu-worker",
+            "vision-cpu-command-worker",
+        )
+        services = settings.compose["services"]
+        assert [settings.limits(service) for service in settings.services] == [
+            (3, 4 << 30)
+        ] * 3
+
+        if mode is VisionCpuMode.PYTHON:
+            assert services["vision-cpu-command-worker"]["command"] == [
+                "--bootstrap-config",
+                "/e2e/connectors.yaml",
+                "--role",
+                "cpu",
+                "--revision-id",
+                "a" * 32,
+            ]
+            assert settings.native is None
+            continue
+
+        assert settings.native is not None
+        worker = settings.native.command_worker
+        assert worker is not None
+        assert worker["lane"] == "cpu"
+        assert worker["command_concurrency"] == 1
+        publications = require_sequence(
+            worker["publications"], "CPU publications"
+        )
+        assert [
+            require_mapping(item, "binding")["step"] for item in publications
+        ] == ["resolve", "sink"]
+        assert set(settings.native.profiles) == {
+            "cpu-inference",
+            "cpu-resolve",
+            "cpu-sink",
+        }
+        runtime = require_mapping(worker["runtime"], "command runtime")
+        gpu_runtime = require_mapping(
+            settings.native.worker["runtime"], "inference runtime"
+        )
+        if mode is VisionCpuMode.RAY:
+            assert runtime["journal_scope"] != gpu_runtime["journal_scope"]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))

@@ -557,6 +557,10 @@ services:
     extends:
       service: vision
 
+  vision-cpu-command-worker:
+    extends:
+      service: vision
+
   api-proxy:
     extends:
       file: ../../../infrastructure/docker/proxy.yaml

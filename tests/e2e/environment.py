@@ -375,6 +375,12 @@ def configuration_archive(*, streaming: bool = True) -> bytes:
                 runfile("tests/e2e/fixtures/vision_sitecustomize.py"),
                 "application/site-packages/sitecustomize.py",
             )
+            if os.environ.get("GALADRIL_E2E_VISION_SIGLIP") == "1":
+                _add_archive_file(
+                    archive,
+                    runfile("tests/e2e/fixtures/vision_kafka_siglip2.py"),
+                    "application/site-packages/vision_kafka_siglip2.py",
+                )
             for schema_name in _AVRO_SCHEMA_NAMES:
                 _add_archive_file(
                     archive,
@@ -766,6 +772,8 @@ class ComposeEnvironment:
             environment=self._environment,
         )
         topics = ("e2e.raw", "pipeline.results.v1", "pipeline.lineage.v1")
+        if settings.cpu_command_topic:
+            topics += ("pipeline.commands.cpu.v1",)
         command_topic = ("pipeline.commands.gpu.v1",)
         if settings.command_partitions == 1:
             topics += command_topic
@@ -788,9 +796,11 @@ class ComposeEnvironment:
                     f"VISION_RAY_JOURNAL_DATABASE_URL={settings.ray_journal.controller_url}\n",
                     encoding="utf-8",
                 )
-                compose["services"]["vision-cpu-worker"]["env_file"] = [
-                    str(journal_env)
-                ]
+                for service in settings.services:
+                    if service != "vision-cpu-ingress":
+                        compose["services"][service]["env_file"] = [
+                            str(journal_env)
+                        ]
             override_path = root / "vision-cpu-compose.json"
             override_path.write_text(json.dumps(compose), encoding="utf-8")
             started = monotonic()
@@ -801,7 +811,7 @@ class ComposeEnvironment:
                     str(override_path),
                     "up",
                     "--detach",
-                    *VISION_CPU_SERVICES,
+                    *settings.services,
                 ),
                 environment=self._environment,
             )
@@ -833,12 +843,15 @@ class ComposeEnvironment:
         self, root: Path, native: NativeCpuFiles
     ) -> None:
         output = io.BytesIO()
+        files = {
+            "vision-cpu-ingress.json": native.ingress,
+            "vision-cpu-worker.json": native.worker,
+            "vision-cpu-profiles.json": native.profiles,
+        }
+        if native.command_worker is not None:
+            files["vision-cpu-command-worker.json"] = native.command_worker
         with tarfile.open(fileobj=output, mode="w") as archive:
-            for name, value in (
-                ("vision-cpu-ingress.json", native.ingress),
-                ("vision-cpu-worker.json", native.worker),
-                ("vision-cpu-profiles.json", native.profiles),
-            ):
+            for name, value in files.items():
                 source = root / name
                 source.write_text(json.dumps(value), encoding="utf-8")
                 _add_archive_file(archive, source, name)
@@ -861,10 +874,12 @@ class ComposeEnvironment:
             input_bytes=output.getvalue(),
         )
 
-    async def cpu_vision_container_ids(self) -> tuple[str, ...]:
-        """Resolve only the two container IDs owned by this CPU fixture."""
+    async def cpu_vision_container_ids(
+        self, services: tuple[str, ...] = VISION_CPU_SERVICES
+    ) -> tuple[str, ...]:
+        """Resolve each exact container ID owned by the selected CPU fixture."""
         containers: list[str] = []
-        for service in VISION_CPU_SERVICES:
+        for service in services:
             result = await _run(
                 (*self._command, "ps", "--all", "--quiet", service),
                 environment=self._environment,
@@ -879,13 +894,15 @@ class ComposeEnvironment:
             containers.append(identifier)
         return tuple(containers)
 
-    async def assert_cpu_vision_stable(self) -> None:
-        """Verify expected limits on both roles and reject hidden restarts."""
-        for service in VISION_CPU_SERVICES:
-            container = await _run(
-                (*self._command, "ps", "--all", "--quiet", service),
-                environment=self._environment,
-            )
+    async def assert_cpu_vision_stable(
+        self, settings: VisionCpuConfiguration | None = None
+    ) -> None:
+        """Verify exact cgroup limits and reject hidden Vision restarts."""
+        services = (
+            VISION_CPU_SERVICES if settings is None else settings.services
+        )
+        containers = await self.cpu_vision_container_ids(services)
+        for service, container in zip(services, containers, strict=True):
             actual = await _run(
                 (
                     "docker",
@@ -895,7 +912,10 @@ class ComposeEnvironment:
                     container.strip(),
                 ),
             )
-            assert actual.strip() == "running 0 3000000000 4294967296", (
+            cpus, memory = (
+                (3, 4 << 30) if settings is None else settings.limits(service)
+            )
+            assert actual.strip() == f"running 0 {cpus * 10**9} {memory}", (
                 f"Unexpected CPU qualification runtime state for {service}: {actual}"
             )
 
