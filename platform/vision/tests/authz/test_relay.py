@@ -138,3 +138,7 @@ def test_relay_accepts_a_connector_file_with_only_its_own_settings(
     assert relay.main(["--config", str(config)]) == 0
 
     serve.assert_awaited_once()
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
