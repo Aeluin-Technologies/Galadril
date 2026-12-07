@@ -16,6 +16,14 @@ py_library(
     ],
 )
 
+py_test(
+    name = "unprivileged_supervisor_test",
+    srcs = ["test_unprivileged_supervisor.py"],
+    main = "test_unprivileged_supervisor.py",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [":unprivileged_supervisor"],
+)
+
 exports_files([
     "e2e_inference_model.py",
     "hotpotqa.json",
