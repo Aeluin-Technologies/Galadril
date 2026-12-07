@@ -62,7 +62,7 @@ impl TryFrom<NonZeroUsize> for CommandConcurrency {
 #[serde(tag = "role", rename_all = "kebab-case")]
 pub(crate) enum VisionConfig {
     Worker(Box<WorkerConfig>),
-    Ingress(IngressConfig),
+    Ingress(Box<IngressConfig>),
 }
 
 impl VisionConfig {
@@ -94,7 +94,7 @@ pub(crate) struct IngressConfig {
     pub(crate) schema_directory: PathBuf,
     pub(crate) schema_capacity: NonZeroU64,
     pub(crate) tenants: Option<Vec<String>>,
-    pub(crate) causal_schedule: Option<Box<CausalScheduleConfig>>,
+    pub(crate) causal_schedule: Option<CausalScheduleConfig>,
     #[serde(default)]
     pub(crate) attest_native_inputs: bool,
 }

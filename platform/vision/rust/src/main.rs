@@ -65,7 +65,7 @@ async fn main() -> RunResult {
 
     let result = match settings {
         VisionConfig::Worker(settings) => run_worker(*settings).await,
-        VisionConfig::Ingress(settings) => run_ingress(settings).await,
+        VisionConfig::Ingress(settings) => run_ingress(*settings).await,
     };
     let telemetry_result = telemetry.shutdown();
     if result.is_err() && telemetry_result.is_err() {
