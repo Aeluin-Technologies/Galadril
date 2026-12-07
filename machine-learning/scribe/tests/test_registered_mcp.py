@@ -15,7 +15,7 @@ from galadril_scribe.contracts import (
     Settings,
 )
 from galadril_scribe.dependencies import Dependencies
-from galadril_scribe.extensions import ToolExtension
+from galadril_scribe.extensions import AvailableToolset, ToolExtension
 from galadril_scribe.media import StorageMedia
 from galadril_scribe.registered_mcp import (
     registered_mcp_ids,
@@ -105,10 +105,12 @@ class RegisteredMcpTest(unittest.IsolatedAsyncioTestCase):
             }
         )
 
+        legacy_setups = 0
+
         def legacy() -> FunctionToolset[Dependencies]:
-            raise AssertionError(
-                "A managed binding must never construct its legacy toolset"
-            )
+            nonlocal legacy_setups
+            legacy_setups += 1
+            return FunctionToolset[Dependencies]()
 
         settings = Settings(
             gateway_tools_url="http://gateway/tools",
@@ -137,19 +139,18 @@ class RegisteredMcpTest(unittest.IsolatedAsyncioTestCase):
                     )
                 ),
             )
-            self.assertIn(
-                hosted.id,
-                {toolset.id for toolset in runtime.toolsets(request, "local")},
-            )
-            self.assertNotIn(
-                hosted.id,
-                {
-                    toolset.id
-                    for toolset in runtime.toolsets(
-                        request, "local", allow_registered_mcp=False
-                    )
-                },
-            )
+            for enabled in (True, False):
+                toolsets = runtime.toolsets(
+                    request, "local", allow_registered_mcp=enabled
+                )
+                matching = [
+                    toolset
+                    for toolset in toolsets
+                    if isinstance(toolset, AvailableToolset)
+                    and toolset.capability_id == hosted.id
+                ]
+                self.assertEqual(len(matching), int(enabled))
+            self.assertEqual(legacy_setups, 0)
 
     async def test_generation_discovers_and_executes_only_its_operator_route(
         self,
