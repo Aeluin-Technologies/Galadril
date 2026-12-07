@@ -698,7 +698,7 @@ py_library(
         ":pipeline_definition",
         ":pipeline_ingestion",
         "@pip//confluent_kafka",
-        "@pip//fastavro",
+        "@pip//fastavro",  # keep
         "@pip//httpx",
         "@pip//pydantic",
     ],
@@ -713,7 +713,7 @@ py_test(
         ":e2e_assertions",
         ":e2e_clients",
         ":vision_kafka_input",
-        "@pip//fastavro",
+        "@pip//fastavro",  # keep
         "@pip//pydantic",
         "@pip//pytest",
     ],
@@ -734,7 +734,11 @@ py_library(
         "@vision_bench_siglip2_vision//file",
     ],
     imports = ["."],
-    deps = [":vision_kafka_input", "@pip//aioboto3", "@rules_python//python/runfiles"],
+    deps = [
+        ":vision_kafka_input",
+        "@pip//aioboto3",  # keep
+        "@rules_python//python/runfiles",  # keep
+    ],
 )
 
 vision_kafka_smoke_tests()
