@@ -24,6 +24,10 @@ use crate::wire::{
 mod journal;
 pub use journal::{RayClaim, RayJournal, RayJournalError, RayJournalFuture};
 
+const RETIREMENT_RETRIES: u8 = 8;
+const RETIREMENT_INITIAL_DELAY: Duration = Duration::from_millis(250);
+const RETIREMENT_MAX_DELAY: Duration = Duration::from_secs(30);
+
 /// Admission and transport bounds for one trusted Ray driver.
 pub struct RayLimits {
     /// Controller capacity across all actor generations.
@@ -230,6 +234,7 @@ impl RayOrchestrator {
             supervisor,
             workers,
             journal,
+            journal_fenced: false,
             idle_timeout: limits.idle_timeout,
             operation_timeout: limits.operation_timeout,
         };
@@ -315,13 +320,15 @@ impl RayOrchestrator {
 struct Generation {
     expiry: Option<Instant>,
     claim: Option<RayClaim>,
+    cessation_confirmed: bool,
+    retirement_retries: u8,
 }
 
 impl Generation {
     fn durable(claim: RayClaim) -> Self {
         Self {
-            expiry: None,
             claim: Some(claim),
+            ..Self::default()
         }
     }
 }
@@ -332,6 +339,7 @@ struct DriverOwner {
     supervisor: Supervisor,
     workers: HashMap<WorkerId, Generation>,
     journal: Option<Box<dyn RayJournal>>,
+    journal_fenced: bool,
     idle_timeout: Duration,
     operation_timeout: Duration,
 }
@@ -342,14 +350,13 @@ impl DriverOwner {
         mut waiting: mpsc::Receiver<Invocation>,
         mut stop: oneshot::Receiver<()>,
     ) -> RayShutdown {
-        self.retire_tracked().await;
+        self.retire_tracked(true).await;
         loop {
             let next_expiry = self.next_expiry();
             let invocation = tokio::select! {
-                biased;
                 _ = &mut stop => break,
                 worker = expired_worker(next_expiry) => {
-                    let _settled = self.destroy_worker(worker).await;
+                    self.retire_with_retry(worker).await;
                     continue;
                 },
                 invocation = waiting.recv() => invocation,
@@ -432,7 +439,10 @@ impl DriverOwner {
         if !execution_settled(&outcome) {
             self.supervisor.quarantine(worker)?;
             return match outcome {
-                Err(error) => Err(error),
+                Err(error) => {
+                    self.schedule_retirement(worker, &error);
+                    Err(error)
+                },
                 Ok(_) => self.protocol_failure(),
             };
         }
@@ -473,9 +483,14 @@ impl DriverOwner {
         if let Err(error) = result {
             if provisioning_rejected(&error) {
                 self.supervisor.retire(worker)?;
-                self.release(worker).await?;
+                if let Err(failure) = self.release(worker).await {
+                    self.supervisor.quarantine(worker)?;
+                    self.schedule_retirement(worker, &failure);
+                    return Err(failure);
+                }
             } else {
                 self.supervisor.quarantine(worker)?;
+                self.schedule_retirement(worker, &error);
             }
 
             return Err(error);
@@ -484,7 +499,7 @@ impl DriverOwner {
         if let Err(error) = self.ack(Operation::Load { worker, model }).await {
             // Keep the original load error and retain the reservation if
             // cleanup fails.
-            let _cleanup = self.destroy_worker(worker).await;
+            self.retire_with_retry(worker).await;
             return Err(error);
         }
         self.supervisor.mark_ready(worker)?;
@@ -519,8 +534,12 @@ impl DriverOwner {
             identity: None,
         };
         let prepared = journal.prepare(&claim).await;
-        *self.generation(worker)? = Generation::durable(claim);
-        prepared?;
+        let mut generation = Generation::durable(claim);
+        // No backend request was sent when the prepare response was lost.
+        generation.cessation_confirmed =
+            matches!(prepared, Err(RayJournalError::Unavailable));
+        *self.generation(worker)? = generation;
+        self.observe_journal(prepared)?;
 
         let operation = Operation::StartRecoverable {
             worker,
@@ -533,10 +552,28 @@ impl DriverOwner {
     }
 
     async fn ensure_owner(&mut self) -> Result<(), RayError> {
+        if self.journal_fenced {
+            return Err(RayJournalError::Fenced.into());
+        }
         if let Some(journal) = &mut self.journal {
-            journal.ensure_owner().await?;
+            let checked = journal.ensure_owner().await;
+            self.observe_journal(checked)?;
         }
         Ok(())
+    }
+
+    fn observe_journal<T>(
+        &mut self,
+        result: Result<T, RayJournalError>,
+    ) -> Result<T, RayError> {
+        if result
+            .as_ref()
+            .is_err_and(|error| *error == RayJournalError::Fenced)
+        {
+            self.journal_fenced = true;
+            self.quarantine_all()?;
+        }
+        Ok(result?)
     }
 
     async fn identify(
@@ -557,7 +594,8 @@ impl DriverOwner {
     ) -> Result<(), RayError> {
         let journal =
             self.journal.as_mut().ok_or(RayJournalError::InvalidClaim)?;
-        journal.record_identity(worker, nonce, &identity).await?;
+        let recorded = journal.record_identity(worker, nonce, &identity).await;
+        self.observe_journal(recorded)?;
         let claim = self
             .generation(worker)?
             .claim
@@ -594,6 +632,40 @@ impl DriverOwner {
             .ok_or(LifecycleError::UnknownWorker.into())
     }
 
+    async fn retire_with_retry(&mut self, worker: WorkerId) {
+        if let Err(error) = self.destroy_worker(worker).await {
+            self.schedule_retirement(worker, &error);
+        }
+    }
+
+    fn schedule_retirement(&mut self, worker: WorkerId, error: &RayError) {
+        if !matches!(
+            error,
+            RayError::Journal(RayJournalError::Unavailable) |
+                RayError::Session(SessionError::Adapter(
+                    AdapterError::Unavailable |
+                        AdapterError::TerminationUnconfirmed
+                ))
+        ) {
+            return;
+        }
+
+        let Some(generation) = self.workers.get_mut(&worker) else {
+            return;
+        };
+        if generation.claim.is_none() ||
+            self.journal_fenced ||
+            !self.available && !generation.cessation_confirmed
+        {
+            return;
+        }
+
+        if let Some(delay) = retirement_delay(generation.retirement_retries) {
+            generation.expiry = Instant::now().checked_add(delay);
+            generation.retirement_retries += 1;
+        }
+    }
+
     async fn destroy_worker(
         &mut self,
         worker: WorkerId,
@@ -611,7 +683,15 @@ impl DriverOwner {
         &mut self,
         worker: WorkerId,
     ) -> Result<(), RayError> {
+        let confirmed = self.generation(worker)?.cessation_confirmed;
+        if !self.available && !confirmed {
+            return Err(RayError::DriverUnavailable);
+        }
         self.ensure_owner().await?;
+        if confirmed {
+            return self.release(worker).await;
+        }
+
         let operation = if let Some(claim) = &self.generation(worker)?.claim {
             let nonce = claim.nonce;
             let identity = match &claim.identity {
@@ -638,15 +718,14 @@ impl DriverOwner {
     }
 
     async fn release(&mut self, worker: WorkerId) -> Result<(), RayError> {
-        let nonce = self
-            .generation(worker)?
-            .claim
-            .as_ref()
-            .map(|claim| claim.nonce);
+        let generation = self.generation(worker)?;
+        generation.cessation_confirmed = true;
+        let nonce = generation.claim.as_ref().map(|claim| claim.nonce);
         if let Some(nonce) = nonce {
             let journal =
                 self.journal.as_mut().ok_or(RayJournalError::InvalidClaim)?;
-            journal.confirm_retired(worker, nonce).await?;
+            let retired = journal.confirm_retired(worker, nonce).await;
+            self.observe_journal(retired)?;
         }
 
         self.supervisor.confirm_terminated(worker)?;
@@ -690,24 +769,27 @@ impl DriverOwner {
         self.available = false;
         for (&worker, generation) in &mut self.workers {
             self.supervisor.quarantine(worker)?;
-            generation.expiry = None;
+            if self.journal_fenced || !generation.cessation_confirmed {
+                generation.expiry = None;
+            }
         }
 
         Ok(())
     }
 
-    async fn retire_tracked(&mut self) {
+    async fn retire_tracked(&mut self, retry_failed: bool) {
         let workers: Vec<_> = self.workers.keys().copied().collect();
         for worker in workers {
-            if !self.available {
-                break;
+            if let Err(error) = self.destroy_worker(worker).await &&
+                retry_failed
+            {
+                self.schedule_retirement(worker, &error);
             }
-            let _settled = self.destroy_worker(worker).await;
         }
     }
 
     async fn drain(mut self) -> RayShutdown {
-        self.retire_tracked().await;
+        self.retire_tracked(false).await;
         let driver_exit =
             match self.link.stop_gracefully(self.operation_timeout).await {
                 Ok(exit) if !exit.forced && exit.status.success() => {
@@ -721,6 +803,14 @@ impl DriverOwner {
             driver_exit,
         }
     }
+}
+
+fn retirement_delay(retries: u8) -> Option<Duration> {
+    (retries < RETIREMENT_RETRIES).then(|| {
+        RETIREMENT_INITIAL_DELAY
+            .saturating_mul(2_u32.pow(u32::from(retries)))
+            .min(RETIREMENT_MAX_DELAY)
+    })
 }
 
 async fn expired_worker(next: Option<(WorkerId, Instant)>) -> WorkerId {

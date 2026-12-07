@@ -4,6 +4,7 @@ use std::future::ready;
 use std::net::{SocketAddr, TcpStream};
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -355,19 +356,29 @@ async fn dropping_a_caller_does_not_cancel_native_work_or_relaunch_the_driver()
 }
 
 const JOURNALED_FIXTURE: &str = r#"
+inspections=0
+retirements=0
 while IFS= read -r request; do
     id=${request#*\"id\":}
     id=${id%%,*}
     identity='{"type":"identity","identity":{"session":"session-1","job":"job-1","actor":"actor-1"}}'
     case "$request" in
         *'"type":"inspect"'*)
-            if [ "$1" = "missing" ]; then
+            inspections=$((inspections + 1))
+            if [ "$1" = "missing" ] || { [ "$1" = "retry" ] && [ "$inspections" = "1" ]; }; then
                 outcome='{"type":"error","code":"unavailable"}'
             else
                 outcome="$identity"
             fi ;;
         *'"type":"start_recoverable"'*) outcome="$identity" ;;
-        *'"type":"reconcile"'* | *'"type":"load"'*) outcome='{"type":"ack"}' ;;
+        *'"type":"reconcile"'*)
+            retirements=$((retirements + 1))
+            if [ "$1" = "proof" ] && [ "$retirements" -gt 1 ]; then
+                outcome='{"type":"error","code":"termination_unconfirmed"}'
+            else
+                outcome='{"type":"ack"}'
+            fi ;;
+        *'"type":"load"'*) outcome='{"type":"ack"}' ;;
         *'"type":"execute"'*) outcome='{"type":"result","output":{"position":1}}' ;;
         *) exit 2 ;;
     esac
@@ -376,18 +387,24 @@ done
 "#;
 
 #[derive(Clone, Default)]
-struct TestJournal(Arc<Mutex<Vec<RayClaim>>>);
+struct TestJournal {
+    claims: Arc<Mutex<Vec<RayClaim>>>,
+    retirement_outage: Arc<AtomicBool>,
+}
 
 impl TestJournal {
     fn seed(claim: RayClaim) -> Self {
-        Self(Arc::new(Mutex::new(vec![claim])))
+        Self {
+            claims: Arc::new(Mutex::new(vec![claim])),
+            ..Self::default()
+        }
     }
 
     fn claims(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, Vec<RayClaim>>, RayJournalError>
     {
-        self.0.lock().map_err(|_| RayJournalError::Unavailable)
+        self.claims.lock().map_err(|_| RayJournalError::Unavailable)
     }
 }
 
@@ -433,6 +450,9 @@ impl RayJournal for TestJournal {
         nonce: WorkerId,
     ) -> RayJournalFuture<'_, ()> {
         Box::pin(async move {
+            if self.retirement_outage.swap(false, Ordering::SeqCst) {
+                return Err(RayJournalError::Unavailable);
+            }
             self.claims()?.retain(|claim| {
                 claim.worker != worker || claim.nonce != nonce
             });
@@ -442,7 +462,7 @@ impl RayJournal for TestJournal {
 }
 
 fn journal_fixture(
-    actor_missing: bool,
+    mode: &str,
 ) -> Result<(Command, RayLimits, TestJournal, RayClaim), Box<dyn Error>> {
     let claim = RayClaim {
         worker: WorkerId::fresh(),
@@ -457,7 +477,7 @@ fn journal_fixture(
     let mut command = Command::new("/bin/sh");
     command
         .args(["-c", JOURNALED_FIXTURE, "vision-fixture"])
-        .arg(if actor_missing { "missing" } else { "ready" });
+        .arg(mode);
     let limits = ray_fixture_limits(NonZeroUsize::MIN)?;
     Ok((command, limits, journal, claim))
 }
@@ -465,7 +485,7 @@ fn journal_fixture(
 #[tokio::test]
 async fn missing_prepared_actor_stays_quarantined_across_restart()
 -> Result<(), Box<dyn Error>> {
-    let (command, limits, journal, claim) = journal_fixture(true)?;
+    let (command, limits, journal, claim) = journal_fixture("missing")?;
     let mut driver = RayOrchestrator::spawn_recoverable(
         command,
         limits,
@@ -497,7 +517,7 @@ async fn missing_prepared_actor_stays_quarantined_across_restart()
 #[tokio::test]
 async fn restarted_driver_retires_a_prepared_actor_before_reusing_capacity()
 -> Result<(), Box<dyn Error>> {
-    let (command, limits, journal, claim) = journal_fixture(false)?;
+    let (command, limits, journal, claim) = journal_fixture("ready")?;
     let mut driver = RayOrchestrator::spawn_recoverable(
         command,
         limits,
@@ -522,6 +542,66 @@ async fn restarted_driver_retires_a_prepared_actor_before_reusing_capacity()
     }
     assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
     assert!(journal.claims()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn retirement_backoff_caps_delay_and_attempts() {
+    assert_eq!(super::retirement_delay(0), Some(Duration::from_millis(250)));
+    assert_eq!(super::retirement_delay(1), Some(Duration::from_millis(500)));
+    assert_eq!(super::retirement_delay(7), Some(Duration::from_secs(30)));
+    assert_eq!(super::retirement_delay(8), None);
+}
+
+#[tokio::test]
+async fn transient_reconciliation_failure_releases_capacity_after_retry()
+-> Result<(), Box<dyn Error>> {
+    let (command, limits, journal, claim) = journal_fixture("retry")?;
+    let mut driver = RayOrchestrator::spawn_recoverable(
+        command,
+        limits,
+        Box::new(journal.clone()),
+    )
+    .await?;
+    wait_for_retirement(&journal).await?;
+    driver
+        .execute(
+            affinity("tenant-b")?,
+            claim.requirements,
+            RuntimeName::try_from("predict")?,
+            Map::new(),
+        )
+        .await?;
+    assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn journal_retry_reuses_confirmed_physical_cessation()
+-> Result<(), Box<dyn Error>> {
+    let (command, limits, journal, _) = journal_fixture("proof")?;
+    journal.retirement_outage.store(true, Ordering::SeqCst);
+    let mut driver = RayOrchestrator::spawn_recoverable(
+        command,
+        limits,
+        Box::new(journal.clone()),
+    )
+    .await?;
+    wait_for_retirement(&journal).await?;
+    assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
+    Ok(())
+}
+
+async fn wait_for_retirement(
+    journal: &TestJournal,
+) -> Result<(), Box<dyn Error>> {
+    timeout(Duration::from_secs(3), async {
+        while !journal.claims()?.is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<(), RayJournalError>(())
+    })
+    .await??;
     Ok(())
 }
 
