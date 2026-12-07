@@ -198,11 +198,22 @@ class ExternalRayReconciliationTest(unittest.TestCase):
         reconcile = Reconcile(
             type="reconcile", worker=worker, nonce=nonce, identity=identity
         )
+        wrong_generation = Reconcile(
+            type="reconcile",
+            worker=worker,
+            nonce=wrong_nonce.nonce,
+            identity=identity,
+        )
         self.assertEqual(
-            self.exchange(address, [wrong_nonce, inspect, reconcile]),
+            self.exchange(
+                address,
+                [wrong_nonce, inspect, reconcile, wrong_generation, reconcile],
+            ),
             [
                 Error(code="unavailable"),
                 IdentityResult(identity=identity),
+                Ack(),
+                Error(code="termination_unconfirmed"),
                 Ack(),
             ],
         )

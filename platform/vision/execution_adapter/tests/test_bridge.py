@@ -360,6 +360,92 @@ class RayBridgeTest(unittest.TestCase):
         )
         self.assertEqual(self.bridge.dispatch(begin), Ack())
 
+    def test_prepared_slot_uses_the_retained_handle_when_name_lookup_fails(
+        self,
+    ) -> None:
+        worker, nonce = "w1", "nonce-1"
+        self.factory.actor.started = False
+        self.assertEqual(
+            self.bridge.dispatch(
+                StartRecoverable(
+                    type="start_recoverable",
+                    worker=worker,
+                    nonce=nonce,
+                    profile="cpu",
+                    resources=_TEST_RESOURCES,
+                )
+            ),
+            Error(code="unavailable"),
+        )
+        self.factory.actor.started = True
+        self.factory.locator = None
+        self.assertEqual(
+            self.bridge.dispatch(
+                Inspect(type="inspect", worker=worker, nonce=nonce)
+            ),
+            IdentityResult(identity=_IDENTITY),
+        )
+        self.assertEqual(
+            self.bridge.dispatch(
+                Load(type="load", worker=worker, model="model.v1")
+            ),
+            Error(code="invalid_state"),
+        )
+        self.assertEqual(
+            self.bridge.dispatch(
+                Reconcile(
+                    type="reconcile",
+                    worker=worker,
+                    nonce=nonce,
+                    identity=_IDENTITY,
+                )
+            ),
+            Ack(),
+        )
+        self.assertEqual(self.factory.actor.terminate_calls, 1)
+
+    def test_stop_evidence_cannot_acknowledge_a_conflicting_locator(
+        self,
+    ) -> None:
+        worker = "w1"
+        original = Reconcile(
+            type="reconcile",
+            worker=worker,
+            nonce="nonce-1",
+            identity=_IDENTITY,
+        )
+        self.assertEqual(
+            self.bridge.dispatch(
+                StartRecoverable(
+                    type="start_recoverable",
+                    worker=worker,
+                    nonce=original.nonce,
+                    profile="cpu",
+                    resources=_TEST_RESOURCES,
+                )
+            ),
+            IdentityResult(identity=_IDENTITY),
+        )
+        self.assertEqual(self.bridge.dispatch(original), Ack())
+
+        peer = FakeActor()
+        peer.nonce = "nonce-2"
+        self.factory.actor = peer
+        self.factory.locator = ActorLocator(worker, peer.nonce)
+        self.assertEqual(
+            self.bridge.dispatch(
+                Reconcile(
+                    type="reconcile",
+                    worker=worker,
+                    nonce=peer.nonce,
+                    identity=_IDENTITY,
+                )
+            ),
+            Error(code="termination_unconfirmed"),
+        )
+        self.assertEqual(peer.terminate_calls, 0)
+        self.assertEqual(self.bridge.dispatch(original), Ack())
+
     def test_restart_retires_only_the_original_generation(self) -> None:
         start = StartRecoverable(
             type="start_recoverable",

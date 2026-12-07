@@ -225,29 +225,44 @@ class RayBridge:
     def _find(
         self, locator: ActorLocator
     ) -> tuple[Actor, RayActorIdentity] | None:
+        if locator.worker in self._confirmed_stops:
+            return None
+
+        slot = self._slots.get(locator.worker)
+        if slot is not None and slot.locator != locator:
+            return None
+
         try:
-            actor = self._actor_factory.recover(locator)
+            actor = slot.actor if slot is not None else None
+            if actor is None:
+                actor = self._actor_factory.recover(locator)
             identity = None if actor is None else actor.identify(locator.nonce)
         except (BackendUnavailable, WorkerFailure):
             return None
 
         if actor is None or identity is None:
             return None
+        if slot is not None and slot.identity not in (None, identity):
+            return None
         return actor, identity
 
     def _reconcile(self, operation: Reconcile) -> Outcome:
         locator = ActorLocator(operation.worker, operation.nonce)
         confirmed = self._confirmed_stops.get(operation.worker)
-        if confirmed == (locator, operation.identity):
-            return Ack()
+        if confirmed is not None:
+            if confirmed == (locator, operation.identity):
+                return Ack()
+            return Error(code="termination_unconfirmed")
 
         slot = self._slots.get(operation.worker)
+        if slot is not None and slot.locator != locator:
+            return Error(code="termination_unconfirmed")
         if (
             slot is not None
             and slot.actor is not None
             and slot.identity is not None
         ):
-            if slot.locator != locator or slot.identity != operation.identity:
+            if slot.identity != operation.identity:
                 return Error(code="termination_unconfirmed")
             return self._destroy(operation.worker, slot)
 
@@ -728,9 +743,9 @@ def run_ray_bridge(
 ) -> None:
     """Serve the private Vision stdio link in a dedicated Python process.
 
-    Actor handles are non-detached. A bridge restart loses its in-memory
-    proof of actor termination, so Rust must retain unresolved reservations
-    and reconcile them from authoritative backend evidence.
+    Recoverable actors are detached and independently identified from the
+    persisted locator. A bridge restart loses its in-memory proof of actor
+    termination. Rust retains any reservation without authoritative evidence.
     """
     runtime = _runtime()
     with protocol_stdout() as sink:
