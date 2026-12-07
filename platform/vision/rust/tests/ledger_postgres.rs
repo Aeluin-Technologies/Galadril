@@ -71,8 +71,8 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
     let (left, right) =
         tokio::join!(ledger.claim(&command), ledger.claim(&command));
     let retired = match (left?, right?) {
-        (Claim::Acquired(lease), Claim::InProgress)
-        | (Claim::InProgress, Claim::Acquired(lease)) => lease,
+        (Claim::Acquired(lease), Claim::InProgress) |
+        (Claim::InProgress, Claim::Acquired(lease)) => lease,
         _ => {
             return Err(
                 "expected one live owner across concurrent claims".into()

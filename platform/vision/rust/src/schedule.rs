@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
-use croner::{Cron, errors::CronError, parser::CronParser};
+use croner::Cron;
+use croner::errors::CronError;
+use croner::parser::CronParser;
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 use uuid::Uuid;
@@ -27,13 +29,15 @@ pub use proofs::ScheduledProofFile;
 /// Errors reported without exposing authored targets or authorization proofs.
 #[derive(Debug, Error)]
 pub enum ScheduleError {
-    /// A published causal schedule has an invalid cron, target, or retry window.
+    /// A published causal schedule has an invalid cron, target, or retry
+    /// window.
     #[error("invalid causal schedule")]
     InvalidSchedule,
     /// The authorized occurrence no longer matches an immutable publication.
     #[error("causal publication changed before dispatch")]
     InconsistentPublication,
-    /// A configured admission provider could not obtain the requested permission.
+    /// A configured admission provider could not obtain the requested
+    /// permission.
     #[error("scheduled authorization unavailable")]
     AuthorizationUnavailable,
     /// The operator proof file violated its bounds or exact-scope contract.
@@ -53,7 +57,8 @@ pub enum ScheduleError {
     Publish(#[from] crate::gol::GolPublishError<crate::kafka::BrokerError>),
 }
 
-/// Authorization previously issued by Gateway for one exact schedule occurrence.
+/// Authorization previously issued by Gateway for one exact schedule
+/// occurrence.
 ///
 /// The scheduler has no authority to mint a proof or to use data from the
 /// published schedule as an authorization handle. The proof is kept outside
@@ -74,10 +79,10 @@ impl ScheduledAuthorization {
         storage_uri: String,
         lineage: String,
     ) -> Result<Self, ScheduleError> {
-        if storage_uri.is_empty()
-            || storage_uri.len() > 4096
-            || lineage.is_empty()
-            || lineage.len() > 65_536
+        if storage_uri.is_empty() ||
+            storage_uri.len() > 4096 ||
+            lineage.is_empty() ||
+            lineage.len() > 65_536
         {
             return Err(ScheduleError::InvalidAuthorization);
         }
@@ -205,8 +210,8 @@ impl<'a> ScheduledOccurrence<'a> {
             .get(self.identity)
             .and_then(|publication| publication.step(self.step))
             .filter(|step| {
-                step.kind() == StepKind::Causal
-                    && step.trigger() == Trigger::Cron
+                step.kind() == StepKind::Causal &&
+                    step.trigger() == Trigger::Cron
             })
             .ok_or(ScheduleError::InconsistentPublication)
     }
@@ -238,8 +243,8 @@ fn occurrence_ids(
 /// Scheduler state is scoped to the current immutable publications.
 ///
 /// Each schedule holds one occurrence and target position. The caller sets the
-/// restart watermark and replay age. Kafka and the execution ledger deduplicate
-/// a replayed occurrence by its stable command ID.
+/// restart watermark and replay age. Kafka and the execution ledger
+/// deduplicate a replayed occurrence by its stable command ID.
 pub struct CausalScheduler {
     cursors: Vec<Cursor>,
     replay_age: TimeDelta,
@@ -270,7 +275,8 @@ impl CausalScheduler {
         Ok(scheduler)
     }
 
-    /// Reloads schedules, retaining only unchanged publication and block cursors.
+    /// Reloads schedules, retaining only unchanged publication and block
+    /// cursors.
     ///
     /// New revisions start strictly after the supplied UTC watermark. An
     /// invalid refresh leaves the previous schedule unchanged.

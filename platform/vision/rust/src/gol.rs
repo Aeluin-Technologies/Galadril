@@ -219,7 +219,8 @@ impl GolPublicationGate {
         authorize(&self.gateway, scope, input).await
     }
 
-    /// Verifies a timer proof whose signed handoff must name its exact command.
+    /// Verifies a timer proof whose signed handoff must name its exact
+    /// command.
     ///
     /// # Errors
     ///

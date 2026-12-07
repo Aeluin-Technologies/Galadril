@@ -11,13 +11,12 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::gol::source_object_id;
-use crate::publication::{PublicationId, valid_event_string};
-
 use super::{
     ScheduleError, ScheduledAdmissionProvider, ScheduledAuthorization,
     ScheduledOccurrence, occurrence_ids,
 };
+use crate::gol::source_object_id;
+use crate::publication::{PublicationId, valid_event_string};
 
 /// An opt-in file of already-issued Gateway proofs, indexed by exact command.
 ///
@@ -57,11 +56,11 @@ impl ScheduledProofFile {
         raw_bucket: &str,
         max_bytes: NonZeroUsize,
     ) -> Result<Self, ScheduleError> {
-        if !(3..=63).contains(&raw_bucket.len())
-            || !raw_bucket.bytes().all(|byte| {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_digit()
-                    || matches!(byte, b'-' | b'.')
+        if !(3..=63).contains(&raw_bucket.len()) ||
+            !raw_bucket.bytes().all(|byte| {
+                byte.is_ascii_lowercase() ||
+                    byte.is_ascii_digit() ||
+                    matches!(byte, b'-' | b'.')
             })
         {
             return Err(ScheduleError::ProofFile);
@@ -101,10 +100,10 @@ impl ScheduledProofFile {
         command_id: Uuid,
     ) -> Option<&ScheduledAuthorization> {
         let proof = self.proofs.get(&command_id)?;
-        if &proof.identity != identity
-            || proof.step != step
-            || proof.target.as_deref() != target
-            || proof.scheduled_for != scheduled_for
+        if &proof.identity != identity ||
+            proof.step != step ||
+            proof.target.as_deref() != target ||
+            proof.scheduled_for != scheduled_for
         {
             return None;
         }
@@ -175,9 +174,9 @@ impl ProofEntry {
             &self.revision_id,
         )
         .map_err(|_| ScheduleError::ProofFile)?;
-        if !valid_event_string(&self.step)
-            || self.scheduled_for.timestamp_subsec_nanos() != 0
-            || self.target.as_deref().is_some_and(|target| {
+        if !valid_event_string(&self.step) ||
+            self.scheduled_for.timestamp_subsec_nanos() != 0 ||
+            self.target.as_deref().is_some_and(|target| {
                 target == "-" || !valid_event_string(target)
             })
         {

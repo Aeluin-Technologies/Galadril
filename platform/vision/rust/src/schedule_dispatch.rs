@@ -5,15 +5,14 @@ use std::future::Future;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::gol::{GolPublicationGate, GolTransferScope};
-use crate::ingress_kafka::AcceptedLineage;
-use crate::kafka::{BrokerTarget, KafkaPublisher};
-use crate::publication::PublicationCatalog;
-
 use super::{
     CausalScheduler, ScheduleError, ScheduledAuthorization,
     ScheduledOccurrence,
 };
+use crate::gol::{GolPublicationGate, GolTransferScope};
+use crate::ingress_kafka::AcceptedLineage;
+use crate::kafka::{BrokerTarget, KafkaPublisher};
+use crate::publication::PublicationCatalog;
 
 /// Acquires an existing Gateway-signed, source-bound occurrence authorization.
 pub trait ScheduledAdmissionProvider: Sync {

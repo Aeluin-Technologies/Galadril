@@ -238,8 +238,8 @@ fn verify_resume_command(
 ) -> Result<()> {
     if exact {
         ensure!(
-            !command_id.is_nil()
-                && receipt
+            !command_id.is_nil() &&
+                receipt
                     .lineage
                     .as_ref()
                     .is_some_and(|origin| origin.handoff.is_some()),

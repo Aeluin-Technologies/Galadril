@@ -1,7 +1,9 @@
-//! Opt-in vertical test against the isolated Redpanda service in the E2E fixture.
+//! Opt-in vertical test against the isolated Redpanda service in the E2E
+//! fixture.
 //!
-//! Start the pinned `redpanda` service from `tests/e2e/environment/compose.yaml`
-//! with the existing E2E fixture environment and without topic provisioning.
+//! Start the pinned `redpanda` service from
+//! `tests/e2e/environment/compose.yaml` with the existing E2E fixture
+//! environment and without topic provisioning.
 //! Set `VISION_TEST_KAFKA_BROKERS=127.0.0.1:19092` and pass
 //! `kafka_releases_fresh_gol_outputs_before_acknowledging_inference --ignored`
 //! to the `galadril-vision` library test binary. This test provisions its own

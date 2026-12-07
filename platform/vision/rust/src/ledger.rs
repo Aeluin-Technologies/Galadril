@@ -124,9 +124,9 @@ fn payload_fingerprint(
 pub(crate) fn admission_fingerprint(
     admission: &str,
 ) -> Result<[u8; 32], LedgerError> {
-    if admission.is_empty()
-        || admission.trim() != admission
-        || admission.chars().count() > 4096
+    if admission.is_empty() ||
+        admission.trim() != admission ||
+        admission.chars().count() > 4096
     {
         return Err(LedgerError::InvalidCommand);
     }
@@ -274,19 +274,19 @@ impl ExecutionCommand {
                 .and_then(Value::as_str)
                 .and_then(|value| Uuid::parse_str(value).ok())
         };
-        if uuid_at("command_id") != Some(self.command_id)
-            || uuid_at("correlation_id") != Some(self.correlation_id)
-            || result.get("tenant_id").and_then(Value::as_str)
-                != Some(self.publication.tenant_id())
-            || result.get("pipeline").and_then(Value::as_str)
-                != Some(self.execution_identity())
-            || result.get("step").and_then(Value::as_str) != Some(self.step())
-            || result.get("attempt").and_then(Value::as_i64)
-                != Some(i64::from(attempt))
-            || result.get("status").and_then(Value::as_str)
-                != Some("completed")
-            || result.get("output").and_then(Value::as_object).is_none()
-            || result
+        if uuid_at("command_id") != Some(self.command_id) ||
+            uuid_at("correlation_id") != Some(self.correlation_id) ||
+            result.get("tenant_id").and_then(Value::as_str) !=
+                Some(self.publication.tenant_id()) ||
+            result.get("pipeline").and_then(Value::as_str) !=
+                Some(self.execution_identity()) ||
+            result.get("step").and_then(Value::as_str) != Some(self.step()) ||
+            result.get("attempt").and_then(Value::as_i64) !=
+                Some(i64::from(attempt)) ||
+            result.get("status").and_then(Value::as_str) !=
+                Some("completed") ||
+            result.get("output").and_then(Value::as_object).is_none() ||
+            result
                 .get("failure")
                 .is_some_and(|failure| !failure.is_null())
         {
@@ -324,7 +324,8 @@ impl ExecutionLease {
     }
 }
 
-/// Exact serialized bytes whose digest is bound by Gateway's replay checkpoint.
+/// Exact serialized bytes whose digest is bound by Gateway's replay
+/// checkpoint.
 pub struct ResultWire(String);
 
 impl ResultWire {
@@ -377,9 +378,9 @@ pub(crate) fn has_transient_authority(result: &Value) -> bool {
 }
 
 pub(crate) fn valid_checkpoint(checkpoint: &str) -> bool {
-    !checkpoint.is_empty()
-        && checkpoint.len() <= CHECKPOINT_BYTES
-        && !checkpoint.contains('\0')
+    !checkpoint.is_empty() &&
+        checkpoint.len() <= CHECKPOINT_BYTES &&
+        !checkpoint.contains('\0')
 }
 
 /// Completed result and its opaque Gateway signature, when installed.
@@ -552,7 +553,8 @@ pub trait ExecutionLedger: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Fails for missing write authority, corrupt state, or unavailable storage.
+    /// Fails for missing write authority, corrupt state, or unavailable
+    /// storage.
     fn effect_result(
         &self,
         lease: &ExecutionLease,
@@ -585,7 +587,8 @@ pub trait ExecutionLedger: Send + Sync {
         admission: &str,
     ) -> impl Future<Output = Result<(), LedgerError>> + Send;
 
-    /// Recovers staged bytes only under the original admission and active lease.
+    /// Recovers staged bytes only under the original admission and active
+    /// lease.
     ///
     /// # Errors
     ///
@@ -624,14 +627,15 @@ pub trait ExecutionLedger: Send + Sync {
         disposition: FailureDisposition,
     ) -> impl Future<Output = Result<(), LedgerError>> + Send;
 
-    /// Commits terminal failure for an exact, durably journaled causal failure.
+    /// Commits terminal failure for an exact, durably journaled causal
+    /// failure.
     ///
     /// Retains the worker journal and prevents execution retries.
     ///
     /// # Errors
     ///
-    /// Fails for a missing or invalid journal, an inactive lease, or unavailable
-    /// storage.
+    /// Fails for a missing or invalid journal, an inactive lease, or
+    /// unavailable storage.
     fn fail_committed_causal(
         &self,
         lease: ExecutionLease,

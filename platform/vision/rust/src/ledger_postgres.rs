@@ -103,7 +103,8 @@ impl PostgresExecutionLedger {
         })
     }
 
-    /// Verifies the provisioned tenant catalogue and identity journal on startup.
+    /// Verifies the provisioned tenant catalogue and identity journal on
+    /// startup.
     ///
     /// Call before consuming the first fenced identity-resolution delivery.
     /// Schema migration remains an operator-owned operation.

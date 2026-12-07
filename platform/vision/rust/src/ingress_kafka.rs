@@ -593,7 +593,10 @@ pub(crate) struct AcceptedLineage<'a> {
 }
 
 impl<'a> AcceptedLineage<'a> {
-    pub(crate) fn new(command: &'a PipelineCommand, occurred_at: DateTime<Utc>) -> Self {
+    pub(crate) fn new(
+        command: &'a PipelineCommand,
+        occurred_at: DateTime<Utc>,
+    ) -> Self {
         let context = tracing::Span::current().context();
         let span = context.span();
         let trace = span.span_context();
