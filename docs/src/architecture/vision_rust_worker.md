@@ -93,6 +93,7 @@ worker and private Ray overlay guides for launcher and cluster configuration.
 The Rust entry point is staged alongside the existing deployment. Only assign
 commands to a controller when it supports every step assigned to that consumer.
 The Rust bindings cover inference, native forwarding, filters and metadata routing,
+trusted regex classification with Rust-validated successors,
 built-in vector resolution with LI-ESKG disabled, and the fenced built-in
 sink. Native bindings require no runtime process. The existing deployment
 continues to serve the Python orchestration path pending parity, including

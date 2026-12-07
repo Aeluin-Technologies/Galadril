@@ -20,7 +20,8 @@ use galadril_vision::kafka::{
 use galadril_vision::ledger::LeaseDuration;
 use galadril_vision::ledger_postgres::PostgresExecutionLedger;
 use galadril_vision::publication::{
-    Publication, PublicationCatalog, PublicationId, ResourceClass, StepKind,
+    Publication, PublicationCatalog, PublicationId, ResourceClass,
+    RoutingStrategy, StepKind,
 };
 use galadril_vision::publication_registry::RegistryPublications;
 use galadril_vision::worker_service::{
@@ -319,7 +320,10 @@ fn binding(
         .ok_or(ConfigurationError::Publication)?;
     let kind = step.kind();
     let lane = kind.resource_class();
-    if matches!(kind, StepKind::Forward | StepKind::Filter | StepKind::Route) {
+    if matches!(kind, StepKind::Forward | StepKind::Filter) ||
+        (kind == StepKind::Route &&
+            step.routing() == Some(RoutingStrategy::Metadata))
+    {
         let binding =
             NativeBinding::compile(publication, config.step.as_str())?;
         return Ok((ConfiguredBinding::Native(binding), lane));
@@ -352,6 +356,14 @@ fn binding(
                 profile.clone(),
                 resources,
             )
+        },
+        StepKind::Route if step.routing() == Some(RoutingStrategy::Regex) => {
+            ScientificBinding::regex_route(
+                publication,
+                config.step,
+                profile.clone(),
+                resources,
+            )?
         },
         _ => return Err(ConfigurationError::Publication.into()),
     };
