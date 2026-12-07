@@ -234,8 +234,7 @@ pub fn validate_draft(definition: &Value) -> Result<()> {
             );
             ensure!(
                 node.get("origin").is_none() &&
-                    node.get(crate::source_schema::SOURCE_SCHEMA_FIELD)
-                        .is_none(),
+                    !crate::source_schema::has_compiled_projection(node),
                 "reserved pipeline compiler field"
             );
         }

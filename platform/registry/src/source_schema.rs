@@ -1,12 +1,15 @@
 //! Identity of a self-contained Avro document selected by a source release.
 
 use anyhow::{Context, Result, ensure};
+use apache_avro::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// Registry-owned field in a compiled source definition.
 pub const SOURCE_SCHEMA_FIELD: &str = "source_schema";
+/// Registry-owned self-contained Avro document in a compiled source.
+pub const SOURCE_SCHEMA_DOCUMENT_FIELD: &str = "source_schema_document";
 /// Maximum UTF-8 bytes for an installed source schema document.
 pub const MAX_SOURCE_SCHEMA_BYTES: usize = 1_048_576;
 
@@ -35,10 +38,7 @@ impl TryFrom<SourceSchemaWire> for SourceSchema {
         ensure!(
             wire.fullname.len() <= 256 &&
                 wire.fullname.split('.').all(valid_name) &&
-                wire.sha256.len() == 64 &&
-                wire.sha256.bytes().all(|byte| {
-                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-                }),
+                valid_sha256(&wire.sha256),
             "Invalid source schema identity"
         );
         Ok(Self {
@@ -49,6 +49,24 @@ impl TryFrom<SourceSchemaWire> for SourceSchema {
 }
 
 impl SourceSchema {
+    /// Validates and compiles one self-contained Avro source record.
+    ///
+    /// # Errors
+    ///
+    /// Rejects documents without a valid record identity, unresolved Avro
+    /// references and compiled records with a conflicting qualified name.
+    pub fn compile_avro(document: &str) -> Result<(Self, Schema)> {
+        let identity = Self::from_avro_json(document.as_bytes())?;
+        let schema = Schema::parse_str(document).context(
+            "Source schema must compile without external references",
+        )?;
+        ensure!(
+            matches!(&schema, Schema::Record(root) if root.name.fullname(None) == identity.fullname()),
+            "Source schema compiled record name is inconsistent"
+        );
+        Ok((identity, schema))
+    }
+
     /// Derives the identity from a bounded Avro JSON record.
     ///
     /// Hashes compact JSON with recursively sorted object keys. Array order,
@@ -105,6 +123,18 @@ fn valid_name(segment: &str) -> bool {
         .next()
         .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_') &&
         bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+pub(crate) fn valid_sha256(value: &str) -> bool {
+    value.len() == 64 &&
+        value.bytes().all(|byte| {
+            byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+        })
+}
+
+pub(crate) fn has_compiled_projection(node: &Value) -> bool {
+    node.get(SOURCE_SCHEMA_FIELD).is_some() ||
+        node.get(SOURCE_SCHEMA_DOCUMENT_FIELD).is_some()
 }
 
 #[cfg(test)]

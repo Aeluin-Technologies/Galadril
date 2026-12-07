@@ -2888,6 +2888,7 @@ name = "galadril-registry"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "apache-avro",
  "async-trait",
  "aws-sdk-s3",
  "chrono",
