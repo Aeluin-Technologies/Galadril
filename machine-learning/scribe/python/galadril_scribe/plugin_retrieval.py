@@ -82,7 +82,9 @@ class ResourceLookup(Contract):
     ]
 
 
-class _ResolutionInput(Contract):
+class ResourceProjection(Contract):
+    """The only information released to an isolated resource workload."""
+
     query: Annotated[str, Field(min_length=1, max_length=2048, repr=False)]
     aliases: Annotated[
         tuple[_Alias, ...], Field(min_length=1, max_length=_MAX_CANDIDATES)
@@ -163,7 +165,7 @@ class ResourceResolver:
         ):
             raise GolDenied("Resource resolution scope unavailable")
 
-        payload = _ResolutionInput(
+        payload = ResourceProjection(
             query=lookup.query, aliases=tuple(candidates)
         )
         contract = GolBlockContract(

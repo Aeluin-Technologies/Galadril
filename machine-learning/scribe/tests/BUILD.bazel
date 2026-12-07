@@ -1,4 +1,5 @@
 # gazelle:ignore
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_python//python:defs.bzl", "py_test")
 
 py_test(
@@ -397,6 +398,39 @@ py_test(
         "//platform/ontology/src/galadril_ontology",
         "@pip//anyio",
         "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+cc_binary(
+    name = "resource_resolver_probe",
+    testonly = True,
+    srcs = ["resource_resolver_probe.c"],
+    linkopts = ["-static", "-no-pie"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+py_test(
+    name = "resource_process_test",
+    srcs = ["test_resource_process.py"],
+    main = "test_resource_process.py",
+    data = [
+        ":resource_resolver_probe",
+        "//platform/vision/plugin_launcher:isolated_plugin",
+    ],
+    exec_properties = {
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//machine-learning/scribe/python/galadril_scribe:resource_process",
+        "//platform/ontology/src/galadril_ontology",
+        "//tests/e2e/fixtures:unprivileged_supervisor",
+        "@pip//anyio",  # keep: pytest loads the plugin
         "@pip//pydantic",
         "@pip//pytest",
     ],
