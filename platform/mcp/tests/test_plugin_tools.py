@@ -9,7 +9,7 @@ from galadril_mcp_core.auth import GatewayVerifier, MCPAuth
 from galadril_mcp_core.client import (
     McpToolContract,
     MCPUnavailable,
-    delegated_call,
+    delegated_tool_call,
     delegated_tool_catalogue,
 )
 from mcp.server.auth.settings import AuthSettings
@@ -107,6 +107,7 @@ class PluginToolsTest(unittest.IsolatedAsyncioTestCase):
                 name="count_signals",
                 description="Count signal observations.",
                 input_schema=_SCHEMA.validate_python(definition.input_schema),
+                output_schema=_SCHEMA.validate_python(definition.output_schema),
             )
             app = server.streamable_http_app(
                 stateless_http=True,
@@ -157,20 +158,45 @@ class PluginToolsTest(unittest.IsolatedAsyncioTestCase):
                     )
                     with self.assertRaisesRegex(MCPUnavailable, "schema"):
                         await catalogue(mismatched)
-                    result = await delegated_call(
-                        http,
-                        "http://gateway/tools",
-                        parent,
-                        capability_id=capability,
-                        resource=audience,
-                        endpoint=audience,
-                        tool=approved.name,
-                        arguments={"text": "one two three four five six"},
+
+                    async def call(
+                        binding: McpToolContract, tool: str
+                    ) -> dict[str, JsonValue]:
+                        return await delegated_tool_call(
+                            http,
+                            "http://gateway/tools",
+                            parent,
+                            capability_id=capability,
+                            resource=audience,
+                            endpoint=audience,
+                            approved_tool=binding,
+                            tool=tool,
+                            arguments={"text": "one two three four five six"},
+                        )
+
+                    with self.assertRaisesRegex(MCPUnavailable, "input schema"):
+                        await call(mismatched, approved.name)
+                    mismatched_output = McpToolContract(
+                        name=approved.name,
+                        description=approved.description,
+                        input_schema=approved.input_schema,
+                        output_schema={"type": "object"},
                     )
+                    with self.assertRaisesRegex(
+                        MCPUnavailable, "output schema"
+                    ):
+                        await call(mismatched_output, approved.name)
+                    reached = transport.await_count
+                    with self.assertRaises(MCPUnavailable):
+                        await call(approved, "unapproved")
+                    self.assertEqual(transport.await_count, reached)
+                    result = await call(approved, approved.name)
                     reached = transport.await_count
                     active = False
                     with self.assertRaises(MCPUnavailable):
                         await catalogue(approved)
+                    with self.assertRaises(MCPUnavailable):
+                        await call(approved, approved.name)
                     self.assertEqual(transport.await_count, reached)
 
         self.assertEqual(found, (approved,))

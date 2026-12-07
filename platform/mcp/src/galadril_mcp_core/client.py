@@ -48,6 +48,7 @@ class McpToolContract(BaseModel):
     name: str = Field(pattern=r"^[A-Za-z0-9._-]{1,128}$")
     description: str = Field(min_length=1, max_length=4096)
     input_schema: dict[str, JsonValue]
+    output_schema: dict[str, JsonValue] | None = None
 
     @field_validator("input_schema")
     @classmethod
@@ -60,6 +61,16 @@ class McpToolContract(BaseModel):
             or len(_canonical_schema(value)) > 16384
         ):
             raise ValueError("Invalid MCP tool schema")
+        return value
+
+    @field_validator("output_schema")
+    @classmethod
+    def bounded_output_schema(
+        cls, value: dict[str, JsonValue] | None
+    ) -> dict[str, JsonValue] | None:
+        """Bound the operator-approved result schema before loading a provider."""
+        if value is not None and len(_canonical_schema(value)) > 16384:
+            raise ValueError("Invalid MCP output schema")
         return value
 
 
@@ -188,6 +199,15 @@ async def _provider(
             yield client
 
 
+async def _call_provider(
+    client: Client, tool: str, arguments: dict[str, JsonValue]
+) -> dict[str, JsonValue]:
+    metadata: RequestParamsMeta = {}
+    TraceContextTextMapPropagator().inject(metadata)
+    result = await client.call_tool(tool, arguments, meta=metadata or None)
+    return _public_result(result)
+
+
 async def _call(
     grant: _Grant,
     resource: str,
@@ -196,21 +216,49 @@ async def _call(
     arguments: dict[str, JsonValue],
 ) -> dict[str, JsonValue]:
     async with _provider(grant, resource, endpoint) as client:
-        metadata: RequestParamsMeta = {}
-        TraceContextTextMapPropagator().inject(metadata)
-        result = await client.call_tool(tool, arguments, meta=metadata or None)
-    return _public_result(result)
+        return await _call_provider(client, tool, arguments)
 
 
-async def _list_tools(
-    grant: _Grant, resource: str, endpoint: str
-) -> ListToolsResult:
-    async with _provider(grant, resource, endpoint, bounded=True) as client:
-        metadata: RequestParamsMeta = {}
-        TraceContextTextMapPropagator().inject(metadata)
-        return await client.list_tools(
-            cache_mode="bypass", meta=metadata or None
-        )
+async def _list_tools(client: Client) -> ListToolsResult:
+    metadata: RequestParamsMeta = {}
+    TraceContextTextMapPropagator().inject(metadata)
+    return await client.list_tools(cache_mode="bypass", meta=metadata or None)
+
+
+def _require_approved_tools(
+    listing: ListToolsResult, approved_tools: tuple[McpToolContract, ...]
+) -> None:
+    if (
+        listing.result_type != "complete"
+        or listing.next_cursor is not None
+        or len(listing.tools) > _MAX_TOOLS
+    ):
+        raise MCPUnavailable("MCP provider catalogue exceeds limit")
+    by_name = {item.name: item for item in listing.tools}
+    if len(by_name) != len(listing.tools):
+        raise MCPUnavailable("MCP provider catalogue is ambiguous")
+    for approved in approved_tools:
+        candidate = by_name.get(approved.name)
+        if candidate is None or _canonical_schema(
+            _JSON_OBJECT.validate_python(candidate.input_schema, strict=True)
+        ) != _canonical_schema(approved.input_schema):
+            raise MCPUnavailable(
+                "MCP provider input schema does not match approval"
+            )
+
+        output = candidate.output_schema
+        expected = approved.output_schema
+        if (output is None) != (expected is None) or (
+            output is not None
+            and expected is not None
+            and _canonical_schema(
+                _JSON_OBJECT.validate_python(output, strict=True)
+            )
+            != _canonical_schema(expected)
+        ):
+            raise MCPUnavailable(
+                "MCP provider output schema does not match approval"
+            )
 
 
 async def delegated_tool_catalogue(
@@ -238,26 +286,9 @@ async def delegated_tool_catalogue(
         raise MCPUnavailable("Invalid approved MCP catalogue")
 
     async def corroborate(grant: _Grant) -> tuple[McpToolContract, ...]:
-        listing = await _list_tools(grant, resource, endpoint)
-        if (
-            listing.result_type != "complete"
-            or listing.next_cursor is not None
-            or len(listing.tools) > _MAX_TOOLS
-        ):
-            raise MCPUnavailable("MCP provider catalogue exceeds limit")
-        by_name = {item.name: item for item in listing.tools}
-        if len(by_name) != len(listing.tools):
-            raise MCPUnavailable("MCP provider catalogue is ambiguous")
-        for approved in approved_tools:
-            candidate = by_name.get(approved.name)
-            if candidate is None or _canonical_schema(
-                _JSON_OBJECT.validate_python(
-                    candidate.input_schema, strict=True
-                )
-            ) != _canonical_schema(approved.input_schema):
-                raise MCPUnavailable(
-                    "MCP provider schema does not match approval"
-                )
+        async with _provider(grant, resource, endpoint, bounded=True) as client:
+            listing = await _list_tools(client)
+        _require_approved_tools(listing, approved_tools)
         return approved_tools
 
     return await _delegated_request(
@@ -268,6 +299,55 @@ async def delegated_tool_catalogue(
         resource=resource,
         span_name="mcp.client.discover",
         perform=corroborate,
+    )
+
+
+async def delegated_tool_call(
+    http: httpx.AsyncClient,
+    gateway: str,
+    generation_capability: str,
+    *,
+    capability_id: str,
+    resource: str,
+    endpoint: str,
+    approved_tool: McpToolContract,
+    tool: str,
+    arguments: dict[str, JsonValue],
+) -> dict[str, JsonValue]:
+    """Invoke only a host-approved tool after checking its exact live schema.
+
+    The provider catalogue is checked in the session that executes the call.
+    Reject mismatched or unapproved tools before issuing their operation.
+    An unconfirmed call is never retried or sent through a second transport.
+
+    Raises:
+        MCPUnavailable: The grant, contract or execution could not be confirmed.
+    """
+    if tool != approved_tool.name:
+        raise MCPUnavailable("MCP tool is not approved")
+
+    async def invoke(grant: _Grant) -> dict[str, JsonValue]:
+        async with _provider(grant, resource, endpoint, bounded=True) as client:
+            try:
+                _require_approved_tools(
+                    await _list_tools(client), (approved_tool,)
+                )
+            except MCPUnavailable as error:
+                rejected = error
+            else:
+                return await _call_provider(client, tool, arguments)
+
+        raise rejected
+
+    return await _delegated_request(
+        http,
+        gateway,
+        generation_capability,
+        capability_id=capability_id,
+        resource=resource,
+        span_name="mcp.client.approved_call",
+        tool=tool,
+        perform=invoke,
     )
 
 
