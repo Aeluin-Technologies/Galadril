@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -64,7 +64,7 @@ class FixtureRuntime:
         contract: GolBlockContract,
         *,
         admission: str | None,
-    ) -> AsyncIterator[None]:
+    ) -> AsyncGenerator[None]:
         assert request.tenant_id == "fixture"
         assert admission == "fixture-admission"
         yield
