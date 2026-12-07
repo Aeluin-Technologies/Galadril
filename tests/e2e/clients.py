@@ -1430,6 +1430,113 @@ async def consume_cpu_result(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class CpuIngressEvidence:
+    """Numeric broker evidence from one real promoted object and Vision command."""
+
+    notification_offset: int
+    raw_schema_id: int
+    command_offset: int
+
+
+def _consume_cpu_ingress(
+    pipeline: str, source_key: str, stopped: Event
+) -> CpuIngressEvidence:
+    consumer = Consumer(
+        {
+            "bootstrap.servers": "127.0.0.1:19092",
+            "group.id": f"galadril-e2e-ingress-observe-{uuid4()}",
+            "enable.auto.commit": False,
+            "allow.auto.create.topics": False,
+        }
+    )
+    notification_offset: int | None = None
+    raw_schema_id: int | None = None
+    command_offset: int | None = None
+    deadline = time.monotonic() + 120.0
+    try:
+        consumer.assign(
+            [
+                TopicPartition(topic, 0, 0)
+                for topic in (
+                    "s3-notification",
+                    "e2e.raw",
+                    "pipeline.commands.gpu.v1",
+                )
+            ]
+        )
+        while (
+            not stopped.is_set()
+            and (remaining := deadline - time.monotonic()) > 0
+        ):
+            record = consumer.poll(min(_KAFKA_POLL_SECONDS, remaining))
+            if record is None or record.error() is not None:
+                continue
+            payload = record.value()
+            offset = record.offset()
+            if not isinstance(payload, bytes) or type(offset) is not int:
+                continue
+            match record.topic():
+                case "s3-notification":
+                    if cpu_notification_matches(payload, source_key):
+                        notification_offset = offset
+                case "e2e.raw":
+                    if len(payload) <= 5 or payload[:1] != b"\x00":
+                        raise PipelineExecutionError(
+                            "Intake did not publish framed Avro"
+                        )
+                    raw_schema_id = int.from_bytes(payload[1:5], "big")
+                    if raw_schema_id <= 0:
+                        raise PipelineExecutionError(
+                            "Intake published an invalid Avro schema ID"
+                        )
+                case "pipeline.commands.gpu.v1":
+                    command = PipelineCommand.model_validate_json(payload)
+                    source = command.payload.get("record")
+                    if (
+                        command.tenant_id != TENANT_ID
+                        or command.pipeline != pipeline
+                        or command.step != "infer"
+                        or command.step_type is not StepType.INFERENCE
+                        or command.resource_class is not ResourceClass.GPU
+                        or command.admission is None
+                        or not is_json_object(source)
+                        or source.get("storage_path")
+                        != f"s3://lake/{source_key}"
+                    ):
+                        raise PipelineExecutionError(
+                            "Vision command lost its authorized source or publication"
+                        )
+                    command_offset = offset
+                case _:
+                    raise PipelineExecutionError(
+                        "Unexpected broker topic in the Intake proof"
+                    )
+            if (
+                notification_offset is not None
+                and raw_schema_id is not None
+                and command_offset is not None
+            ):
+                return CpuIngressEvidence(
+                    notification_offset, raw_schema_id, command_offset
+                )
+        raise PipelineExecutionError(
+            f"Incomplete CPU ingress proof: notification_offset={notification_offset}, "
+            f"raw_schema_id={raw_schema_id}, command_offset={command_offset}"
+        )
+    finally:
+        consumer.close()
+
+
+async def consume_cpu_ingress(
+    pipeline: str, source_key: str
+) -> CpuIngressEvidence:
+    """Observes exactly one isolated S3 notification, Avro source and admitted command."""
+    return await _run_kafka_consumer(
+        lambda stopped: _consume_cpu_ingress(pipeline, source_key, stopped)
+    )
+
+
 def _consume_lineage(
     expected_statuses: Mapping[str, frozenset[str]],
     correlation_id: str,

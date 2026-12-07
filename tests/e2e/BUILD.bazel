@@ -745,6 +745,24 @@ vision_kafka_smoke_tests()
 
 vision_cpu_e2e_tests()
 
+pipeline_e2e_test(
+    name = "intake_vision_smoke",
+    src = "test_intake_vision_smoke.py",
+    intake = True,
+    vision = True,
+    extra_images = ["vision_native_ingress", "vision_native_local"],
+    environment = {"GALADRIL_E2E_VISION_CPU_MODE": "rust-local"},
+    tags = ["manual"],
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":pipeline_ingestion",
+        ":pipeline_publication",
+        ":vision_cpu_fixture",
+    ],
+)
+
 py_test(
     name = "pipeline_fixture_test",
     srcs = ["test_pipeline_fixture.py"],

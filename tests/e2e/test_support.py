@@ -1891,6 +1891,55 @@ def test_cpu_notification_matches_only_promoted_object(
     )
 
 
+def test_cpu_intake_group_progress_limits_fields() -> None:
+    """Keep the exact notification partition and omit broker member identities."""
+    output = json.dumps(
+        [
+            {
+                "group_name": "galadril-e2e",
+                "members": 1,
+                "members_details": [{"host": "private-host"}],
+                "partitions": [
+                    {
+                        "topic": "other",
+                        "partition": 0,
+                        "current_offset": 99,
+                        "log_end_offset": 99,
+                    },
+                    {
+                        "topic": "s3-notification",
+                        "partition": 0,
+                        "current_offset": 4,
+                        "log_end_offset": 17,
+                    },
+                ],
+            }
+        ]
+    )
+    assert e2e_environment.intake_group_progress(output) == {
+        "members": 1,
+        "committed_offset": 4,
+    }
+
+
+def test_cpu_intake_failure_reasons_drop_log_text_and_object_identifiers() -> (
+    None
+):
+    """Keep the known failing phase and nested cause names from scoped logs."""
+    lines = [
+        "Error: Failed to process Kafka notification",
+        "0: Batch processing failures: [Broker publication failure for pipeline internal/pipeline/revision]",
+        "1: kafka transfer failure: opaque broker payload",
+        "0: Failed to retrieve authz hints for s3://lake/private-key",
+        "1: unexpected message with protected metadata",
+    ]
+    assert e2e_environment.intake_error_stages(lines) == {
+        "broker_publication": 1,
+        "broker_transfer": 1,
+        "source_head": 1,
+    }
+
+
 @pytest.mark.parametrize("state", ["restarting 1", "exited 0", "running 1"])
 def test_vision_startup_rejects_restarts(
     monkeypatch: pytest.MonkeyPatch, state: str

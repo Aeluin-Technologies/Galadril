@@ -10,7 +10,7 @@ import os
 import secrets
 import signal
 import tarfile
-from collections import deque
+from collections import Counter, deque
 from collections.abc import (
     AsyncGenerator,
     Iterable,
@@ -245,6 +245,67 @@ def _pipeline_failure_events(
             if (event := _failure_event(record)) is not None:
                 recent.append(event)
     return list(recent)
+
+
+_INTAKE_GROUP = "galadril-e2e"
+
+
+def intake_error_stages(lines: Iterable[str]) -> dict[str, int]:
+    """Classifies known Intake error contexts from bounded service logs."""
+    contexts = {
+        "Failed to deserialize S3 event notification": "notification_decode",
+        "Failed to retrieve authz hints": "source_head",
+        "Untrusted or invalid ingestion delegation": "source_delegation",
+        "GOL admission is required": "admission_missing",
+        "invalid GOL admission handle": "admission_invalid",
+        "No pipeline source rule matches key": "route_unmapped",
+        "Failed to initialize routing state for tenant": "route_unavailable",
+        "Tenant configuration is invalid": "route_invalid",
+        "Data payload missing or inaccessible": "source_download",
+        "failed on resource": "source_parse",
+        "Observation validation failed": "observation_validation",
+        "Failed to inject trusted authorization context": "authz_encode",
+        "Broker publication failure for pipeline": "broker_publication",
+        "kafka transfer failure": "broker_transfer",
+        "failed registering Avro schema": "schema_registration",
+        "intake.avro.registry_request": "avro_registry_request",
+        "intake.avro.registry_response": "avro_registry_response",
+        "intake.avro.schema_definition": "avro_schema_definition",
+        "intake.avro.schema_reference": "avro_schema_reference",
+        "intake.avro.record_value": "avro_record_value",
+        "intake.avro.record_resolution": "avro_record_resolution",
+        "intake.avro.record_encoding": "avro_record_encoding",
+        "Could not get Avro bytes": "avro_write",
+        "Could not transform to apache_avro value": "avro_value",
+        'error: "Failed to resolve"': "avro_resolution",
+        "Failed to commit Kafka notification": "offset_commit",
+    }
+    counts: Counter[str] = Counter()
+    for line in lines:
+        for context, stage in contexts.items():
+            if context in line:
+                counts[stage] += 1
+    return dict(counts)
+
+
+def intake_group_progress(output: str) -> dict[str, int]:
+    """Reads only the local Intake notification group's counts and offsets."""
+    diagnostics: dict[str, int] = {}
+    for group in iter_json_objects(_JSON.validate_json(output)):
+        if group.get("group_name") != _INTAKE_GROUP:
+            continue
+        members = group.get("members")
+        if type(members) is int:
+            diagnostics["members"] = members
+        for partition in iter_json_objects(group.get("partitions")):
+            if (
+                partition.get("topic") == "s3-notification"
+                and partition.get("partition") == 0
+            ):
+                value = partition.get("current_offset")
+                if type(value) is int:
+                    diagnostics["committed_offset"] = value
+    return diagnostics
 
 
 def image_loader_command(loader: Path) -> tuple[str, str]:
@@ -1153,6 +1214,87 @@ class ComposeEnvironment:
                 with log_path.open(encoding="utf-8") as logs:
                     return _pipeline_failure_events(logs)
         return []
+
+    async def intake_process_state(self) -> dict[str, object]:
+        """Reads this project's Intake process state and restart evidence."""
+        identifier = await _run(
+            (*self._command, "ps", "--all", "--quiet", "intake"),
+            environment=self._environment,
+            timeout_seconds=10.0,
+        )
+        if not identifier.strip():
+            return {}
+        output = await _run(
+            (
+                "docker",
+                "inspect",
+                "--format",
+                "{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}} {{.State.OOMKilled}}",
+                identifier.strip(),
+            ),
+            timeout_seconds=10.0,
+        )
+        status, code, restarts, oom = output.split()
+        return {
+            "status": status
+            if status
+            in {
+                "created",
+                "running",
+                "paused",
+                "restarting",
+                "removing",
+                "exited",
+                "dead",
+            }
+            else "unknown",
+            "exit_code": int(code),
+            "restart_count": int(restarts),
+            "oom_killed": oom == "true",
+        }
+
+    async def intake_group_state(self) -> dict[str, int]:
+        """Reads this project's Intake notification partition and committed offset."""
+        output = await _run(
+            (
+                *self._command,
+                "exec",
+                "--no-TTY",
+                "redpanda",
+                "rpk",
+                "group",
+                "describe",
+                _INTAKE_GROUP,
+                "--format",
+                "json",
+            ),
+            environment=self._environment,
+            timeout_seconds=10.0,
+        )
+        return intake_group_progress(output)
+
+    async def _intake_error_stages(self) -> dict[str, int]:
+        output = await _run(
+            (*self._command, "logs", "--no-color", "--tail", "200", "intake"),
+            environment=self._environment,
+            timeout_seconds=10.0,
+        )
+        return intake_error_stages(output.splitlines())
+
+    async def intake_smoke_diagnostics(self) -> dict[str, object]:
+        """Returns a bounded Intake failure summary for the one-record smoke."""
+        keys = ("consumer", "container", "error_stages")
+        values = await asyncio.gather(
+            self.intake_group_state(),
+            self.intake_process_state(),
+            self._intake_error_stages(),
+            return_exceptions=True,
+        )
+        return {
+            key: value
+            for key, value in zip(keys, values, strict=True)
+            if not isinstance(value, BaseException)
+        }
 
     async def _postgres_diagnostics(self, filename: str) -> object:
         """Reads bounded summaries without serializing SQL text or parameters."""
