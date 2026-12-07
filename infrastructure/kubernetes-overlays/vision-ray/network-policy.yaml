@@ -55,7 +55,7 @@ spec:
               kubernetes.io/metadata.name: galadril
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: vision
+              app.kubernetes.io/name: vision-native
               app.kubernetes.io/component: controller
       ports:
         - port: 10001

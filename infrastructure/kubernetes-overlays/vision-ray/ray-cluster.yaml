@@ -129,11 +129,18 @@ spec:
                   cpu: "2"
                   memory: 4Gi
               volumeMounts:
+                - name: connectors
+                  mountPath: /etc/galadril
+                  readOnly: true
                 - name: tmp
                   mountPath: /tmp
                 - name: shm
                   mountPath: /dev/shm
           volumes:
+            - name: connectors
+              secret:
+                secretName: vision-ray-science
+                defaultMode: 0440
             - name: tmp
               emptyDir:
                 sizeLimit: 2Gi

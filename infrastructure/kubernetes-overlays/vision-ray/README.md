@@ -34,7 +34,7 @@ Build the appropriate image index from the locked Bazel configuration.
 Each image starts `/usr/local/bin/worker` as UID and GID 1000 and passes
 `/etc/galadril/vision.json` as its sole argument. Mount the JSON read-only.
 Use the `ingress` role for the ingress image and the `worker` role for the
-other two. The worker configuration is pinned to one published inference step.
+other two. The example worker configuration binds one immutable inference step.
 Install its separate scientific profile JSON and connector YAML at the paths
 supplied to the launcher. Keep DB connection credentials and Gateway keys in
 their existing secret scopes.
@@ -52,6 +52,38 @@ mounted secret path with `RAY_AUTH_TOKEN_PATH` when using a read-only home.
 Build targets assemble images only. Publication and switching workloads are
 separate release actions.
 
+## Staged controller
+
+`controller.yaml` describes a candidate with zero replicas. It is outside the
+normal kustomization and uses its own selector so its Pods cannot match the
+existing Vision Deployment. Use distinct Deployment instance selectors for
+ingress and worker roles. Select the corresponding digest-pinned controller
+image and provide the files expected by its role.
+
+| Topology | Controller configuration |
+| --- | --- |
+| Ingress | Start from `ingress.example.json` with the native ingress image. |
+| Local | Start from `worker-local.example.json` with the Local image. |
+| Ray Managed | Apply `worker-managed.patch.json` to the Local JSON and select the Ray image. The launcher owns the Ray head for this controller session. |
+| External Ray | Apply `worker-external.patch.json` and select the Ray image. The controller disconnects from the external head at shutdown. |
+| KubeRay | Use the External Ray controller settings together with the separate `ray-cluster.yaml` and network overlay. The cluster controller owns the head and the autoscaler owns worker Pod counts. |
+
+Copy the configuration for the selected role into the Secret as `vision.json`.
+For a worker, use `profiles.example.json` as the shape for `profiles.json`
+and supply a site-specific `connectors.yaml`. For the two Ray modes, compose
+the patch and the base with `jq -s '.[0] * .[1]'`. Replace the placeholder
+tenant, pipeline, revision and step in the controller and profile documents as
+a coordinated change. Install the same approved connector path on the
+distributed worker Pods through the `vision-ray-science` Secret. Provision
+controller database, Gateway and Ray client credentials separately. Use the
+external patch's certificate paths for both a KubeRay cluster and a separately
+managed Ray cluster, with the site's private address in the latter case.
+
+Qualify on isolated topics and database state. Changing the consumer group
+alone still allows both implementations to consume the same events. For a
+cutover, ensure one implementation owns each topic and step and drain active
+workers before replacing the workload.
+
 ## Distributed network
 
 The candidate operator pin is KubeRay `1.7.2`, paired with Ray `2.59.0` from
@@ -62,7 +94,7 @@ package and Ray CLI. KubeRay launch and health commands need a compatible
 shell and tooling in that image. Install dependencies before startup. The
 controller image targets above package the bridge and its scientific closure.
 The checked-in policies use KubeRay's generated pod labels. The controller should
-carry `app.kubernetes.io/name=vision` and
+carry `app.kubernetes.io/name=vision-native` and
 `app.kubernetes.io/component=controller` in namespace `galadril`. It connects to
 `ray://vision-head-svc.vision-ray.svc.cluster.local:10001` on an internal
 `ClusterIP`. Adapt the domain if the cluster uses a different DNS suffix.
@@ -103,6 +135,24 @@ compute domain. Treat its network policy and TLS as workload-level controls
 while maintaining GOL scope, RLS and tenant-qualified model state at the
 application boundary.
 
+## RayCluster and bounded Ray jobs
+
+Use the persistent `RayCluster` for Vision's continuous broker consumers.
+Eviction and actor drain let the compute pool return to zero worker Pods while
+keeping one head available for subsequent work. An external head remains under
+its owner's control even after the bridge disconnects.
+
+KubeRay `RayJob` can provision a temporary cluster for a finite program and
+clean it up after terminal success or failure with `shutdownAfterJobFinishes`
+and `ttlSecondsAfterFinished`. Its startup and execution deadlines can bound
+cluster lifetime. Vision's current worker remains in its broker consume loop
+until shutdown, so it requires a finite batch entrypoint before RayJob can own
+the lifetime of a Vision workload. That entrypoint must drain scientific work
+and persist the terminal batch outcome before cluster deletion. A bounded-job
+qualification must observe success and failure, durable results after cluster
+deletion, expiry cleanup and lease fencing after an interrupted job.
+[KubeRay 1.7.2 RayJob spec][kuberay-rayjob], [Ray 2.59 RayJob guide][ray-rayjob].
+
 ## Capacity and validation
 
 Set zero schedulable CPU and GPU capacity on the head and keep its Pod running
@@ -126,7 +176,13 @@ Offline rendering and the deployment contract test exercise the isolation
 configuration. The CPU template also passed validation against the KubeRay
 1.7.2 `ray.io/v1` CRD schema. The schema file SHA-256 was
 `c44704442eef0c6721ad40c1d66782c8bd3fdab9d3344306a5820910a679baa1`.
-These commands validate configuration without starting a cluster.
+These commands validate configuration without starting a cluster. The
+previous combined OCI invocation exhausted the BuildBuddy command runner's
+disk while fetching the Linux arm64 Torch and CUDA closure. Build
+`ingress_amd64`, `local_amd64` and `ray_amd64` separately from their arm64
+counterparts to attribute failures and avoid fetching both dependency sets
+into one worker. On a host with a local container engine, the explicit
+`{ingress,local,ray}_load` targets load only the matching architecture.
 
 ```sh
 kubectl kustomize infrastructure/kubernetes-overlays/vision-ray
@@ -154,3 +210,5 @@ deployment.
 [kuberay-mtls]: https://github.com/kuberay-project/kuberay/releases/tag/v1.7.0
 [ray-autoscaling]: https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/cluster/kubernetes/user-guides/configuring-autoscaling.md
 [ray-resources]: https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/ray-core/scheduling/resources.rst
+[kuberay-rayjob]: https://github.com/kuberay-project/kuberay/blob/v1.7.2/ray-operator/apis/ray/v1/rayjob_types.go
+[ray-rayjob]: https://github.com/ray-project/ray/blob/ray-2.59.0/doc/source/cluster/kubernetes/getting-started/rayjob-quick-start.md

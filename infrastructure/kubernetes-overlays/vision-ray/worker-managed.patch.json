@@ -1,0 +1,6 @@
+{
+  "runtime": {
+    "mode": "ray-managed",
+    "environment": {"RAY_AUTH_MODE": "token"}
+  }
+}

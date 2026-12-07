@@ -1,0 +1,40 @@
+{
+  "role": "worker",
+  "registry_endpoint": "http://registry.galadril.svc.cluster.local:50053",
+  "gateway_origin": "http://gateway:8081",
+  "gateway_key_file": "/run/gol-worker-secrets/worker-key",
+  "brokers": "redpanda:9092",
+  "consumer_group": "vision-native-qualification",
+  "lane": "gpu",
+  "publications": [
+    {
+      "tenant": "example",
+      "pipeline": "example",
+      "revision": "00000000000000000000000000000000",
+      "step": "inference",
+      "profile": "example-cpu",
+      "resources": {"cpu_millis": 1000, "memory_bytes": 1073741824, "gpu_millis": 0, "vram_bytes": 0}
+    }
+  ],
+  "runtime": {
+    "mode": "local",
+    "program": "/app",
+    "args": ["--profiles", "/etc/galadril/profiles.json", "--connectors", "/etc/galadril/connectors.yaml"],
+    "environment": {
+      "HOME": "/tmp",
+      "PATH": "/usr/local/bin:/usr/bin:/bin",
+      "PYTHONPATH": "/site-packages",
+      "TMPDIR": "/tmp"
+    },
+    "capacity": {"cpu_millis": 2000, "memory_bytes": 2147483648, "gpu_millis": 0, "vram_bytes": 0},
+    "tenant_capacity": {"cpu_millis": 1000, "memory_bytes": 1073741824, "gpu_millis": 0, "vram_bytes": 0},
+    "worker_limit": 2,
+    "queue_capacity": 8,
+    "idle_seconds": 30,
+    "lifecycle_seconds": 30,
+    "execution_seconds": 45
+  },
+  "database_connections": 4,
+  "lease_seconds": 60,
+  "renew_seconds": 15
+}

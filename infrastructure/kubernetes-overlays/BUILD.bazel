@@ -6,6 +6,7 @@ filegroup(
         "email-tracking/*.yaml",
         "email-tracking/settings.env",
         "production/*.yaml",
+        "vision-ray/*.json",
         "vision-ray/*.yaml",
     ], allow_empty = True),
     visibility = ["//visibility:public"],
