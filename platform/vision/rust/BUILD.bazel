@@ -5,7 +5,7 @@ load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load(":images.bzl", "vision_images")
 
-_WORKER_SOURCES = ["src/main.rs", "src/adapters/configuration.rs"]
+_WORKER_SOURCES = ["src/main.rs", "src/worker_config/mod.rs"]
 
 _WORKER_UNIT_TESTS = ["tests/unit/worker/config.rs"]
 
@@ -120,4 +120,12 @@ vision_plugin_closure_test(
     name = "vision_native_worker_plugin_closure_test",
     scientific = False,
     target_under_test = ":worker",
+)
+
+rust_test(
+    name = "hexagonal_boundaries_test",
+    srcs = ["tests/hexagonal_boundaries.rs"],
+    data = glob(["src/application/**/*.rs", "src/domain/**/*.rs"]) + [
+        "//platform/vision/orchestration:inner_layer_sources",
+    ],
 )

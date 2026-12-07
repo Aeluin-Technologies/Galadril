@@ -1,4 +1,5 @@
-//! Tests immutable publication identity, graph validation and routing decisions.
+//! Tests immutable publication identity, graph validation and routing
+//! decisions.
 
 use std::error::Error;
 

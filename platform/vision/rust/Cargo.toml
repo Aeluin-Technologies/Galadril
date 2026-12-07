@@ -27,6 +27,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "
 tonic = { version = "0.14", features = ["transport"] }
 tracing = "0.1"
 tracing-opentelemetry = "0.33"
+url = "2"
 uuid = { version = "1.26", features = ["serde", "v4", "v5"] }
 vision-orchestration = { path = "../orchestration" }
 

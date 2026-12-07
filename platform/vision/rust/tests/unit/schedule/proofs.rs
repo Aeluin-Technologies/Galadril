@@ -82,16 +82,12 @@ async fn missing_proof_cannot_be_reported_as_a_confirmed_denial()
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     )?;
     let scheduled_for: DateTime<Utc> = "2026-12-07T11:00:00Z".parse()?;
-    let (correlation_id, event_id) =
-        occurrence_ids(&identity, "causal", Some("entity:one"), scheduled_for);
-    let occurrence = ScheduledOccurrence {
-        identity: &identity,
-        step: "causal",
-        target: Some("entity:one"),
+    let occurrence = ScheduledOccurrence::fixture(
+        &identity,
+        "causal",
+        Some("entity:one"),
         scheduled_for,
-        correlation_id,
-        event_id,
-    };
+    );
     assert!(matches!(
         proofs.admission(&occurrence).await,
         Err(ScheduleError::AuthorizationUnavailable)

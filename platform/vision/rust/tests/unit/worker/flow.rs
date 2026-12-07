@@ -14,9 +14,10 @@ use vision_orchestration::model::Requirements;
 
 use super::*;
 use crate::execution_repository::IdentityResolution;
-use crate::gol::GatewayGolClient;
+use crate::gateway::GatewayGolClient;
 use crate::ledger::{
-    NativeAuthorization, PreparedNativeResult, VerifiedNativeInput,
+    NativeAuthorization, NativeRecoveryCandidate, PreparedNativeRecovery,
+    PreparedNativeResult, VerifiedNativeInput,
 };
 use crate::worker_service::tests::{
     command, observation, published_catalogue,
@@ -845,13 +846,14 @@ async fn broker_rejection_replays_the_committed_result_without_redispatch()
         let replay = PipelineCommand::decode(&serde_json::to_vec(&command)?)?;
         let revoked = PipelineCommand::decode(&serde_json::to_vec(&command)?)?;
         let lease = LeaseDuration::new(Duration::from_secs(30))?;
-        let service = WorkerService::new(
+        let service = WorkerService::with_clock(
             &fixture,
             &fixture,
             &fixture,
             gate,
             lease,
             Duration::from_secs(5),
+            crate::clock::SystemClock,
         )?;
 
         let rejected = service
@@ -941,13 +943,14 @@ async fn unconfirmed_result_retains_the_gateway_hold() -> Result<(), TestError>
                 ),
             )?,
         );
-        let service = WorkerService::new(
+        let service = WorkerService::with_clock(
             &fixture,
             &fixture,
             &fixture,
             gate,
             LeaseDuration::new(Duration::from_secs(30))?,
             Duration::from_secs(5),
+            crate::clock::SystemClock,
         )?;
 
         let outcome = service
@@ -990,13 +993,14 @@ async fn lost_checkpoint_reply_resumes_exact_candidate_before_release()
                 ),
             )?,
         );
-        let service = WorkerService::new(
+        let service = WorkerService::with_clock(
             &fixture,
             &fixture,
             &fixture,
             gate,
             LeaseDuration::new(Duration::from_secs(30))?,
             Duration::from_secs(5),
+            crate::clock::SystemClock,
         )?;
         let first = service
             .handle(&catalogue, ResourceClass::Gpu, command, &binding)
@@ -1084,13 +1088,14 @@ async fn restarted_gateway_cannot_replace_a_prepared_native_result()
         let (catalogue, binding, mut wire) = native_forward_fixture()?;
         let original = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
 
-        let service = WorkerService::new(
+        let service = WorkerService::with_clock(
             &fixture,
             &fixture,
             &fixture,
             gate,
             LeaseDuration::new(Duration::from_secs(30))?,
             Duration::from_secs(5),
+            crate::clock::SystemClock,
         )?;
         let first = service
             .handle(&catalogue, ResourceClass::Cpu, original, &binding)
@@ -1152,13 +1157,14 @@ async fn authenticated_native_retry_reuses_exact_prepared_wire()
             if !legacy {
                 attest_fixture_input(&fixture, &first)?;
             }
-            let service = WorkerService::new(
+            let service = WorkerService::with_clock(
                 &fixture,
                 &fixture,
                 &fixture,
                 gate,
                 LeaseDuration::new(Duration::from_secs(30))?,
                 Duration::from_secs(5),
+                crate::clock::SystemClock,
             )?;
             let initial = service
                 .handle(&catalogue, ResourceClass::Cpu, first, &binding)
@@ -1285,13 +1291,14 @@ async fn unavailable_gateway_recovers_the_same_settled_native_permit()
         let (catalogue, binding, wire) = native_forward_fixture()?;
         let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
         attest_fixture_input(&fixture, &command)?;
-        let service = WorkerService::new(
+        let service = WorkerService::with_clock(
             &fixture,
             &fixture,
             &fixture,
             gate,
             LeaseDuration::new(Duration::from_secs(30))?,
             Duration::from_millis(50),
+            crate::clock::SystemClock,
         )?;
         let outcome = service
             .handle(&catalogue, ResourceClass::Cpu, command, &binding)
@@ -1340,13 +1347,14 @@ async fn native_running_without_confirmed_authorization_stages_no_candidate()
         let (catalogue, binding, wire) = native_forward_fixture()?;
         let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
         attest_fixture_input(&fixture, &command)?;
-        let service = WorkerService::new(
+        let service = WorkerService::with_clock(
             &fixture,
             &fixture,
             &fixture,
             gate,
             LeaseDuration::new(Duration::from_secs(30))?,
             Duration::from_secs(5),
+            crate::clock::SystemClock,
         )?;
         let outcome = service
             .handle(&catalogue, ResourceClass::Cpu, command, &binding)
@@ -1386,13 +1394,14 @@ async fn unconfirmed_native_running_retains_the_gateway_hold()
         let (catalogue, binding, wire) = native_forward_fixture()?;
         let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
         attest_fixture_input(&fixture, &command)?;
-        let service = WorkerService::new(
+        let service = WorkerService::with_clock(
             &fixture,
             &fixture,
             &fixture,
             gate,
             LeaseDuration::new(Duration::from_secs(30))?,
             Duration::from_secs(5),
+            crate::clock::SystemClock,
         )?;
         let outcome = service
             .handle(&catalogue, ResourceClass::Cpu, command, &binding)
@@ -1429,13 +1438,14 @@ async fn native_recovery_rejects_a_candidate_that_differs_from_recomputed_output
         let bytes = serde_json::to_vec(&wire)?;
         let initial = PipelineCommand::decode(&bytes)?;
         attest_fixture_input(&fixture, &initial)?;
-        let service = WorkerService::new(
+        let service = WorkerService::with_clock(
             &fixture,
             &fixture,
             &fixture,
             gate,
             LeaseDuration::new(Duration::from_secs(30))?,
             Duration::from_secs(5),
+            crate::clock::SystemClock,
         )?;
         assert!(matches!(
             service
@@ -1546,14 +1556,13 @@ async fn identity_uses_fenced_output_and_defers_if_a_tenant_owner_is_busy()
                     vision_orchestration::wire::ResourceVector::new(1_000, 1_024, 0, 0),
                 )?,
             );
-            let service = WorkerService::new(
+            let service = WorkerService::with_clock(
                 &fixture,
                 &fixture,
                 &fixture,
                 gate,
                 LeaseDuration::new(Duration::from_secs(30))?,
-                Duration::from_secs(5),
-            )?;
+                Duration::from_secs(5), crate::clock::SystemClock)?;
             let outcome = service.handle(&catalogue, ResourceClass::Cpu, command, &binding).await;
 
             let state = fixture.state()?;
@@ -1616,13 +1625,14 @@ async fn sink_lost_reply_recovers_a_fenced_commit_without_redispatch()
                     ),
                 )?,
             );
-            let service = WorkerService::new(
+            let service = WorkerService::with_clock(
                 &fixture,
                 &fixture,
                 &fixture,
                 gate,
                 LeaseDuration::new(Duration::from_secs(30))?,
                 Duration::from_secs(5),
+                crate::clock::SystemClock,
             )?;
             let outcome = service
                 .handle(&catalogue, ResourceClass::Cpu, command, &binding)
@@ -1705,9 +1715,9 @@ async fn memory_replays_the_committed_receipt_without_worker_redispatch()
             envelope.insert("resource_class".to_owned(), json!("cpu"));
             let command = PipelineCommand::decode(&serde_json::to_vec(&encoded)?)?;
             let record = command.payload().get("record").cloned().ok_or("record required")?;
-            let service = WorkerService::new(&fixture, &fixture, &fixture, gate,
+            let service = WorkerService::with_clock(&fixture, &fixture, &fixture, gate,
                 LeaseDuration::new(Duration::from_secs(30))?,
-                Duration::from_secs(5))?;
+                Duration::from_secs(5), crate::clock::SystemClock)?;
             assert_eq!(service.handle(&catalogue, ResourceClass::Cpu, command, &binding).await?,
                 DeliveryOutcome::Completed);
 
@@ -1768,9 +1778,9 @@ async fn scheduled_causal_failure_requires_exact_handoff_and_terminal_receipt()
                 identity, RuntimeName::try_from("causal")?, RuntimeName::try_from("approved-causal")?,
                 Requirements::try_from(vision_orchestration::wire::ResourceVector::new(1_000, 1_024, 0, 0))?,
             );
-            let service = WorkerService::new(&fixture, &fixture, &fixture, gate,
+            let service = WorkerService::with_clock(&fixture, &fixture, &fixture, gate,
                 LeaseDuration::new(Duration::from_secs(30))?,
-                Duration::from_secs(5))?;
+                Duration::from_secs(5), crate::clock::SystemClock)?;
             let outcome = service.handle(&catalogue, ResourceClass::Causal, command, &binding).await;
             let state = fixture.state()?;
             if rejected {
@@ -1811,13 +1821,14 @@ async fn lost_lease_drops_queued_dispatch_before_the_runtime_can_start()
                 ),
             )?,
         );
-        let service = WorkerService::new(
+        let service = WorkerService::with_clock(
             &fixture,
             &fixture,
             &fixture,
             gate,
             LeaseDuration::new(Duration::from_secs(30))?,
             Duration::from_millis(10),
+            crate::clock::SystemClock,
         )?;
         let outcome = tokio::time::timeout(
             Duration::from_secs(1),
@@ -1844,7 +1855,7 @@ async fn with_test_gateway<F, Application>(
     application: F,
 ) -> Result<(), TestError>
 where
-    F: FnOnce(GolPublicationGate) -> Application,
+    F: FnOnce(GolPublicationGate<GatewayGolClient>) -> Application,
     Application: Future<Output = Result<(), TestError>>,
 {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -1959,14 +1970,13 @@ async fn resolver_entry_requires_exact_attestation_before_ledger_access()
             &artifact,
         )?;
         let catalogue = PublicationCatalog::new([publication])?;
-        let service = WorkerService::new(
+        let service = WorkerService::with_clock(
             &fixture,
             &fixture,
             &fixture,
             gate,
             LeaseDuration::new(Duration::from_secs(30))?,
-            Duration::from_secs(5),
-        )?;
+            Duration::from_secs(5), crate::clock::SystemClock)?;
         let wire = json!({
             "schema_version":1,
             "event_id":"51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
@@ -2062,13 +2072,14 @@ async fn neutral_algorithm_dispatches_only_the_approved_data_projection()
     let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
     let fixture = Fixture::default();
     with_test_gateway(&fixture, |gate| async {
-        let service = WorkerService::new(
+        let service = WorkerService::with_clock(
             &fixture,
             &fixture,
             &fixture,
             gate,
             LeaseDuration::new(Duration::from_secs(30))?,
             Duration::from_secs(5),
+            crate::clock::SystemClock,
         )?;
         let completed = service
             .handle(&catalogue, ResourceClass::Cpu, command, &binding)

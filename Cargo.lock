@@ -2951,6 +2951,7 @@ dependencies = [
  "tonic 0.14.7",
  "tracing",
  "tracing-opentelemetry",
+ "url",
  "uuid",
  "vision-orchestration",
 ]

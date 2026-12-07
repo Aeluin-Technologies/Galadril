@@ -4,71 +4,40 @@
 //! Domain values and rules live under `domain/`. Application services own
 //! their ports, and adapters translate the Registry, Gateway, Kafka,
 //! PostgreSQL and runtime contracts. The binary assembles the workload.
-//! Module names at the crate boundary are stable across the source layout.
+//! Publication owns immutable tenant and revision coordinates. Execution
+//! owns the attempt and fenced completion, and never grants another writer
+//! authority merely because the caller stopped waiting. The GOL authority
+//! owns transfer permits and signed replay evidence. Broker delivery and
+//! ledger completion are separate effects linked by stable command IDs.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-#[path = "domain/command/input.rs"]
-mod command_input;
-#[path = "adapters/postgres/identity_ownership.rs"]
-mod identity_ownership;
+pub use adapters::clock;
+pub use adapters::gateway::authorization as gateway;
+pub use adapters::kafka::{ingress as ingress_kafka, worker as kafka};
+use adapters::postgres::identity_ownership;
+pub use adapters::postgres::{
+    ledger as ledger_postgres, ray_journal as runtime_journal,
+};
+pub use adapters::registry::publications as publication_registry;
+pub use adapters::schedule::proof_file as schedule_proofs;
+pub use application::gol::service as gol;
+pub use application::ingress::{
+    dispatch as command_dispatch, observation as ingress_observation,
+    service as ingress,
+};
+pub use application::schedule::service as schedule;
+pub use application::worker::service as worker_service;
+pub use application::{
+    authorization, execution_repository, execution_state as ledger, ports,
+    publication_repository,
+};
+use application::{execution_fingerprint, result_codec};
+pub use domain::command::admission;
+use domain::command::input as command_input;
+use domain::execution_output;
+pub use domain::{execution_policy, publication};
 
-#[path = "application/gol/service.rs"]
-pub mod gol;
-#[path = "application/execution_state.rs"]
-pub mod ledger;
-#[path = "adapters/postgres/ledger.rs"]
-pub mod ledger_postgres;
-#[path = "domain/publication.rs"]
-pub mod publication;
-#[path = "adapters/registry/publications.rs"]
-pub mod publication_registry;
-
-#[path = "domain/command/admission.rs"]
-pub mod admission;
-#[path = "application/ingress/dispatch.rs"]
-pub mod command_dispatch;
-#[path = "application/ingress/service.rs"]
-pub mod ingress;
-#[path = "adapters/kafka/ingress.rs"]
-pub mod ingress_kafka;
-#[path = "application/ingress/observation.rs"]
-pub mod ingress_observation;
-#[path = "adapters/kafka/worker.rs"]
-pub mod kafka;
-#[path = "adapters/postgres/ray_journal.rs"]
-pub mod runtime_journal;
-#[path = "application/schedule/service.rs"]
-pub mod schedule;
-#[path = "application/worker/service.rs"]
-pub mod worker_service;
-
-#[path = "application/ports.rs"]
-pub mod ports;
-
-#[path = "adapters/runtime/local.rs"]
-mod local_runtime;
-
-#[path = "application/execution_repository.rs"]
-pub mod execution_repository;
-
-#[path = "adapters/kafka/result_codec.rs"]
-mod result_codec;
-
-#[path = "application/publication_repository.rs"]
-pub mod publication_repository;
-
-#[path = "application/authorization.rs"]
-pub mod authorization;
-
-#[path = "application/execution_fingerprint.rs"]
-mod execution_fingerprint;
-
-#[path = "adapters/clock.rs"]
-pub mod clock;
-
-#[path = "domain/execution_output.rs"]
-mod execution_output;
-
-#[path = "domain/execution_policy.rs"]
-pub mod execution_policy;
+mod adapters;
+mod application;
+mod domain;

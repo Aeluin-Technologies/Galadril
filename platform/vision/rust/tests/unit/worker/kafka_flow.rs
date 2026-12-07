@@ -57,13 +57,14 @@ async fn kafka_releases_fresh_gol_outputs_before_acknowledging_inference()
                 ),
             )?,
         );
-        let service = WorkerService::new(
+        let service = WorkerService::with_clock(
             &fixture,
             &fixture,
             publisher,
             gate,
             LeaseDuration::new(Duration::from_secs(30))?,
             Duration::from_secs(5),
+            crate::clock::SystemClock,
         )?;
 
         let outcome = service

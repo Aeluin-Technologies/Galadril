@@ -2,7 +2,6 @@
 //! publications.
 #![forbid(unsafe_code)]
 
-#[path = "adapters/configuration.rs"]
 mod worker_config;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -19,9 +18,8 @@ use galadril_vision::clock::SystemClock;
 use galadril_vision::command_dispatch::{
     PartitionDelivery as _, dispatch_commands,
 };
-use galadril_vision::gol::{
-    BrokerDeliveryError as _, GatewayGolClient, GolPublicationGate,
-};
+use galadril_vision::gateway::GatewayGolClient;
+use galadril_vision::gol::{BrokerDeliveryError as _, GolPublicationGate};
 use galadril_vision::ingress_kafka::{IngressKafka, TrustedSchemas};
 use galadril_vision::kafka::{
     BrokerError, BrokerTarget, CommandDelivery, KafkaPublisher, VisionKafka,
@@ -36,7 +34,8 @@ use galadril_vision::publication::{
 use galadril_vision::publication_registry::RegistryPublications;
 use galadril_vision::publication_repository::PublicationRepository;
 use galadril_vision::runtime_journal::PgRayJournal;
-use galadril_vision::schedule::{CausalScheduler, ScheduledProofFile};
+use galadril_vision::schedule::CausalScheduler;
+use galadril_vision::schedule_proofs::ScheduledProofFile;
 use galadril_vision::worker_service::{
     BrokerFailure, CommandPublisher, NativeBinding, RuntimeDispatchError,
     ScientificBinding, ScientificRuntime, WorkerBinding, WorkerDestination,
@@ -169,8 +168,15 @@ async fn run_worker(settings: WorkerConfig) -> RunResult {
         )
         .await?
     };
-    let service =
-        WorkerService::new(ledger, runtime, publisher, gate, lease, renew)?;
+    let service = WorkerService::with_clock(
+        ledger,
+        runtime,
+        publisher,
+        gate,
+        lease,
+        renew,
+        SystemClock,
+    )?;
     let concurrency = settings
         .command_concurrency
         .map_or(NonZeroUsize::MIN, CommandConcurrency::get);
@@ -190,6 +196,8 @@ async fn consume(
         PostgresExecutionLedger,
         impl ScientificRuntime,
         WorkerPublisher,
+        GatewayGolClient,
+        SystemClock,
     >,
     catalogue: &PublicationCatalog,
     lane: ResourceClass,
@@ -236,6 +244,8 @@ async fn handle_delivery(
         PostgresExecutionLedger,
         impl ScientificRuntime,
         WorkerPublisher,
+        GatewayGolClient,
+        SystemClock,
     >,
     catalogue: &PublicationCatalog,
     lane: ResourceClass,

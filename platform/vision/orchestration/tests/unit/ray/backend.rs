@@ -1,4 +1,5 @@
-//! Ray lifecycle tests covering recovery, cancellation and uncertain cessation.
+//! Ray lifecycle tests covering recovery, cancellation and uncertain
+//! cessation.
 
 use std::error::Error;
 use std::fs;

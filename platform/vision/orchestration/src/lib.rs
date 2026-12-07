@@ -2,21 +2,13 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-#[path = "domain/model.rs"]
-pub mod model;
+pub use adapters::local::pool;
+pub use adapters::ray::owner as ray;
+pub use adapters::wire;
+use adapters::{process, session};
+pub use application::worker_runtime as runtime;
+pub use domain::{model, supervisor};
 
-#[path = "application/local/pool.rs"]
-pub mod pool;
-#[path = "adapters/process.rs"]
-mod process;
-#[path = "application/ray/owner.rs"]
-pub mod ray;
-#[path = "adapters/session.rs"]
-mod session;
-#[path = "domain/supervisor.rs"]
-pub mod supervisor;
-#[path = "adapters/wire.rs"]
-pub mod wire;
-
-#[path = "application/worker_runtime.rs"]
-pub mod runtime;
+mod adapters;
+mod application;
+mod domain;

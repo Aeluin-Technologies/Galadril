@@ -31,3 +31,9 @@ rust_test(
 )
 
 engineering_rust_docs(["orchestration"])
+
+filegroup(
+    name = "inner_layer_sources",
+    srcs = glob(["src/application/**/*.rs", "src/domain/**/*.rs"]),
+    visibility = ["//platform/vision/rust:__pkg__"],
+)

@@ -7,6 +7,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::authorization::*;
+use crate::gateway::Rpc;
 use crate::worker_service::BrokerFailure;
 
 type Exchange = (Rpc, Value, Result<Value, GolError>);
@@ -31,6 +33,71 @@ impl Script {
 }
 
 impl AuthorizationPort for Script {
+    async fn open_admission(
+        &self,
+        evidence: &OpenBody<'_>,
+    ) -> Result<Lease, GolError> {
+        self.request(Rpc::Open, evidence).await
+    }
+
+    async fn resume_lineage(
+        &self,
+        evidence: &ResumeBody<'_>,
+    ) -> Result<ResumedAdmission, GolError> {
+        self.request(Rpc::Resume, evidence).await
+    }
+
+    async fn begin_transfer(
+        &self,
+        evidence: &Begin<'_>,
+    ) -> Result<PermitResponse, GolError> {
+        self.request(Rpc::Begin, evidence).await
+    }
+
+    async fn begin_attested_transfer(
+        &self,
+        evidence: &Begin<'_>,
+    ) -> Result<PermitResponse, GolError> {
+        self.request(Rpc::BeginAttested, evidence).await
+    }
+
+    async fn finish_transfer(
+        &self,
+        evidence: &Finish<'_>,
+    ) -> Result<Completed, GolError> {
+        self.request(Rpc::Finish, evidence).await
+    }
+
+    async fn authorize_lookup(
+        &self,
+        evidence: &LookupBody<'_>,
+    ) -> Result<LookupResponse, GolError> {
+        self.request(Rpc::CheckpointLookup, evidence).await
+    }
+
+    async fn issue_checkpoint(
+        &self,
+        evidence: &IssueBody<'_>,
+    ) -> Result<IssueResponse, GolError> {
+        self.request(Rpc::CheckpointIssue, evidence).await
+    }
+
+    async fn restore_checkpoint(
+        &self,
+        evidence: &RestoreBody<'_>,
+    ) -> Result<ResumedAdmission, GolError> {
+        self.request(Rpc::CheckpointRestore, evidence).await
+    }
+
+    async fn seal_native_recovery(
+        &self,
+        evidence: &NativeSealBody<'_>,
+    ) -> Result<IssueResponse, GolError> {
+        self.request(Rpc::CheckpointSealNative, evidence).await
+    }
+}
+
+impl Script {
     async fn request<P: Serialize + Sync, R: DeserializeOwned>(
         &self,
         rpc: Rpc,
@@ -432,7 +499,12 @@ async fn native_completion_stops_on_a_gateway_scope_denial()
         Script::new([(rpc, expected, Err(GolError::Denied)), finish(true)]);
 
     assert!(matches!(
-        recover_native_completion(&gateway, &calculation, "permit").await,
+        recover_native_completion(
+            &gateway,
+            &calculation,
+            TransferPermit("permit")
+        )
+        .await,
         Err(GolError::Denied)
     ));
     assert_eq!(gateway.remaining()?, 1);
