@@ -142,6 +142,10 @@ def test_ingress_starts_before_publication_and_workers_pin_runtime_revision(
 ) -> None:
     events: list[str] = []
 
+    async def prepare_ontology(scenario: GatewayScenario) -> None:
+        assert scenario.uploader_token == "fixture-uploader"
+        events.append("prepare-ontology")
+
     async def no_commands() -> None:
         events.append("command-topics-empty")
 
@@ -163,7 +167,10 @@ def test_ingress_starts_before_publication_and_workers_pin_runtime_revision(
     monkeypatch.setattr(
         publication, "assert_no_streaming_commands", no_commands
     )
-    monkeypatch.setattr(publication, "publish_fixture_pipeline", publish)
+    monkeypatch.setattr(
+        publication, "_publish_fixture_ontology", prepare_ontology
+    )
+    monkeypatch.setattr(publication, "_publish_fixture_graph", publish)
     monkeypatch.setattr(publication, "vision_runtime_ready", worker_readiness)
 
     async def run() -> None:
@@ -182,12 +189,13 @@ def test_ingress_starts_before_publication_and_workers_pin_runtime_revision(
 
     asyncio.run(run())
 
-    assert events[:3] == [
+    assert events[:4] == [
+        "prepare-ontology",
         "start-ingress",
         "ingress-ready",
         "registry-unpublished",
     ]
-    assert events[3:] == (
+    assert events[4:] == (
         []
         if released
         else [

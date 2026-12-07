@@ -209,11 +209,14 @@ async def publish_fixture_pipeline(
     *,
     review: AuthoringReview | None = None,
 ) -> FixturePublication:
-    """Author, bind, approve and deploy the supplied fixture graph."""
+    """Author the ontology, then bind, approve and deploy the fixture graph."""
+    await _publish_fixture_ontology(scenario)
+    return await _publish_fixture_graph(scenario, definition, review=review)
+
+
+async def _publish_fixture_ontology(scenario: GatewayScenario) -> None:
     gateway = scenario.gateway
-    spicedb = scenario.spicedb
     uploader_token = scenario.uploader_token
-    outsider_token = scenario.outsider_token
     await eventually(
         lambda: gateway.gol_authoring_ready(uploader_token),
         timeout_seconds=90.0,
@@ -221,6 +224,18 @@ async def publish_fixture_pipeline(
     )
     print("E2E stage: publishing ontology", flush=True)
     await publish_gol_source(gateway, uploader_token, ONTOLOGY_ID, _ontology())
+
+
+async def _publish_fixture_graph(
+    scenario: GatewayScenario,
+    definition: dict[str, object],
+    *,
+    review: AuthoringReview | None,
+) -> FixturePublication:
+    gateway = scenario.gateway
+    spicedb = scenario.spicedb
+    uploader_token = scenario.uploader_token
+    outsider_token = scenario.outsider_token
     if review is not None:
         await review(gateway, uploader_token, outsider_token)
     print("E2E stage: publishing pipeline", flush=True)
@@ -436,6 +451,9 @@ async def start_streaming_pipeline(
     definition = _pipeline()
     profiles = streaming_step_profiles(definition)
     environment = scenario.environment
+    # Saving the ontology through Gateway provisions the Registry tenant.
+    # Ingress still takes its first trusted snapshot before any pipeline exists.
+    await _publish_fixture_ontology(scenario)
     await environment.start_streaming_vision_ingress(
         vision_streaming_ingress_configuration(TENANT_ID)
     )
@@ -448,7 +466,7 @@ async def start_streaming_pipeline(
     await _require_unpublished_fixture(scenario)
     await assert_no_streaming_commands()
 
-    publication = await publish_fixture_pipeline(
+    publication = await _publish_fixture_graph(
         scenario, definition, review=review
     )
     settings = vision_cpu_configuration(
