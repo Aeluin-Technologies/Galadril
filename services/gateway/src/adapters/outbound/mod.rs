@@ -11,6 +11,7 @@ pub mod polis;
 pub mod registry;
 mod registry_capability_activation;
 mod registry_executables;
+pub(crate) mod registry_mcp;
 pub mod scribe;
 pub mod storage;
 pub mod utils;

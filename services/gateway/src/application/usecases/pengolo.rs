@@ -210,6 +210,7 @@ pub struct PengoloService {
     documents: Option<Arc<super::documents::DocumentRetrieval>>,
     causal: Option<Arc<CausalService>>,
     chatgpt_callback: Option<String>,
+    mcp_authority: Option<Arc<dyn McpAuthority>>,
 }
 
 /// Identifies the durable output stream behind a local wakeup.
@@ -660,7 +661,18 @@ impl PengoloService {
             documents: None,
             causal: None,
             chatgpt_callback: None,
+            mcp_authority: None,
         }
+    }
+
+    /// Enables tenant-scoped executable MCP approval from the trusted
+    /// registry.
+    pub(crate) fn with_mcp_authority(
+        mut self,
+        authority: Arc<dyn McpAuthority>,
+    ) -> Self {
+        self.mcp_authority = Some(authority);
+        self
     }
 
     pub fn with_documents(
@@ -1972,7 +1984,7 @@ impl PengoloService {
         } else {
             None
         };
-        let catalog = self.agent.capabilities().await?;
+        let catalog = self.active_mcp_catalog(actor).await?;
         let branch = project
             .as_ref()
             .map(execution_context)
@@ -1985,7 +1997,7 @@ impl PengoloService {
             "Graph context is unavailable for isolated projects"
         );
         let (team, tool_ids, defense) = self
-            .selected_agents(actor, &input, branch.as_deref())
+            .selected_agents(actor, &input, branch.as_deref(), &catalog)
             .await?;
         ensure!(
             !private ||
@@ -2717,7 +2729,9 @@ impl PengoloService {
                 limit: 64,
             })
             .await?;
-        records.extend(plugin_specialists(&self.agent.capabilities().await?)?);
+        records.extend(plugin_specialists(
+            &self.active_mcp_catalog(actor).await?,
+        )?);
         Ok(records)
     }
 
@@ -2729,7 +2743,7 @@ impl PengoloService {
     ) -> Result<Value> {
         self.verify(actor).await?;
         let input = crate::domain::pengolo::AgentInput::parse(value)?;
-        let catalog = self.agent.capabilities().await?;
+        let catalog = self.active_mcp_catalog(actor).await?;
         let scope = if let Some(project) = &input.project_id {
             execution_context(&self.project(actor, project).await?)?
         } else {
@@ -2764,7 +2778,6 @@ impl PengoloService {
                     catalog.execution_allowed(id, scope.as_deref())),
             "Skill unavailable for this execution context"
         );
-        let catalog = self.agent.capabilities().await?;
         validate_agent_skills(&catalog, &input.skill_ids, None)?;
         let record = Record {
             id: input
@@ -2821,15 +2834,15 @@ impl PengoloService {
         actor: &Principal<'_>,
         input: &SendInput,
         branch: Option<&str>,
+        catalog: &CapabilityCatalog,
     ) -> Result<(Option<Value>, Vec<String>, bool)> {
         if input.agent_ids.is_empty() {
             return Ok((None, Vec::new(), false));
         }
-        let catalog = self.agent.capabilities().await?;
         let mut agents = Vec::with_capacity(input.agent_ids.len());
         let mut tools = Vec::new();
         let mut defense = false;
-        let official = plugin_specialists(&catalog)?;
+        let official = plugin_specialists(catalog)?;
         for id in &input.agent_ids {
             let template = official.iter().find(|item| &item.id == id);
             let record = if let Some(template) = template {
@@ -2880,7 +2893,7 @@ impl PengoloService {
                 defense = true;
             }
             for tool in
-                agent_tools(&catalog, &skills, Some(&input.model_alias))?
+                agent_tools(catalog, &skills, Some(&input.model_alias))?
             {
                 ensure!(
                     catalog.execution_allowed(&tool, branch),
@@ -3593,6 +3606,7 @@ mod compiler;
 mod document_fields;
 mod history;
 mod mcp;
+pub(crate) use mcp::{McpAuthority, McpAuthorityDecision, McpBindingApproval};
 mod signatures;
 pub(crate) use document_fields::compiler_binding_key_matches;
 mod agent_state;

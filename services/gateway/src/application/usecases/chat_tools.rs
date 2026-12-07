@@ -32,6 +32,7 @@ use crate::application::usecases::explore::ExploreService;
 use crate::application::usecases::identity::{
     IdentityService, IdentityUnavailable,
 };
+use crate::application::usecases::mcp_delegation::McpAccess;
 use crate::application::usecases::pengolo::{
     CompiledArtifact, PengoloService, Principal,
 };
@@ -472,7 +473,7 @@ impl ChatTools {
         if self.authorize_conversation_mcp(&grant).await? {
             return mcp_authorization_response(
                 &grant,
-                ["workspace:use".into()],
+                McpAccess::unmanaged(vec!["workspace:use".into()]),
                 Instant::now(),
             );
         }
@@ -487,7 +488,7 @@ impl ChatTools {
         self.identity
             .verify_user(&grant.tenant, &grant.user)
             .await?;
-        let scopes = service
+        let access = service
             .authorize_mcp(
                 &actor,
                 &generation,
@@ -497,7 +498,7 @@ impl ChatTools {
             )
             .await?;
         let response =
-            mcp_authorization_response(&grant, scopes, Instant::now())?;
+            mcp_authorization_response(&grant, access, Instant::now())?;
         tracing::info!(event.name="mcp.delegation.authorized", mcp_id=%capability_id, generation_id=%grant.generation);
         Ok(response)
     }
@@ -675,7 +676,7 @@ impl ChatTools {
                 capability_id,
                 resource,
             } => {
-                let approved_scopes = if scope.pengolo {
+                let approved_access = if scope.pengolo {
                     let service = self.pengolo_service()?;
                     let generation = service.store.get(&scope.tenant_id, crate::application::ports::pengolo_store::Collection::Generation, &scope.generation_id, scope.temporary).await?.context("MCP generation unavailable")?;
                     let actor = Principal {
@@ -701,7 +702,7 @@ impl ChatTools {
                                 crate::domain::mcp_workspace::resource(),
                         "MCP delegation denied"
                     );
-                    vec!["workspace:use".into()]
+                    McpAccess::unmanaged(vec!["workspace:use".into()])
                 };
                 let issued =
                     self.mcp.issue(super::mcp_delegation::McpContext {
@@ -711,7 +712,7 @@ impl ChatTools {
                         temporary: scope.temporary,
                         capability: capability_id,
                         resource,
-                        scopes: approved_scopes,
+                        access: approved_access,
                         expires: Instant::now() + Duration::from_secs(60),
                         parent: token.into(),
                     })?;
@@ -1236,20 +1237,19 @@ fn tool_output_fits(value: &Value, limit: usize) -> Result<bool> {
 /// Returns an error when the response would report a zero-second lifetime.
 fn mcp_authorization_response(
     grant: &super::mcp_delegation::McpContext,
-    scopes: impl IntoIterator<Item = String>,
+    mut access: McpAccess,
     now: Instant,
 ) -> Result<Value> {
     let expires_in = grant.remaining_seconds_at(now)?;
-    let mut scopes: Vec<String> = scopes.into_iter().collect();
-    scopes.sort_unstable();
-    ensure!(scopes == grant.scopes, "MCP grant authority changed");
+    access.scopes.sort_unstable();
+    ensure!(access == grant.access, "MCP grant authority changed");
     Ok(json!({
         "active": true,
         "subject": grant.user,
         "tenant": grant.tenant,
         "generation": grant.generation,
         "resource": grant.resource,
-        "scopes": scopes,
+        "scopes": access.scopes,
         "expires_in": expires_in,
     }))
 }
@@ -1986,31 +1986,97 @@ mod tests {
             temporary: false,
             capability: "fixture".into(),
             resource: "resource".into(),
-            scopes: vec!["workspace:use".into()],
+            access: McpAccess::unmanaged(vec!["workspace:use".into()]),
             expires: now + Duration::from_secs(2),
             parent: "private".into(),
         };
-        let response =
-            mcp_authorization_response(&grant, ["workspace:use".into()], now)?;
+        let response = mcp_authorization_response(
+            &grant,
+            McpAccess::unmanaged(vec!["workspace:use".into()]),
+            now,
+        )?;
         assert_eq!(response.get("expires_in"), Some(&json!(2)));
         assert_eq!(response.get("resource"), Some(&json!("resource")));
         assert!(response.get("parent").is_none());
         assert!(
             mcp_authorization_response(
                 &grant,
-                ["workspace:use".into(), "workspace:admin".into()],
+                McpAccess::unmanaged(vec![
+                    "workspace:use".into(),
+                    "workspace:admin".into()
+                ]),
                 now,
             )
             .is_err()
         );
         assert!(
-            mcp_authorization_response(&grant, [], grant.expires).is_err()
+            mcp_authorization_response(
+                &grant,
+                McpAccess::unmanaged(Vec::new()),
+                grant.expires
+            )
+            .is_err()
         );
         assert!(
             mcp_authorization_response(
                 &grant,
-                [],
+                McpAccess::unmanaged(Vec::new()),
                 grant.expires - Duration::from_millis(1),
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_grant_cannot_follow_a_reactivated_or_replaced_release() -> Result<()>
+    {
+        use super::super::mcp_delegation::McpReleasePin;
+
+        let now = Instant::now();
+        let initial = McpReleasePin {
+            version: "7.2.1".into(),
+            artifact_sha256: "a".repeat(64),
+            activation_revision: uuid::Uuid::new_v4(),
+        };
+        let access = |release| McpAccess {
+            scopes: vec!["signals:read".into()],
+            release: Some(release),
+        };
+        let grant = super::super::mcp_delegation::McpContext {
+            tenant: "tenant".into(),
+            user: "actor".into(),
+            generation: "run".into(),
+            temporary: false,
+            capability: "signalprobe.mcp.find".into(),
+            resource: "https://mcp.example/signalprobe/mcp".into(),
+            access: access(initial.clone()),
+            expires: now + Duration::from_secs(30),
+            parent: "private".into(),
+        };
+
+        assert!(
+            mcp_authorization_response(&grant, access(initial.clone()), now)
+                .is_ok()
+        );
+        let mut reactivated = initial.clone();
+        reactivated.activation_revision = uuid::Uuid::new_v4();
+        assert!(
+            mcp_authorization_response(&grant, access(reactivated), now)
+                .is_err()
+        );
+        let replaced = McpReleasePin {
+            artifact_sha256: "b".repeat(64),
+            ..initial
+        };
+        assert!(
+            mcp_authorization_response(&grant, access(replaced), now).is_err()
+        );
+        assert!(
+            mcp_authorization_response(
+                &grant,
+                McpAccess::unmanaged(vec!["signals:read".into()]),
+                now,
             )
             .is_err()
         );

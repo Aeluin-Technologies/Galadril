@@ -133,6 +133,7 @@ struct StartupConfig<'config> {
     spicedb_endpoint: &'config str,
     spicedb_token: &'config SecretString,
     registry: &'config RegistryClientConfig,
+    registry_mcp_enabled: bool,
     s3: &'config S3Config,
     chatgpt_callback: Option<CallbackConfig>,
     private_auth: Option<PrivateAuthConfig>,
@@ -213,11 +214,20 @@ impl<'config> StartupConfig<'config> {
             })
             .transpose()?;
 
+        let registry_mcp_enabled = match env("PENGOLO_REGISTRY_MCP_ENABLED")
+            .as_deref()
+        {
+            Ok("true") => true,
+            Ok("false") | Err(VarError::NotPresent) => false,
+            _ => bail!("PENGOLO_REGISTRY_MCP_ENABLED requires true or false"),
+        };
+
         Ok(Self {
             database_url,
             spicedb_endpoint,
             spicedb_token,
             registry,
+            registry_mcp_enabled,
             s3,
             chatgpt_callback,
             private_auth,
@@ -528,6 +538,14 @@ async fn build_services(
         )),
     );
     let executable_catalog = Arc::new(registry_client.clone());
+    let mcp_authority = startup.registry_mcp_enabled.then(|| {
+        Arc::new(
+            crate::adapters::outbound::registry_mcp::RegistryMcpAuthority::new(
+                registry_client.clone(),
+            ),
+        )
+            as Arc<dyn crate::application::usecases::pengolo::McpAuthority>
+    });
     let registry_store =
         Arc::new(RegistryStore::new(registry_client, database.clone()));
     let control_plane_store = registry_store.clone();
@@ -637,25 +655,27 @@ async fn build_services(
         ),
     );
     let indexing = config.scribe.enabled.then(|| Arc::clone(&documents));
-    let pengolo = Arc::new(
-        crate::application::usecases::pengolo::PengoloService::new(
-            pengolo_store,
-            Arc::clone(&scribe),
-            s3.clone(),
-            Arc::clone(&identity),
-            Arc::clone(&authorization),
-            Arc::clone(&iam_store),
-            access_store,
-        )
-        .with_documents(documents)
-        .with_chatgpt(
-            startup
-                .chatgpt_callback
-                .as_ref()
-                .map(|callback| callback.redirect_url()),
-        )
-        .with_causal_evidence(Arc::clone(&causal)),
-    );
+    let pengolo = crate::application::usecases::pengolo::PengoloService::new(
+        pengolo_store,
+        Arc::clone(&scribe),
+        s3.clone(),
+        Arc::clone(&identity),
+        Arc::clone(&authorization),
+        Arc::clone(&iam_store),
+        access_store,
+    )
+    .with_documents(documents)
+    .with_chatgpt(
+        startup
+            .chatgpt_callback
+            .as_ref()
+            .map(|callback| callback.redirect_url()),
+    )
+    .with_causal_evidence(Arc::clone(&causal));
+    let pengolo = Arc::new(match mcp_authority {
+        Some(authority) => pengolo.with_mcp_authority(authority),
+        None => pengolo,
+    });
     chat_tools.set_pengolo(Arc::downgrade(&pengolo))?;
     if let Some(compiler) = CompilerClient::from_environment()? {
         chat_tools.set_document_compiler(Arc::new(compiler))?;

@@ -1,0 +1,276 @@
+//! Resolves executable MCP authority over the authenticated Registry channel.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use galadril_registry::grpc::RegistryClient;
+use galadril_registry::proto;
+use tokio::time::{Instant, timeout, timeout_at};
+
+use crate::application::usecases::mcp_delegation::McpReleasePin;
+use crate::application::usecases::pengolo::{
+    McpAuthority, McpAuthorityDecision, McpBindingApproval,
+};
+
+const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) struct RegistryMcpAuthority(RegistryClient);
+
+impl RegistryMcpAuthority {
+    pub(crate) fn new(client: RegistryClient) -> Self {
+        Self(client)
+    }
+}
+
+#[async_trait::async_trait]
+impl McpAuthority for RegistryMcpAuthority {
+    async fn available(
+        &self,
+        tenant: &str,
+    ) -> Result<BTreeSet<(String, String)>> {
+        let mut client = self.0.clone();
+        let mut available = BTreeSet::new();
+        let mut token: Option<String> = None;
+        let deadline = Instant::now() + AUTHORITY_TIMEOUT;
+        for _ in 0..40 {
+            let page = timeout_at(
+                deadline,
+                client.list_executable_capabilities(
+                    proto::ListExecutableCapabilitiesRequest {
+                        tenant_id: tenant.into(),
+                        limit: 10,
+                        page_token: token.clone(),
+                    },
+                ),
+            )
+            .await
+            .context("MCP capability discovery deadline exceeded")?
+            .context("MCP capability authority unavailable")?
+            .into_inner();
+            ensure!(
+                page.capabilities.len() <= 10,
+                "Invalid MCP capability catalogue page"
+            );
+            for response in page.capabilities {
+                if let Some(key) = available_release(response)? {
+                    ensure!(
+                        available.insert(key),
+                        "Duplicate MCP capability resolution"
+                    );
+                }
+            }
+            if page.next_page_token.is_none() {
+                return Ok(available);
+            }
+            ensure!(
+                page.next_page_token.as_ref().is_some_and(|next| {
+                    !next.is_empty() &&
+                        token.as_ref().is_none_or(|old| next != old)
+                }),
+                "Invalid MCP capability catalogue continuation"
+            );
+            token = page.next_page_token;
+        }
+        anyhow::bail!("MCP capability catalogue exceeds limit")
+    }
+
+    async fn resolve(
+        &self,
+        tenant: &str,
+        capability_id: &str,
+        version: &str,
+    ) -> Result<McpAuthorityDecision> {
+        let mut client = self.0.clone();
+        let response = timeout(
+            AUTHORITY_TIMEOUT,
+            client.resolve_executable_capability(
+                proto::ResolveExecutableCapabilityRequest {
+                    tenant_id: tenant.into(),
+                    capability_id: capability_id.into(),
+                    capability_version: Some(version.into()),
+                },
+            ),
+        )
+        .await
+        .context("MCP capability resolution deadline exceeded")?
+        .context("MCP capability authority unavailable")?
+        .into_inner();
+        decision(response, capability_id, version)
+    }
+}
+
+fn available_release(
+    response: proto::ExecutableCapabilityResolution,
+) -> Result<Option<(String, String)>> {
+    let Some(version) = response.capability_version.clone() else {
+        return Ok(None);
+    };
+    let id = response.capability_id.clone();
+    match decision(response, &id, &version)? {
+        McpAuthorityDecision::Active(_) | McpAuthorityDecision::Unmanaged => {
+            Ok(Some((id, version)))
+        },
+        McpAuthorityDecision::Denied => Ok(None),
+    }
+}
+
+fn decision(
+    response: proto::ExecutableCapabilityResolution,
+    capability_id: &str,
+    version: &str,
+) -> Result<McpAuthorityDecision> {
+    ensure!(
+        response.capability_id == capability_id &&
+            response.capability_version.as_deref() == Some(version),
+        "MCP capability authority mismatch"
+    );
+    match proto::ExecutableCapabilityState::try_from(response.state)? {
+        proto::ExecutableCapabilityState::Unmanaged => {
+            ensure!(
+                response.activation_revision.is_none() &&
+                    response.release.is_none(),
+                "Ambiguous unmanaged MCP authority"
+            );
+            Ok(McpAuthorityDecision::Unmanaged)
+        },
+        proto::ExecutableCapabilityState::Active => {
+            let release = response.release.context("Missing MCP release")?;
+            ensure!(
+                release.capability_id == capability_id &&
+                    release.capability_version == version,
+                "MCP release does not match the requested capability"
+            );
+            let Some(proto::executable_capability_release::Binding::McpTool(
+                binding,
+            )) = release.binding
+            else {
+                return Ok(McpAuthorityDecision::Denied);
+            };
+            let revision = response
+                .activation_revision
+                .as_deref()
+                .context("Missing MCP activation revision")?;
+            let revision = uuid::Uuid::parse_str(revision)?;
+            ensure!(
+                !revision.is_nil() &&
+                    binding.artifact_sha256.len() == 64 &&
+                    binding.artifact_sha256.bytes().all(|byte| {
+                        byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                    }),
+                "Invalid MCP release identity"
+            );
+            Ok(McpAuthorityDecision::Active(McpBindingApproval {
+                release: McpReleasePin {
+                    version: release.capability_version,
+                    artifact_sha256: binding.artifact_sha256,
+                    activation_revision: revision,
+                },
+                audience: binding.audience,
+                scopes: binding.required_scopes,
+            }))
+        },
+        proto::ExecutableCapabilityState::Inactive |
+        proto::ExecutableCapabilityState::Revoked |
+        proto::ExecutableCapabilityState::Unapproved |
+        proto::ExecutableCapabilityState::Unspecified => {
+            Ok(McpAuthorityDecision::Denied)
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_and_grant_require_the_exact_active_typed_release()
+    -> Result<()> {
+        let revision = uuid::Uuid::new_v4();
+        let response = proto::ExecutableCapabilityResolution {
+            capability_id: "signalprobe.mcp.find".into(),
+            capability_version: Some("7.2.1".into()),
+            activation_revision: Some(revision.to_string()),
+            state: proto::ExecutableCapabilityState::Active.into(),
+            release: Some(proto::ExecutableCapabilityRelease {
+                capability_id: "signalprobe.mcp.find".into(),
+                capability_version: "7.2.1".into(),
+                binding: Some(
+                    proto::executable_capability_release::Binding::McpTool(
+                        proto::McpToolBinding {
+                            artifact_sha256: "a".repeat(64),
+                            workload_alias: "signalprobe-v721".into(),
+                            audience: "https://mcp.example/signalprobe/mcp"
+                                .into(),
+                            required_scopes: vec!["signals:read".into()],
+                            tools: vec![],
+                        },
+                    ),
+                ),
+            }),
+        };
+
+        assert_eq!(
+            available_release(response.clone())?,
+            Some(("signalprobe.mcp.find".into(), "7.2.1".into()))
+        );
+        let McpAuthorityDecision::Active(approval) =
+            decision(response.clone(), "signalprobe.mcp.find", "7.2.1")?
+        else {
+            anyhow::bail!("Expected a live Registry approval");
+        };
+        assert_eq!(approval.scopes, ["signals:read"]);
+        assert_eq!(approval.release.activation_revision, revision);
+        assert!(
+            decision(response.clone(), "signalprobe.mcp.find", "7.2.2")
+                .is_err()
+        );
+
+        let mut revoked = response;
+        revoked.state = proto::ExecutableCapabilityState::Revoked.into();
+        revoked.release = None;
+        assert_eq!(available_release(revoked)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn revocation_and_unknown_do_not_restore_legacy_mcp_authority()
+    -> Result<()> {
+        let response = |state: proto::ExecutableCapabilityState| {
+            proto::ExecutableCapabilityResolution {
+                state: state.into(),
+                capability_id: "signalprobe.mcp.find".into(),
+                capability_version: Some("7.2.1".into()),
+                ..Default::default()
+            }
+        };
+        for state in [
+            proto::ExecutableCapabilityState::Inactive,
+            proto::ExecutableCapabilityState::Revoked,
+            proto::ExecutableCapabilityState::Unapproved,
+            proto::ExecutableCapabilityState::Unspecified,
+        ] {
+            assert!(matches!(
+                decision(response(state), "signalprobe.mcp.find", "7.2.1")?,
+                McpAuthorityDecision::Denied
+            ));
+        }
+        assert!(matches!(
+            decision(
+                response(proto::ExecutableCapabilityState::Unmanaged),
+                "signalprobe.mcp.find",
+                "7.2.1"
+            )?,
+            McpAuthorityDecision::Unmanaged
+        ));
+        assert!(
+            decision(
+                response(proto::ExecutableCapabilityState::Unmanaged),
+                "signalprobe.mcp.other",
+                "7.2.1"
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+}
