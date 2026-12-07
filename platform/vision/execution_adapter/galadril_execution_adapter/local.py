@@ -68,9 +68,7 @@ class LocalWorkerSession:
         except ValueError:
             return Error(code="invalid_request")
         except Exception as error:
-            logger.warning(
-                "Worker execution failed (%s)", type(error).__name__
-            )
+            logger.warning("Worker execution failed (%s)", type(error).__name__)
             return Error(code="worker_failure")
 
     def drain(self) -> None:
@@ -97,9 +95,7 @@ class LocalWorkerSession:
         try:
             self._worker = factory()
         except Exception as error:
-            logger.warning(
-                "Worker startup failed (%s)", type(error).__name__
-            )
+            logger.warning("Worker startup failed (%s)", type(error).__name__)
             return Error(code="worker_failure")
         self._phase = _Phase.READY
         return Ack()

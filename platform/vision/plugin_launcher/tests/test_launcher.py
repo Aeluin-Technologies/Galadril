@@ -5,11 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
 import select
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 
 def digest(contents: bytes) -> str:
@@ -18,7 +18,9 @@ def digest(contents: bytes) -> str:
 
 class LauncherTest(unittest.TestCase):
     def setUp(self) -> None:
-        runfiles = Path(os.environ["TEST_SRCDIR"]) / os.environ["TEST_WORKSPACE"]
+        runfiles = (
+            Path(os.environ["TEST_SRCDIR"]) / os.environ["TEST_WORKSPACE"]
+        )
         binaries = runfiles / "platform" / "vision" / "plugin_launcher"
         self.launcher = binaries / "isolated_plugin"
         self.probe_path = binaries / "kernel_probe"
@@ -97,11 +99,18 @@ class LauncherTest(unittest.TestCase):
                 ready, _, _ = select.select([child.stdout], [], [], 10)
                 self.assertTrue(ready, "sealed child did not report readiness")
                 pid_frame = child.stdout.readline()
-                self.assertEqual(pid_frame, f"{child.pid}\n".encode(), child.poll())
+                self.assertEqual(
+                    pid_frame, f"{child.pid}\n".encode(), child.poll()
+                )
                 process = Path("/proc") / str(child.pid)
-                self.assertIn("memfd:galadril-plugin", os.readlink(process / "exe"))
+                self.assertIn(
+                    "memfd:galadril-plugin", os.readlink(process / "exe")
+                )
                 self.assertEqual(os.readlink(process / "fd" / "2"), "/dev/null")
-                self.assertEqual({fd.name for fd in (process / "fd").iterdir()}, {"0", "1", "2"})
+                self.assertEqual(
+                    {fd.name for fd in (process / "fd").iterdir()},
+                    {"0", "1", "2"},
+                )
                 child.stdin.close()
                 self.assertEqual(child.wait(timeout=10), 0)
                 with self.assertRaises(ChildProcessError):
@@ -113,7 +122,11 @@ class LauncherTest(unittest.TestCase):
     def test_denies_files_sockets_and_descendants(self) -> None:
         sensitive = self.layout / "synthetic-credential"
         sensitive.write_bytes(b"synthetic test credential")
-        for mode, args in [("file", (str(sensitive),)), ("socket", ()), ("child", ())]:
+        for mode, args in [
+            ("file", (str(sensitive),)),
+            ("socket", ()),
+            ("child", ()),
+        ]:
             with self.subTest(mode=mode):
                 result = subprocess.run(
                     self.launch(mode, *args),
