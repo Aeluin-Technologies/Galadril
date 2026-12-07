@@ -257,6 +257,21 @@ impl UsageActivityWire {
 }
 
 impl AgentActivity {
+    /// Parses activity from the live Scribe boundary. Older stored mail
+    /// proposals remain readable through the historical activity schema.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid payloads and retired mail draft activity.
+    pub(crate) fn parse_live(content: &str) -> Result<Self> {
+        let activity = Self::parse(content)?;
+        ensure!(
+            !matches!(activity, Self::EmailDraft { .. }),
+            "Mail draft activity is retired"
+        );
+        Ok(activity)
+    }
+
     /// Screens progress before storage so private reasoning cannot enter
     /// replay.
     ///
@@ -621,7 +636,9 @@ mod tests {
     #[test]
     fn email_drafts_have_no_sender_or_execution_authority() -> Result<()> {
         let value = serde_json::json!({"type":"email_draft","id":"draft_1","to":["to@example.org"],"cc":[],"bcc":[],"subject":"Hello","body":"A draft"});
-        AgentActivity::parse(&value.to_string())?;
+        let historical = value.to_string();
+        AgentActivity::parse(&historical)?;
+        assert!(AgentActivity::parse_live(&historical).is_err());
         let mut injected = value;
         if let Some(fields) = injected.as_object_mut() {
             fields.insert(

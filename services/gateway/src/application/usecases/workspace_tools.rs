@@ -6,15 +6,10 @@ use galadril_document_compiler::domain::validate_id;
 use galadril_document_compiler::tools::JobOperation;
 
 use super::*;
-use crate::application::ports::email::EmailAuthority;
 use crate::application::usecases::pengolo::{CompiledArtifact, Principal};
 use crate::domain::mcp_workspace::{
-    EmailDelivery, WorkspaceRequest, email_delivery, execution_id,
-    required_scope,
+    WorkspaceRequest, execution_id, required_scope,
 };
-
-#[path = "workspace_mail.rs"]
-mod mail;
 
 #[derive(PartialEq, Eq)]
 pub struct WorkspaceScope {
@@ -166,10 +161,7 @@ impl ChatTools {
         let required = required_scope(&input.request)?;
         ensure!(
             identity.scopes.iter().any(|scope| scope == "workspace:use") &&
-                crate::domain::mcp_workspace::grants_scope(
-                    &identity.scopes,
-                    required
-                ),
+                identity.scopes.iter().any(|scope| scope == required),
             "MCP scope denied"
         );
         self.identity
@@ -240,16 +232,6 @@ impl ChatTools {
             context: &identity.context,
         };
         if input.request.get("operation").and_then(Value::as_str) ==
-            Some("email_send")
-        {
-            return self.workspace_email_delivery(&actor, input.request).await;
-        }
-        if input.request.get("operation").and_then(Value::as_str) ==
-            Some("email_save_draft")
-        {
-            return self.workspace_save_draft(identity, input.request).await;
-        }
-        if input.request.get("operation").and_then(Value::as_str) ==
             Some("request_document_signature")
         {
             let id = input
@@ -276,18 +258,6 @@ impl ChatTools {
         }
         let request: ToolRequest = serde_json::from_value(input.request)?;
         match request {
-            ToolRequest::Email { request } => self
-                .email
-                .get()
-                .context("Email tools unavailable")?
-                .operation(
-                    actor.tenant,
-                    actor.user,
-                    &request,
-                    EmailAuthority::Delegated,
-                )
-                .await
-                .map(crate::domain::mcp_workspace::draft_projection),
             ToolRequest::Search {
                 question,
                 entity_id,
@@ -521,77 +491,6 @@ impl ChatTools {
                 .authorize_compiler_execution(&execution, request)
                 .await?,
         ))
-    }
-
-    async fn workspace_email_delivery(
-        &self,
-        actor: &Principal<'_>,
-        request: Value,
-    ) -> Result<Value> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Review {
-            operation: String,
-            account: String,
-            draft: String,
-            revision: i64,
-        }
-        let review: Review = serde_json::from_value(request)?;
-        ensure!(
-            review.operation == "email_send" && review.revision > 0,
-            "Invalid email review"
-        );
-        for id in [&review.account, &review.draft] {
-            ensure!(
-                id.len() == 32 &&
-                    id.bytes().all(|byte| byte.is_ascii_hexdigit() &&
-                        !byte.is_ascii_uppercase()),
-                "Invalid email identifier"
-            );
-        }
-        let email = self.email.get().context("Email tools unavailable")?;
-        let request = json!({"operation":"draft","account":review.account,"draft":review.draft});
-        let draft = email
-            .operation(
-                actor.tenant,
-                actor.user,
-                &request,
-                EmailAuthority::Delegated,
-            )
-            .await?;
-        let require_review = self
-            .pengolo_service()?
-            .requires_mcp_email_review(actor)
-            .await?;
-        match email_delivery(&draft, review.revision, require_review)? {
-            EmailDelivery::Review => {},
-            delivery => {
-                if delivery == EmailDelivery::Send {
-                    // OAuth scopes and client confirmation authorize only this
-                    // revision. The mail service still checks ACLs and claims
-                    // SMTP once.
-                    for operation in ["approve", "send"] {
-                        let request = json!({"operation":operation,"account":review.account,"draft":review.draft,"revision":review.revision});
-                        email
-                            .operation(
-                                actor.tenant,
-                                actor.user,
-                                &request,
-                                EmailAuthority::UserAuthorized,
-                            )
-                            .await?;
-                    }
-                    tracing::info!(event.name = "mcp.email.sent");
-                }
-                return Ok(
-                    json!({"status":"sent","draft":review.draft,"revision":review.revision}),
-                );
-            },
-        }
-        let origin = workspace_public_origin()?;
-        Ok(
-            json!({"status":"approval_required", "review_url":format!("{}/mcp/email/{}/{}/{}", origin.trim_end_matches('/'), review.account, review.draft, review.revision), "message":"Review this exact draft in Galadril and confirm sending. This tool has not sent any email."}),
-        )
     }
 }
 

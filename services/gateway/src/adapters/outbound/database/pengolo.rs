@@ -1094,7 +1094,7 @@ impl PengoloStore for PgPengoloStore {
             }
             if event.kind == "activity" {
                 let activity =
-                    crate::domain::agent_activity::AgentActivity::parse(
+                    crate::domain::agent_activity::AgentActivity::parse_live(
                         &event.content,
                     )?;
                 use crate::domain::agent_activity::AgentActivity;
@@ -1116,15 +1116,6 @@ impl PengoloStore for PgPengoloStore {
                     {
                         kinds.push(json!(kind));
                     }
-                }
-                if matches!(activity, AgentActivity::EmailDraft { .. }) {
-                    let drafts = data
-                        .entry("emailDrafts")
-                        .or_insert_with(|| json!([]))
-                        .as_array_mut()
-                        .context("Invalid email drafts")?;
-                    ensure!(drafts.len() < 8, "Too many email proposals");
-                    drafts.push(json!(event.content));
                 }
             }
             if event.kind == "content" {

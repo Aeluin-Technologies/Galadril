@@ -24,7 +24,7 @@ use crate::application::ports::conversation_agent::{
 use crate::application::ports::conversation_store::{
     AttachmentKind, Conversation, ConversationMessage, MessageAttachment,
 };
-use crate::application::ports::email::{EmailAuthority, EmailRejection};
+use crate::application::ports::email::EmailRejection;
 use crate::application::ports::iam_store::{
     IamRole, IamUser, RoleAssignment, UserMutationDenied,
 };
@@ -3429,12 +3429,7 @@ impl Mutation {
             .as_ref()
             .ok_or_else(|| FieldError::from("Email service is unavailable"))?;
         service
-            .operation(
-                &ctx.tenant_id,
-                &ctx.user_id,
-                &request.0,
-                EmailAuthority::UserAuthorized,
-            )
+            .operation(&ctx.tenant_id, &ctx.user_id, &request.0)
             .await
             .map(DynamicJson)
             .map_err(|error| {

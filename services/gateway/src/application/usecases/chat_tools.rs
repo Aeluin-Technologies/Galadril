@@ -16,7 +16,6 @@ use crate::application::ports::conversation_store::{
     ConversationStore, EvidenceSource,
 };
 use crate::application::ports::document_compiler::DocumentCompiler;
-use crate::application::ports::email::{EmailAuthority, EmailRejection};
 use crate::application::ports::pengolo_store::Collection;
 use crate::application::ports::relations_store::{
     GraphNode, GraphNodeKind, GraphSubgraph,
@@ -47,7 +46,6 @@ const MAX_TOOL_OUTPUT_BYTES: usize = 262_144;
 /// An operation-specific refusal established by trusted admission.
 #[derive(Debug)]
 enum ToolAccessRefused {
-    EmailTenant,
     CompilerGeneration,
     TemplateGeneration,
 }
@@ -58,7 +56,6 @@ impl std::fmt::Display for ToolAccessRefused {
         formatter: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::EmailTenant => "Email permission denied",
             Self::CompilerGeneration => {
                 "Compilation requires a Pengolo generation"
             },
@@ -255,9 +252,6 @@ pub enum ToolRequest {
     DocumentJob {
         request: JobOperation,
     },
-    Email {
-        request: Value,
-    },
     Search {
         question: String,
         #[serde(default)]
@@ -305,7 +299,6 @@ const fn default_depth() -> u8 {
 pub struct ChatTools {
     mcp: super::mcp_delegation::McpDelegations,
     compiler: OnceLock<Arc<dyn DocumentCompiler>>,
-    email: OnceLock<Arc<dyn crate::application::ports::email::EmailService>>,
     pub capabilities: Arc<Capabilities>,
     pengolo:
         OnceLock<Weak<crate::application::usecases::pengolo::PengoloService>>,
@@ -430,7 +423,6 @@ impl ChatTools {
         Self {
             mcp: super::mcp_delegation::McpDelegations::default(),
             compiler: OnceLock::new(),
-            email: OnceLock::new(),
             capabilities: Arc::new(Capabilities::default()),
             pengolo: OnceLock::new(),
             identity,
@@ -441,20 +433,6 @@ impl ChatTools {
             causal,
             store,
         }
-    }
-
-    /// Installs the email port used by delegated tools.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the email service has already been installed.
-    pub fn set_email(
-        &self,
-        service: Arc<dyn crate::application::ports::email::EmailService>,
-    ) -> Result<()> {
-        self.email
-            .set(service)
-            .map_err(|_| anyhow::anyhow!("Email service already configured"))
     }
 
     /// Rechecks the parent generation before exposing delegated MCP scopes.
@@ -798,31 +776,6 @@ impl ChatTools {
             },
             ToolRequest::DocumentJob { request } => {
                 self.execute_document_job(token, scope, context, request)
-                    .await
-            },
-            ToolRequest::Email { request } => {
-                ensure!(
-                    self.auth
-                        .is_authorized(
-                            &scope.user_id,
-                            &scope.tenant_id,
-                            Permission::View,
-                            "tenant",
-                            &scope.tenant_id,
-                            Some(context)
-                        )
-                        .await?,
-                    ToolAccessRefused::EmailTenant
-                );
-                let service =
-                    self.email.get().context("Email tools unavailable")?;
-                service
-                    .operation(
-                        &scope.tenant_id,
-                        &scope.user_id,
-                        &request,
-                        EmailAuthority::Delegated,
-                    )
                     .await
             },
             ToolRequest::Context { kind, id } => {
@@ -1186,12 +1139,7 @@ async fn execute_audited_tool(
             Ok(value)
         },
         Err(error) => {
-            if error.is::<ToolAccessRefused>() ||
-                matches!(
-                    error.downcast_ref(),
-                    Some(EmailRejection::Forbidden)
-                )
-            {
+            if error.is::<ToolAccessRefused>() {
                 operation.denied("authorization_denied").await?;
             } else {
                 operation.failed("authorized_tool_failed").await?;
@@ -1525,99 +1473,25 @@ mod tests {
         Ok(())
     }
 
-    #[derive(Default)]
-    struct MailOperations {
-        calls: Mutex<Vec<String>>,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::application::ports::email::EmailService for MailOperations {
-        fn authenticates(&self, _supplied: &str) -> bool {
-            false
+    #[test]
+    fn chat_rejects_retired_mail_requests_and_accepts_document_search() {
+        for operation in
+            ["accounts", "contacts", "messages", "save_draft", "send"]
+        {
+            assert!(
+                serde_json::from_value::<ToolRequest>(json!({
+                    "operation": "email", "request": {"operation": operation},
+                }))
+                .is_err(),
+                "{operation}"
+            );
         }
-
-        async fn operation(
-            &self,
-            tenant: &str,
-            user: &str,
-            request: &Value,
-            authority: EmailAuthority,
-        ) -> Result<Value> {
-            ensure!(tenant == "tenant_a" && user == "user_a");
-            ensure!(authority == EmailAuthority::Delegated);
-            let operation = request
-                .get("operation")
-                .and_then(Value::as_str)
-                .context("Missing email operation")?;
-            self.calls
-                .lock()
-                .map_err(|error| {
-                    anyhow::anyhow!("email test lock poisoned: {error}")
-                })?
-                .push(operation.into());
-            if operation == "label" {
-                bail!(EmailRejection::Forbidden);
-            }
-            Ok(json!({"accounts": []}))
-        }
-    }
-
-    #[tokio::test]
-    async fn execute_distinguishes_mail_policy_refusals() -> Result<()> {
-        let fixture = tool_fixture(None).await?;
-        let mail = Arc::new(MailOperations::default());
-        fixture.tools.set_email(mail.clone())?;
-        let lease = fixture.tools.capabilities.issue(scope())?;
-        let email = |name| ToolRequest::Email {
-            request: json!({"operation": name}),
-        };
-        assert_eq!(
-            fixture
-                .tools
-                .execute(lease.token(), email("accounts"))
-                .await?,
-            json!({"accounts": []})
-        );
-        assert!(
-            fixture
-                .tools
-                .execute(lease.token(), email("label"))
-                .await
-                .is_err()
-        );
-
-        fixture
-            .authorization
-            .denied_permissions
-            .lock()
-            .map_err(|error| {
-                anyhow::anyhow!("authorization test lock poisoned: {error}")
-            })?
-            .push(Permission::View);
-        assert!(
-            fixture
-                .tools
-                .execute(lease.token(), email("accounts"))
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            mail.calls
-                .lock()
-                .map_err(|error| {
-                    anyhow::anyhow!("email test lock poisoned: {error}")
-                })?
-                .as_slice(),
-            ["accounts", "label"]
-        );
-        assert_tool_audit(
-            &fixture.audit,
-            &[
-                AuditOutcome::Succeeded,
-                AuditOutcome::Denied,
-                AuditOutcome::Denied,
-            ],
-        )
+        assert!(matches!(
+            serde_json::from_value::<ToolRequest>(json!({
+                "operation": "search", "question": "document evidence",
+            })),
+            Ok(ToolRequest::Search { .. })
+        ));
     }
 
     #[derive(Debug, PartialEq, Eq)]

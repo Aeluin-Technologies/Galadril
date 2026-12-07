@@ -325,7 +325,7 @@ impl OutputEvent {
     /// progress.
     pub fn validate_tool_progress(&self) -> Result<()> {
         if self.kind == "activity" {
-            super::agent_activity::AgentActivity::parse(&self.content)?;
+            super::agent_activity::AgentActivity::parse_live(&self.content)?;
         }
         if self.kind == "tool" {
             ensure!(
@@ -569,6 +569,19 @@ mod tests {
             .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn new_email_drafts_are_rejected_at_the_scribe_event_boundary() {
+        let event = OutputEvent {
+            sequence: 1,
+            kind: "activity".into(),
+            content: serde_json::json!({
+                "type": "email_draft", "id": "draft_1", "to": ["to@example.org"],
+                "cc": [], "bcc": [], "subject": "Hello", "body": "A draft",
+            }).to_string(),
+        };
+        assert!(event.validate_tool_progress().is_err());
     }
 
     #[test]

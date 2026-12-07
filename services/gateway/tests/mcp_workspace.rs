@@ -1,4 +1,4 @@
-//! MCP scopes attenuate existing IAM; they never authorize draft approval.
+//! Workspace tool scopes attenuate existing IAM.
 
 #[path = "../src/domain/mcp_workspace.rs"]
 #[expect(dead_code, reason = "Standalone policy tests omit service wiring")]
@@ -8,41 +8,24 @@ use anyhow::Result;
 use serde_json::json;
 
 #[test]
-fn unified_email_scopes_preserve_the_read_write_boundary() {
-    let read = ["email:read".to_owned()];
-    let write = ["email:write".to_owned()];
-    assert!(policy::grants_scope(&read, "mail:read"));
-    assert!(!policy::grants_scope(&read, "mail:draft"));
-    assert!(!policy::grants_scope(&read, "mail:send"));
-    assert!(!policy::grants_scope(&write, "mail:read"));
-    assert!(policy::grants_scope(&write, "mail:draft"));
-    assert!(policy::grants_scope(&write, "mail:send"));
-    assert!(!policy::grants_scope(&["mail:draft".into()], "mail:send"));
+fn retired_mail_tools_are_denied_by_workspace_and_generation_gates() {
+    for operation in ["email", "email_save_draft", "email_send"] {
+        let request = json!({"operation": operation, "request": {"operation": "messages"}});
+        assert!(policy::required_scope(&request).is_err(), "{operation}");
+        for (specialized, library) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            assert!(!policy::generation_operation_allowed(
+                operation,
+                specialized,
+                library
+            ));
+        }
+    }
 }
 
 #[test]
-fn oauth_mail_scopes_cannot_approve_manage_credentials_or_forge_identity()
--> Result<()> {
-    assert_eq!(
-        policy::required_scope(
-            &json!({"operation":"email","request":{"operation":"messages"}})
-        )?,
-        "mail:read"
-    );
-    assert_eq!(
-        policy::required_scope(
-            &json!({"operation":"email","request":{"operation":"save_draft"}})
-        )?,
-        "mail:draft"
-    );
-    for operation in ["approve", "send", "reveal", "grant", "save_profile"] {
-        assert!(
-            policy::required_scope(
-                &json!({"operation":"email","request":{"operation":operation}})
-            )
-            .is_err()
-        );
-    }
+fn workspace_rejects_internal_operations_and_caller_identity() {
     for operation in [
         "mcp_delegate",
         "mcp_authorize",
@@ -60,7 +43,6 @@ fn oauth_mail_scopes_cannot_approve_manage_credentials_or_forge_identity()
         )
         .is_err()
     );
-    Ok(())
 }
 
 #[test]
@@ -86,23 +68,6 @@ fn document_read_scope_does_not_grant_mutations() -> Result<()> {
 }
 
 #[test]
-fn draft_results_never_return_compiled_pdf_bytes_to_the_model() {
-    let result = policy::draft_projection(
-        json!({"id":"draft", "revision":1, "content":{"body":"Public draft", "attachments":[{"name":"letter.pdf", "content_type":"application/pdf", "content":"PRIVATE_COMPILED_PDF"}]}}),
-    );
-    assert_eq!(
-        result.pointer("/content/body"),
-        Some(&json!("Public draft"))
-    );
-    assert_eq!(
-        result.pointer("/content/attachments/0/name"),
-        Some(&json!("letter.pdf"))
-    );
-    assert!(result.pointer("/content/attachments/0/content").is_none());
-    assert!(!result.to_string().contains("PRIVATE_COMPILED_PDF"));
-}
-
-#[test]
 fn execution_scope_is_stable_but_separates_users_tenants_clients_and_projects()
 {
     let scope = policy::execution_id("tenant", "user", "client", None);
@@ -121,20 +86,19 @@ fn execution_scope_is_stable_but_separates_users_tenants_clients_and_projects()
 }
 
 #[test]
-fn native_mcp_allows_mail_without_enabling_unrestricted_retrieval() {
+fn native_mcp_limits_retrieval_but_retains_document_and_web_tools() {
     assert!(policy::generation_operation_allowed(
         "compile_document",
         true,
         true
     ));
-    assert!(policy::generation_operation_allowed("email", true, true));
     assert!(!policy::generation_operation_allowed("search", true, true));
     assert!(!policy::generation_operation_allowed(
         "document_templates",
         false,
         false
     ));
-    assert!(policy::generation_operation_allowed("email", false, false));
+    assert!(policy::generation_operation_allowed("web", false, false));
     for operation in [
         "mcp_delegate",
         "mcp_authorize",
@@ -146,45 +110,4 @@ fn native_mcp_allows_mail_without_enabling_unrestricted_retrieval() {
             operation, false, true
         ));
     }
-}
-
-#[test]
-fn mcp_delivery_checks_revision_and_requires_review_only_when_enabled()
--> Result<()> {
-    use policy::EmailDelivery;
-
-    let draft = json!({"revision": 3, "status": "draft"});
-    assert_eq!(
-        policy::email_delivery(&draft, 3, false)?,
-        EmailDelivery::Send
-    );
-    assert_eq!(
-        policy::email_delivery(&draft, 3, true)?,
-        EmailDelivery::Review
-    );
-    assert!(policy::email_delivery(&draft, 2, false).is_err());
-    for status in ["sending", "uncertain", "cancelled"] {
-        assert!(
-            policy::email_delivery(
-                &json!({"revision": 3, "status": status}),
-                3,
-                false
-            )
-            .is_err()
-        );
-    }
-    assert_eq!(
-        policy::email_delivery(
-            &json!({"revision": 3, "status": "sent"}),
-            3,
-            true
-        )?,
-        EmailDelivery::Sent
-    );
-    assert!(!policy::generation_operation_allowed(
-        "email_send",
-        true,
-        true
-    ));
-    Ok(())
 }

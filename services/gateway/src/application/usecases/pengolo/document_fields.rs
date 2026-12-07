@@ -128,14 +128,6 @@ fn requires_review(record: Option<&Record>) -> Result<bool> {
 }
 
 impl PengoloService {
-    pub async fn requires_mcp_email_review(
-        &self,
-        actor: &Principal<'_>,
-    ) -> Result<bool> {
-        self.verify(actor).await?;
-        requires_review(self.preference_record(actor).await?.as_ref())
-    }
-
     #[tracing::instrument(skip_all)]
     pub async fn read_document_profile(
         &self,

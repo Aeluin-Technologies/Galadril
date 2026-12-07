@@ -622,9 +622,6 @@ async fn build_services(
                 Arc::new(service)
                     as Arc<dyn crate::application::ports::email::EmailService>
             });
-    if let Some(service) = &utils {
-        chat_tools.set_email(Arc::clone(service))?;
-    }
     let scribe_runtime =
         ScribeAgent::new(&config.scribe, Arc::clone(&chat_tools.capabilities))
             .context("Failed to initialize pipeline capability runtime")?;
