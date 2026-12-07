@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use galadril_registry::domain::Registry;
 use galadril_registry::gol::GolFile;
 use galadril_registry::gol_service::SaveGolOntology;
@@ -428,8 +428,11 @@ async fn registered_resource_resolver_keeps_its_exact_private_projection()
         ("projection_version", serde_json::json!(2)),
     ] {
         let mut tampered = config.clone();
-        tampered["capabilities"][0]["resource_resolver_binding"][field] =
-            invalid;
+        tampered
+            .pointer_mut("/capabilities/0/resource_resolver_binding")
+            .and_then(serde_json::Value::as_object_mut)
+            .context("Fixture resource binding missing")?
+            .insert(field.into(), invalid);
         assert!(
             ExecutableCapabilityCatalog::parse(&serde_json::to_vec(
                 &tampered

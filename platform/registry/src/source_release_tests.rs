@@ -51,7 +51,10 @@ fn release_compiles_only_its_exact_source_descriptor() -> Result<()> {
         (SOURCE_SCHEMA_DOCUMENT_FIELD, AVRO),
     ] {
         let mut substituted = source.clone();
-        substituted[field] = json!(wrong_value);
+        substituted
+            .as_object_mut()
+            .context("Fixture source object missing")?
+            .insert(field.into(), json!(wrong_value));
         assert!(release.compile_source(&mut substituted).is_err());
         assert!(substituted.get(SOURCE_SCHEMA_FIELD).is_none());
     }
@@ -59,7 +62,7 @@ fn release_compiles_only_its_exact_source_descriptor() -> Result<()> {
 }
 
 #[test]
-fn release_rejects_an_invalid_avro_graph_and_nonlocal_locator() {
+fn release_rejects_an_invalid_avro_graph_and_nonlocal_locator() -> Result<()> {
     for (field, value) in [
         (
             "avro_json",
@@ -75,7 +78,11 @@ fn release_rejects_an_invalid_avro_graph_and_nonlocal_locator() {
         ("parser", "unsupported"),
     ] {
         let mut candidate = specification();
-        candidate[field] = json!(value);
+        candidate
+            .as_object_mut()
+            .context("Fixture source release missing")?
+            .insert(field.into(), json!(value));
         assert!(serde_json::from_value::<SourceRelease>(candidate).is_err());
     }
+    Ok(())
 }

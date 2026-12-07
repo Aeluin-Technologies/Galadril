@@ -113,12 +113,23 @@ async fn save_plugin(
         .await
 }
 
+fn fixture_object<'a>(
+    document: &'a mut serde_json::Value,
+    pointer: &str,
+) -> Result<&'a mut serde_json::Map<String, serde_json::Value>> {
+    document
+        .pointer_mut(pointer)
+        .and_then(serde_json::Value::as_object_mut)
+        .with_context(|| format!("Fixture object missing at {pointer}"))
+}
+
 #[tokio::test]
 async fn plugin_binding_cannot_publish_without_an_independent_catalogue()
 -> Result<()> {
     let registry = Registry::new(MemoryStore::default());
     let mut definition = plugin_definition();
-    definition["pipeline"][0]["capability_binding"] = approved_binding();
+    fixture_object(&mut definition, "/pipeline/0")?
+        .insert("capability_binding".into(), approved_binding());
     let candidate = save_plugin(&registry, definition).await?;
     ensure!(
         registry
@@ -168,18 +179,23 @@ async fn published_algorithm_preserves_the_registry_binding_through_a_transfer()
     };
     let mut tampered = plugin_definition();
     let mut pin = approved_binding();
-    pin["artifact_sha256"] = json!("b".repeat(64));
-    tampered["pipeline"][0]["capability_binding"] = pin;
+    fixture_object(&mut pin, "")?
+        .insert("artifact_sha256".into(), json!("b".repeat(64)));
+    fixture_object(&mut tampered, "/pipeline/0")?
+        .insert("capability_binding".into(), pin);
     ensure!(save_plugin(&registry, tampered).await.is_err());
 
     let mut tampered = plugin_definition();
     let mut pin = approved_binding();
-    pin["input_path"] = json!("data.unapproved");
-    tampered["pipeline"][0]["capability_binding"] = pin;
+    fixture_object(&mut pin, "")?
+        .insert("input_path".into(), json!("data.unapproved"));
+    fixture_object(&mut tampered, "/pipeline/0")?
+        .insert("capability_binding".into(), pin);
     ensure!(save_plugin(&registry, tampered).await.is_err());
 
     let mut tampered = plugin_definition();
-    tampered["pipeline"][0]["capability_version"] = json!("9.0.0");
+    fixture_object(&mut tampered, "/pipeline/0")?
+        .insert("capability_version".into(), json!("9.0.0"));
     ensure!(save_plugin(&registry, tampered).await.is_err());
 
     let child = save_plugin(&registry, plugin_definition()).await?;
@@ -363,7 +379,8 @@ async fn registered_source_exposes_only_its_activated_immutable_avro_schema()
         ("source_schema_document", json!("untrusted schema")),
     ] {
         let mut tampered = definition.clone();
-        tampered["sources"][0][field] = invalid;
+        fixture_object(&mut tampered, "/sources/0")?
+            .insert(field.into(), invalid);
         ensure!(
             registry
                 .put_pipeline(PutPipeline {

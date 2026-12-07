@@ -211,12 +211,18 @@ mod tests {
             ("scopes", json!(["signals:read signals:write"])),
         ] {
             let mut document = approved_fixture();
-            document[field] = invalid;
+            document
+                .as_object_mut()
+                .context("Fixture MCP binding missing")?
+                .insert(field.into(), invalid);
             let approval: McpToolBinding = serde_json::from_value(document)?;
             assert!(approval.validate().is_err(), "Accepted {field}");
         }
         let mut document = approved_fixture();
-        document["endpoint"] = json!("https://fixture.invalid/mcp");
+        document
+            .as_object_mut()
+            .context("Fixture MCP binding missing")?
+            .insert("endpoint".into(), json!("https://fixture.invalid/mcp"));
         assert!(serde_json::from_value::<McpToolBinding>(document).is_err());
         Ok(())
     }
