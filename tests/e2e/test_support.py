@@ -765,12 +765,28 @@ def test_proxy_volume_contains_its_own_server_credentials() -> None:
 def test_application_ports_are_published_only_by_proxies() -> None:
     """Rejects Docker's incompatible port publishing and shared network mode."""
     source = E2E_COMPOSE.read_text()
-    for name in ("gateway", "registry", "intake", "vision", "scribe"):
+    for name in ("gateway", "registry", "intake", "scribe"):
         block = re.split(
             r"\n  [^ ]", source.split(f"\n  {name}:\n", 1)[1], maxsplit=1
         )[0]
         assert "ports:" not in block
         assert "network_mode: service:api-proxy" in block
+    runtime = source.split("\nx-vision-runtime: &vision-runtime\n", 1)[1].split(
+        "\nservices:\n", 1
+    )[0]
+    assert "ports:" not in runtime
+    assert "network_mode: service:api-proxy" in runtime
+    for name in (
+        "vision-cpu-ingress",
+        "vision-cpu-worker",
+        "vision-cpu-command-worker",
+        "vision-cpu-causal-worker",
+    ):
+        block = re.split(
+            r"\n  [^ ]", source.split(f"\n  {name}:\n", 1)[1], maxsplit=1
+        )[0]
+        assert "<<: *vision-runtime" in block
+        assert "ports:" not in block
 
 
 def test_e2e_inherits_the_shipped_compose_services() -> None:
@@ -779,7 +795,6 @@ def test_e2e_inherits_the_shipped_compose_services() -> None:
         "gateway",
         "registry",
         "intake",
-        "vision",
         "scribe",
         "mcp",
         "api-proxy",
@@ -789,6 +804,10 @@ def test_e2e_inherits_the_shipped_compose_services() -> None:
             r"\n  [^ ]", source.split(f"\n  {name}:\n", 1)[1], maxsplit=1
         )[0]
         assert "extends:" in block
+    assert "\n  vision:\n" not in source
+    assert "local/galadril-vision:e2e" not in source
+    assert "image: local/galadril-vision-native-ingress:e2e" in source
+    assert "image: local/galadril-vision-native-local-fixture:e2e" in source
 
 
 def test_e2e_runs_workspace_tools_through_the_real_mcp_without_a_native_fallback() -> (
@@ -2520,21 +2539,30 @@ def test_environment_uses_tempo_three_configuration() -> None:
         )
 
 
-def test_vision_has_dedicated_shared_memory_for_embedded_ray() -> None:
-    """Prevents Ray workers from exhausting Docker's 64 MiB default shm."""
-    compose = E2E_COMPOSE.read_text(encoding="utf-8")
-    vision = compose.split("\n  vision:\n", 1)[1].split("\nvolumes:\n", 1)[0]
-    assert 'shm_size: "6gb"' in vision
-    assert 'RAY_memory_usage_threshold: "0.99"' in vision
+def test_vision_has_dedicated_shared_memory_for_managed_ray() -> None:
+    """Reserve shared memory for Ray workers while preserving Local defaults."""
+    ray = vision_cpu_configuration(
+        VisionCpuMode.RAY, "tenant", "pipeline", "a" * 32
+    )
+    local = vision_cpu_configuration(
+        VisionCpuMode.LOCAL, "tenant", "pipeline", "a" * 32
+    )
+    assert ray.compose["services"]["vision-cpu-worker"]["shm_size"] == "6gb"
+    assert "shm_size" not in ray.compose["services"]["vision-cpu-ingress"]
+    assert "shm_size" not in local.compose["services"]["vision-cpu-worker"]
 
 
-def test_vision_uses_a_stable_grpc_resolver_for_embedded_ray() -> None:
-    """Prevents c-ares startup races from killing Ray's first node."""
-    compose = E2E_COMPOSE.read_text(encoding="utf-8")
-    vision = compose.split("\n  vision:\n", 1)[1].split("\nvolumes:\n", 1)[0]
-    assert "GRPC_DNS_RESOLVER: native" in vision
-    assert 'RAY_enable_agent_fate_share: "0"' in vision
-    assert 'RAY_raylet_start_wait_time_s: "60"' in vision
+def test_vision_uses_a_stable_grpc_resolver_for_managed_ray() -> None:
+    """Keep the Ray adapter's resolver and startup budget on the worker."""
+    ray = vision_cpu_configuration(
+        VisionCpuMode.RAY, "tenant", "pipeline", "a" * 32
+    )
+    runtime = require_mapping(ray.native.worker["runtime"], "worker runtime")
+    environment = require_mapping(runtime["environment"], "runtime environment")
+    assert environment["GRPC_DNS_RESOLVER"] == "native"
+    assert environment["RAY_enable_agent_fate_share"] == "0"
+    assert environment["RAY_memory_usage_threshold"] == "0.99"
+    assert environment["RAY_raylet_start_wait_time_s"] == "60"
 
 
 @pytest.mark.parametrize("causal_ready", [False, True])
