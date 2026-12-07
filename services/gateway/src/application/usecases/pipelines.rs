@@ -18,6 +18,9 @@ use crate::application::usecases::authorization::{
     Authorization, Permission, QueryContext,
 };
 use crate::application::usecases::capabilities::DiscoveryError;
+use crate::application::usecases::executable_capabilities::{
+    ExecutableCapabilityAuthority, LegacyValidation, legacy_validation,
+};
 use crate::application::usecases::identity::IdentityService;
 use crate::domain::capabilities::{CapabilityCatalog, builtin_catalog};
 
@@ -48,6 +51,7 @@ pub struct PipelineService {
     audit: Arc<AuditService>,
     catalog: Option<Arc<CapabilityCatalog>>,
     runtime_catalog: Option<Arc<dyn ConversationAgent>>,
+    executable_catalog: Option<Arc<dyn ExecutableCapabilityAuthority>>,
 }
 
 impl PipelineService {
@@ -535,12 +539,29 @@ impl PipelineService {
                 })
         });
         if has_plugins {
-            self.runtime_catalog
-                .as_ref()
-                .context("Pipeline plugin validation is unavailable")?
-                .validate_pipeline_capabilities(&compiled.definition)
-                .await
-                .context("plugin_capabilities")?;
+            let authority = self.executable_catalog.as_ref().context(
+                "Pipeline executable capability authority is unavailable",
+            )?;
+            let validation = legacy_validation(
+                authority.as_ref(),
+                tenant_id,
+                &compiled.definition,
+            )
+            .await
+            .context("plugin_capabilities")?;
+            let legacy_definition = match &validation {
+                LegacyValidation::NotRequired => None,
+                LegacyValidation::Original => Some(&compiled.definition),
+                LegacyValidation::Projected(definition) => Some(definition),
+            };
+            if let Some(definition) = legacy_definition {
+                self.runtime_catalog
+                    .as_ref()
+                    .context("Pipeline plugin validation is unavailable")?
+                    .validate_pipeline_capabilities(definition)
+                    .await
+                    .context("plugin_capabilities")?;
+            }
         }
         Ok(compiled)
     }
@@ -571,6 +592,7 @@ impl PipelineService {
             audit,
             catalog,
             runtime_catalog: None,
+            executable_catalog: None,
         }
     }
 
@@ -580,6 +602,14 @@ impl PipelineService {
         runtime: Arc<dyn ConversationAgent>,
     ) -> Self {
         self.runtime_catalog = Some(runtime);
+        self
+    }
+
+    pub(crate) fn with_executable_catalog(
+        mut self,
+        authority: Arc<dyn ExecutableCapabilityAuthority>,
+    ) -> Self {
+        self.executable_catalog = Some(authority);
         self
     }
 
@@ -1808,6 +1838,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn executable_revocation_blocks_publication_but_preserves_authorized_history()
+    -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::application::usecases::executable_capabilities::{
+            AlgorithmProposal, ExecutableCapability, ExecutableClass,
+        };
+
+        struct ReleaseAuthority(AtomicBool);
+
+        #[async_trait::async_trait]
+        impl ExecutableCapabilityAuthority for ReleaseAuthority {
+            async fn classify(
+                &self,
+                tenant: &str,
+                capability: ExecutableCapability<'_>,
+            ) -> Result<ExecutableClass> {
+                ensure!(tenant == "tenant_a", "Capability unavailable");
+                ensure!(
+                    capability.id == "fixture.algorithm.approved" &&
+                        capability.version == Some("1.0.0"),
+                    "Capability unavailable"
+                );
+                ensure!(
+                    !self.0.load(Ordering::Relaxed),
+                    "Capability unavailable"
+                );
+                Ok(ExecutableClass::Approved {
+                    activation_revision: uuid::Uuid::from_u128(
+                        0x11111111_1111_4111_8111_111111111111,
+                    ),
+                    binding: AlgorithmProposal {
+                        artifact_sha256: "a".repeat(64),
+                        projection_version: 1,
+                        input_path: "data".into(),
+                        output_key: "count".into(),
+                    },
+                })
+            }
+        }
+
+        let store = Arc::new(MemoryPipelineStore::default());
+        let authority = Arc::new(ReleaseAuthority(AtomicBool::new(false)));
+        let (audit, _) = audit();
+        let service = PipelineService::new(
+            store.clone(),
+            identity(true),
+            TestAuthorization::new(AuthorizationDecision::Allow),
+            audit.clone(),
+        )
+        .with_executable_catalog(authority.clone());
+        let definition = serde_json::json!({"name":"example", "sources":[{"id":"source"}], "pipeline":[{"step":"custom","type":"algorithm","input_from":["source"],"capability_id":"fixture.algorithm.approved","capability_version":"1.0.0"}]});
+        let context = QueryContext::default();
+        let created = service
+            .create(
+                "tenant_a",
+                "user_a",
+                &context,
+                "example",
+                "example",
+                &definition,
+                "first",
+            )
+            .await?;
+        let revision = &created.head_revision_id;
+        service
+            .publish("tenant_a", "user_a", &context, "example", revision)
+            .await?;
+        authority.0.store(true, Ordering::Relaxed);
+
+        assert!(
+            service
+                .publish("tenant_a", "user_a", &context, "example", revision)
+                .await
+                .is_err()
+        );
+        let historical = service
+            .read("tenant_a", "user_a", &context, "example", Some(revision))
+            .await?
+            .context("Published revision missing")?;
+        assert_eq!(historical.definition, definition);
+        assert_eq!(historical.published_revision_id.as_ref(), Some(revision));
+        let denied = PipelineService::new(
+            store,
+            identity(true),
+            TestAuthorization::new(AuthorizationDecision::Deny),
+            audit,
+        );
+        assert!(
+            denied
+                .read(
+                    "tenant_a",
+                    "user_a",
+                    &context,
+                    "example",
+                    Some(revision)
+                )
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn plugin_validation_precedes_storage_and_requires_a_live_runtime()
     -> Result<()> {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1844,6 +1978,24 @@ mod tests {
                 Ok(())
             }
         }
+        struct LegacyAuthority;
+
+        #[async_trait::async_trait]
+        impl ExecutableCapabilityAuthority for LegacyAuthority {
+            async fn classify(
+                &self,
+                tenant: &str,
+                capability: super::super::executable_capabilities::ExecutableCapability<'_>,
+            ) -> Result<super::super::executable_capabilities::ExecutableClass>
+            {
+                ensure!(
+                    tenant == "tenant_a" &&
+                        capability.id == "fixture.algorithm.count"
+                );
+                Ok(super::super::executable_capabilities::ExecutableClass::Unmanaged)
+            }
+        }
+
         let store = Arc::new(MemoryPipelineStore::default());
         let (audit_service, _) = audit();
         let validator = Arc::new(Validator(AtomicUsize::new(0)));
@@ -1853,7 +2005,8 @@ mod tests {
             TestAuthorization::new(AuthorizationDecision::Allow),
             audit_service,
         )
-        .with_runtime_catalog(validator.clone());
+        .with_runtime_catalog(validator.clone())
+        .with_executable_catalog(Arc::new(LegacyAuthority));
         let definition = serde_json::json!({"name":"example", "sources":[{"id":"source"}], "pipeline":[{"step":"custom","type":"algorithm","input_from":["source"],"capability_id":"fixture.algorithm.count","capability_version":"2.0.0"}]});
         ensure!(
             service

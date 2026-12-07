@@ -9,6 +9,7 @@ pub mod embedding;
 pub mod federation_membership;
 pub mod polis;
 pub mod registry;
+mod registry_executables;
 pub mod scribe;
 pub mod storage;
 pub mod utils;

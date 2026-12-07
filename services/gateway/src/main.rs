@@ -526,6 +526,7 @@ async fn build_services(
             crate::adapters::outbound::database::gol_native_settlements::PgNativeSettlements::new(database.clone()),
         )),
     );
+    let executable_catalog = Arc::new(registry_client.clone());
     let registry_store =
         Arc::new(RegistryStore::new(registry_client, database.clone()));
     let control_plane_store = registry_store.clone();
@@ -623,7 +624,8 @@ async fn build_services(
             Arc::clone(&authorization),
             Arc::clone(&audit),
         )
-        .with_runtime_catalog(pipeline_runtime),
+        .with_runtime_catalog(pipeline_runtime)
+        .with_executable_catalog(executable_catalog),
     );
     let documents = Arc::new(
         crate::application::usecases::documents::DocumentRetrieval::new(
