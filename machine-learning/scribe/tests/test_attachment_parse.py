@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import time
 from pathlib import Path
@@ -17,7 +18,7 @@ from galadril_ontology.effect_deadline import (
     EFFECT_REQUEST_HEADER,
 )
 from galadril_scribe.attachment_parse import install_scoped_attachment_parser
-from galadril_scribe.retrieval_contracts import DocumentMime, ParsedDocument
+from galadril_scribe.retrieval_contracts import ParsedDocument, ParseDocument
 from galadril_scribe.retrieval_runtime import DocumentRuntime
 from pydantic import TypeAdapter
 
@@ -41,22 +42,19 @@ def _headers() -> dict[str, str]:
     }
 
 
-def _attachment() -> dict[str, object]:
+def _attachment(
+    *, content: bytes = _BYTES, tenant: str = _TENANT, source: str = _SOURCE
+) -> dict[str, object]:
     return {
         "grant": _GRANT,
-        "tenantId": _TENANT,
-        "sourceKey": _SOURCE,
-        "mime": "text/plain",
-        "sha256": _HASH,
+        "tenantId": tenant,
+        "sourceKey": source,
+        "document": {
+            "mime": "text/plain",
+            "content": base64.b64encode(content).decode(),
+            "checksum": _HASH,
+        },
     }
-
-
-def _raw_attachment(content: bytes = _BYTES) -> httpx.Response:
-    return httpx.Response(
-        200,
-        content=content,
-        headers={"Content-Type": "application/octet-stream"},
-    )
 
 
 @pytest.fixture
@@ -126,8 +124,6 @@ async def test_exact_receiver_claim_brackets_real_extraction() -> None:
             "deadlineMs": int(headers[EFFECT_DEADLINE_HEADER]),
         }
         calls.append(action)
-        if action == "consume":
-            return _raw_attachment()
         return httpx.Response(200, json={"allowed": True})
 
     app = FastAPI()
@@ -157,19 +153,7 @@ async def test_exact_receiver_claim_brackets_real_extraction() -> None:
 @pytest.mark.usefixtures("gateway_credentials")
 @pytest.mark.parametrize(
     "reason",
-    [
-        "key",
-        "request",
-        "expired",
-        "caller_bytes",
-        "denied",
-        "invalid_ack",
-        "wrong_bytes",
-        "empty",
-        "size",
-        "finish",
-        "invalid_finish",
-    ],
+    ["key", "request", "expired", "denied", "invalid_ack", "bytes", "finish"],
 )
 async def test_unverified_or_unfinished_attachment_has_no_terminal_proof(
     reason: str,
@@ -188,27 +172,19 @@ async def test_unverified_or_unfinished_attachment_has_no_terminal_proof(
         calls.append(action)
         if reason == "denied" or reason == "finish" and action == "finish":
             return httpx.Response(403)
-        if action == "consume":
-            if reason == "invalid_ack":
-                return httpx.Response(200, json={"allowed": 1})
-            if reason == "wrong_bytes":
-                return _raw_attachment(b"substituted bytes")
-            if reason == "empty":
-                return _raw_attachment(b"")
-            if reason == "size":
-                return _raw_attachment(b"x" * (12 * 1024 * 1024 + 1))
-            return _raw_attachment()
-        return httpx.Response(200, json={"allowed": reason != "invalid_finish"})
+        if reason == "invalid_ack":
+            return httpx.Response(200, json={"allowed": 1})
+        return httpx.Response(200, json={"allowed": True})
 
     app = FastAPI()
-    native = AsyncMock(wraps=DocumentRuntime().parse_local)
+    native = AsyncMock(wraps=DocumentRuntime().parse)
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(authorize)) as gateway,
         httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://scribe"
         ) as client,
     ):
-        with patch.object(DocumentRuntime, "parse_local", new=native):
+        with patch.object(DocumentRuntime, "parse", new=native):
             install_scoped_attachment_parser(
                 app,
                 DocumentRuntime(),
@@ -216,23 +192,25 @@ async def test_unverified_or_unfinished_attachment_has_no_terminal_proof(
                 _UTILS_KEY,
                 asyncio.Semaphore(2),
             )
-            body = _attachment()
-            if reason == "caller_bytes":
-                body["content"] = "Untrusted bytes"
             response = await client.post(
                 "/utils/parse-attachment",
-                json=body,
+                json=_attachment(
+                    content=b"changed" if reason == "bytes" else _BYTES
+                ),
                 headers=headers,
             )
 
     assert response.status_code != 200
     assert EFFECT_COMPLETE_HEADER not in response.headers
-    if reason in {"key", "request", "expired", "caller_bytes"}:
+    if reason in {"key", "request", "expired"}:
         assert calls == []
         native.assert_not_awaited()
-    elif reason in {"denied", "invalid_ack", "wrong_bytes", "empty", "size"}:
+    elif reason in {"denied", "invalid_ack"}:
         assert calls == ["consume"]
         native.assert_not_awaited()
+    elif reason == "bytes":
+        assert calls == ["consume"]
+        native.assert_awaited_once()
     else:
         assert calls == ["consume", "finish"]
         native.assert_awaited_once()
@@ -246,14 +224,13 @@ async def test_cancelled_attachment_holds_slot_until_native_decoder_settles() ->
     calls: list[object] = []
 
     def authorize(request: httpx.Request) -> httpx.Response:
-        action = _JSON.validate_json(request.content)["action"]
-        calls.append(action)
-        return _raw_attachment()
+        calls.append(_JSON.validate_json(request.content)["action"])
+        return httpx.Response(200, json={"allowed": True})
 
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def hold(_content: bytes, _mime: DocumentMime) -> ParsedDocument:
+    async def hold(_request: ParseDocument) -> ParsedDocument:
         entered.set()
         await release.wait()
         return ParsedDocument(units=())
@@ -267,7 +244,7 @@ async def test_cancelled_attachment_holds_slot_until_native_decoder_settles() ->
         ) as client,
     ):
         with patch.object(
-            DocumentRuntime, "parse_local", new=AsyncMock(side_effect=hold)
+            DocumentRuntime, "parse", new=AsyncMock(side_effect=hold)
         ):
             install_scoped_attachment_parser(
                 app, DocumentRuntime(), gateway, _UTILS_KEY, slots

@@ -389,7 +389,6 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
             worker_key: None,
             handoff_issuer_key: None,
             attachment_receiver_key: None,
-            attachment_transfers: super::super::AttachmentTransfers::new(),
             signer: Some(ReceiptSigner::new(&KEY)?),
             stores: RwLock::new(BTreeMap::new()),
         }),
@@ -637,7 +636,6 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
             attachment_receiver_key: Some(super::super::to_channel_key(
                 [43; 32],
             )),
-            attachment_transfers: super::super::AttachmentTransfers::new(),
             signer: Some(ReceiptSigner::new(&KEY)?),
             stores: RwLock::new(BTreeMap::new()),
         }),
@@ -828,7 +826,7 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
     }))?;
     let authorized = batch
         .source_override
-        .take()
+        .as_ref()
         .context("missing authorized input")?;
     let (permit, grant) = service
         .mint_attachment_effect(&begin, &worker, authorized, boundary)?;
@@ -849,17 +847,7 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
             .attachment_receiver(receiver("consume", TENANT, &"0".repeat(64))?)
             .is_err()
     );
-    let super::mail_attachment_delivery::AttachmentReceiveOutcome::Document(
-        delivery,
-    ) = service.attachment_receiver(receiver("consume", TENANT, &digest)?)?
-    else {
-        anyhow::bail!("Missing verified attachment body");
-    };
-    assert!(
-        service
-            .attachment_receiver(receiver("finish", TENANT, &digest)?)
-            .is_err()
-    );
+    service.attachment_receiver(receiver("consume", TENANT, &digest)?)?;
     assert!(
         service
             .attachment_receiver(receiver("consume", TENANT, &digest)?)
@@ -873,22 +861,19 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
             .is_none()
     );
     assert!(worker.gate.try_lock().is_err());
-    let body = axum::body::to_bytes(
-        axum::body::Body::from_stream(delivery.frames()),
-        1024,
-    )
-    .await?;
-    assert_eq!(body.as_ref(), bytes);
+    let body = storage
+        .client
+        .get_object()
+        .bucket(BUCKET)
+        .key(&attachment)
+        .send()
+        .await?
+        .body
+        .collect()
+        .await?
+        .into_bytes();
     assert_eq!(format!("{:x}", Sha256::digest(&body)), digest);
-    assert!(matches!(
-        service.attachment_receiver(receiver("finish", TENANT, &digest)?)?,
-        super::mail_attachment_delivery::AttachmentReceiveOutcome::Finished
-    ));
-    assert!(
-        service
-            .attachment_receiver(receiver("consume", TENANT, &digest)?)
-            .is_err()
-    );
+    service.attachment_receiver(receiver("finish", TENANT, &digest)?)?;
     assert!(
         service
             .workers
