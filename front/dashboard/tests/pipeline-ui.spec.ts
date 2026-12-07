@@ -889,7 +889,18 @@ test("the model picker finds installed algorithms by purpose and refuses stale v
       params: { limit: 7 },
     });
   stale = true;
+  const pinnedLookup = page.waitForRequest((request) => {
+    if (!request.url().endsWith("/graphql") || request.method() !== "POST")
+      return false;
+    const body = graphQL(request.postDataJSON());
+    return (
+      body.query.includes("pipelineCapabilities") &&
+      body.variables.capabilityId === capability.id &&
+      body.variables.capabilityVersion === "7.2.1"
+    );
+  });
   await node.getByRole("button", { name: "Configure block" }).click();
+  await pinnedLookup;
   await expect(settings.getByRole("alert")).toContainText("unavailable");
   await expect(
     settings.getByRole("button", { name: "Apply changes" }),

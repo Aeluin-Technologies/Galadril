@@ -1771,6 +1771,8 @@ impl Query {
         #[graphql(context)] ctx: &AppContext,
         kind: Option<capabilities::Kind>,
         plugin_id: Option<String>,
+        capability_id: Option<String>,
+        capability_version: Option<String>,
     ) -> FieldResult<capabilities::Catalog> {
         ctx.verify_authentication().map_err(|_| capabilities::discovery_error(crate::application::usecases::capabilities::DiscoveryError::Forbidden))?;
         let catalog = ctx
@@ -1781,8 +1783,12 @@ impl Query {
         capabilities::project(
             &catalog,
             crate::domain::capabilities::CapabilityTarget::Pipeline,
-            kind,
-            plugin_id.as_deref(),
+            capabilities::Filter {
+                kind,
+                plugin_id: plugin_id.as_deref(),
+                capability_id: capability_id.as_deref(),
+                capability_version: capability_version.as_deref(),
+            },
         )
     }
 
@@ -1801,8 +1807,11 @@ impl Query {
         capabilities::project(
             &catalog,
             crate::domain::capabilities::CapabilityTarget::Scribe,
-            kind,
-            plugin_id.as_deref(),
+            capabilities::Filter {
+                kind,
+                plugin_id: plugin_id.as_deref(),
+                ..capabilities::Filter::default()
+            },
         )
     }
 
@@ -4573,7 +4582,7 @@ mod tests {
     fn capabilities_graphql_queries_are_typed_and_filterable()
     -> anyhow::Result<()> {
         let schema = create_schema();
-        let source = "{ pipelineCapabilities(kind: INPUT, pluginId: \"core\") { schemaVersion capabilities { id pluginId pluginVersion kind targets name description parametersSchemaJson stepType modelClass } } scribeCapabilities(kind: MCP) { schemaVersion capabilities { id kind targets } } }";
+        let source = "{ pipelineCapabilities(kind: INPUT, pluginId: \"core\", capabilityId: \"core.input.kafka\", capabilityVersion: \"1.0.0\") { schemaVersion capabilities { id pluginId pluginVersion kind targets name description parametersSchemaJson stepType modelClass } } scribeCapabilities(kind: MCP) { schemaVersion capabilities { id kind targets } } }";
         let document =
             juniper::parser::parse_document_source(source, &schema.schema)
                 .map_err(|error| anyhow::anyhow!("{error:?}"))?;

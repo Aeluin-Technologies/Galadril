@@ -19,7 +19,14 @@ async function load() {
   emit("valid", false);
   emit("available", false);
   try {
-    const entries = pluginBlocks(await catalog.capabilities());
+    const id = config.value.capability_id;
+    if (!id) throw new Error("PLUGIN_UNAVAILABLE");
+    const entries = pluginBlocks(
+      await catalog.capabilities({
+        id,
+        version: config.value.capability_version,
+      }),
+    );
     if (request !== generation) return;
     const item = entries.find(
       (item) =>
