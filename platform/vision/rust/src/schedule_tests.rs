@@ -3,7 +3,8 @@ use std::error::Error;
 use serde_json::json;
 
 use super::*;
-use crate::publication::Publication;
+use crate::admission::admit_command;
+use crate::publication::{Publication, ResourceClass};
 
 const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -20,7 +21,8 @@ fn catalogue(
                 "step":"causal", "type":"causal", "input_from": [],
                 "params":{
                     "trigger":"cron", "cron":expression,
-                    "targets":targets, "gol_transfer_symbol_key":"analysis::Transfer"
+                    "targets":targets, "gol_transfer_symbol_key":"analysis::Transfer",
+                    "retry_policy":{"max_retries":2}
                 }
             }
         ]
@@ -188,5 +190,175 @@ fn scheduled_commands_require_authority_for_the_exact_tenant_source()
         ),
         Err(ScheduleError::InvalidAuthorization)
     ));
+    Ok(())
+}
+
+fn scheduled_command(
+    catalogue: &PublicationCatalog,
+    due: DateTime<Utc>,
+) -> Result<Value, Box<dyn Error>> {
+    let before = due - TimeDelta::minutes(1);
+    let mut scheduler =
+        CausalScheduler::new(catalogue, before, TimeDelta::hours(2))?;
+    let (_, occurrence) = scheduler.select_due(due)?.ok_or("no occurrence")?;
+    let proof = ScheduledAuthorization::new(
+        "s3://lake/tenant/raw/signed".to_owned(),
+        "opaque-proof".to_owned(),
+    )?;
+    Ok(serde_json::to_value(occurrence.command(catalogue, proof)?)?)
+}
+
+#[test]
+fn admits_published_exact_occurrence_and_preserves_its_clock_on_retry()
+-> Result<(), Box<dyn Error>> {
+    let catalogue = catalogue(REVISION, "@hourly", json!(["entity:one"]))?;
+    let due = date("2026-12-07T10:00:00Z")?;
+    let wire = scheduled_command(&catalogue, due)?;
+    let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+    let admitted = admit_command(&catalogue, &command, ResourceClass::Causal)?;
+    assert!(admitted.is_scheduled());
+
+    let later = due + TimeDelta::minutes(5);
+    let retry = admitted.retry(later).ok_or("missing retry")?;
+    assert_eq!(retry.occurred_at(), due);
+    assert_eq!(retry.event_id(), command.event_id());
+    assert_eq!(retry.correlation_id(), command.correlation_id());
+    assert_eq!(retry.lineage(), command.lineage());
+    assert_eq!(retry.attempt(), 1);
+    assert!(
+        admit_command(&catalogue, &retry, ResourceClass::Causal)?
+            .is_scheduled()
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_same_signed_command_id_with_altered_scheduled_fields()
+-> Result<(), Box<dyn Error>> {
+    let active =
+        catalogue(REVISION, "@hourly", json!(["entity:one", "entity:two"]))?;
+    let due = date("2026-12-07T10:00:00Z")?;
+    let wire = scheduled_command(&active, due)?;
+    for (field, value) in [
+        ("/correlation_id", json!(Uuid::from_u128(24))),
+        ("/causation_id", json!(Uuid::from_u128(25))),
+        ("/occurred_at", json!("2026-12-07T10:03:00Z")),
+        ("/entity_id", json!("entity:two")),
+        ("/admission", json!("generic-live-admission")),
+        ("/lineage", Value::Null),
+        ("/payload/scheduled_for", json!("2026-12-07T11:00:00+00:00")),
+        ("/payload/target", json!("entity:two")),
+        (
+            "/payload/record/storage_path",
+            json!("s3://lake/foreign/raw/signed"),
+        ),
+        (
+            "/payload/record",
+            json!({
+                "tenant_id":"tenant",
+                "storage_path":"s3://lake/tenant/raw/signed",
+                "raw_payload":{"untrusted":true},
+            }),
+        ),
+    ] {
+        let mut altered = wire.clone();
+        *altered.pointer_mut(field).ok_or("missing fixture field")? = value;
+        let command = PipelineCommand::decode(&serde_json::to_vec(&altered)?)?;
+        assert!(
+            admit_command(&active, &command, ResourceClass::Causal).is_err(),
+            "{field}"
+        );
+    }
+
+    let mut altered_target = wire.clone();
+    *altered_target
+        .pointer_mut("/entity_id")
+        .ok_or("missing entity")? = json!("entity:two");
+    *altered_target
+        .pointer_mut("/payload/target")
+        .ok_or("missing target")? = json!("entity:two");
+    let altered_target =
+        PipelineCommand::decode(&serde_json::to_vec(&altered_target)?)?;
+    assert!(
+        admit_command(&active, &altered_target, ResourceClass::Causal)
+            .is_err()
+    );
+
+    let mut altered_clock = wire.clone();
+    *altered_clock
+        .pointer_mut("/occurred_at")
+        .ok_or("missing timestamp")? = json!("2026-12-07T11:00:00Z");
+    *altered_clock
+        .pointer_mut("/payload/scheduled_for")
+        .ok_or("missing occurrence")? = json!("2026-12-07T11:00:00+00:00");
+    let altered_clock =
+        PipelineCommand::decode(&serde_json::to_vec(&altered_clock)?)?;
+    assert!(
+        admit_command(&active, &altered_clock, ResourceClass::Causal).is_err()
+    );
+
+    let unapproved = catalogue(
+        REVISION,
+        "30 * * * *",
+        json!(["entity:one", "entity:two"]),
+    )?;
+    let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+    assert!(
+        admit_command(&unapproved, &command, ResourceClass::Causal).is_err()
+    );
+    let wrong_target = catalogue(REVISION, "@hourly", json!(["entity:two"]))?;
+    assert!(
+        admit_command(&wrong_target, &command, ResourceClass::Causal).is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn event_causal_work_accepts_target_and_rejects_reserved_clock()
+-> Result<(), Box<dyn Error>> {
+    let identity = PublicationId::new("tenant", "causes", REVISION)?;
+    let raw = json!({
+        "sources":[{"id":"intake", "schema_path":"text.avsc"}],
+        "pipeline":[{"step":"causal","type":"causal","input_from":["intake"]}]
+    });
+    let runtime = Publication::from_runtime_definition(
+        identity.clone(),
+        raw.to_string().as_bytes(),
+    )?;
+    let catalogue = PublicationCatalog::new([runtime])?;
+    let mut event = json!({
+        "schema_version":1,
+        "event_id":Uuid::from_u128(1),
+        "correlation_id":Uuid::from_u128(2),
+        "occurred_at":"2026-12-07T10:00:00Z",
+        "tenant_id":"tenant",
+        "pipeline":identity.execution_identity(),
+        "step":"causal",
+        "step_type":"causal",
+        "resource_class":"causal",
+        "lineage":"opaque-proof",
+        "payload":{
+            "target":"entity:one",
+            "record":{"tenant_id":"tenant","storage_path":"s3://lake/tenant/raw/signed"}
+        }
+    });
+    let valid = PipelineCommand::decode(&serde_json::to_vec(&event)?)?;
+    assert!(
+        !admit_command(&catalogue, &valid, ResourceClass::Causal)?
+            .is_scheduled()
+    );
+
+    event
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .ok_or("invalid fixture")?
+        .insert(
+            "scheduled_for".to_owned(),
+            json!("2026-12-07T10:00:00+00:00"),
+        );
+    let forged = PipelineCommand::decode(&serde_json::to_vec(&event)?)?;
+    assert!(
+        admit_command(&catalogue, &forged, ResourceClass::Causal).is_err()
+    );
     Ok(())
 }

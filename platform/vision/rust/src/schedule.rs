@@ -26,6 +26,11 @@ mod proofs;
 pub use dispatch::{ScheduledAdmissionProvider, ScheduledDispatch};
 pub use proofs::ScheduledProofFile;
 
+#[path = "schedule_admission.rs"]
+mod worker_admission;
+
+pub(crate) use worker_admission::verify_scheduled_command;
+
 /// Errors reported without exposing authored targets or authorization proofs.
 #[derive(Debug, Error)]
 pub enum ScheduleError {

@@ -377,6 +377,7 @@ pub struct AdmittedCommand<'a> {
     publication: &'a Publication,
     step: &'a StepRoute,
     command: &'a PipelineCommand,
+    scheduled: bool,
 }
 
 impl<'a> AdmittedCommand<'a> {
@@ -393,6 +394,11 @@ impl<'a> AdmittedCommand<'a> {
     /// Returns the decoded incoming command.
     pub fn command(&self) -> &'a PipelineCommand {
         self.command
+    }
+
+    /// Reports whether the published schedule and exact occurrence matched.
+    pub fn is_scheduled(&self) -> bool {
+        self.scheduled
     }
 
     /// Creates the next attempt under the same logical command identity.
@@ -427,7 +433,9 @@ impl<'a> AdmittedCommand<'a> {
 
         let mut wire = self.command.wire.clone();
         wire.attempt = attempt;
-        wire.occurred_at = occurred_at;
+        if !self.is_scheduled() {
+            wire.occurred_at = occurred_at;
+        }
         if wire.lineage.is_some() {
             wire.admission = None;
         }
@@ -444,7 +452,8 @@ impl<'a> AdmittedCommand<'a> {
 /// # Errors
 ///
 /// Rejects unknown publications, unknown steps, a wrong kind or resource lane,
-/// attempts above the published retry budget, or a conflicting record tenant.
+/// attempts above the published retry budget, malformed timer occurrences, or
+/// a conflicting record tenant.
 pub fn admit_command<'a>(
     catalogue: &'a PublicationCatalog,
     command: &'a PipelineCommand,
@@ -471,10 +480,12 @@ pub fn admit_command<'a>(
         return Err(AdmissionError::CommandRouteMismatch);
     }
 
+    let scheduled = crate::schedule::verify_scheduled_command(command, step)?;
     Ok(AdmittedCommand {
         publication,
         step,
         command,
+        scheduled,
     })
 }
 
