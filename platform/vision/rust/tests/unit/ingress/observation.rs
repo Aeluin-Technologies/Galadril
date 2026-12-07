@@ -1,3 +1,5 @@
+//! Tests observation normalization and tenant provenance checks.
+
 use std::error::Error;
 
 use serde_json::json;

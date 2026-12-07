@@ -1,3 +1,5 @@
+//! Single-owner loop coordinating Local worker admission, execution and retirement.
+
 use std::collections::HashMap;
 use std::future::pending;
 use std::mem;

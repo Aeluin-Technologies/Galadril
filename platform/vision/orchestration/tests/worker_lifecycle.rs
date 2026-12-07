@@ -1,3 +1,5 @@
+//! Supervisor tests for generation ownership, tenant budgets and retirement.
+
 use std::error::Error;
 use std::num::NonZeroUsize;
 

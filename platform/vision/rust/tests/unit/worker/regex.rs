@@ -1,3 +1,5 @@
+//! Tests validation and application of scientific regex decisions.
+
 use std::error::Error;
 
 use serde_json::json;

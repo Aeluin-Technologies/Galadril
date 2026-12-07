@@ -1,3 +1,5 @@
+//! Tests Registry response identity checks and retry classification.
+
 use super::*;
 
 #[test]

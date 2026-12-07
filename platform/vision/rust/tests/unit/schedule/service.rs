@@ -1,3 +1,5 @@
+//! Tests causal scheduling, refresh and replay boundaries.
+
 use std::error::Error;
 
 use serde_json::json;

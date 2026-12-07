@@ -1,3 +1,5 @@
+//! Tests Kafka ingress admission, routing and acknowledgement behavior.
+
 use std::error::Error;
 
 use serde_json::json;

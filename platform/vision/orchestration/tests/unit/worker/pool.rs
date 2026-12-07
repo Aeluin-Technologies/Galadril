@@ -1,3 +1,5 @@
+//! Local pool tests for admission, affinity and resource retention.
+
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::ffi::OsString;

@@ -1,3 +1,5 @@
+//! Control protocol tests for versioning, validation and response correlation.
+
 use std::error::Error;
 
 use vision_orchestration::wire::{Operation, Request, Response};

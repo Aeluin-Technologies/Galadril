@@ -1,3 +1,5 @@
+//! Parses and validates deployment configuration before starting Vision.
+
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;

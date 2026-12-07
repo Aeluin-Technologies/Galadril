@@ -1,3 +1,5 @@
+//! Process transport tests for framing, deadlines and child cleanup.
+
 use std::error::Error;
 use std::num::NonZeroUsize;
 use std::time::Duration;

@@ -1,3 +1,5 @@
+//! Tests worker execution, fenced recovery and ordered publication.
+
 use std::error::Error;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

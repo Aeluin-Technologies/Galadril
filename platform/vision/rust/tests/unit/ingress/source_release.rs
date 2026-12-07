@@ -1,3 +1,5 @@
+//! Tests source release ordering and failure handling at ingress.
+
 use std::error::Error;
 
 use serde_json::json;

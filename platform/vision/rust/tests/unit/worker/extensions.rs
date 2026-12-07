@@ -1,3 +1,5 @@
+//! Tests plugin projection boundaries and validation of scientific receipts.
+
 use std::error::Error;
 
 use serde_json::json;

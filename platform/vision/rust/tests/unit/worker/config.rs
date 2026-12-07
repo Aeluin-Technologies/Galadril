@@ -1,3 +1,5 @@
+//! Tests worker configuration and exact publication selection.
+
 use std::error::Error;
 
 use serde_json::{Map, Value, json};

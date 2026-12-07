@@ -1,3 +1,5 @@
+//! Durable Ray generation claims and exclusive journal ownership contract.
+
 use std::future::Future;
 use std::pin::Pin;
 

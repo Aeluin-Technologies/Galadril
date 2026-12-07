@@ -1,3 +1,5 @@
+//! Tests worker result validation, retry policy and persisted effects.
+
 use std::error::Error;
 
 use serde_json::json;

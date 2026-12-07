@@ -1,3 +1,5 @@
+//! Tests authority requests, signed handoffs and release permit completion.
+
 use std::collections::VecDeque;
 use std::sync::Mutex;
 

@@ -1,3 +1,5 @@
+//! Tests immutable publication identity, graph validation and routing decisions.
+
 use std::error::Error;
 
 use serde_json::json;

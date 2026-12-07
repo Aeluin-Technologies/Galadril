@@ -1,3 +1,5 @@
+//! Tests native routing and output constraints.
+
 use std::error::Error;
 
 use serde_json::json;

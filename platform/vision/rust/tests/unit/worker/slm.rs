@@ -1,3 +1,5 @@
+//! Tests Scribe routing responses and deterministic fallback policy.
+
 use std::error::Error;
 
 use serde_json::json;

@@ -1,3 +1,5 @@
+//! Tests publication-based routing of initial and successor commands.
+
 use std::error::Error;
 
 use serde_json::json;

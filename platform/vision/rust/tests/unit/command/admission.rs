@@ -1,3 +1,5 @@
+//! Tests command admission against trusted publication and delivery coordinates.
+
 use std::error::Error;
 
 use serde_json::json;

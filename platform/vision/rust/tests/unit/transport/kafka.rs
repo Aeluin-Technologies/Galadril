@@ -1,3 +1,5 @@
+//! Tests Kafka command envelopes and publication routing contracts.
+
 use std::error::Error;
 
 use rdkafka::message::{Headers as _, OwnedHeaders};

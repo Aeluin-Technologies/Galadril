@@ -1,3 +1,5 @@
+//! Tests dispatch and acknowledgement ordering across Kafka partitions.
+
 use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::num::NonZeroUsize;

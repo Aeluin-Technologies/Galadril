@@ -1,3 +1,5 @@
+//! Tests canonical input fingerprints used by execution admission.
+
 use std::error::Error;
 
 use super::CommandInputDigest;

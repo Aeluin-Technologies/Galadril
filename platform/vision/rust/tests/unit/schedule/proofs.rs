@@ -1,3 +1,5 @@
+//! Tests scoped proofs for scheduled commands.
+
 use std::io::Cursor;
 use std::num::NonZeroUsize;
 

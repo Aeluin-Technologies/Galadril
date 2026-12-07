@@ -1,3 +1,5 @@
+//! Tests native filters and their admitted input projections.
+
 use std::error::Error;
 
 use serde_json::json;
