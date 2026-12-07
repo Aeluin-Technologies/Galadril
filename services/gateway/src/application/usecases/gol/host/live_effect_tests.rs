@@ -439,7 +439,7 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
             listener.accept().await.map(|(connection, _)| connection);
         Some((connection, listener))
     });
-    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    let (shutdown, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(
         tonic::transport::Server::builder()
             .add_service(RegistryServer::new(
