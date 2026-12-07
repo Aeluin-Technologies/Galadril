@@ -3,7 +3,7 @@
 load("//build:oci_test.bzl", "multiarch_index_test")
 load("@aspect_rules_py//py:defs.bzl", "py_image_layer")
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
-load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_load")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 
 def vision_images():
@@ -43,12 +43,22 @@ def vision_images():
                 name = profile + "_" + arch,
                 srcs = [":" + profile + "_linux"],
                 target_platform = "//:linux_" + arch,
+                visibility = ["//tests/e2e:__pkg__"],
             )
 
         oci_image_index(
             name = profile + "_images",
             images = [":" + profile + "_amd64", ":" + profile + "_arm64"],
             visibility = ["//visibility:public"],
+        )
+        oci_load(
+            name = profile + "_load",
+            image = select({
+                "@platforms//cpu:arm64": ":" + profile + "_arm64",
+                "@platforms//cpu:x86_64": ":" + profile + "_amd64",
+            }),
+            repo_tags = ["galadril-vision-native-" + profile + ":local"],
+            tags = ["manual"],
         )
         multiarch_index_test(
             name = profile + "_multiarch_index_test",
