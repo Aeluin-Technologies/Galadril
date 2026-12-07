@@ -129,7 +129,13 @@ pub trait PipelineCatalog: Send + Sync {
     /// requirements.
     fn authorize_tenant(&self, tenant_id: &str) -> Result<()>;
 
-    /// Returns immutable published JSON definitions, excluding deleted drafts.
+    /// Returns the complete set of immutable published JSON definitions,
+    /// excluding deleted drafts. A partial set cannot establish a trusted
+    /// routing decision.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the catalogue cannot be loaded in full.
     async fn published(
         &self,
         tenant_id: &str,

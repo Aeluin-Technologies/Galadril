@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tracing::Instrument as _;
 
-use crate::application::router::PipelineRouter;
+use crate::application::router::{EventRoutes, PipelineRouter};
 use crate::domain::models::FileEvent;
 use crate::domain::ports::{
     AuthzHints, BlobStorage, EventProducer, IngestionServicePort,
@@ -195,14 +195,21 @@ impl IngestionService {
             .resolve_event_routes(tenant, key, &event.content_type)
             .await
         {
-            Ok(routes) => routes,
+            Ok(EventRoutes::Matched(routes)) => routes,
+            Ok(EventRoutes::NoMatch) => {
+                tracing::info!(
+                    event.name = "pipeline.route.no_match",
+                    "authorized object has no published source route"
+                );
+                return Ok(());
+            },
             Err(err) => {
                 tracing::warn!(
                     event.name = "pipeline.route.rejected",
                     ?err,
                     tenant = %tenant,
                     file = format!("s3://{bucket}/{key}"),
-                    "routing rejected or unmapped object path"
+                    "published source routing failed"
                 );
                 return Err(err);
             },

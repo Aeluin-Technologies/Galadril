@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail, ensure};
 use moka::future::Cache;
 use regex::{Regex, RegexBuilder};
 use tokio::time::timeout;
@@ -36,6 +36,15 @@ pub struct ResolvedRoute {
     pub device_id: Option<String>,
 }
 
+/// Routing decision from an admitted tenant's complete publication catalogue.
+#[derive(Debug)]
+pub enum EventRoutes {
+    /// One or more published sources match the storage event.
+    Matched(Vec<ResolvedRoute>),
+    /// The catalogue was available and no published source matches.
+    NoMatch,
+}
+
 /// Compiled regex mapped to routing parameters.
 #[derive(Debug, Clone)]
 struct PipelineRule {
@@ -56,7 +65,6 @@ struct TenantRules {
 #[derive(Debug, Clone)]
 enum TenantCacheState {
     Active(Arc<TenantRules>),
-    NoRulesFound,
     InvalidConfig(String),
 }
 
@@ -89,7 +97,10 @@ impl PipelineRouter {
         tenant: &str,
         s3_key: &str,
     ) -> Result<Vec<ResolvedRoute>> {
-        self.resolve_event_routes(tenant, s3_key, "").await
+        match self.resolve_event_routes(tenant, s3_key, "").await? {
+            EventRoutes::Matched(routes) => Ok(routes),
+            EventRoutes::NoMatch => Ok(Vec::new()),
+        }
     }
 
     /// Returns all matching publications for the trusted storage coordinates
@@ -98,15 +109,21 @@ impl PipelineRouter {
     /// # Errors
     ///
     /// Returns an error if access or configuration validation fails, rules
-    /// cannot be loaded, no route matches, or a pipeline identity has
-    /// conflicting matches.
+    /// cannot be loaded, or a pipeline identity has conflicting matches.
     pub async fn resolve_event_routes(
         &self,
         tenant: &str,
         s3_key: &str,
         content_type: &str,
-    ) -> Result<Vec<ResolvedRoute>> {
+    ) -> Result<EventRoutes> {
         validate_pipeline_tenant(tenant)?;
+        let tenant_key = s3_key
+            .strip_prefix(tenant)
+            .and_then(|key| key.strip_prefix('/'));
+        ensure!(
+            tenant_key.is_some_and(|key| !key.is_empty()),
+            "Object key does not belong to the routing tenant"
+        );
         self.storage.authorize_tenant(tenant)?;
         let cache_state = self
             .cache
@@ -120,20 +137,14 @@ impl PipelineRouter {
 
         let rules = match cache_state {
             TenantCacheState::Active(rules) => rules,
-            TenantCacheState::NoRulesFound => {
-                bail!(
-                    "No pipeline source rule matches key {s3_key} for tenant {tenant}"
-                )
-            },
             TenantCacheState::InvalidConfig(err) => {
                 bail!("Tenant configuration is invalid: {err}")
             },
         };
 
         let mut matches: Vec<&ResolvedRoute> = Vec::new();
-        let group = s3_key
-            .strip_prefix(tenant)
-            .and_then(|key| key.strip_prefix("/raw/"))
+        let group = tenant_key
+            .and_then(|key| key.strip_prefix("raw/"))
             .and_then(|key| key.split_once('/'))
             .map(|(group, _)| group);
         let media_type =
@@ -155,34 +166,29 @@ impl PipelineRouter {
             }
         }
 
-        match matches.len() {
-            0 => bail!(
-                "No pipeline source rule matches key {s3_key} for tenant {tenant}"
-            ),
-            1.. => {
-                for (index, route) in matches.iter().enumerate() {
-                    if matches.iter().skip(index + 1).any(|candidate| {
-                        candidate.identity == route.identity &&
-                            candidate != route
-                    }) {
-                        bail!(
-                            "Ambiguous routing constraint within pipeline {}",
-                            route.identity.execution_identity()
-                        );
-                    }
-                }
-                let mut resolved: Vec<ResolvedRoute> =
-                    matches.into_iter().cloned().collect();
-                resolved.sort_by(|left, right| {
-                    (left.identity.pipeline_id(), left.identity.revision_id())
-                        .cmp(&(
-                            right.identity.pipeline_id(),
-                            right.identity.revision_id(),
-                        ))
-                });
-                Ok(resolved)
-            },
+        if matches.is_empty() {
+            return Ok(EventRoutes::NoMatch);
         }
+
+        for (index, route) in matches.iter().enumerate() {
+            if matches.iter().skip(index + 1).any(|candidate| {
+                candidate.identity == route.identity && candidate != route
+            }) {
+                bail!(
+                    "Ambiguous routing constraint within pipeline {}",
+                    route.identity.execution_identity()
+                );
+            }
+        }
+        let mut resolved: Vec<ResolvedRoute> =
+            matches.into_iter().cloned().collect();
+        resolved.sort_by(|left, right| {
+            (left.identity.pipeline_id(), left.identity.revision_id()).cmp(&(
+                right.identity.pipeline_id(),
+                right.identity.revision_id(),
+            ))
+        });
+        Ok(EventRoutes::Matched(resolved))
     }
 
     /// Flushes tenant references triggering a full reload on next access.
@@ -264,10 +270,6 @@ impl PipelineRouter {
             }
         }
 
-        if compiled_rules.is_empty() {
-            return Ok(TenantCacheState::NoRulesFound);
-        }
-
         tracing::info!(
             event.name = "pipeline.rules.loaded",
             %tenant,
@@ -310,7 +312,7 @@ mod tests {
                     identity: PipelineIdentity::new(
                         tenant, "daily", "revision_a",
                     )?,
-                    definition: r#"{"sources":[{"id":"images","topic":"raw","match_pattern":"^images/","parser":"image","source_kind":"camera"}]}"#.to_owned(),
+                    definition: r#"{"sources":[{"id":"images","topic":"raw","match_pattern":"^tenant_a/images/","parser":"image","source_kind":"camera"}]}"#.to_owned(),
                 }])
             } else {
                 Ok(Vec::new())
@@ -324,7 +326,7 @@ mod tests {
         let router = PipelineRouter::new(Box::new(Catalog), 10);
         assert_eq!(
             router
-                .resolve_routes("tenant_a", "images/a.jpg")
+                .resolve_routes("tenant_a", "tenant_a/images/a.jpg")
                 .await?
                 .first()
                 .context("route is missing")?
@@ -333,13 +335,16 @@ mod tests {
         );
         assert!(
             router
-                .resolve_routes("tenant_b", "images/a.jpg")
+                .resolve_routes("tenant_b", "tenant_a/images/a.jpg")
                 .await
                 .is_err()
         );
         assert!(
             router
-                .resolve_routes("tenant_a/../tenant_b", "images/a.jpg")
+                .resolve_routes(
+                    "tenant_a/../tenant_b",
+                    "tenant_a/images/a.jpg"
+                )
                 .await
                 .is_err()
         );
@@ -358,7 +363,7 @@ mod tests {
             &self,
             tenant: &str,
         ) -> Result<Vec<PublishedPipeline>> {
-            let definition = r#"{"sources":[{"id":"images","topic":"raw","match_pattern":"^images/","parser":"image","source_kind":"camera"}]}"#;
+            let definition = r#"{"sources":[{"id":"images","topic":"raw","match_pattern":"^tenant_a/images/","parser":"image","source_kind":"camera"}]}"#;
             Ok(vec![
                 PublishedPipeline {
                     identity: PipelineIdentity::new(
@@ -384,7 +389,9 @@ mod tests {
     async fn shared_sources_preserve_each_immutable_pipeline() -> Result<()> {
         let router = PipelineRouter::new(Box::new(SharedSourceCatalog), 10);
 
-        let routes = router.resolve_routes("tenant_a", "images/a.jpg").await?;
+        let routes = router
+            .resolve_routes("tenant_a", "tenant_a/images/a.jpg")
+            .await?;
         assert_eq!(routes.len(), 2);
         assert_eq!(
             routes
@@ -442,6 +449,9 @@ mod tests {
                 "text/plain; charset=utf-8",
             )
             .await?;
+        let EventRoutes::Matched(routes) = routes else {
+            bail!("mail route missing");
+        };
         assert_eq!(
             routes.first().context("mail route missing")?.source_kind,
             "email"
@@ -449,15 +459,22 @@ mod tests {
         for (key, media) in [
             ("tenant_a/raw/default/document.txt", "text/plain"),
             ("tenant_a/raw/email/photo.jpg", "image/jpeg"),
-            ("tenant_b/raw/email/message.txt", "text/plain"),
         ] {
-            assert!(
-                router
-                    .resolve_event_routes("tenant_a", key, media)
-                    .await
-                    .is_err()
-            );
+            assert!(matches!(
+                router.resolve_event_routes("tenant_a", key, media).await?,
+                EventRoutes::NoMatch
+            ));
         }
+        assert!(
+            router
+                .resolve_event_routes(
+                    "tenant_a",
+                    "tenant_b/raw/email/message.txt",
+                    "text/plain",
+                )
+                .await
+                .is_err()
+        );
         Ok(())
     }
 
@@ -477,7 +494,7 @@ mod tests {
         let router = PipelineRouter::new(Box::new(BrokenCatalog), 10);
         assert!(
             router
-                .resolve_routes("tenant_a", "images/a.jpg")
+                .resolve_routes("tenant_a", "tenant_a/images/a.jpg")
                 .await
                 .is_err()
         );

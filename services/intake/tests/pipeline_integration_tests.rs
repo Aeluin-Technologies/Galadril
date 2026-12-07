@@ -277,3 +277,101 @@ async fn test_intake_pipeline_e2e_lifecycle() {
         json_pipeline_execution.err()
     );
 }
+
+#[tokio::test]
+async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
+-> Result<()> {
+    const ATTACHMENT: &str = "tenant-a/raw/device-events/diagnostic.bin";
+    const TRIGGER: &str = "tenant-a/raw/device-events/reading.json";
+
+    struct PublishedDeviceSource;
+    #[async_trait]
+    impl PipelineCatalog for PublishedDeviceSource {
+        fn authorize_tenant(&self, tenant: &str) -> Result<()> {
+            intake::domain::ports::validate_pipeline_tenant(tenant)
+        }
+
+        async fn published(
+            &self,
+            tenant: &str,
+        ) -> Result<Vec<PublishedPipeline>> {
+            Ok(vec![PublishedPipeline {
+                identity: PipelineIdentity::new(tenant, "device-data", "r7")?,
+                definition: json!({
+                    "sources": [{
+                        "id": "example-device-source",
+                        "topic": "example.device.readings",
+                        "match_pattern": "^tenant-a/raw/device-events/",
+                        "schema_path": "example/reading.avsc",
+                        "parser": "json",
+                        "source_kind": "example_meter",
+                        "group_id": "device-events",
+                        "content_types": ["application/json"],
+                        "capability_id": "example.device.input",
+                        "capability_version": "2.1.0"
+                    }]
+                })
+                .to_string(),
+            }])
+        }
+    }
+
+    let mut storage = MockBlobStorageMock::new();
+    storage.expect_authz_hints().times(2).returning(|_, key| {
+        Ok(AuthzHints {
+            tenant: Some("tenant-a".to_owned()),
+            viewers: Vec::new(),
+            owner: Some("device-operator".to_owned()),
+            source_principal: Some("service:gateway".to_owned()),
+            permission: Some("ingest".to_owned()),
+            resource: Some(format!("raw:{key}")),
+            authentication_provenance: Some(
+                "https://issuer.example".to_owned(),
+            ),
+            delegation_id: Some("device-source-delegation".to_owned()),
+            gol_admission: Some("device-source-admission".to_owned()),
+        })
+    });
+    storage
+        .expect_download_file()
+        .with(mockall::predicate::eq(TRIGGER))
+        .times(1)
+        .returning(|_| Ok(Bytes::from_static(br#"{"reading":18}"#)));
+
+    let mut producer = MockEventProducerMock::new();
+    producer
+        .expect_publish()
+        .withf(|topic, schema, _, payload, identity| {
+            topic == "example.device.readings" &&
+                *schema == Some("example/reading.avsc") &&
+                payload.get("reading") == Some(&json!(18)) &&
+                payload.pointer("/observation/source/source_kind") ==
+                    Some(&json!("example_meter")) &&
+                payload.pointer("/authz/gol_admission") ==
+                    Some(&json!("device-source-admission")) &&
+                identity.execution_identity() == "tenant-a/device-data/r7"
+        })
+        .times(1)
+        .returning(|_, _, _, _, _| Ok(()));
+    let service = IngestionService::new(
+        Box::new(storage),
+        Box::new(producer),
+        PipelineRouter::new(Box::new(PublishedDeviceSource), 10),
+    );
+    let event = |key: &str, media: &str| FileEvent {
+        bucket: "galadril-bronze".to_owned(),
+        key: key.to_owned(),
+        size: 14,
+        e_tag: "immutable-device-object".to_owned(),
+        content_type: media.to_owned(),
+        event_name: "s3:ObjectCreated:Put".to_owned(),
+        received_at: Utc::now(),
+    };
+
+    let attachment = service
+        .process(event(ATTACHMENT, "application/octet-stream"))
+        .await;
+    service.process(event(TRIGGER, "application/json")).await?;
+    attachment?;
+    Ok(())
+}
