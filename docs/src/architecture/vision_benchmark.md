@@ -170,11 +170,16 @@ watermarks from the object notification to the result and lineage topics.
 [First Python CPU run](https://app.buildbuddy.io/invocation/56eaf3cb-096f-4a0e-b499-92027f3ce04d)
 [Python CPU repeat](https://app.buildbuddy.io/invocation/6fb007ed-1f5c-4186-b2fd-c0446bf7a096)
 
-The initial Linux amd64 Rust Local run reached service startup and timed out
-waiting for the Kafka consumers, before uploading the first input. The CPU
-fixture now provisions the source topic before starting the consumers. No
-paired end-to-end latency or throughput has been measured.
-[Initial Rust Local run](https://app.buildbuddy.io/invocation/d6252064-76a4-4abb-9b90-e80328e55ecf)
+The initial Linux amd64 Rust Local and Ray Managed runs timed out waiting for
+Kafka readiness. The fixture volume was missing the trusted email Avro schema.
+After adding it, Rust Local joined Kafka and promoted the input through Gateway.
+The first result still timed out. The command and result partitions both had a
+high watermark of zero. The Python retest located the exact promoted object in
+the S3 notification topic, with the same zero command and result watermarks.
+The observed common loss is between that notification and a Vision command.
+[Initial Rust Local](https://app.buildbuddy.io/invocation/d6252064-76a4-4abb-9b90-e80328e55ecf) ·
+[Schema-fixed Rust](https://app.buildbuddy.io/invocation/2fd2fbfc-d2e7-4693-85ae-cbda73b5af2d) ·
+[Python notification proof](https://app.buildbuddy.io/invocation/e2bd12c1-7be3-496f-884e-c052e20c7d2d)
 
 The earlier, broader Python lifecycle run hit the BuildBuddy free-tier
 execution timeout. [Python lifecycle invocation](https://app.buildbuddy.io/invocation/21784f4f-78cc-424c-b8d6-bc4aadf7d8bf)
@@ -184,6 +189,44 @@ observing the terminal DAG state and drained authorization outbox. Its
 diagnostic artifact contained no correlated failure events. Future failure
 artifacts include bounded execution, entity and outbox counts to distinguish
 the point of lost progress without recording pipeline payloads. [Full Python lifecycle rerun](https://app.buildbuddy.io/invocation/627f72eb-115b-49ea-9b42-ed757b63a121)
+
+### Matched CPU load
+
+The load scenario uses the same service graph, fixture model and per-role CPU
+and RAM quotas as the serial comparison. It submits 144 retail observations
+through 24 bounded client slots. The three-way comparison uses one execution
+slot and one command partition per mode. A second comparison between Rust
+Local and Ray Managed uses two execution slots, two command partitions and
+the same physical CPU and RAM quotas. It verifies the configured Kafka
+partition count before sending work. The uploads and worker reservations
+remain bounded in both variants.
+
+```sh
+bazel test --config=ci --config=ci-test --lockfile_mode=error --nocache_test_results \
+  //tests/e2e:vision_cpu_load_python \
+  //tests/e2e:vision_cpu_load_rust_local \
+  //tests/e2e:vision_cpu_load_rust_ray_managed \
+  //tests/e2e:vision_cpu_load_two_slots_rust_local \
+  //tests/e2e:vision_cpu_load_two_slots_rust_ray_managed
+```
+
+The observer polls one result partition and matches against each promoted
+object key, including results that arrive ahead of the upload response.
+It checks the embedding and exact PostgreSQL result identity. It reports
+throughput and nearest-rank p95/p99 only after all results are verified.
+Timing includes initial cold inference. The report also records peak pending
+results, partial counts on failure and sampled CPU and memory for the two
+Vision containers when their Docker statistics are available. Child process
+and actor usage is charged to those containers. Gateway, Intake and broker
+resource use is outside those figures. The deterministic model characterizes
+this inference pipeline and its scheduling. Other model families and GPU
+workloads require separate evidence.
+
+[Python one slot](https://app.buildbuddy.io/invocation/dc9a9f89-fb12-4b55-b550-3f98ce398ee3) ·
+[Rust Local one slot](https://app.buildbuddy.io/invocation/02b40f14-55fe-42e0-a73b-da16000bd135) ·
+[Ray Managed one slot](https://app.buildbuddy.io/invocation/721e5e0d-6805-4524-9d8b-7291168b35e0) ·
+[Rust Local two slots](https://app.buildbuddy.io/invocation/36ef50f0-1213-4c7e-9087-b1fdac473d6e) ·
+[Ray Managed two slots](https://app.buildbuddy.io/invocation/b573bb9c-36c4-48bd-b639-3d90b5bdd4be)
 
 ### Full lifecycle fixture
 
