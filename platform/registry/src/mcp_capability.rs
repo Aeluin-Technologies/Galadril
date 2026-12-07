@@ -6,6 +6,9 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::capabilities::valid_workload_alias;
+use crate::source_schema::valid_sha256;
+
 const MAX_TOOLS: usize = 64;
 const MAX_SCOPES: usize = 32;
 const MAX_TOOL_SCHEMA_BYTES: usize = 16 * 1024;
@@ -37,23 +40,11 @@ impl McpToolBinding {
     /// Rejects ambiguous scopes, malformed identities and unbounded schemas.
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
-            self.artifact_sha256.len() == 64 &&
-                self.artifact_sha256.bytes().all(|byte| {
-                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-                }),
+            valid_sha256(&self.artifact_sha256),
             "Invalid MCP artifact digest"
         );
         ensure!(
-            self.workload_alias.len() <= 64 &&
-                self.workload_alias
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_lowercase) &&
-                self.workload_alias.bytes().all(|byte| {
-                    byte.is_ascii_lowercase() ||
-                        byte.is_ascii_digit() ||
-                        byte == b'-'
-                }),
+            valid_workload_alias(&self.workload_alias),
             "Invalid MCP workload alias"
         );
         let audience = reqwest::Url::parse(&self.audience)

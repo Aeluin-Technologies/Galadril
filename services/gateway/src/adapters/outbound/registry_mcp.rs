@@ -192,6 +192,7 @@ mod tests {
             capability_version: Some("7.2.1".into()),
             activation_revision: Some(revision.to_string()),
             state: proto::ExecutableCapabilityState::Active.into(),
+            kind: proto::ExecutableCapabilityKind::McpTool.into(),
             release: Some(proto::ExecutableCapabilityRelease {
                 capability_id: "signalprobe.mcp.find".into(),
                 capability_version: "7.2.1".into(),

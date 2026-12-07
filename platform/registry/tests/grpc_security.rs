@@ -404,3 +404,108 @@ async fn registered_mcp_release_exposes_only_active_operator_tool_contract()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn registered_resource_resolver_keeps_its_exact_private_projection()
+-> Result<()> {
+    use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+    use proto::ExecutableCapabilityState as State;
+
+    const ID: &str = "fixture.resource.signals";
+    let config = serde_json::json!({"capabilities": [{
+        "capability_id": ID, "capability_version": "1.1.0",
+        "resource_resolver_binding": {
+            "artifact_sha256": "c".repeat(64), "workload_alias": "fixture-resolver",
+            "transfer_symbol": "signals.search::Query", "projection_version": 1
+        }
+    }]});
+    for (field, invalid) in [
+        (
+            "workload_alias",
+            serde_json::json!("https://unapproved.invalid"),
+        ),
+        ("transfer_symbol", serde_json::json!("unknown://owner")),
+        ("projection_version", serde_json::json!(2)),
+    ] {
+        let mut tampered = config.clone();
+        tampered["capabilities"][0]["resource_resolver_binding"][field] =
+            invalid;
+        assert!(
+            ExecutableCapabilityCatalog::parse(&serde_json::to_vec(
+                &tampered
+            )?)
+            .is_err()
+        );
+    }
+    let catalog =
+        ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&config)?)?;
+    let registry = Registry::new(memory::MemoryStore::default())
+        .with_executable_capability_catalog(catalog);
+    registry.put_tenant("tenant_a").await?;
+    let service =
+        RegistryGrpc::new(Arc::new(registry)).with_gateway_key(&[7u8; 32])?;
+
+    let candidate = service
+        .resolve_executable_capability(gateway_request(
+            proto::ResolveExecutableCapabilityRequest {
+                tenant_id: "tenant_a".into(),
+                capability_id: ID.into(),
+                capability_version: Some("1.1.0".into()),
+            },
+        )?)
+        .await?
+        .into_inner();
+    assert_eq!(candidate.state, State::Inactive as i32);
+    assert_eq!(
+        candidate.kind,
+        proto::ExecutableCapabilityKind::ResourceResolver as i32
+    );
+    assert!(candidate.release.is_none());
+    let activated = service
+        .set_executable_capability_activation(gateway_request(
+            proto::SetExecutableCapabilityActivationRequest {
+                tenant_id: "tenant_a".into(),
+                capability_id: ID.into(),
+                capability_version: "1.1.0".into(),
+                desired_state: State::Active.into(),
+                expected_activation_revision: None,
+                actor_id: "authorized-user".into(),
+            },
+        )?)
+        .await?
+        .into_inner();
+    assert_eq!(activated.state, State::Active as i32);
+    let binding = activated
+        .release
+        .as_ref()
+        .and_then(|release| release.binding.as_ref());
+    let Some(proto::executable_capability_release::Binding::ResourceResolver(
+        binding,
+    )) = binding
+    else {
+        anyhow::bail!("Approved resource resolver binding unavailable");
+    };
+    assert_eq!(binding.projection_version, 1);
+    assert_eq!(binding.workload_alias, "fixture-resolver");
+    assert_eq!(binding.transfer_symbol, "signals.search::Query");
+    assert_eq!(binding.artifact_sha256, "c".repeat(64));
+    let list = proto::ListExecutableCapabilitiesRequest {
+        tenant_id: "tenant_a".into(),
+        limit: 1,
+        page_token: None,
+    };
+    assert_eq!(
+        service
+            .list_executable_capabilities(Request::new(list.clone()))
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::PermissionDenied)
+    );
+    let page = service
+        .list_executable_capabilities(gateway_request(list)?)
+        .await?
+        .into_inner();
+    assert_eq!(page.capabilities, vec![activated]);
+    Ok(())
+}

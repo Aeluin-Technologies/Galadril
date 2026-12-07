@@ -497,6 +497,19 @@ pub struct McpToolContract {
     pub output_schema_json:
         ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
 }
+/// A resource resolver proposes evidence aliases after live host
+/// authorization.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ResourceResolverBinding {
+    #[prost(string, tag = "1")]
+    pub artifact_sha256: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub workload_alias: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub transfer_symbol: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "4")]
+    pub projection_version: u32,
+}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ExecutableCapabilityRelease {
     #[prost(string, tag = "1")]
@@ -505,7 +518,7 @@ pub struct ExecutableCapabilityRelease {
     pub capability_version: ::prost::alloc::string::String,
     #[prost(
         oneof = "executable_capability_release::Binding",
-        tags = "3, 4, 5"
+        tags = "3, 4, 5, 6"
     )]
     pub binding:
         ::core::option::Option<executable_capability_release::Binding>,
@@ -520,6 +533,8 @@ pub mod executable_capability_release {
         Source(super::SourceReleaseBinding),
         #[prost(message, tag = "5")]
         McpTool(super::McpToolBinding),
+        #[prost(message, tag = "6")]
+        ResourceResolver(super::ResourceResolverBinding),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -538,6 +553,8 @@ pub struct ExecutableCapabilityResolution {
     #[prost(string, optional, tag = "5")]
     pub activation_revision:
         ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(enumeration = "ExecutableCapabilityKind", tag = "6")]
+    pub kind: i32,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListExecutableCapabilitiesRequest {
@@ -634,6 +651,65 @@ impl ExecutableCapabilityState {
             "EXECUTABLE_CAPABILITY_STATE_ACTIVE" => Some(Self::Active),
             "EXECUTABLE_CAPABILITY_STATE_REVOKED" => Some(Self::Revoked),
             "EXECUTABLE_CAPABILITY_STATE_UNAPPROVED" => Some(Self::Unapproved),
+            _ => None,
+        }
+    }
+}
+/// Discovery metadata for an exact operator-approved release. This kind
+/// alone is neither a runtime binding nor an activation.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    ::prost::Enumeration,
+)]
+#[repr(i32)]
+pub enum ExecutableCapabilityKind {
+    Unspecified = 0,
+    AlgorithmProposal = 1,
+    Source = 2,
+    McpTool = 3,
+    ResourceResolver = 4,
+}
+impl ExecutableCapabilityKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered
+    /// stable (if the ProtoBuf definition does not change) and safe for
+    /// programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "EXECUTABLE_CAPABILITY_KIND_UNSPECIFIED",
+            Self::AlgorithmProposal => {
+                "EXECUTABLE_CAPABILITY_KIND_ALGORITHM_PROPOSAL"
+            },
+            Self::Source => "EXECUTABLE_CAPABILITY_KIND_SOURCE",
+            Self::McpTool => "EXECUTABLE_CAPABILITY_KIND_MCP_TOOL",
+            Self::ResourceResolver => {
+                "EXECUTABLE_CAPABILITY_KIND_RESOURCE_RESOLVER"
+            },
+        }
+    }
+
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "EXECUTABLE_CAPABILITY_KIND_UNSPECIFIED" => {
+                Some(Self::Unspecified)
+            },
+            "EXECUTABLE_CAPABILITY_KIND_ALGORITHM_PROPOSAL" => {
+                Some(Self::AlgorithmProposal)
+            },
+            "EXECUTABLE_CAPABILITY_KIND_SOURCE" => Some(Self::Source),
+            "EXECUTABLE_CAPABILITY_KIND_MCP_TOOL" => Some(Self::McpTool),
+            "EXECUTABLE_CAPABILITY_KIND_RESOURCE_RESOLVER" => {
+                Some(Self::ResourceResolver)
+            },
             _ => None,
         }
     }

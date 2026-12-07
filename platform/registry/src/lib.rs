@@ -23,6 +23,7 @@ documented_modules! {
     pub mod gol_service;
     pub mod grpc;
     mod mcp_capability;
+    mod resource_capability;
     pub mod semantics;
     pub mod source_release;
     pub mod source_schema;

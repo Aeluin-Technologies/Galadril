@@ -8,6 +8,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::mcp_capability::McpToolBinding;
+use crate::resource_capability::ResourceResolverBinding;
 use crate::source_release::SourceRelease;
 
 const MAX_CATALOG_BYTES: usize = 256 * 1024;
@@ -39,6 +40,7 @@ struct Approval {
     capability_binding: Option<CapabilityBinding>,
     source_binding: Option<SourceRelease>,
     mcp_binding: Option<McpToolBinding>,
+    resource_resolver_binding: Option<ResourceResolverBinding>,
 }
 
 pub(crate) type ReleaseDigest = [u8; 32];
@@ -50,6 +52,26 @@ pub(crate) enum ExecutableBinding {
     Algorithm(CapabilityBinding),
     Source(SourceRelease),
     McpTool(McpToolBinding),
+    ResourceResolver(ResourceResolverBinding),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ReleaseKind {
+    Algorithm,
+    Source,
+    McpTool,
+    ResourceResolver,
+}
+
+impl ExecutableBinding {
+    pub(crate) fn kind(&self) -> ReleaseKind {
+        match self {
+            Self::Algorithm(_) => ReleaseKind::Algorithm,
+            Self::Source(_) => ReleaseKind::Source,
+            Self::McpTool(_) => ReleaseKind::McpTool,
+            Self::ResourceResolver(_) => ReleaseKind::ResourceResolver,
+        }
+    }
 }
 
 pub(crate) struct ApprovedRelease {
@@ -139,6 +161,14 @@ impl CapabilityBinding {
     }
 }
 
+pub(crate) fn valid_workload_alias(alias: &str) -> bool {
+    alias.len() <= 64 &&
+        alias.as_bytes().first().is_some_and(u8::is_ascii_lowercase) &&
+        alias.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+        })
+}
+
 pub(crate) fn valid_capability_id(id: &str) -> bool {
     id.len() <= 128 &&
         id.split('.').count() >= 2 &&
@@ -194,17 +224,22 @@ impl ExecutableCapabilityCatalog {
                 entry.capability_binding,
                 entry.source_binding,
                 entry.mcp_binding,
+                entry.resource_resolver_binding,
             ) {
-                (Some(algorithm), None, None) => {
+                (Some(algorithm), None, None, None) => {
                     algorithm.validate()?;
                     ExecutableBinding::Algorithm(algorithm)
                 },
-                (None, Some(source), None) => {
+                (None, Some(source), None, None) => {
                     ExecutableBinding::Source(source)
                 },
-                (None, None, Some(mcp)) => {
+                (None, None, Some(mcp), None) => {
                     mcp.validate()?;
                     ExecutableBinding::McpTool(mcp)
+                },
+                (None, None, None, Some(resource)) => {
+                    resource.validate()?;
+                    ExecutableBinding::ResourceResolver(resource)
                 },
                 _ => anyhow::bail!(
                     "One approved capability binding is required"

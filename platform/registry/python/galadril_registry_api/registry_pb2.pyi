@@ -15,12 +15,25 @@ class ExecutableCapabilityState(int, metaclass=_enum_type_wrapper.EnumTypeWrappe
     EXECUTABLE_CAPABILITY_STATE_ACTIVE: _ClassVar[ExecutableCapabilityState]
     EXECUTABLE_CAPABILITY_STATE_REVOKED: _ClassVar[ExecutableCapabilityState]
     EXECUTABLE_CAPABILITY_STATE_UNAPPROVED: _ClassVar[ExecutableCapabilityState]
+
+class ExecutableCapabilityKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    EXECUTABLE_CAPABILITY_KIND_UNSPECIFIED: _ClassVar[ExecutableCapabilityKind]
+    EXECUTABLE_CAPABILITY_KIND_ALGORITHM_PROPOSAL: _ClassVar[ExecutableCapabilityKind]
+    EXECUTABLE_CAPABILITY_KIND_SOURCE: _ClassVar[ExecutableCapabilityKind]
+    EXECUTABLE_CAPABILITY_KIND_MCP_TOOL: _ClassVar[ExecutableCapabilityKind]
+    EXECUTABLE_CAPABILITY_KIND_RESOURCE_RESOLVER: _ClassVar[ExecutableCapabilityKind]
 EXECUTABLE_CAPABILITY_STATE_UNSPECIFIED: ExecutableCapabilityState
 EXECUTABLE_CAPABILITY_STATE_UNMANAGED: ExecutableCapabilityState
 EXECUTABLE_CAPABILITY_STATE_INACTIVE: ExecutableCapabilityState
 EXECUTABLE_CAPABILITY_STATE_ACTIVE: ExecutableCapabilityState
 EXECUTABLE_CAPABILITY_STATE_REVOKED: ExecutableCapabilityState
 EXECUTABLE_CAPABILITY_STATE_UNAPPROVED: ExecutableCapabilityState
+EXECUTABLE_CAPABILITY_KIND_UNSPECIFIED: ExecutableCapabilityKind
+EXECUTABLE_CAPABILITY_KIND_ALGORITHM_PROPOSAL: ExecutableCapabilityKind
+EXECUTABLE_CAPABILITY_KIND_SOURCE: ExecutableCapabilityKind
+EXECUTABLE_CAPABILITY_KIND_MCP_TOOL: ExecutableCapabilityKind
+EXECUTABLE_CAPABILITY_KIND_RESOURCE_RESOLVER: ExecutableCapabilityKind
 
 class Tenant(_message.Message):
     __slots__ = ("tenant_id", "head_revision_id")
@@ -538,33 +551,49 @@ class McpToolContract(_message.Message):
     output_schema_json: bytes
     def __init__(self, name: _Optional[str] = ..., description: _Optional[str] = ..., input_schema_json: _Optional[bytes] = ..., output_schema_json: _Optional[bytes] = ...) -> None: ...
 
+class ResourceResolverBinding(_message.Message):
+    __slots__ = ("artifact_sha256", "workload_alias", "transfer_symbol", "projection_version")
+    ARTIFACT_SHA256_FIELD_NUMBER: _ClassVar[int]
+    WORKLOAD_ALIAS_FIELD_NUMBER: _ClassVar[int]
+    TRANSFER_SYMBOL_FIELD_NUMBER: _ClassVar[int]
+    PROJECTION_VERSION_FIELD_NUMBER: _ClassVar[int]
+    artifact_sha256: str
+    workload_alias: str
+    transfer_symbol: str
+    projection_version: int
+    def __init__(self, artifact_sha256: _Optional[str] = ..., workload_alias: _Optional[str] = ..., transfer_symbol: _Optional[str] = ..., projection_version: _Optional[int] = ...) -> None: ...
+
 class ExecutableCapabilityRelease(_message.Message):
-    __slots__ = ("capability_id", "capability_version", "algorithm_proposal", "source", "mcp_tool")
+    __slots__ = ("capability_id", "capability_version", "algorithm_proposal", "source", "mcp_tool", "resource_resolver")
     CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
     CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
     ALGORITHM_PROPOSAL_FIELD_NUMBER: _ClassVar[int]
     SOURCE_FIELD_NUMBER: _ClassVar[int]
     MCP_TOOL_FIELD_NUMBER: _ClassVar[int]
+    RESOURCE_RESOLVER_FIELD_NUMBER: _ClassVar[int]
     capability_id: str
     capability_version: str
     algorithm_proposal: AlgorithmProposalBinding
     source: SourceReleaseBinding
     mcp_tool: McpToolBinding
-    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., algorithm_proposal: _Optional[_Union[AlgorithmProposalBinding, _Mapping]] = ..., source: _Optional[_Union[SourceReleaseBinding, _Mapping]] = ..., mcp_tool: _Optional[_Union[McpToolBinding, _Mapping]] = ...) -> None: ...
+    resource_resolver: ResourceResolverBinding
+    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., algorithm_proposal: _Optional[_Union[AlgorithmProposalBinding, _Mapping]] = ..., source: _Optional[_Union[SourceReleaseBinding, _Mapping]] = ..., mcp_tool: _Optional[_Union[McpToolBinding, _Mapping]] = ..., resource_resolver: _Optional[_Union[ResourceResolverBinding, _Mapping]] = ...) -> None: ...
 
 class ExecutableCapabilityResolution(_message.Message):
-    __slots__ = ("capability_id", "capability_version", "state", "release", "activation_revision")
+    __slots__ = ("capability_id", "capability_version", "state", "release", "activation_revision", "kind")
     CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
     CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
     RELEASE_FIELD_NUMBER: _ClassVar[int]
     ACTIVATION_REVISION_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
     capability_id: str
     capability_version: str
     state: ExecutableCapabilityState
     release: ExecutableCapabilityRelease
     activation_revision: str
-    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., state: _Optional[_Union[ExecutableCapabilityState, str]] = ..., release: _Optional[_Union[ExecutableCapabilityRelease, _Mapping]] = ..., activation_revision: _Optional[str] = ...) -> None: ...
+    kind: ExecutableCapabilityKind
+    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., state: _Optional[_Union[ExecutableCapabilityState, str]] = ..., release: _Optional[_Union[ExecutableCapabilityRelease, _Mapping]] = ..., activation_revision: _Optional[str] = ..., kind: _Optional[_Union[ExecutableCapabilityKind, str]] = ...) -> None: ...
 
 class ListExecutableCapabilitiesRequest(_message.Message):
     __slots__ = ("tenant_id", "limit", "page_token")

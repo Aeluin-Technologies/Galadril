@@ -333,6 +333,14 @@ message McpToolContract {
   optional bytes output_schema_json = 4;
 }
 
+// A resource resolver proposes evidence aliases after live host authorization.
+message ResourceResolverBinding {
+  string artifact_sha256 = 1;
+  string workload_alias = 2;
+  string transfer_symbol = 3;
+  uint32 projection_version = 4;
+}
+
 message ExecutableCapabilityRelease {
   string capability_id = 1;
   string capability_version = 2;
@@ -340,7 +348,18 @@ message ExecutableCapabilityRelease {
     AlgorithmProposalBinding algorithm_proposal = 3;
     SourceReleaseBinding source = 4;
     McpToolBinding mcp_tool = 5;
+    ResourceResolverBinding resource_resolver = 6;
   }
+}
+
+// Discovery metadata for an exact operator-approved release. This kind
+// alone is neither a runtime binding nor an activation.
+enum ExecutableCapabilityKind {
+  EXECUTABLE_CAPABILITY_KIND_UNSPECIFIED = 0;
+  EXECUTABLE_CAPABILITY_KIND_ALGORITHM_PROPOSAL = 1;
+  EXECUTABLE_CAPABILITY_KIND_SOURCE = 2;
+  EXECUTABLE_CAPABILITY_KIND_MCP_TOOL = 3;
+  EXECUTABLE_CAPABILITY_KIND_RESOURCE_RESOLVER = 4;
 }
 
 message ExecutableCapabilityResolution {
@@ -351,6 +370,7 @@ message ExecutableCapabilityResolution {
   ExecutableCapabilityRelease release = 4;
   // Opaque CAS identity survives revocation. Absent before any transition.
   optional string activation_revision = 5;
+  ExecutableCapabilityKind kind = 6;
 }
 
 message ListExecutableCapabilitiesRequest {

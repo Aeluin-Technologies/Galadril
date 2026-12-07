@@ -11,7 +11,7 @@ use subtle::ConstantTimeEq;
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Response, Status};
 
-use crate::capabilities::ExecutableBinding;
+use crate::capabilities::{ExecutableBinding, ReleaseKind};
 use crate::capability_service::{
     ActivationConflict, CapabilityResolution, CapabilityState,
     SetCapabilityActivation,
@@ -944,6 +944,14 @@ fn capability_message(
             proto::ExecutableCapabilityState::Unapproved
         },
     };
+    use proto::ExecutableCapabilityKind as Kind;
+    let kind = match resolution.kind {
+        Some(ReleaseKind::Algorithm) => Kind::AlgorithmProposal,
+        Some(ReleaseKind::Source) => Kind::Source,
+        Some(ReleaseKind::McpTool) => Kind::McpTool,
+        Some(ReleaseKind::ResourceResolver) => Kind::ResourceResolver,
+        None => Kind::Unspecified,
+    };
     let release = resolution
         .binding
         .zip(resolution.version.as_ref())
@@ -1003,6 +1011,16 @@ fn capability_message(
                         tools,
                     })
                 },
+                ExecutableBinding::ResourceResolver(binding) => {
+                    Binding::ResourceResolver(proto::ResourceResolverBinding {
+                        artifact_sha256: binding.artifact_sha256.clone(),
+                        workload_alias: binding.workload_alias.clone(),
+                        transfer_symbol: binding.transfer_symbol.clone(),
+                        projection_version: u32::from(
+                            binding.projection_version,
+                        ),
+                    })
+                },
             };
             Ok::<_, Status>(proto::ExecutableCapabilityRelease {
                 capability_id: resolution.capability_id.clone(),
@@ -1015,6 +1033,7 @@ fn capability_message(
         capability_id: resolution.capability_id,
         capability_version: resolution.version,
         state: state.into(),
+        kind: kind.into(),
         release,
         activation_revision: resolution
             .revision

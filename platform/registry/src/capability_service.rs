@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use crate::capabilities::{
     ApprovedRelease, CapabilityBinding, ExecutableBinding,
-    ExecutableCapabilityCatalog, ReleaseDigest, valid_capability_id,
-    valid_capability_version,
+    ExecutableCapabilityCatalog, ReleaseDigest, ReleaseKind,
+    valid_capability_id, valid_capability_version,
 };
 use crate::domain::Registry;
 use crate::storage::{RevisionStore, valid_tenant};
@@ -63,6 +63,7 @@ pub(crate) enum CapabilityState {
 pub(crate) struct CapabilityResolution<'catalog> {
     pub(crate) capability_id: String,
     pub(crate) version: Option<String>,
+    pub(crate) kind: Option<ReleaseKind>,
     pub(crate) state: CapabilityState,
     pub(crate) binding: Option<&'catalog ExecutableBinding>,
     pub(crate) revision: Option<Uuid>,
@@ -134,6 +135,7 @@ impl ExecutableCapabilityCatalog {
             capability_id: id.to_owned(),
             version: version.map(str::to_owned),
             state,
+            kind: binding.map(|release| release.binding.kind()),
             binding: binding
                 .filter(|_| state == CapabilityState::Active)
                 .map(|release| &release.binding),

@@ -116,6 +116,7 @@ mod tests {
             capability_id: request.capability_id().to_owned(),
             capability_version: Some(request.capability_version().to_owned()),
             state: ExecutableCapabilityState::Active.into(),
+            kind: galadril_registry::proto::ExecutableCapabilityKind::AlgorithmProposal.into(),
             release: Some(ExecutableCapabilityRelease {
                 capability_id: request.capability_id().to_owned(),
                 capability_version: request.capability_version().to_owned(),
