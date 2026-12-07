@@ -35,6 +35,18 @@ impl Affinity {
         }
     }
 
+    /// Returns the tenant that owns each reservation with this affinity.
+    #[must_use]
+    pub const fn tenant(&self) -> &RuntimeName {
+        &self.tenant
+    }
+
+    /// Returns the immutable application binding.
+    #[must_use]
+    pub const fn binding(&self) -> &RuntimeName {
+        &self.binding
+    }
+
     /// Returns the configured worker profile.
     #[must_use]
     pub const fn profile(&self) -> &RuntimeName {
@@ -178,6 +190,35 @@ impl Supervisor {
         });
 
         Ok(worker)
+    }
+
+    /// Restores an unresolved generation from trusted durable ownership.
+    ///
+    /// Recovery retains all historical reservations even when the operator
+    /// has lowered the current capacity. Restored generations are never
+    /// eligible for execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this generation is already tracked.
+    pub fn restore_quarantined(
+        &mut self,
+        worker: WorkerId,
+        affinity: Affinity,
+        requirements: Requirements,
+    ) -> Result<(), LifecycleError> {
+        let Entry::Vacant(reservation) = self.reservations.entry(worker)
+        else {
+            return Err(LifecycleError::GenerationCollision);
+        };
+        reservation.insert(Reservation {
+            affinity,
+            requirements,
+            state: State::Quarantined,
+            sequence: 0,
+        });
+
+        Ok(())
     }
 
     fn check_budget(

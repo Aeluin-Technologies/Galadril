@@ -117,3 +117,38 @@ fn warm_workers_are_scoped_and_global_capacity_is_bounded()
     assert_eq!(supervisor.state(second_worker), None);
     Ok(())
 }
+
+#[test]
+fn restores_overcommitted_generations_without_making_them_warm()
+-> Result<(), Box<dyn Error>> {
+    let resources =
+        Requirements::try_from(ResourceVector::new(1_000, 1_024, 0, 0))?;
+    let affinity = affinity("tenant-a", "pipeline/revision-a")?;
+    let mut previous = supervisor()?;
+    let worker = previous.reserve(affinity.clone(), resources)?;
+    let limit = NonZeroUsize::try_from(1)?;
+    let mut restarted = Supervisor::new(
+        ResourceVector::default(),
+        ResourceVector::default(),
+        limit,
+    );
+
+    restarted.restore_quarantined(worker, affinity.clone(), resources)?;
+    assert_eq!(restarted.state(worker), Some(WorkerState::Quarantined));
+    assert_eq!(restarted.warm_worker(&affinity, resources), None);
+    assert_eq!(
+        restarted.reserve(affinity.clone(), resources),
+        Err(LifecycleError::WorkerLimit)
+    );
+    assert_eq!(
+        restarted.restore_quarantined(worker, affinity.clone(), resources),
+        Err(LifecycleError::GenerationCollision)
+    );
+
+    restarted.confirm_terminated(worker)?;
+    assert_eq!(
+        restarted.reserve(affinity, resources),
+        Err(LifecycleError::TenantBudget)
+    );
+    Ok(())
+}
