@@ -6,9 +6,50 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::ledger::{
-    CompletedResult, ExecutionCommand, LeaseDuration, LedgerError, ResultWire,
+    CompletedResult, ExecutionCommand, LeaseDuration, LedgerError,
+    NativePreparationCapability, ResultWire, VerifiedNativeInput,
 };
 use crate::publication::PublicationId;
+
+#[test]
+fn verified_native_input_requires_exact_delivery_without_effect_scope()
+-> Result<(), Box<dyn std::error::Error>> {
+    let publication =
+        PublicationId::new("tenant", "pipeline", "revision-00000000001")?;
+    let command = |correlation, step, attempt| {
+        ExecutionCommand::new(
+            publication.clone(),
+            Uuid::from_u128(1),
+            Uuid::from_u128(correlation),
+            step,
+            attempt,
+        )
+    };
+    let original = command(2, "native", 0)?;
+    let verified = VerifiedNativeInput::from_gateway(
+        &original,
+        "fresh-admission",
+        NativePreparationCapability::Forward,
+        [7; 32],
+    )?;
+    verified.check(&original)?;
+    assert_eq!(verified.input_digest(), &[7; 32]);
+    assert_eq!(verified.capability(), "forward");
+    for changed in [
+        command(3, "native", 0)?,
+        command(2, "other-step", 0)?,
+        command(2, "native", 1)?,
+        original
+            .with_sink_scope("fresh-admission", &serde_json::Map::new())?,
+    ] {
+        assert!(matches!(
+            verified.check(&changed),
+            Err(LedgerError::ScopeConflict)
+        ));
+    }
+
+    Ok(())
+}
 
 #[test]
 fn result_wire_binds_exact_bytes_without_transient_authority()

@@ -58,6 +58,21 @@ ALTER TABLE public.pipeline_executions
                 AND octet_length(prepared_result_wire) BETWEEN 1 AND 1048576
             )
         ),
+    ADD COLUMN IF NOT EXISTS prepared_native_capability TEXT
+        CHECK (prepared_native_capability IN ('forward', 'filter', 'metadata')),
+    ADD COLUMN IF NOT EXISTS prepared_native_input_sha256 BYTEA
+        CHECK (
+            (prepared_native_input_sha256 IS NULL AND prepared_native_capability IS NULL)
+            OR (
+                prepared_native_input_sha256 IS NOT NULL
+                AND octet_length(prepared_native_input_sha256) = 32
+                AND prepared_native_capability IS NOT NULL
+                AND prepared_result_wire IS NOT NULL
+                AND sink_admission_sha256 IS NULL
+                AND sink_payload_sha256 IS NULL
+                AND NOT sink_effect_committed
+            )
+        ),
     ADD COLUMN IF NOT EXISTS effect_marker_xid XID8,
     ADD COLUMN IF NOT EXISTS effect_result JSONB
         CHECK (

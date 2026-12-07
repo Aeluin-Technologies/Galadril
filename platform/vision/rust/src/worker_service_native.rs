@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use super::WorkerServiceError;
 use crate::admission::AdmittedCommand;
+use crate::ledger::NativePreparationCapability;
 use crate::publication::{
     Publication, PublicationId, RoutingStrategy, StepDecision, StepKind,
 };
@@ -106,6 +107,16 @@ impl NativeBinding {
         }
 
         Ok(())
+    }
+
+    pub(super) const fn preparation_capability(
+        &self,
+    ) -> NativePreparationCapability {
+        match self.operation {
+            Operation::Forward => NativePreparationCapability::Forward,
+            Operation::Filter(_) => NativePreparationCapability::Filter,
+            Operation::Metadata(_) => NativePreparationCapability::Metadata,
+        }
     }
 
     pub(super) async fn execute(

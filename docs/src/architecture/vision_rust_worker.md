@@ -70,9 +70,20 @@ publication. Restart ingress after updating the proof file. A missing proof
 skips the occurrence for that run. This mode requires an existing authorized
 issuer for the handoff. The scheduler has no authority to issue a delegation.
 
+An ingress can set `attest_native_inputs` for source-issued forwarding, filter
+and metadata routes. Provision a separate 32-byte issuer key at
+`/run/gol-handoff-secrets/issuer-key` in Gateway and ingress. Set
+`GOL_HANDOFF_AUTHORITY_KEY_PATH` in Gateway to that exact path. Neither the
+command worker nor a scientific child receives this key. Gateway authenticates
+the ingress and signs the versioned digest of the immutable recipient input.
+The digest covers the event and publication coordinates, payload and attributes.
+Transport headers, admission tokens and retry counters can change during delivery.
+
 The worker uses `VISION_DATABASE_URL` from its environment. Provision the
-execution-fence SQL migration with the existing schema provisioner. The
-database role must enforce execution-row security. Set `database_connections`,
+execution-fence SQL migration with the existing schema provisioner before
+starting an upgraded worker. The migration adds the nullable input-evidence
+columns for new attested results. The database role must enforce execution-row
+security. Set `database_connections`,
 `lease_seconds` and `renew_seconds`. Renewals take place at or before half
 the lease duration. `command_concurrency` sets the combined bound on queued
 and active commands, from 1 to 64. The default is 1. Partitions progress
@@ -98,6 +109,14 @@ rechecks the live actor and the exact durable bytes. A database effect
 committed before issuance of this checkpoint still needs the original
 admission and confirmed effects. If that authorization is lost, the marker
 fences repeat writes and release remains denied.
+
+For an attested native input, Gateway rechecks its signed digest before ledger
+access. The ledger binds a prepared result to that digest, the native capability
+and the original admission. A retry in that admission reuses the exact stored
+wire bytes. If Gateway loses the admission before the stage checkpoint is
+persisted, the input attestation alone cannot restore the GOL flow added by
+metadata observations and the `running` transfer. Vision keeps the candidate
+and denies this retry until the original flow can be authenticated durably.
 
 The `runtime` object declares `mode`, the absolute `program` path,
 `args`, an explicit `environment` map, `capacity`, `tenant_capacity`,

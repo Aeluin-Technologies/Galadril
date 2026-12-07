@@ -17,6 +17,7 @@ use vision_orchestration::wire::{Requirements, RuntimeName, WireError};
 use crate::admission::{
     AdmissionError, AdmittedCommand, PipelineCommand, admit_command,
 };
+use crate::command_input::CommandInputDigest;
 use crate::gol::{
     AdmittedGolCommand, CheckpointCommand, CommandAdmission, GolError,
     GolExecutionContract, GolHandoff, GolPublicationGate, GolPublishError,
@@ -26,7 +27,7 @@ use crate::ingress::DispatchError;
 use crate::ledger::{
     Claim, CompletedResult, ExecutionCommand, ExecutionDiagnostic,
     ExecutionLease, ExecutionLedger, FailureDisposition, LeaseDuration,
-    LedgerError, PersistedFailure, ResultWire,
+    LedgerError, PersistedFailure, ResultWire, VerifiedNativeInput,
 };
 use crate::publication::{
     Publication, PublicationCatalog, PublicationId, ResourceClass,
@@ -781,9 +782,20 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         } else {
             None
         };
-        self.gate
-            .authorize_lookup(&scope, checkpoint_command)
-            .await?;
+        let verified_input = if matches!(work, Work::Native(_)) {
+            self.gate
+                .authorize_native_lookup(
+                    &scope,
+                    checkpoint_command,
+                    CommandInputDigest::calculate(&command)?,
+                )
+                .await?
+        } else {
+            self.gate
+                .authorize_lookup(&scope, checkpoint_command)
+                .await?;
+            None
+        };
         let execution = ExecutionCommand::new(
             command.identity().clone(),
             command.event_id(),
@@ -845,6 +857,25 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             },
             Claim::Acquired(lease) => {
                 let delivery = Delivery { admitted, gol };
+                if let (Work::Native(binding), Some(verified)) =
+                    (&work, verified_input)
+                {
+                    let evidence = VerifiedNativeInput::from_verified_gateway(
+                        lease.command(),
+                        delivery.gol.admission(),
+                        binding.preparation_capability(),
+                        verified,
+                    )?;
+                    return self
+                        .execute_verified_native(
+                            &delivery,
+                            lease,
+                            binding,
+                            checkpoint_command,
+                            &evidence,
+                        )
+                        .await;
+                }
                 self.execute_claim(&delivery, lease, work, checkpoint_command)
                     .await
             },
@@ -882,10 +913,8 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         work: Work<'_>,
         command: CheckpointCommand<'_>,
     ) -> Result<DeliveryOutcome, WorkerServiceError> {
-        // A handoff proves the command ID and source scope. It carries no
-        // hash of the broker payload. A staged candidate can already have a
-        // signed checkpoint whose reply was lost, so even native work must
-        // keep the exact candidate and its issuing admission.
+        // A legacy handoff carries no digest of the broker payload. Keep
+        // its prepared wire bound to its original admission.
         if let Some(wire) = self
             .ledger
             .prepared_completion(&lease, delivery.gol.admission())
@@ -898,23 +927,7 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
                 .await;
         }
 
-        if let Err(error) = self.start_execution(delivery).await {
-            let code = if matches!(
-                error,
-                WorkerServiceError::Authorization(GolError::Denied)
-            ) {
-                ErrorCode::AccessDenied
-            } else {
-                ErrorCode::Unavailable
-            };
-            let diagnostic =
-                ExecutionDiagnostic::new(code, VisionPhase::RunningLineage);
-            if !lease.sink_effect_was_committed() {
-                self.ledger.defer(lease, diagnostic).await?;
-            }
-            return Err(error);
-        }
-
+        let lease = self.start_claim_execution(delivery, lease).await?;
         self.ledger.renew(&lease).await?;
         let started = Instant::now();
         let outcome = match work {
@@ -1005,6 +1018,59 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             .await
     }
 
+    async fn execute_verified_native(
+        &self,
+        delivery: &Delivery<'_>,
+        lease: ExecutionLease,
+        binding: &NativeBinding,
+        command: CheckpointCommand<'_>,
+        evidence: &VerifiedNativeInput,
+    ) -> Result<DeliveryOutcome, WorkerServiceError> {
+        let prepared = self
+            .ledger
+            .prepared_native_completion(&lease, evidence)
+            .await?;
+        let (lease, result, wire, successors) = if let Some(prepared) =
+            prepared
+        {
+            // The input proof binds the Kafka payload, not the flow added
+            // by the original running transfer or metadata observations.
+            if !prepared.same_admission() {
+                return Err(LedgerError::ScopeConflict.into());
+            }
+            let wire = prepared.into_wire();
+            let result =
+                ResultEvent::replay(&delivery.admitted, wire.decode()?)?;
+            let successors = result.successors(&delivery.admitted)?;
+            (lease, result, wire, successors)
+        } else {
+            let lease = self.start_claim_execution(delivery, lease).await?;
+            self.ledger.renew(&lease).await?;
+            let started = Instant::now();
+            let output = binding.execute(delivery.command().payload()).await?;
+            let result = ResultEvent::completed(
+                delivery.command(),
+                started.elapsed(),
+                output,
+            )?;
+            let successors = result.successors(&delivery.admitted)?;
+            let wire = ResultWire::new(result.body())?;
+            self.ledger
+                .stage_native_completion(&lease, &wire, evidence)
+                .await?;
+            (lease, result, wire, successors)
+        };
+        let checkpoint = self
+            .gate
+            .issue_checkpoint(&delivery.gol, command, wire.digest())
+            .await?;
+        self.ledger
+            .complete_native(lease, &wire, checkpoint.as_str(), evidence)
+            .await?;
+        self.publish_result(delivery, result, successors).await?;
+        Ok(DeliveryOutcome::Completed)
+    }
+
     async fn seal_result(
         &self,
         delivery: &Delivery<'_>,
@@ -1028,7 +1094,31 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         Ok(DeliveryOutcome::Completed)
     }
 
-    async fn start_execution(
+    async fn start_claim_execution(
+        &self,
+        delivery: &Delivery<'_>,
+        lease: ExecutionLease,
+    ) -> Result<ExecutionLease, WorkerServiceError> {
+        if let Err(error) = self.start_execution(delivery).await {
+            let code = if matches!(
+                error,
+                WorkerServiceError::Authorization(GolError::Denied)
+            ) {
+                ErrorCode::AccessDenied
+            } else {
+                ErrorCode::Unavailable
+            };
+            let diagnostic =
+                ExecutionDiagnostic::new(code, VisionPhase::RunningLineage);
+            if !lease.sink_effect_was_committed() {
+                self.ledger.defer(lease, diagnostic).await?;
+            }
+            return Err(error);
+        }
+        Ok(lease)
+    }
+
+    async fn authorize_execution(
         &self,
         delivery: &Delivery<'_>,
     ) -> Result<(), WorkerServiceError> {
@@ -1038,6 +1128,14 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         self.gate
             .authorize_execution(&delivery.gol, &contract)
             .await?;
+        Ok(())
+    }
+
+    async fn start_execution(
+        &self,
+        delivery: &Delivery<'_>,
+    ) -> Result<(), WorkerServiceError> {
+        self.authorize_execution(delivery).await?;
         self.release(
             delivery,
             lineage_event(

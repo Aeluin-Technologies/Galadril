@@ -8,6 +8,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::command_input::CommandInputDigest;
+
 #[path = "gol_contract.rs"]
 mod contract;
 pub use contract::GolExecutionContract;
@@ -19,8 +21,8 @@ pub use gateway::GatewayGolClient;
 
 #[path = "gol_checkpoint.rs"]
 mod checkpoint;
-pub(crate) use checkpoint::CheckpointCommand;
 use checkpoint::GolCheckpoint;
+pub(crate) use checkpoint::{CheckpointCommand, VerifiedInputDigest};
 
 #[cfg(test)]
 #[path = "gol_tests.rs"]
@@ -147,6 +149,7 @@ impl AdmittedGolCommand {
 pub struct GolHandoff<'a> {
     recipient: &'a GolTransferScope,
     command_id: Uuid,
+    input_digest: Option<CommandInputDigest>,
 }
 
 impl<'a> GolHandoff<'a> {
@@ -156,7 +159,16 @@ impl<'a> GolHandoff<'a> {
         Self {
             recipient,
             command_id,
+            input_digest: None,
         }
+    }
+
+    pub(crate) fn with_input_digest(
+        mut self,
+        input: CommandInputDigest,
+    ) -> Self {
+        self.input_digest = Some(input);
+        self
     }
 
     fn bind(
@@ -177,6 +189,7 @@ impl<'a> GolHandoff<'a> {
         Ok(HandoffBody {
             block_id: &recipient.block_id,
             command_id: self.command_id,
+            input_digest: self.input_digest,
         })
     }
 }
@@ -237,12 +250,27 @@ impl GolPublicationGate {
         authorize_admission(&self.gateway, scope, admission).await
     }
 
+    pub(crate) fn has_handoff_issuer(&self) -> bool {
+        self.gateway.has_handoff_issuer()
+    }
+
     pub(crate) async fn authorize_lookup(
         &self,
         scope: &GolTransferScope,
         command: CheckpointCommand<'_>,
     ) -> Result<(), GolError> {
-        checkpoint::lookup(&self.gateway, scope, command).await
+        checkpoint::lookup(&self.gateway, scope, command, None)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn authorize_native_lookup(
+        &self,
+        scope: &GolTransferScope,
+        command: CheckpointCommand<'_>,
+        input: CommandInputDigest,
+    ) -> Result<Option<VerifiedInputDigest>, GolError> {
+        checkpoint::lookup(&self.gateway, scope, command, Some(input)).await
     }
 
     pub(crate) async fn issue_checkpoint(
@@ -464,6 +492,8 @@ struct Calculation<'a> {
 struct HandoffBody<'a> {
     block_id: &'a str,
     command_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_digest: Option<CommandInputDigest>,
 }
 
 #[derive(Serialize)]
@@ -511,6 +541,7 @@ enum Rpc {
     CheckpointIssue,
     CheckpointRestore,
     Begin,
+    BeginAttested,
     Finish,
 }
 
@@ -522,7 +553,9 @@ impl Rpc {
             Self::CheckpointLookup |
             Self::CheckpointIssue |
             Self::CheckpointRestore => "/internal/gol/runtime",
-            Self::Begin | Self::Finish => "/internal/gol/effect",
+            Self::Begin | Self::BeginAttested | Self::Finish => {
+                "/internal/gol/effect"
+            },
         }
     }
 
@@ -533,7 +566,7 @@ impl Rpc {
             Self::CheckpointLookup |
             Self::CheckpointIssue |
             Self::CheckpointRestore => 72 * 1024,
-            Self::Begin | Self::Finish => 160 * 1024,
+            Self::Begin | Self::BeginAttested | Self::Finish => 160 * 1024,
         }
     }
 }
@@ -668,6 +701,14 @@ where
         .transpose()
         .map_err(GolPublishError::Authorization)?;
     let requires_receipt = bound_handoff.is_some();
+    let begin = if bound_handoff
+        .as_ref()
+        .is_some_and(|handoff| handoff.input_digest.is_some())
+    {
+        Rpc::BeginAttested
+    } else {
+        Rpc::Begin
+    };
     let lease = open(
         gateway,
         &command.scope,
@@ -684,7 +725,7 @@ where
     };
     let mut decision: PermitResponse = gateway
         .post(
-            Rpc::Begin,
+            begin,
             &Begin {
                 calculation: &calculation,
                 effects: [Effect {

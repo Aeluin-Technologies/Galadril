@@ -613,10 +613,14 @@ async fn run_ingress(settings: IngressConfig) -> RunResult {
         schemas,
         settings.schema_capacity,
     )?;
-    let gate = GolPublicationGate::new(GatewayGolClient::new(
+    let mut gateway = GatewayGolClient::new(
         &settings.gateway_origin,
         settings.gateway_key_file,
-    )?);
+    )?;
+    if settings.attest_native_inputs {
+        gateway = gateway.with_ingress_handoff_issuer()?;
+    }
+    let gate = GolPublicationGate::new(gateway);
     let publisher = KafkaPublisher::connect(&settings.brokers)?;
     let mut publications =
         registry.snapshot(settings.tenants.as_deref()).await?;

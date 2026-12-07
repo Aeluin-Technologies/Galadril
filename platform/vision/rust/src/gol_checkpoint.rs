@@ -8,6 +8,8 @@ use super::{
     Admission, AdmittedGolCommand, GolError, GolTransferScope,
     MAX_LINEAGE_BYTES, Resource, Rpc, Transport, open, valid_bounded_text,
 };
+use crate::command_input::CommandInputDigest;
+use crate::publication::PublicationId;
 
 const MAX_CHECKPOINT_BYTES: usize = 64 * 1024;
 
@@ -33,6 +35,46 @@ impl<'a> CheckpointCommand<'a> {
             lineage,
         })
     }
+}
+
+pub(crate) struct VerifiedInputDigest {
+    digest: CommandInputDigest,
+    scope: [u8; 32],
+}
+
+impl VerifiedInputDigest {
+    pub(crate) fn for_command(
+        self,
+        publication: &PublicationId,
+        step: &str,
+        command_id: Uuid,
+    ) -> Option<[u8; 32]> {
+        let scope = verified_input_scope(
+            publication.tenant_id(),
+            publication.pipeline_id(),
+            publication.revision_id(),
+            step,
+            command_id,
+        );
+        (scope == self.scope).then(|| self.digest.bytes())
+    }
+}
+
+fn verified_input_scope(
+    tenant: &str,
+    pipeline: &str,
+    revision: &str,
+    step: &str,
+    command_id: Uuid,
+) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    // These validated identifiers cannot contain NUL.
+    for component in [tenant, pipeline, revision, step] {
+        hash.update(component.as_bytes());
+        hash.update([0]);
+    }
+    hash.update(command_id.as_bytes());
+    hash.finalize().into()
 }
 
 pub(crate) struct GolCheckpoint(String);
@@ -66,6 +108,8 @@ struct LookupBody<'a> {
     #[serde(flatten)]
     command: CommandBody<'a>,
     lineage: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_digest: Option<CommandInputDigest>,
 }
 
 #[derive(Serialize)]
@@ -93,8 +137,11 @@ struct RestoreBody<'a> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct LookupResponse {
     allowed: bool,
+    #[serde(default)]
+    input_verified: bool,
 }
 
 #[derive(Deserialize)]
@@ -106,7 +153,8 @@ pub(super) async fn lookup(
     gateway: &impl Transport,
     scope: &GolTransferScope,
     command: CheckpointCommand<'_>,
-) -> Result<(), GolError> {
+    input_digest: Option<CommandInputDigest>,
+) -> Result<Option<VerifiedInputDigest>, GolError> {
     let result: LookupResponse = gateway
         .post(
             Rpc::CheckpointLookup,
@@ -117,14 +165,27 @@ pub(super) async fn lookup(
                     command_id: command.command_id,
                 },
                 lineage: command.lineage,
+                input_digest,
             },
         )
         .await?;
-    if !result.allowed {
+    if !result.allowed || (result.input_verified && input_digest.is_none()) {
         return Err(GolError::Denied);
     }
 
-    Ok(())
+    Ok(input_digest
+        .filter(|_| result.input_verified)
+        .map(|digest| {
+            let resource = &scope.resource;
+            let scope = verified_input_scope(
+                &resource.tenant_id,
+                &resource.pipeline_id,
+                &resource.pipeline_revision_id,
+                &resource.block_id,
+                command.command_id,
+            );
+            VerifiedInputDigest { digest, scope }
+        }))
 }
 
 pub(super) async fn issue(

@@ -28,6 +28,7 @@ use uuid::Uuid;
 use crate::admission::{
     AdmissionError, PipelineCommand, admit_source, parse_publication_headers,
 };
+use crate::command_input::CommandInputDigest;
 use crate::gol::{
     CommandAdmission, GolError, GolHandoff, GolPublicationGate,
     GolPublishError, GolTransferScope,
@@ -36,7 +37,8 @@ use crate::ingress::{DispatchError, entry_commands};
 use crate::ingress_observation::{NormalizationError, normalize_intake};
 use crate::kafka::{BrokerError, BrokerTarget, KafkaPublisher, trace_context};
 use crate::publication::{
-    Publication, PublicationCatalog, PublicationId, ResourceClass, StepKind,
+    Publication, PublicationCatalog, PublicationId, ResourceClass,
+    RoutingStrategy, StepKind,
 };
 
 const MAX_RECORD_BYTES: usize = 1_048_576;
@@ -531,7 +533,16 @@ async fn publish_entry(
     let admitted = gate
         .authorize_before_claim(scope()?, CommandAdmission::Admission(token))
         .await?;
-    let handoff = GolHandoff::new(&recipient, command.event_id());
+    let mut handoff = GolHandoff::new(&recipient, command.event_id());
+    if gate.has_handoff_issuer() &&
+        route.capability_id().is_none() &&
+        (matches!(route.kind(), StepKind::Forward | StepKind::Filter) ||
+            (route.kind() == StepKind::Route &&
+                route.routing() == Some(RoutingStrategy::Metadata)))
+    {
+        handoff = handoff
+            .with_input_digest(CommandInputDigest::calculate(&command)?);
+    }
     let command_id = command.event_id();
     let correlation_id = command.correlation_id();
     let destination = BrokerTarget::Command(command.resource_class());

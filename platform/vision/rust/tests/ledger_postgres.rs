@@ -187,9 +187,50 @@ async fn expired_owner_cannot_write_after_same_attempt_reclaim()
     verify_numeric_wire_recovery(&admin, &restarted).await?;
     verify_completed_lookup(&restarted).await?;
     verify_prepared_completion(&admin, &restarted).await?;
+    verify_native_preparation_is_isolated(&admin, &restarted).await?;
     verify_identity_startup_contract(&migration, &restarted).await?;
     verify_identity_crash_recovery(&admin, &restarted).await?;
     verify_committed_causal_failure(&admin, &restarted).await?;
+    Ok(())
+}
+
+async fn verify_native_preparation_is_isolated(
+    admin: &PgPool,
+    ledger: &PostgresExecutionLedger,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let command = command_for("native-preparation", 0)?;
+    let Claim::Acquired(lease) = ledger.claim(&command).await? else {
+        return Err("preparation fixture needs an active lease".into());
+    };
+    let wire = ResultWire::new(&result(&command))?;
+    sqlx::query(
+        "UPDATE public.pipeline_executions
+         SET prepared_result_wire = $3, prepared_admission_sha256 = $4,
+             prepared_native_input_sha256 = $5, prepared_native_capability = 'forward'
+         WHERE tenant_id = $1 AND idempotency_key = $2",
+    )
+    .bind(command.publication().tenant_id())
+    .bind(command.idempotency_key())
+    .bind(wire.as_str())
+    .bind([0_u8; 32].as_slice())
+    .bind([7_u8; 32].as_slice())
+    .execute(admin)
+    .await?;
+
+    let conflict = sqlx::query(
+        "UPDATE public.pipeline_executions SET sink_effect_committed = TRUE
+         WHERE tenant_id = $1 AND idempotency_key = $2",
+    )
+    .bind(command.publication().tenant_id())
+    .bind(command.idempotency_key())
+    .execute(admin)
+    .await;
+    assert!(conflict.is_err());
+    assert!(ledger.lookup_completed(&command).await?.is_none());
+    assert!(matches!(
+        ledger.complete(lease, &wire, CHECKPOINT).await,
+        Err(LedgerError::ScopeConflict)
+    ));
     Ok(())
 }
 

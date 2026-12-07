@@ -10,6 +10,7 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::gol::GatewayGolClient;
+use crate::ledger::{PreparedNativeResult, VerifiedNativeInput};
 use crate::worker_service::tests::{
     command, observation, published_catalogue,
 };
@@ -26,9 +27,11 @@ type TestError = Box<dyn Error + Send + Sync>;
 #[derive(Default)]
 struct State {
     permit: bool,
+    execution_opens: usize,
     completed: Option<(String, String)>,
     issued: Option<[u8; 32]>,
     prepared: Option<(String, String)>,
+    native_input: Option<Vec<u8>>,
     token: Option<Uuid>,
     sink_effect_committed: bool,
     effect_result: Option<Map<String, Value>>,
@@ -47,6 +50,7 @@ struct Fixture {
     reject_scheduled: AtomicBool,
     lose_issue: AtomicBool,
     gateway_restarted: AtomicBool,
+    attested_input: Mutex<Option<Value>>,
     identity_busy: AtomicBool,
     hold_queued_execution: AtomicBool,
     runtime_queued: AtomicBool,
@@ -69,6 +73,17 @@ impl Fixture {
                 );
                 assert!(request.get("admission").is_none());
                 state.calls.push("authorize_lookup");
+                if let Some(expected) = &*self
+                    .attested_input
+                    .lock()
+                    .map_err(|_| LedgerError::Storage)?
+                {
+                    let verified =
+                        request.get("inputDigest") == Some(expected);
+                    return Ok(
+                        json!({"allowed": verified, "inputVerified": verified}),
+                    );
+                }
                 return Ok(
                     json!({"allowed": !self.reject_lookup.load(Ordering::Relaxed)}),
                 );
@@ -76,7 +91,14 @@ impl Fixture {
             Some("issue") => {
                 assert_eq!(
                     request.get("admission"),
-                    Some(&json!(TEST_ADMISSION))
+                    Some(&json!(if self
+                        .gateway_restarted
+                        .load(Ordering::Relaxed)
+                    {
+                        RESTARTED_ADMISSION
+                    } else {
+                        TEST_ADMISSION
+                    }))
                 );
                 assert_eq!(request.get("contextId"), Some(&json!("context")));
                 assert_eq!(
@@ -166,6 +188,15 @@ impl Fixture {
             return Ok(json!({"allowed":true}));
         }
 
+        if request.get("metadataTarget").is_none_or(Value::is_null) {
+            state.execution_opens += 1;
+            if state.native_input.is_some() &&
+                state.issued.is_some() &&
+                !self.gateway_restarted.load(Ordering::Relaxed)
+            {
+                return Ok(json!({}));
+            }
+        }
         state.calls.push("open");
         Ok(json!({
             "contextId": "context", "generationId": "generation", "tenantId": "tenant",
@@ -242,10 +273,66 @@ impl ExecutionLedger for &Fixture {
         let Some((stored, wire)) = &state.prepared else {
             return Ok(None);
         };
-        if stored != admission {
+        if stored != admission || state.native_input.is_some() {
             return Err(LedgerError::ScopeConflict);
         }
         Ok(Some(ResultWire::from_stored(wire.clone())?))
+    }
+
+    async fn stage_native_completion(
+        &self,
+        lease: &ExecutionLease,
+        wire: &ResultWire,
+        evidence: &VerifiedNativeInput,
+    ) -> Result<(), LedgerError> {
+        evidence.check(lease.command())?;
+        let mut state = self.state()?;
+        assert_eq!(state.token, Some(lease.dispatch_token()));
+        assert!(state.prepared.is_none());
+        assert_eq!(evidence.capability(), "forward");
+        state.prepared =
+            Some((TEST_ADMISSION.to_owned(), wire.as_str().to_owned()));
+        state.native_input = Some(evidence.input_digest().to_vec());
+        Ok(())
+    }
+
+    async fn prepared_native_completion(
+        &self,
+        lease: &ExecutionLease,
+        evidence: &VerifiedNativeInput,
+    ) -> Result<Option<PreparedNativeResult>, LedgerError> {
+        use sha2::{Digest, Sha256};
+
+        evidence.check(lease.command())?;
+        let state = self.state()?;
+        assert_eq!(state.token, Some(lease.dispatch_token()));
+        let Some((admission, raw)) = &state.prepared else {
+            return Ok(None);
+        };
+        if state.native_input.as_deref() != Some(evidence.input_digest()) {
+            return Err(LedgerError::ScopeConflict);
+        }
+        let same_admission = Sha256::digest(admission.as_bytes()).as_slice() ==
+            evidence.admission_digest();
+        Ok(Some(PreparedNativeResult::new(
+            ResultWire::from_stored(raw.clone())?,
+            same_admission,
+        )))
+    }
+
+    async fn complete_native(
+        &self,
+        lease: ExecutionLease,
+        wire: &ResultWire,
+        checkpoint: &str,
+        evidence: &VerifiedNativeInput,
+    ) -> Result<(), LedgerError> {
+        let prepared = self
+            .prepared_native_completion(&lease, evidence)
+            .await?
+            .ok_or(LedgerError::ScopeConflict)?;
+        assert_eq!(wire.as_str(), prepared.wire().as_str());
+        self.complete(lease, wire, checkpoint).await
     }
 
     async fn claim(
@@ -648,56 +735,203 @@ async fn lost_checkpoint_reply_resumes_exact_candidate_before_release()
     .await
 }
 
+fn native_forward_fixture()
+-> Result<(PublicationCatalog, NativeBinding, Value), TestError> {
+    let source =
+        command().map_err(|error| io::Error::other(error.to_string()))?;
+    let definition = json!({
+        "sources":[{"id":"mail","topic":"raw","schema_path":"record.avsc"}],
+        "pipeline":[{"step":"forward","type":"forward","input_from":["mail"],
+            "params":{"gol_transfer_symbol_key":"mail::Document"}}]
+    });
+    let publication = Publication::from_runtime_definition(
+        source.identity().clone(),
+        &serde_json::to_vec(&definition)?,
+    )?;
+    let binding = NativeBinding::compile(&publication, "forward")?;
+    let catalogue = PublicationCatalog::new([publication])?;
+    let mut wire = serde_json::to_value(source)?;
+    let envelope =
+        wire.as_object_mut().ok_or("command envelope is missing")?;
+    envelope.insert("step".to_owned(), json!("forward"));
+    envelope.insert("step_type".to_owned(), json!("forward"));
+    envelope.insert("resource_class".to_owned(), json!("cpu"));
+    Ok((catalogue, binding, wire))
+}
+
 #[tokio::test]
 async fn restarted_gateway_cannot_replace_a_prepared_native_result()
 -> Result<(), TestError> {
     let fixture = Fixture::default();
     fixture.lose_issue.store(true, Ordering::Relaxed);
     with_test_gateway(&fixture, |gate| async {
-        let source = command().map_err(|error| io::Error::other(error.to_string()))?;
-        let definition = json!({
-            "sources":[{"id":"mail","topic":"raw","schema_path":"record.avsc"}],
-            "pipeline":[{"step":"forward","type":"forward","input_from":["mail"],
-                "params":{"gol_transfer_symbol_key":"mail::Document"}}]
-        });
-        let publication = Publication::from_runtime_definition(
-            source.identity().clone(), &serde_json::to_vec(&definition)?,
-        )?;
-        let binding = NativeBinding::compile(&publication, "forward")?;
-        let catalogue = PublicationCatalog::new([publication])?;
-        let mut wire = serde_json::to_value(source)?;
-        let envelope = wire.as_object_mut().ok_or("command envelope is missing")?;
-        envelope.insert("step".to_owned(), json!("forward"));
-        envelope.insert("step_type".to_owned(), json!("forward"));
-        envelope.insert("resource_class".to_owned(), json!("cpu"));
+        let (catalogue, binding, mut wire) = native_forward_fixture()?;
         let original = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
 
-        let service = WorkerService::new(&fixture, &fixture, &fixture, gate,
+        let service = WorkerService::new(
+            &fixture,
+            &fixture,
+            &fixture,
+            gate,
             LeaseDuration::new(Duration::from_secs(30))?,
-            Duration::from_secs(5))?;
-        let first = service.handle(&catalogue, ResourceClass::Cpu, original, &binding).await;
-        assert!(matches!(first, Err(WorkerServiceError::Authorization(GolError::Unavailable))));
-        let prepared = fixture.state()?.prepared.clone().ok_or("candidate was not staged")?;
+            Duration::from_secs(5),
+        )?;
+        let first = service
+            .handle(&catalogue, ResourceClass::Cpu, original, &binding)
+            .await;
+        assert!(matches!(
+            first,
+            Err(WorkerServiceError::Authorization(GolError::Unavailable))
+        ));
+        let prepared = fixture
+            .state()?
+            .prepared
+            .clone()
+            .ok_or("candidate was not staged")?;
         fixture.gateway_restarted.store(true, Ordering::Relaxed);
 
         let unchanged = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
-        let payload = wire.get_mut("payload").and_then(Value::as_object_mut).ok_or("payload required")?;
+        let payload = wire
+            .get_mut("payload")
+            .and_then(Value::as_object_mut)
+            .ok_or("payload required")?;
         payload.insert("data".to_owned(), json!(["different input"]));
         let changed = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
         assert_eq!(changed.event_id(), unchanged.event_id());
         assert_eq!(changed.lineage(), unchanged.lineage());
 
         for command in [unchanged, changed] {
-            let restarted = service.handle(&catalogue, ResourceClass::Cpu, command, &binding).await;
-            assert!(matches!(restarted, Err(WorkerServiceError::Ledger(LedgerError::ScopeConflict))));
+            let restarted = service
+                .handle(&catalogue, ResourceClass::Cpu, command, &binding)
+                .await;
+            assert!(matches!(
+                restarted,
+                Err(WorkerServiceError::Ledger(LedgerError::ScopeConflict))
+            ));
         }
         let state = fixture.state()?;
         assert_eq!(state.prepared.as_ref(), Some(&prepared));
         assert!(state.completed.is_none());
-        assert_eq!(state.calls.iter().filter(|&&call| call == "issue").count(), 1);
+        assert_eq!(
+            state.calls.iter().filter(|&&call| call == "issue").count(),
+            1
+        );
         assert_eq!(state.published, [WorkerDestination::Lineage]);
         Ok(())
-    }).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn authenticated_native_retry_reuses_exact_prepared_wire()
+-> Result<(), TestError> {
+    for rotated in [false, true] {
+        let fixture = Fixture::default();
+        fixture.lose_issue.store(true, Ordering::Relaxed);
+        with_test_gateway(&fixture, |gate| async {
+            let (catalogue, binding, mut wire) = native_forward_fixture()?;
+            let first = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+            let unchanged =
+                PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+            let input =
+                crate::command_input::CommandInputDigest::calculate(&first)?;
+            *fixture
+                .attested_input
+                .lock()
+                .map_err(|_| LedgerError::Storage)? =
+                Some(serde_json::to_value(input)?);
+            let service = WorkerService::new(
+                &fixture,
+                &fixture,
+                &fixture,
+                gate,
+                LeaseDuration::new(Duration::from_secs(30))?,
+                Duration::from_secs(5),
+            )?;
+            let initial = service
+                .handle(&catalogue, ResourceClass::Cpu, first, &binding)
+                .await;
+            assert!(matches!(
+                initial,
+                Err(WorkerServiceError::Authorization(GolError::Unavailable))
+            ));
+            fixture.gateway_restarted.store(rotated, Ordering::Relaxed);
+
+            let payload = wire
+                .get_mut("payload")
+                .and_then(Value::as_object_mut)
+                .ok_or("payload required")?;
+            payload.insert("data".to_owned(), json!(["different input"]));
+            let changed =
+                PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+            let lookups_before = fixture
+                .state()?
+                .calls
+                .iter()
+                .filter(|&&call| call == "lookup_completed")
+                .count();
+            let denied = service
+                .handle(&catalogue, ResourceClass::Cpu, changed, &binding)
+                .await;
+            assert!(matches!(
+                denied,
+                Err(WorkerServiceError::Authorization(GolError::Denied))
+            ));
+            assert_eq!(
+                fixture
+                    .state()?
+                    .calls
+                    .iter()
+                    .filter(|&&call| call == "lookup_completed")
+                    .count(),
+                lookups_before
+            );
+
+            let original_wire = fixture
+                .state()?
+                .prepared
+                .as_ref()
+                .map(|(_, candidate)| candidate.clone())
+                .ok_or("candidate was not staged")?;
+            let resumed = service
+                .handle(&catalogue, ResourceClass::Cpu, unchanged, &binding)
+                .await;
+            let state = fixture.state()?;
+            assert_eq!(
+                state.prepared.as_ref().map(|(_, raw)| raw),
+                Some(&original_wire)
+            );
+            if rotated {
+                assert!(matches!(
+                    resumed,
+                    Err(WorkerServiceError::Ledger(
+                        LedgerError::ScopeConflict
+                    ))
+                ));
+                assert!(state.completed.is_none());
+                assert_eq!(state.published, [WorkerDestination::Lineage]);
+            } else {
+                assert_eq!(resumed?, DeliveryOutcome::Completed);
+                assert_eq!(
+                    state.completed.as_ref().map(|(raw, _)| raw),
+                    Some(&original_wire)
+                );
+                assert_eq!(
+                    state.published,
+                    [
+                        WorkerDestination::Lineage,
+                        WorkerDestination::Results,
+                        WorkerDestination::Lineage
+                    ]
+                );
+            }
+            assert_eq!(state.execution_opens, 1);
+            assert!(!state.permit);
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]

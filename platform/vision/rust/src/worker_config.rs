@@ -95,6 +95,8 @@ pub(crate) struct IngressConfig {
     pub(crate) schema_capacity: NonZeroU64,
     pub(crate) tenants: Option<Vec<String>>,
     pub(crate) causal_schedule: Option<Box<CausalScheduleConfig>>,
+    #[serde(default)]
+    pub(crate) attest_native_inputs: bool,
 }
 
 #[derive(Deserialize)]

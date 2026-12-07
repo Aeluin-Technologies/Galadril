@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::gol::VerifiedInputDigest;
 use crate::publication::{PublicationId, valid_event_string};
 
 // Keep durable result frames within the Kafka publisher's message limit.
@@ -324,6 +325,142 @@ impl ExecutionLease {
     }
 }
 
+/// Published effect-free native computation eligible for prepared recovery.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum NativePreparationCapability {
+    /// Forward the admitted input.
+    Forward,
+    /// Evaluate a published filter.
+    Filter,
+    /// Match a published metadata route.
+    Metadata,
+}
+
+impl NativePreparationCapability {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Forward => "forward",
+            Self::Filter => "filter",
+            Self::Metadata => "metadata",
+        }
+    }
+}
+
+/// Authenticated input evidence for one exact effect-free native delivery.
+///
+/// The authorizing Gateway response must verify the digest on the signed
+/// handoff before the controller may construct this evidence.
+pub struct VerifiedNativeInput {
+    command_scope: [u8; 32],
+    input_digest: [u8; 32],
+    admission_digest: [u8; 32],
+    capability: NativePreparationCapability,
+}
+
+impl VerifiedNativeInput {
+    pub(crate) fn from_verified_gateway(
+        command: &ExecutionCommand,
+        admission: &str,
+        capability: NativePreparationCapability,
+        verified: VerifiedInputDigest,
+    ) -> Result<Self, LedgerError> {
+        let digest = verified
+            .for_command(
+                command.publication(),
+                command.step(),
+                command.command_id(),
+            )
+            .ok_or(LedgerError::ScopeConflict)?;
+        Self::from_digest(command, admission, capability, digest)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_gateway(
+        command: &ExecutionCommand,
+        admission: &str,
+        capability: NativePreparationCapability,
+        digest: [u8; 32],
+    ) -> Result<Self, LedgerError> {
+        Self::from_digest(command, admission, capability, digest)
+    }
+
+    fn from_digest(
+        command: &ExecutionCommand,
+        admission: &str,
+        capability: NativePreparationCapability,
+        digest: [u8; 32],
+    ) -> Result<Self, LedgerError> {
+        Ok(Self {
+            command_scope: native_scope(command),
+            input_digest: digest,
+            admission_digest: admission_fingerprint(admission)?,
+            capability,
+        })
+    }
+
+    pub(crate) fn check(
+        &self,
+        command: &ExecutionCommand,
+    ) -> Result<(), LedgerError> {
+        if command.sink_scope.is_some() ||
+            self.command_scope != native_scope(command)
+        {
+            return Err(LedgerError::ScopeConflict);
+        }
+        Ok(())
+    }
+
+    pub(crate) const fn input_digest(&self) -> &[u8] {
+        self.input_digest.as_slice()
+    }
+
+    pub(crate) const fn admission_digest(&self) -> &[u8] {
+        self.admission_digest.as_slice()
+    }
+
+    pub(crate) const fn capability(&self) -> &'static str {
+        self.capability.as_str()
+    }
+}
+
+fn native_scope(command: &ExecutionCommand) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(command.idempotency_key().as_bytes());
+    digest.update(command.correlation_id().as_bytes());
+    digest.update(command.attempt().to_be_bytes());
+    digest.finalize().into()
+}
+
+/// Exact staged result and its relationship to the current Gateway admission.
+pub struct PreparedNativeResult {
+    wire: ResultWire,
+    same_admission: bool,
+}
+
+impl PreparedNativeResult {
+    pub(crate) const fn new(wire: ResultWire, same_admission: bool) -> Self {
+        Self {
+            wire,
+            same_admission,
+        }
+    }
+
+    /// Borrows the exact staged bytes.
+    pub const fn wire(&self) -> &ResultWire {
+        &self.wire
+    }
+
+    /// Reports whether the active admission prepared the staged result.
+    pub const fn same_admission(&self) -> bool {
+        self.same_admission
+    }
+
+    /// Takes ownership of the exact staged bytes.
+    pub fn into_wire(self) -> ResultWire {
+        self.wire
+    }
+}
+
 /// Exact serialized bytes whose digest is bound by Gateway's replay
 /// checkpoint.
 pub struct ResultWire(String);
@@ -598,6 +735,54 @@ pub trait ExecutionLedger: Send + Sync {
         lease: &ExecutionLease,
         admission: &str,
     ) -> impl Future<Output = Result<Option<ResultWire>, LedgerError>> + Send;
+
+    /// Stages a candidate under verified input for effect-free native work.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a stale lease, effect-bearing work, or an incompatible stage.
+    fn stage_native_completion(
+        &self,
+        _lease: &ExecutionLease,
+        _result: &ResultWire,
+        _evidence: &VerifiedNativeInput,
+    ) -> impl Future<Output = Result<(), LedgerError>> + Send {
+        async { Err(LedgerError::InvalidState) }
+    }
+
+    /// Reads an exact staged candidate under the original admission.
+    ///
+    /// An input digest does not replace the calculation's accumulated GOL
+    /// disclosure state.
+    ///
+    /// # Errors
+    ///
+    /// Fails for mismatched evidence, an unbound candidate, or an inactive
+    /// lease.
+    fn prepared_native_completion(
+        &self,
+        _lease: &ExecutionLease,
+        _evidence: &VerifiedNativeInput,
+    ) -> impl Future<Output = Result<Option<PreparedNativeResult>, LedgerError>>
+    + Send {
+        async { Err(LedgerError::InvalidState) }
+    }
+
+    /// Commits exact staged bytes under the original admission.
+    ///
+    /// # Errors
+    ///
+    /// Fails for invalid scope, changed bytes, committed effects, or invalid
+    /// checkpoint.
+    fn complete_native(
+        &self,
+        _lease: ExecutionLease,
+        _result: &ResultWire,
+        _checkpoint: &str,
+        _evidence: &VerifiedNativeInput,
+    ) -> impl Future<Output = Result<(), LedgerError>> + Send {
+        async { Err(LedgerError::InvalidState) }
+    }
 
     /// Commits the exact result and signed checkpoint before publication.
     ///
