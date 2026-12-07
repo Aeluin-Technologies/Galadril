@@ -39,7 +39,9 @@ pub use native::NativeBinding;
 
 #[path = "worker_service_extensions.rs"]
 mod extensions;
-use extensions::{Algorithm, CausalStatus, validate_causal_receipt};
+use extensions::{
+    Algorithm, CausalStatus, hipporag2_projection, validate_causal_receipt,
+};
 
 #[path = "worker_service_slm.rs"]
 mod slm;
@@ -79,6 +81,7 @@ enum ScientificStep {
 enum JournaledStep {
     Causal,
     Identity,
+    HippoRag2,
 }
 
 impl JournaledStep {
@@ -86,6 +89,7 @@ impl JournaledStep {
         match self {
             Self::Causal => WorkerServiceError::CausalCommitUnconfirmed,
             Self::Identity => WorkerServiceError::IdentityCommitUnconfirmed,
+            Self::HippoRag2 => WorkerServiceError::HippoRag2CommitUnconfirmed,
         }
     }
 }
@@ -167,6 +171,32 @@ impl ScientificBinding {
             requirements,
             kind: ScientificStep::TransactionalSink,
         }
+    }
+
+    /// Binds the shipped HippoRAG2 sink to one fenced publication stage.
+    ///
+    /// The successful result comes from the evidence transaction's receipt.
+    ///
+    /// # Errors
+    ///
+    /// Rejects different capabilities, step kinds or versions.
+    pub fn hipporag2_sink(
+        publication: &Publication,
+        step: RuntimeName,
+        profile: RuntimeName,
+        requirements: Requirements,
+    ) -> Result<Self, WorkerServiceError> {
+        publication
+            .step(step.as_str())
+            .filter(|route| hipporag2_route(route))
+            .ok_or(WorkerServiceError::UnsupportedStep)?;
+        Ok(Self {
+            publication: publication.identity().clone(),
+            step,
+            profile,
+            requirements,
+            kind: ScientificStep::Journaled(JournaledStep::HippoRag2),
+        })
     }
 
     /// Binds the built-in causal kernel to a lease-fenced scientific worker.
@@ -380,6 +410,10 @@ impl ScientificBinding {
             {
                 "no-model"
             },
+            (
+                ScientificStep::Journaled(JournaledStep::HippoRag2),
+                StepKind::Sink,
+            ) if hipporag2_route(step) => "no-model",
             (ScientificStep::SlmRoute(_), StepKind::Route)
                 if step.routing() == Some(RoutingStrategy::Slm) &&
                     step.capability_id().is_none() =>
@@ -642,6 +676,9 @@ pub enum WorkerServiceError {
     /// The identity worker returned without an atomic resolution result.
     #[error("identity outcome commit is unconfirmed")]
     IdentityCommitUnconfirmed,
+    /// Evidence indexing lacks an exact committed journal receipt.
+    #[error("HippoRAG2 effect commit is unconfirmed")]
+    HippoRag2CommitUnconfirmed,
     /// A fresh Gateway permit or confirmed broker publication was unavailable.
     #[error(transparent)]
     Publish(#[from] GolPublishError<BrokerFailure>),
@@ -1063,6 +1100,15 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
                 .await?
                 .map(|output| wire::identity_outcome(command, output))
                 .transpose(),
+            JournaledStep::HippoRag2 => self
+                .ledger
+                .effect_result(lease)
+                .await?
+                .map(|receipt| {
+                    hipporag2_projection(command.payload(), receipt)
+                        .map(|output| ScientificOutcome::Completed { output })
+                })
+                .transpose(),
         }
     }
 
@@ -1345,6 +1391,13 @@ fn causal_outcome(
             VisionPhase::Handler,
         )),
     }
+}
+
+fn hipporag2_route(step: &StepRoute) -> bool {
+    step.kind() == StepKind::Sink &&
+        step.capability_id() == Some("core.output.hipporag2") &&
+        step.capability_version()
+            .is_none_or(|version| version == "1.0.0")
 }
 
 fn disposition(

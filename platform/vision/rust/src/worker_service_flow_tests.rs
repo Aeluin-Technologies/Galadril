@@ -30,6 +30,7 @@ struct State {
     prepared: Option<(String, String)>,
     token: Option<Uuid>,
     sink_effect_committed: bool,
+    effect_result: Option<Map<String, Value>>,
     identity_output: Option<Map<String, Value>>,
     identity_deferred: bool,
     published: Vec<WorkerDestination>,
@@ -171,9 +172,11 @@ impl ExecutionLedger for &Fixture {
 
     async fn effect_result(
         &self,
-        _: &ExecutionLease,
+        lease: &ExecutionLease,
     ) -> Result<Option<Map<String, Value>>, LedgerError> {
-        Ok(None)
+        let state = self.state()?;
+        assert_eq!(state.token, Some(lease.dispatch_token()));
+        Ok(state.effect_result.clone())
     }
 
     async fn identity_output(
@@ -303,7 +306,7 @@ impl ScientificRuntime for &Fixture {
             .state()
             .map_err(|_| RuntimeDispatchError::Unavailable)?;
         state.calls.push("compute");
-        if entrypoint.as_str() == "sink" {
+        if matches!(entrypoint.as_str(), "sink" | "memory") {
             assert_eq!(affinity.model().as_str(), "no-model");
             assert_eq!(
                 input
@@ -319,6 +322,12 @@ impl ScientificRuntime for &Fixture {
             );
             assert!(input.get("admission").is_none());
             state.sink_effect_committed = true;
+            if entrypoint.as_str() == "memory" {
+                state.effect_result = Some(Map::from_iter([(
+                    "indexed_units".to_owned(),
+                    json!(2),
+                )]));
+            }
             return Err(RuntimeDispatchError::CessationUnconfirmed);
         }
         if entrypoint.as_str() == "resolve" {
@@ -736,6 +745,60 @@ async fn sink_lost_reply_recovers_a_fenced_commit_without_redispatch()
             Ok(())
         })
         .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn memory_replays_the_committed_receipt_without_worker_redispatch()
+-> Result<(), TestError> {
+    for already_committed in [false, true] {
+        let fixture = Fixture::default();
+        if already_committed {
+            let mut state = fixture.state()?;
+            state.sink_effect_committed = true;
+            state.effect_result =
+                Some(Map::from_iter([("indexed_units".to_owned(), json!(2))]));
+        }
+        with_test_gateway(&fixture, |gate| async {
+            let source = command().map_err(|error| io::Error::other(error.to_string()))?;
+            let identity = source.identity().clone();
+            let graph = json!({
+                "sources":[{"id":"mail","topic":"raw","schema_path":"record.avsc"}],
+                "pipeline":[{
+                    "step":"memory","type":"sink","input_from":["mail"],
+                    "capability_id":"core.output.hipporag2","capability_version":"1.0.0",
+                    "params":{"gol_transfer_symbol_key":"mail::Document"}
+                }],
+            });
+            let publication = Publication::from_runtime_definition(identity, &serde_json::to_vec(&graph)?)?;
+            let binding = ScientificBinding::hipporag2_sink(
+                &publication, RuntimeName::try_from("memory")?, RuntimeName::try_from("approved-memory")?,
+                Requirements::try_from(vision_orchestration::wire::ResourceVector::new(1_000, 1_024, 0, 0))?,
+            )?;
+            let catalogue = PublicationCatalog::new([publication])?;
+            let mut encoded = serde_json::to_value(source)?;
+            let envelope = encoded.as_object_mut().ok_or("command envelope is missing")?;
+            envelope.insert("step".to_owned(), json!("memory"));
+            envelope.insert("step_type".to_owned(), json!("sink"));
+            envelope.insert("resource_class".to_owned(), json!("cpu"));
+            let command = PipelineCommand::decode(&serde_json::to_vec(&encoded)?)?;
+            let record = command.payload().get("record").cloned().ok_or("record required")?;
+            let service = WorkerService::new(&fixture, &fixture, &fixture, gate,
+                LeaseDuration::new(Duration::from_secs(30))?,
+                Duration::from_secs(5))?;
+            assert_eq!(service.handle(&catalogue, ResourceClass::Cpu, command, &binding).await?,
+                DeliveryOutcome::Completed);
+
+            let state = fixture.state()?;
+            assert_eq!(state.calls.iter().filter(|&&call| call == "compute").count(), usize::from(!already_committed));
+            let (wire, _checkpoint) = state.completed.as_ref().ok_or("missing signed result")?;
+            let body: Value = serde_json::from_str(wire)?;
+            assert_eq!(body.pointer("/output/record"), Some(&record));
+            assert_eq!(body.pointer("/output/indexed_units"), Some(&json!(2)));
+            assert!(!state.permit);
+            Ok(())
+        }).await?;
     }
     Ok(())
 }

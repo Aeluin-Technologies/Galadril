@@ -219,6 +219,26 @@ fn valid_digest(value: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+pub(super) fn hipporag2_projection(
+    original: &Map<String, Value>,
+    receipt: Map<String, Value>,
+) -> Result<Map<String, Value>, WorkerServiceError> {
+    // At most 262,144 Unicode scalars are partitioned into 2,048-scalar
+    // passages.
+    let count = receipt
+        .get("indexed_units")
+        .and_then(Value::as_u64)
+        .filter(|count| (1..=128).contains(count))
+        .ok_or(WorkerServiceError::InvalidResult)?;
+    if receipt.len() != 1 {
+        return Err(WorkerServiceError::InvalidResult);
+    }
+
+    let mut output = original.clone();
+    output.insert("indexed_units".to_owned(), Value::from(count));
+    Ok(output)
+}
+
 #[cfg(test)]
 #[path = "worker_service_extensions_tests.rs"]
 mod tests;

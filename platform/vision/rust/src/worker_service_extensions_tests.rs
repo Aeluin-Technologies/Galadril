@@ -111,3 +111,32 @@ fn email_projection_preserves_source_fields_and_validates_participant_shape()
     );
     Ok(())
 }
+
+#[test]
+fn memory_receipt_only_overlays_the_committed_passage_count()
+-> Result<(), Box<dyn Error>> {
+    let source = object(json!({
+        "record":{"storage_path":"s3://lake/tenant/raw/file","provenance":"provided"},
+        "data":{"evidence":"keep"},
+        "indexed_units":99,
+    }))?;
+    let projection =
+        hipporag2_projection(&source, object(json!({"indexed_units":2}))?)?;
+    assert_eq!(projection.get("record"), source.get("record"));
+    assert_eq!(projection.get("data"), source.get("data"));
+    assert_eq!(projection.get("indexed_units"), Some(&json!(2)));
+
+    for malformed in [
+        json!({}),
+        json!({"indexed_units":0}),
+        json!({"indexed_units":-1}),
+        json!({"indexed_units":129}),
+        json!({"indexed_units":2.0}),
+        json!({"indexed_units":"2"}),
+        json!({"indexed_units":true}),
+        json!({"indexed_units":2,"record":{"storage_path":"s3://lake/other/raw/file"}}),
+    ] {
+        assert!(hipporag2_projection(&source, object(malformed)?).is_err());
+    }
+    Ok(())
+}
