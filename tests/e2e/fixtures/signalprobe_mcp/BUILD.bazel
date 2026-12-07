@@ -1,0 +1,147 @@
+# gazelle:ignore
+
+load("@aspect_rules_py//py:defs.bzl", "py_binary", "py_image_layer")
+load("@rules_oci//oci:defs.bzl", "oci_image")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+package(default_visibility = ["//tests/e2e:__pkg__"])
+
+filegroup(
+    name = "descriptor",
+    testonly = True,
+    srcs = [
+        "descriptor/inspect.md",
+        "descriptor/plugin.json",
+    ],
+)
+
+py_library(
+    name = "signalprobe_contract",
+    testonly = True,
+    srcs = ["signalprobe_contract.py"],
+    imports = ["."],
+    deps = ["@pip//pydantic"],
+)
+
+py_library(
+    name = "provider_library",
+    testonly = True,
+    srcs = ["provider.py"],
+    imports = ["."],
+    deps = [
+        ":signalprobe_contract",
+        "//platform/mcp:galadril_mcp_core",
+        "@pip//httpx",
+        "@pip//mcp",
+        "@pip//pydantic",
+        "@pip//starlette",
+        "@pip//uvicorn",
+    ],
+)
+
+py_binary(
+    name = "provider",
+    testonly = True,
+    srcs = ["provider.py"],
+    deps = [":provider_library"],
+)
+
+py_library(
+    name = "catalog_library",
+    testonly = True,
+    srcs = ["catalog.py"],
+    imports = ["."],
+    deps = [
+        ":provider_library",
+        ":signalprobe_contract",
+        "@pip//mcp",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "model_library",
+    testonly = True,
+    srcs = ["model.py"],
+    imports = ["."],
+    deps = [
+        ":signalprobe_contract",
+        "@pip//fastapi",
+        "@pip//pydantic",
+        "@pip//uvicorn",
+    ],
+)
+
+py_binary(
+    name = "catalog",
+    testonly = True,
+    srcs = ["catalog.py"],
+    deps = [":catalog_library"],
+)
+
+py_binary(
+    name = "model",
+    testonly = True,
+    srcs = ["model.py"],
+    deps = [":model_library"],
+)
+
+py_image_layer(
+    name = "provider_layers",
+    testonly = True,
+    binary = ":provider",
+)
+
+py_image_layer(
+    name = "model_layers",
+    testonly = True,
+    binary = ":model",
+)
+
+oci_image(
+    name = "provider_linux",
+    testonly = True,
+    base = "@bristroless_python",
+    entrypoint = ["/app"],
+    env = {"PYTHONPATH": "/site-packages"},
+    tars = [":provider_layers"],
+    user = "1000:1000",
+)
+
+oci_image(
+    name = "model_linux",
+    testonly = True,
+    base = "@bristroless_python",
+    entrypoint = ["/app"],
+    env = {"PYTHONPATH": "/site-packages"},
+    tars = [":model_layers"],
+)
+
+py_library(
+    name = "tls_bundle",
+    testonly = True,
+    srcs = ["tls_bundle.py"],
+    imports = ["."],
+    deps = [
+        ":signalprobe_contract",
+        "@pip//cryptography",
+    ],
+)
+
+py_test(
+    name = "fixture_test",
+    srcs = ["fixture_test.py"],
+    main = "fixture_test.py",
+    data = [":descriptor", "//:pyproject.toml"],
+    deps = [
+        ":catalog_library",
+        ":model_library",
+        ":signalprobe_contract",
+        ":tls_bundle",
+        "@pip//cryptography",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pytest",
+        "@pip//ruff",
+    ],
+)
