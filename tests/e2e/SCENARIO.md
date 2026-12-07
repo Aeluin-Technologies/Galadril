@@ -61,7 +61,7 @@ identity value immutable across observations while exercising the same
 fenced per-event persistence and lineage checks.
 
 The extract SHA-256 is
-`bfaf0c32a9186cf694ff4da3b8ffd2c716d1bf643c0bbac329988c8b2b237450`.
+`2bd2f5cb9cbdb44240d9c8f5a454ed5a6d9661d6a36a546364c2ecaaf6c242bc`.
 
 ```bash
 uv run --no-project --with openpyxl python tests/e2e/fixtures/extract_empirical.py --retail-load online-retail.zip tests/e2e/fixtures
