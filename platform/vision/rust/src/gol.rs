@@ -17,6 +17,11 @@ use contract::SymbolKind;
 mod gateway;
 pub use gateway::GatewayGolClient;
 
+#[path = "gol_checkpoint.rs"]
+mod checkpoint;
+pub(crate) use checkpoint::CheckpointCommand;
+use checkpoint::GolCheckpoint;
+
 #[cfg(test)]
 #[path = "gol_tests.rs"]
 mod tests;
@@ -125,6 +130,7 @@ pub enum CommandAdmission<'a> {
 pub struct AdmittedGolCommand {
     scope: GolTransferScope,
     admission: Admission,
+    publish_only: bool,
 }
 
 impl AdmittedGolCommand {
@@ -198,7 +204,8 @@ impl GolPublicationGate {
         Self { gateway }
     }
 
-    /// Authorizes the command's exact route before any ledger access.
+    /// Authorizes the command's exact route before acquiring an execution
+    /// claim.
     ///
     /// # Errors
     ///
@@ -210,6 +217,40 @@ impl GolPublicationGate {
         input: CommandAdmission<'_>,
     ) -> Result<AdmittedGolCommand, GolError> {
         authorize(&self.gateway, scope, input).await
+    }
+
+    pub(crate) async fn authorize_lookup(
+        &self,
+        scope: &GolTransferScope,
+        command: CheckpointCommand<'_>,
+    ) -> Result<(), GolError> {
+        checkpoint::lookup(&self.gateway, scope, command).await
+    }
+
+    pub(crate) async fn issue_checkpoint(
+        &self,
+        admitted: &AdmittedGolCommand,
+        command: CheckpointCommand<'_>,
+        result_hash: [u8; 32],
+    ) -> Result<GolCheckpoint, GolError> {
+        checkpoint::issue(&self.gateway, admitted, command, result_hash).await
+    }
+
+    pub(crate) async fn restore_checkpoint(
+        &self,
+        scope: GolTransferScope,
+        command: CheckpointCommand<'_>,
+        result_hash: [u8; 32],
+        checkpoint: &str,
+    ) -> Result<AdmittedGolCommand, GolError> {
+        checkpoint::restore(
+            &self.gateway,
+            scope,
+            command,
+            result_hash,
+            checkpoint,
+        )
+        .await
     }
 
     /// Checks the published GOL block requirements before worker dispatch.
@@ -446,6 +487,9 @@ struct Completed {
 enum Rpc {
     Open,
     Resume,
+    CheckpointLookup,
+    CheckpointIssue,
+    CheckpointRestore,
     Begin,
     Finish,
 }
@@ -453,14 +497,22 @@ enum Rpc {
 impl Rpc {
     fn path(self) -> &'static str {
         match self {
-            Self::Open | Self::Resume => "/internal/gol/runtime",
+            Self::Open |
+            Self::Resume |
+            Self::CheckpointLookup |
+            Self::CheckpointIssue |
+            Self::CheckpointRestore => "/internal/gol/runtime",
             Self::Begin | Self::Finish => "/internal/gol/effect",
         }
     }
 
     fn request_limit(self) -> usize {
         match self {
-            Self::Open | Self::Resume => 72 * 1024,
+            Self::Open |
+            Self::Resume |
+            Self::CheckpointLookup |
+            Self::CheckpointIssue |
+            Self::CheckpointRestore => 72 * 1024,
             Self::Begin | Self::Finish => 160 * 1024,
         }
     }
@@ -505,7 +557,11 @@ async fn authorize(
 
     let _lease =
         open(gateway, &scope, &admission, Some(&scope.target)).await?;
-    Ok(AdmittedGolCommand { scope, admission })
+    Ok(AdmittedGolCommand {
+        scope,
+        admission,
+        publish_only: false,
+    })
 }
 
 async fn authorize_execution(
@@ -513,6 +569,10 @@ async fn authorize_execution(
     command: &AdmittedGolCommand,
     contract: &GolExecutionContract,
 ) -> Result<(), GolError> {
+    if command.publish_only {
+        return Err(GolError::Denied);
+    }
+
     let lease =
         open(gateway, &command.scope, &command.admission, None).await?;
     contract.check(&lease.symbols)

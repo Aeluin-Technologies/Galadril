@@ -37,6 +37,36 @@ ALTER TABLE public.pipeline_executions
                 AND result IS NOT NULL
                 AND result_wire::JSONB = result
             )
+        ),
+    ADD COLUMN IF NOT EXISTS result_checkpoint TEXT
+        CHECK (
+            result_checkpoint IS NULL OR (
+                status = 'completed'
+                AND result_wire IS NOT NULL
+                AND octet_length(result_checkpoint) BETWEEN 1 AND 65536
+            )
+        ),
+    ADD COLUMN IF NOT EXISTS prepared_admission_sha256 BYTEA
+        CHECK (octet_length(prepared_admission_sha256) = 32),
+    ADD COLUMN IF NOT EXISTS prepared_result_wire TEXT
+        CHECK (
+            (prepared_result_wire IS NULL AND prepared_admission_sha256 IS NULL)
+            OR (
+                prepared_result_wire IS NOT NULL
+                AND prepared_admission_sha256 IS NOT NULL
+                AND status = 'running'
+                AND octet_length(prepared_result_wire) BETWEEN 1 AND 1048576
+            )
+        ),
+    ADD COLUMN IF NOT EXISTS effect_marker_xid XID8,
+    ADD COLUMN IF NOT EXISTS effect_result JSONB
+        CHECK (
+            effect_result IS NULL OR (
+                sink_effect_committed
+                AND effect_marker_xid IS NOT NULL
+                AND jsonb_typeof(effect_result) = 'object'
+                AND octet_length(effect_result::TEXT) <= 4096
+            )
         );
 
 CREATE INDEX IF NOT EXISTS idx_pipeline_executions_correlation
@@ -119,7 +149,8 @@ BEGIN
     END IF;
 
     UPDATE public.pipeline_executions
-    SET sink_effect_committed = TRUE, updated_at = pg_catalog.clock_timestamp()
+    SET sink_effect_committed = TRUE, effect_marker_xid = pg_catalog.pg_current_xact_id(),
+        updated_at = pg_catalog.clock_timestamp()
     WHERE idempotency_key = expected_key
       AND tenant_id = expected_tenant_id
       AND sink_admission_sha256 = expected_admission_sha256
@@ -134,4 +165,48 @@ REVOKE ALL ON FUNCTION public.vision_begin_sink_effect(
 ) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.vision_begin_sink_effect(
     TEXT, UUID, TEXT, TEXT, INTEGER, BYTEA
+) TO galadril_app;
+
+-- Only the transaction that stages the effect can journal its result.
+CREATE OR REPLACE FUNCTION public.vision_record_effect_result(
+    expected_key TEXT,
+    expected_token UUID,
+    expected_tenant_id TEXT,
+    expected_revision TEXT,
+    expected_attempt INTEGER,
+    expected_admission_sha256 BYTEA,
+    completed_effect JSONB
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+VOLATILE
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $effect_result$
+BEGIN
+    IF completed_effect IS NULL OR NOT public.vision_lock_execution_fence(
+        expected_key, expected_token, expected_tenant_id,
+        expected_revision, expected_attempt
+    ) THEN
+        RETURN FALSE;
+    END IF;
+
+    UPDATE public.pipeline_executions
+    SET effect_result = completed_effect
+    WHERE idempotency_key = expected_key
+      AND tenant_id = expected_tenant_id
+      AND sink_admission_sha256 = expected_admission_sha256
+      AND sink_effect_committed
+      AND effect_marker_xid = pg_catalog.pg_current_xact_id()
+      AND effect_result IS NULL;
+
+    RETURN FOUND;
+END
+$effect_result$;
+
+REVOKE ALL ON FUNCTION public.vision_record_effect_result(
+    TEXT, UUID, TEXT, TEXT, INTEGER, BYTEA, JSONB
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.vision_record_effect_result(
+    TEXT, UUID, TEXT, TEXT, INTEGER, BYTEA, JSONB
 ) TO galadril_app;

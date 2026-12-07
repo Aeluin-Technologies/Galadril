@@ -365,3 +365,47 @@ async fn unconfirmed_delivery_cancellation_leaves_the_host_permit_held()
     assert_eq!(gateway.remaining()?, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn restored_checkpoint_authorizes_release_only()
+-> Result<(), Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+
+    let id = Uuid::from_u128(42);
+    let command = CheckpointCommand::new(id, "signed-proof")?;
+    let result_hash = [7_u8; 32];
+    let proof_hash: [u8; 32] = Sha256::digest("signed-proof").into();
+    let gateway = Script::new([(
+        Rpc::CheckpointRestore,
+        json!({
+            "checkpointAction": "restore",
+            "tenantId": "tenant",
+            "pipelineId": "pipeline",
+            "pipelineRevisionId": "revision",
+            "blockId": "extract",
+            "sourceObjectId": "raw:tenant/unicode%2Fname/../value",
+            "commandId": id,
+            "resultHash": result_hash,
+            "commandProofHash": proof_hash,
+            "checkpoint": "saved-checkpoint",
+            "transferTarget": "archive::Document"
+        }),
+        Ok(json!({"admission": ADMISSION})),
+    )]);
+    let restored = checkpoint::restore(
+        &gateway,
+        source()?,
+        command,
+        result_hash,
+        "saved-checkpoint",
+    )
+    .await?;
+    let contract =
+        GolExecutionContract::from_parameters(&serde_json::Map::new())?;
+    assert_eq!(
+        authorize_execution(&gateway, &restored, &contract).await,
+        Err(GolError::Denied)
+    );
+    assert_eq!(gateway.remaining()?, 0);
+    Ok(())
+}

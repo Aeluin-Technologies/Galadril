@@ -5,8 +5,28 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::ledger::{ExecutionCommand, LeaseDuration, LedgerError};
+use crate::ledger::{
+    CompletedResult, ExecutionCommand, LeaseDuration, LedgerError, ResultWire,
+};
 use crate::publication::PublicationId;
+
+#[test]
+fn result_wire_binds_exact_bytes_without_transient_authority()
+-> Result<(), Box<dyn std::error::Error>> {
+    let floating = ResultWire::new(&serde_json::from_str("{\"value\":1e0}")?)?;
+    let integer = ResultWire::new(&serde_json::from_str("{\"value\":1}")?)?;
+    assert_ne!(floating.digest(), integer.digest());
+    assert_eq!(
+        floating.decode()?,
+        serde_json::from_str::<serde_json::Value>(floating.as_str())?
+    );
+    assert!(matches!(
+        ResultWire::new(&serde_json::json!({"admission": "private"})),
+        Err(LedgerError::InvalidResult)
+    ));
+    assert!(CompletedResult::new(integer, Some(String::new())).is_err());
+    Ok(())
+}
 
 #[test]
 fn logical_keys_distinguish_tenants_and_immutable_revisions()

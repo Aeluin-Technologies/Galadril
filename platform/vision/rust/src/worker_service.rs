@@ -18,14 +18,15 @@ use crate::admission::{
     AdmissionError, AdmittedCommand, PipelineCommand, admit_command,
 };
 use crate::gol::{
-    AdmittedGolCommand, CommandAdmission, GolError, GolExecutionContract,
-    GolHandoff, GolPublicationGate, GolPublishError, GolTransferScope,
+    AdmittedGolCommand, CheckpointCommand, CommandAdmission, GolError,
+    GolExecutionContract, GolHandoff, GolPublicationGate, GolPublishError,
+    GolTransferScope,
 };
 use crate::ingress::DispatchError;
 use crate::ledger::{
-    Claim, ExecutionCommand, ExecutionDiagnostic, ExecutionLease,
-    ExecutionLedger, FailureDisposition, LeaseDuration, LedgerError,
-    PersistedFailure,
+    Claim, CompletedResult, ExecutionCommand, ExecutionDiagnostic,
+    ExecutionLease, ExecutionLedger, FailureDisposition, LeaseDuration,
+    LedgerError, PersistedFailure, ResultWire,
 };
 use crate::publication::{
     Publication, PublicationCatalog, PublicationId, ResourceClass,
@@ -520,9 +521,8 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
     /// On cancellation the broker delivery remains pending. The runtime
     /// adapter retains its reservation until native work settles. Only the
     /// active ledger fence can commit an outcome, and each actual broker send
-    /// holds a fresh Gateway permit for the same calculation. A cached result
-    /// requires the original Gateway admission. Loss of that calculation
-    /// during a Gateway restart fails replay closed.
+    /// holds a fresh Gateway permit. Gateway restores a signed checkpoint
+    /// for the exact durable bytes before any completed replay is published.
     ///
     /// # Errors
     ///
@@ -540,16 +540,12 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         let work = binding.into().select(&admitted)?;
         let scope =
             transfer_scope(admitted.publication(), admitted.step(), &command)?;
-        let admission = match (command.lineage(), command.admission()) {
-            (Some(proof), _) => CommandAdmission::Lineage {
-                proof,
-                command_id: command.event_id(),
-            },
-            (None, Some(handle)) => CommandAdmission::Admission(handle),
-            (None, None) => return Err(GolError::Denied.into()),
-        };
-        let gol = self.gate.authorize_before_claim(scope, admission).await?;
-
+        let proof = command.lineage().ok_or(GolError::Denied)?;
+        let checkpoint_command =
+            CheckpointCommand::new(command.event_id(), proof)?;
+        self.gate
+            .authorize_lookup(&scope, checkpoint_command)
+            .await?;
         let execution = ExecutionCommand::new(
             command.identity().clone(),
             command.event_id(),
@@ -558,33 +554,84 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             command.attempt(),
         )?;
         let execution = if work.is_sink() {
+            execution.with_sink_lookup_payload(command.payload())?
+        } else {
+            execution
+        };
+        if let Some(result) = self.ledger.lookup_completed(&execution).await? {
+            return self
+                .replay_completed(admitted, scope, checkpoint_command, result)
+                .await;
+        }
+
+        let gol = self
+            .gate
+            .authorize_before_claim(
+                scope,
+                CommandAdmission::Lineage {
+                    proof,
+                    command_id: command.event_id(),
+                },
+            )
+            .await?;
+        let execution = if work.is_sink() {
             execution.with_sink_scope(gol.admission(), command.payload())?
         } else {
             execution
         };
-        let delivery = Delivery { admitted, gol };
         match self.ledger.claim(&execution).await? {
             Claim::InProgress => Err(WorkerServiceError::InProgress),
-            Claim::Completed(body) => {
-                let result = ResultEvent::replay(
-                    &delivery.admitted,
-                    delivery.gol.admission(),
-                    body,
+            Claim::Completed(result) => {
+                let scope = transfer_scope(
+                    admitted.publication(),
+                    admitted.step(),
+                    &command,
                 )?;
-                let successors = result.successors(&delivery.admitted)?;
-                self.publish_result(&delivery, result, successors).await?;
-                Ok(DeliveryOutcome::Replayed)
+                self.replay_completed(
+                    admitted,
+                    scope,
+                    checkpoint_command,
+                    result,
+                )
+                .await
             },
             Claim::Failed(failure) => {
                 let attempt = u32::try_from(failure.attempt())
                     .map_err(|_| WorkerServiceError::InvalidRetry)?;
+                let delivery = Delivery { admitted, gol };
                 self.replay_failure(&delivery, failure, attempt).await?;
                 Ok(DeliveryOutcome::FailurePublished)
             },
             Claim::Acquired(lease) => {
-                self.execute_claim(&delivery, lease, work).await
+                let delivery = Delivery { admitted, gol };
+                self.execute_claim(&delivery, lease, work, checkpoint_command)
+                    .await
             },
         }
+    }
+
+    async fn replay_completed(
+        &self,
+        admitted: AdmittedCommand<'_>,
+        scope: GolTransferScope,
+        command: CheckpointCommand<'_>,
+        stored: CompletedResult,
+    ) -> Result<DeliveryOutcome, WorkerServiceError> {
+        let checkpoint = stored.checkpoint().ok_or(GolError::Denied)?;
+        let gol = self
+            .gate
+            .restore_checkpoint(
+                scope,
+                command,
+                stored.wire().digest(),
+                checkpoint,
+            )
+            .await?;
+        let result = ResultEvent::replay(&admitted, stored.wire().decode()?)?;
+        let successors = result.successors(&admitted)?;
+        let delivery = Delivery { admitted, gol };
+        self.publish_result(&delivery, result, successors).await?;
+        Ok(DeliveryOutcome::Replayed)
     }
 
     async fn execute_claim(
@@ -592,7 +639,20 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         delivery: &Delivery<'_>,
         lease: ExecutionLease,
         work: Work<'_>,
+        command: CheckpointCommand<'_>,
     ) -> Result<DeliveryOutcome, WorkerServiceError> {
+        if let Some(wire) = self
+            .ledger
+            .prepared_completion(&lease, delivery.gol.admission())
+            .await?
+        {
+            let result =
+                ResultEvent::replay(&delivery.admitted, wire.decode()?)?;
+            return self
+                .seal_result(delivery, lease, command, result, wire)
+                .await;
+        }
+
         if let Err(error) = self.start_execution(delivery).await {
             let code = if matches!(
                 error,
@@ -639,7 +699,6 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             Ok(ScientificOutcome::Completed { output }) => {
                 match ResultEvent::completed(
                     delivery.command(),
-                    delivery.gol.admission(),
                     started.elapsed(),
                     output,
                 ) {
@@ -673,8 +732,30 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             },
         };
 
+        let wire = ResultWire::new(result.body())?;
+        self.seal_result(delivery, lease, command, result, wire)
+            .await
+    }
+
+    async fn seal_result(
+        &self,
+        delivery: &Delivery<'_>,
+        lease: ExecutionLease,
+        command: CheckpointCommand<'_>,
+        result: ResultEvent,
+        wire: ResultWire,
+    ) -> Result<DeliveryOutcome, WorkerServiceError> {
         let successors = result.successors(&delivery.admitted)?;
-        self.ledger.complete(lease, result.body()).await?;
+        self.ledger
+            .stage_completion(&lease, &wire, delivery.gol.admission())
+            .await?;
+        let checkpoint = self
+            .gate
+            .issue_checkpoint(&delivery.gol, command, wire.digest())
+            .await?;
+        self.ledger
+            .complete(lease, &wire, checkpoint.as_str())
+            .await?;
         self.publish_result(delivery, result, successors).await?;
         Ok(DeliveryOutcome::Completed)
     }

@@ -17,13 +17,17 @@ use crate::worker_service::tests::{
 #[path = "worker_service_kafka_flow_tests.rs"]
 mod kafka;
 
+const RESTORED_ADMISSION: &str = "fedcba9876543210fedcba9876543210";
+const CHECKPOINT: &str = "signed-checkpoint";
 const TEST_ADMISSION: &str = "0123456789abcdef0123456789abcdef";
 type TestError = Box<dyn Error + Send + Sync>;
 
 #[derive(Default)]
 struct State {
     permit: bool,
-    completed: Option<Value>,
+    completed: Option<(String, String)>,
+    issued: Option<[u8; 32]>,
+    prepared: Option<(String, String)>,
     token: Option<Uuid>,
     sink_effect_committed: bool,
     published: Vec<WorkerDestination>,
@@ -34,6 +38,8 @@ struct State {
 struct Fixture {
     state: Mutex<State>,
     reject_result: AtomicBool,
+    reject_lookup: AtomicBool,
+    lose_issue: AtomicBool,
 }
 
 impl Fixture {
@@ -43,11 +49,75 @@ impl Fixture {
 
     fn gateway_response(&self, request: &Value) -> Result<Value, LedgerError> {
         let mut state = self.state()?;
+        let action = request.get("checkpointAction").and_then(Value::as_str);
+        match action {
+            Some("authorize_lookup") => {
+                assert_eq!(
+                    request.get("lineage"),
+                    Some(&json!("server-proof"))
+                );
+                assert!(request.get("admission").is_none());
+                state.calls.push("authorize_lookup");
+                return Ok(
+                    json!({"allowed": !self.reject_lookup.load(Ordering::Relaxed)}),
+                );
+            },
+            Some("issue") => {
+                assert_eq!(
+                    request.get("admission"),
+                    Some(&json!(TEST_ADMISSION))
+                );
+                assert_eq!(request.get("contextId"), Some(&json!("context")));
+                assert_eq!(
+                    request.get("transferTarget"),
+                    Some(&json!("mail::Document"))
+                );
+                let digest: [u8; 32] = serde_json::from_value(
+                    request
+                        .get("resultHash")
+                        .cloned()
+                        .ok_or(LedgerError::InvalidState)?,
+                )
+                .map_err(|_| LedgerError::InvalidState)?;
+                if let Some(issued) = state.issued {
+                    assert_eq!(issued, digest);
+                }
+                state.issued = Some(digest);
+                state.calls.push("issue");
+                if self.lose_issue.swap(false, Ordering::Relaxed) {
+                    return Ok(json!({}));
+                }
+                return Ok(json!({"checkpoint": CHECKPOINT}));
+            },
+            Some("restore") => {
+                assert_eq!(state.calls.last(), Some(&"lookup_completed"));
+                assert_eq!(
+                    request.get("checkpoint"),
+                    Some(&json!(CHECKPOINT))
+                );
+                assert_eq!(
+                    request.get("resultHash"),
+                    Some(&json!(state.issued))
+                );
+                assert!(request.get("admission").is_none());
+                state.calls.push("restore");
+                return Ok(json!({"admission": RESTORED_ADMISSION}));
+            },
+            _ => {},
+        }
         if request.get("lineage").is_some() {
             state.calls.push("resume");
             return Ok(json!({"admission": TEST_ADMISSION}));
         }
-        assert_eq!(request.get("admission"), Some(&json!(TEST_ADMISSION)));
+        let active = if state.calls.contains(&"restore") {
+            RESTORED_ADMISSION
+        } else {
+            TEST_ADMISSION
+        };
+        assert_eq!(
+            request.get("admission").and_then(Value::as_str),
+            Some(active)
+        );
         assert_eq!(request.get("tenantId"), Some(&json!("tenant")));
         if let Some(effects) = request.get("effects").and_then(Value::as_array)
         {
@@ -77,6 +147,56 @@ impl Fixture {
 }
 
 impl ExecutionLedger for &Fixture {
+    async fn lookup_completed(
+        &self,
+        _: &ExecutionCommand,
+    ) -> Result<Option<CompletedResult>, LedgerError> {
+        let mut state = self.state()?;
+        assert_eq!(state.calls.last(), Some(&"authorize_lookup"));
+        state.calls.push("lookup_completed");
+        state
+            .completed
+            .as_ref()
+            .map(|(wire, checkpoint)| {
+                CompletedResult::new(
+                    ResultWire::from_stored(wire.clone())?,
+                    Some(checkpoint.clone()),
+                )
+            })
+            .transpose()
+    }
+
+    async fn effect_result(
+        &self,
+        _: &ExecutionLease,
+    ) -> Result<Option<Map<String, Value>>, LedgerError> {
+        Ok(None)
+    }
+
+    async fn stage_completion(
+        &self,
+        _: &ExecutionLease,
+        wire: &ResultWire,
+        admission: &str,
+    ) -> Result<(), LedgerError> {
+        self.state()?.prepared =
+            Some((admission.to_owned(), wire.as_str().to_owned()));
+        Ok(())
+    }
+
+    async fn prepared_completion(
+        &self,
+        _: &ExecutionLease,
+        admission: &str,
+    ) -> Result<Option<ResultWire>, LedgerError> {
+        self.state()?
+            .prepared
+            .as_ref()
+            .filter(|(stored, _)| stored == admission)
+            .map(|(_, wire)| ResultWire::from_stored(wire.clone()))
+            .transpose()
+    }
+
     async fn claim(
         &self,
         command: &ExecutionCommand,
@@ -85,8 +205,11 @@ impl ExecutionLedger for &Fixture {
         assert_eq!(state.calls.last(), Some(&"open"));
         state.calls.push("claim");
 
-        if let Some(result) = &state.completed {
-            return Ok(Claim::Completed(result.clone()));
+        if let Some((wire, checkpoint)) = &state.completed {
+            return Ok(Claim::Completed(CompletedResult::new(
+                ResultWire::from_stored(wire.clone())?,
+                Some(checkpoint.clone()),
+            )?));
         }
         let token = Uuid::new_v4();
         state.token = Some(token);
@@ -114,16 +237,20 @@ impl ExecutionLedger for &Fixture {
     async fn complete(
         &self,
         _: ExecutionLease,
-        result: &Value,
+        result: &ResultWire,
+        checkpoint: &str,
     ) -> Result<(), LedgerError> {
         let mut state = self.state()?;
-        if result.get("step") == Some(&json!("sink")) {
+        assert_eq!(state.calls.last(), Some(&"issue"));
+        assert_eq!(state.issued, Some(result.digest()));
+        assert_eq!(checkpoint, CHECKPOINT);
+        if result.decode()?.get("step") == Some(&json!("sink")) {
             assert!(state.sink_effect_committed);
-        } else {
-            assert_eq!(state.calls.last(), Some(&"compute"));
         }
+
         state.calls.push("complete");
-        state.completed = Some(result.clone());
+        state.completed =
+            Some((result.as_str().to_owned(), checkpoint.to_owned()));
         Ok(())
     }
 
@@ -242,6 +369,7 @@ async fn broker_rejection_replays_the_committed_result_without_redispatch()
             )?,
         );
         let replay = PipelineCommand::decode(&serde_json::to_vec(&command)?)?;
+        let revoked = PipelineCommand::decode(&serde_json::to_vec(&command)?)?;
         let lease = LeaseDuration::new(Duration::from_secs(30))?;
         let service = WorkerService::new(
             &fixture,
@@ -264,6 +392,15 @@ async fn broker_rejection_replays_the_committed_result_without_redispatch()
             .await?;
         assert_eq!(outcome, DeliveryOutcome::Replayed);
 
+        fixture.reject_lookup.store(true, Ordering::Relaxed);
+        let denied = service
+            .handle(&catalogue, ResourceClass::Gpu, revoked, &binding)
+            .await;
+        assert!(matches!(
+            denied,
+            Err(WorkerServiceError::Authorization(GolError::Denied))
+        ));
+
         let state = fixture.state()?;
         assert_eq!(
             state
@@ -275,7 +412,23 @@ async fn broker_rejection_replays_the_committed_result_without_redispatch()
         );
         assert_eq!(
             state.calls.iter().filter(|&&call| call == "resume").count(),
+            1
+        );
+        assert_eq!(
+            state
+                .calls
+                .iter()
+                .filter(|&&call| call == "lookup_completed")
+                .count(),
             2
+        );
+        assert_eq!(
+            state
+                .calls
+                .iter()
+                .filter(|&&call| call == "restore")
+                .count(),
+            1
         );
         assert_eq!(
             state.published,
@@ -287,6 +440,75 @@ async fn broker_rejection_replays_the_committed_result_without_redispatch()
             ]
         );
         assert!(!state.permit);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn lost_checkpoint_reply_resumes_exact_candidate_before_release()
+-> Result<(), TestError> {
+    let fixture = Fixture::default();
+    fixture.lose_issue.store(true, Ordering::Relaxed);
+    with_test_gateway(&fixture, |gate| async {
+        let catalogue = published_catalogue()
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let command =
+            command().map_err(|error| io::Error::other(error.to_string()))?;
+        let replay = PipelineCommand::decode(&serde_json::to_vec(&command)?)?;
+        let binding = ScientificBinding::new(
+            command.identity().clone(),
+            RuntimeName::try_from("embed")?,
+            RuntimeName::try_from("approved-profile")?,
+            Requirements::try_from(
+                vision_orchestration::wire::ResourceVector::new(
+                    1_000, 1_024, 0, 0,
+                ),
+            )?,
+        );
+        let service = WorkerService::new(
+            &fixture,
+            &fixture,
+            &fixture,
+            gate,
+            LeaseDuration::new(Duration::from_secs(30))?,
+            Duration::from_secs(5),
+        )?;
+        let first = service
+            .handle(&catalogue, ResourceClass::Gpu, command, &binding)
+            .await;
+        assert!(matches!(
+            first,
+            Err(WorkerServiceError::Authorization(GolError::Unavailable))
+        ));
+        assert!(fixture.state()?.completed.is_none());
+
+        let second = service
+            .handle(&catalogue, ResourceClass::Gpu, replay, &binding)
+            .await?;
+        assert_eq!(second, DeliveryOutcome::Completed);
+        let state = fixture.state()?;
+        assert_eq!(
+            state
+                .calls
+                .iter()
+                .filter(|&&call| call == "compute")
+                .count(),
+            1
+        );
+        assert_eq!(
+            state.calls.iter().filter(|&&call| call == "issue").count(),
+            2
+        );
+        assert_eq!(
+            state.published,
+            [
+                WorkerDestination::Lineage,
+                WorkerDestination::Results,
+                WorkerDestination::Lineage,
+                WorkerDestination::Commands(ResourceClass::Cpu),
+            ]
+        );
         Ok(())
     })
     .await
@@ -358,8 +580,11 @@ async fn sink_lost_reply_recovers_a_fenced_commit_without_redispatch()
                 state
                     .completed
                     .as_ref()
-                    .and_then(|event| event.get("output"))
-                    .and_then(|output| output.get("data")),
+                    .and_then(
+                        |(wire, _)| serde_json::from_str::<Value>(wire).ok()
+                    )
+                    .and_then(|event| event.pointer("/output/data").cloned())
+                    .as_ref(),
                 Some(&json!({"persisted": true}))
             );
             assert_eq!(

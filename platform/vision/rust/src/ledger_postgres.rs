@@ -2,24 +2,22 @@
 
 use std::num::NonZeroU32;
 
-use serde_json::Value;
-use sqlx::postgres::PgPoolOptions;
+use serde_json::{Map, Value};
+use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::ledger::{
-    Claim, ExecutionCommand, ExecutionDiagnostic, ExecutionLease,
-    ExecutionLedger, FailureDisposition, LeaseDuration, LedgerError,
-    PersistedFailure,
+    Claim, CompletedResult, ExecutionCommand, ExecutionDiagnostic,
+    ExecutionLease, ExecutionLedger, FailureDisposition, LeaseDuration,
+    LedgerError, PersistedFailure, ResultWire, admission_fingerprint,
+    has_transient_authority, valid_checkpoint,
 };
 
 /// Idempotent schema provisioned by Vision before creating the runtime pool.
 pub const EXECUTION_SCHEMA_SQL: &str = include_str!(
     "../../src/galadril_vision/connectors/postgres/sql/005_execution_lease_fence.sql"
 );
-
-// Keep durable result frames within the Kafka publisher's message limit.
-const RESULT_WIRE_BYTES: usize = 1_048_576;
 
 const CLAIM: &str = r#"
     INSERT INTO public.pipeline_executions AS execution (
@@ -161,7 +159,7 @@ impl PostgresExecutionLedger {
     ) -> Result<Claim, LedgerError> {
         let publication = command.publication();
         let row = sqlx::query(
-            "SELECT status, attempt, retry_pending, result_wire, error,
+            "SELECT status, attempt, retry_pending, result_wire, result_checkpoint, error,
                     CASE WHEN result_wire IS NULL THEN result END AS result
              FROM public.pipeline_executions
              WHERE idempotency_key = $1 AND tenant_id = $2
@@ -208,19 +206,7 @@ impl PostgresExecutionLedger {
         match row.try_get::<&str, _>("status")? {
             "running" => Ok(Claim::InProgress),
             "completed" => {
-                let result =
-                    match row.try_get::<Option<&str>, _>("result_wire")? {
-                        Some(wire) if wire.len() <= RESULT_WIRE_BYTES => {
-                            serde_json::from_str(wire)
-                                .map_err(|_| LedgerError::InvalidState)?
-                        },
-                        Some(_) => return Err(LedgerError::InvalidState),
-                        None => row
-                            .try_get::<Option<Value>, _>("result")?
-                            .ok_or(LedgerError::InvalidState)?,
-                    };
-                command.verify_result(&result, attempt)?;
-                Ok(Claim::Completed(result))
+                decode_completed(command, &row).map(Claim::Completed)
             },
             "failed" => {
                 let error: Option<&str> = row.try_get("error")?;
@@ -247,11 +233,80 @@ impl PostgresExecutionLedger {
     }
 }
 
+fn decode_completed(
+    command: &ExecutionCommand,
+    row: &PgRow,
+) -> Result<CompletedResult, LedgerError> {
+    let attempt: i32 = row.try_get("attempt")?;
+    if command.attempt() > attempt {
+        return Err(LedgerError::InvalidAttempt);
+    }
+
+    let checkpoint: Option<String> = row.try_get("result_checkpoint")?;
+    let (result, wire) =
+        match row.try_get::<Option<String>, _>("result_wire")? {
+            Some(raw) => {
+                let wire = ResultWire::from_stored(raw)?;
+                (wire.decode()?, wire)
+            },
+            None if checkpoint.is_none() => {
+                let result = row
+                    .try_get::<Option<Value>, _>("result")?
+                    .ok_or(LedgerError::InvalidState)?;
+                let raw = serde_json::to_string(&result)
+                    .map_err(|_| LedgerError::InvalidState)?;
+                (result, ResultWire::from_stored(raw)?)
+            },
+            None => return Err(LedgerError::InvalidState),
+        };
+    if checkpoint.is_some() && has_transient_authority(&result) {
+        return Err(LedgerError::InvalidState);
+    }
+    command.verify_result(&result, attempt)?;
+    CompletedResult::new(wire, checkpoint)
+}
+
 impl ExecutionLedger for PostgresExecutionLedger {
+    async fn lookup_completed(
+        &self,
+        command: &ExecutionCommand,
+    ) -> Result<Option<CompletedResult>, LedgerError> {
+        let publication = command.publication();
+        let mut transaction =
+            self.tenant_transaction(publication.tenant_id()).await?;
+        let row = sqlx::query(
+            "SELECT attempt, result_wire, result_checkpoint,
+                    CASE WHEN result_wire IS NULL THEN result END AS result
+             FROM public.pipeline_executions
+             WHERE idempotency_key = $1 AND tenant_id = $2
+               AND publication_revision = $3 AND command_id = $4
+               AND correlation_id = $5 AND pipeline = $6 AND step = $7
+               AND sink_payload_sha256 IS NOT DISTINCT FROM $8
+               AND lease_token IS NOT NULL AND status = 'completed'",
+        )
+        .bind(command.idempotency_key())
+        .bind(publication.tenant_id())
+        .bind(publication.revision_id())
+        .bind(command.command_id().to_string())
+        .bind(command.correlation_id().to_string())
+        .bind(command.execution_identity())
+        .bind(command.step())
+        .bind(command.sink_payload_fingerprint())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        row.as_ref()
+            .map(|row| decode_completed(command, row))
+            .transpose()
+    }
+
     async fn claim(
         &self,
         command: &ExecutionCommand,
     ) -> Result<Claim, LedgerError> {
+        if !command.can_claim() {
+            return Err(LedgerError::InvalidCommand);
+        }
         let publication = command.publication();
         let mut transaction =
             self.tenant_transaction(publication.tenant_id()).await?;
@@ -329,32 +384,137 @@ impl ExecutionLedger for PostgresExecutionLedger {
         Ok(committed)
     }
 
-    async fn complete(
+    async fn effect_result(
         &self,
-        lease: ExecutionLease,
-        result: &Value,
-    ) -> Result<(), LedgerError> {
+        lease: &ExecutionLease,
+    ) -> Result<Option<Map<String, Value>>, LedgerError> {
         let command = lease.command();
-        command.verify_result(result, command.attempt())?;
-        let wire = serde_json::to_string(result)
-            .map_err(|_| LedgerError::InvalidResult)?;
-        if wire.len() > RESULT_WIRE_BYTES {
-            return Err(LedgerError::InvalidResult);
-        }
-
-        let mut transaction = self.effect_transaction(&lease).await?;
-        sqlx::query(
-            "UPDATE public.pipeline_executions
-             SET status = 'completed', result_wire = $3,
-                 result = ($3::text)::jsonb, error = NULL,
-                 updated_at = pg_catalog.clock_timestamp()
+        let mut transaction = self.effect_transaction(lease).await?;
+        let result: Option<Value> = sqlx::query_scalar(
+            "SELECT effect_result FROM public.pipeline_executions
              WHERE idempotency_key = $1 AND tenant_id = $2",
         )
         .bind(command.idempotency_key())
         .bind(command.publication().tenant_id())
-        .bind(wire)
+        .fetch_one(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        match result {
+            Some(Value::Object(result)) => Ok(Some(result)),
+            None => Ok(None),
+            Some(_) => Err(LedgerError::InvalidState),
+        }
+    }
+
+    async fn stage_completion(
+        &self,
+        lease: &ExecutionLease,
+        result: &ResultWire,
+        admission: &str,
+    ) -> Result<(), LedgerError> {
+        let command = lease.command();
+        let hash = admission_fingerprint(admission)?;
+        if command
+            .sink_admission_fingerprint()
+            .is_some_and(|expected| expected != hash)
+        {
+            return Err(LedgerError::ScopeConflict);
+        }
+        let body = result.decode()?;
+        command.verify_result(&body, command.attempt())?;
+        if has_transient_authority(&body) {
+            return Err(LedgerError::InvalidResult);
+        }
+
+        let mut transaction = self.effect_transaction(lease).await?;
+        let updated = sqlx::query(
+            "UPDATE public.pipeline_executions
+             SET prepared_result_wire = $3, prepared_admission_sha256 = $4
+             WHERE idempotency_key = $1 AND tenant_id = $2
+               AND (prepared_result_wire IS NULL OR (
+                   prepared_result_wire = $3 AND prepared_admission_sha256 = $4
+               ))",
+        )
+        .bind(command.idempotency_key())
+        .bind(command.publication().tenant_id())
+        .bind(result.as_str())
+        .bind(hash.as_slice())
         .execute(&mut *transaction)
         .await?;
+        if updated.rows_affected() != 1 {
+            return Err(LedgerError::ScopeConflict);
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    async fn prepared_completion(
+        &self,
+        lease: &ExecutionLease,
+        admission: &str,
+    ) -> Result<Option<ResultWire>, LedgerError> {
+        let command = lease.command();
+        let hash = admission_fingerprint(admission)?;
+        let mut transaction = self.effect_transaction(lease).await?;
+        let row: Option<(String, Vec<u8>)> = sqlx::query_as(
+            "SELECT prepared_result_wire, prepared_admission_sha256
+             FROM public.pipeline_executions
+             WHERE idempotency_key = $1 AND tenant_id = $2
+               AND prepared_result_wire IS NOT NULL",
+        )
+        .bind(command.idempotency_key())
+        .bind(command.publication().tenant_id())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+
+        let Some((raw, original_admission)) = row else {
+            return Ok(None);
+        };
+        if original_admission != hash {
+            return Err(LedgerError::ScopeConflict);
+        }
+        let wire = ResultWire::from_stored(raw)?;
+        let body = wire.decode()?;
+        command.verify_result(&body, command.attempt())?;
+        if has_transient_authority(&body) {
+            return Err(LedgerError::InvalidState);
+        }
+        Ok(Some(wire))
+    }
+
+    async fn complete(
+        &self,
+        lease: ExecutionLease,
+        result: &ResultWire,
+        checkpoint: &str,
+    ) -> Result<(), LedgerError> {
+        let command = lease.command();
+        let body = result.decode()?;
+        command.verify_result(&body, command.attempt())?;
+        if !valid_checkpoint(checkpoint) || has_transient_authority(&body) {
+            return Err(LedgerError::InvalidResult);
+        }
+
+        let mut transaction = self.effect_transaction(&lease).await?;
+        let updated = sqlx::query(
+            "UPDATE public.pipeline_executions
+             SET status = 'completed', result_wire = $3, result_checkpoint = $4,
+                 result = ($3::text)::jsonb, error = NULL,
+                 prepared_result_wire = NULL, prepared_admission_sha256 = NULL,
+                 updated_at = pg_catalog.clock_timestamp()
+             WHERE idempotency_key = $1 AND tenant_id = $2
+               AND (prepared_result_wire IS NULL OR prepared_result_wire = $3)",
+        )
+        .bind(command.idempotency_key())
+        .bind(command.publication().tenant_id())
+        .bind(result.as_str())
+        .bind(checkpoint)
+        .execute(&mut *transaction)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(LedgerError::ScopeConflict);
+        }
         transaction.commit().await?;
 
         Ok(())

@@ -7,11 +7,14 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
+from psycopg.types.json import Jsonb
+
 if TYPE_CHECKING:
     from uuid import UUID
 
     from psycopg import AsyncConnection
     from psycopg.rows import TupleRow
+    from pydantic import JsonValue
 
 _EXECUTION_IDENTITY = re.compile(
     r"(?P<tenant>[A-Za-z0-9_-]{1,64})/[A-Za-z0-9_-]{1,128}/"
@@ -93,14 +96,35 @@ class ExecutionFence:
         """
         result = await connection.execute(
             "SELECT public.vision_begin_sink_effect(%s, %s, %s, %s, %s, %s)",
-            (
-                self._idempotency_key,
-                self._lease_token,
-                self.tenant_id,
-                self.publication_revision,
-                self.attempt,
-                self._admission_fingerprint,
-            ),
+            self._parameters(),
         )
         if await result.fetchone() != (True,):
             raise ExecutionFenceLost()
+
+    async def record_result(
+        self,
+        connection: AsyncConnection[TupleRow],
+        result: dict[str, JsonValue],
+    ) -> None:
+        """Record one causal outcome in the same transaction as its effects.
+
+        Raises:
+            ExecutionFenceLost: The caller does not own the active effect marker
+                in this transaction, or the result was already recorded.
+        """
+        receipt = await connection.execute(
+            "SELECT public.vision_record_effect_result(%s, %s, %s, %s, %s, %s, %s)",
+            (*self._parameters(), Jsonb(result)),
+        )
+        if await receipt.fetchone() != (True,):
+            raise ExecutionFenceLost()
+
+    def _parameters(self) -> tuple[str, UUID, str, str, int, bytes]:
+        return (
+            self._idempotency_key,
+            self._lease_token,
+            self.tenant_id,
+            self.publication_revision,
+            self.attempt,
+            self._admission_fingerprint,
+        )

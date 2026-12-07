@@ -113,35 +113,27 @@ pub(super) fn observation(
 }
 
 #[test]
-fn replay_retains_calculation_binding_and_projects_only_public_result()
+fn result_wire_excludes_authority_and_preserves_successor_identity()
 -> Result<(), Box<dyn Error>> {
     let catalogue = published_catalogue()?;
     let command = command()?;
     let admitted = admit_command(&catalogue, &command, ResourceClass::Gpu)?;
     let result = ResultEvent::completed(
         &command,
-        "original-admission",
         Duration::ZERO,
         observation("s3://lake/tenant/raw/file", "tenant"),
     )?;
-    assert_eq!(
-        result.body().get("admission"),
-        Some(&json!("original-admission"))
-    );
+    assert_eq!(result.body().get("admission"), None);
+    let mut legacy = result.body().clone();
+    legacy
+        .as_object_mut()
+        .ok_or("expected result JSON object")?
+        .insert("admission".to_owned(), json!("original-admission"));
     assert!(matches!(
-        ResultEvent::replay(
-            &admitted,
-            "other-admission",
-            result.body().clone()
-        ),
+        ResultEvent::replay(&admitted, legacy),
         Err(WorkerServiceError::InvalidResult)
     ));
-
-    let replayed = ResultEvent::replay(
-        &admitted,
-        "original-admission",
-        result.body().clone(),
-    )?;
+    let replayed = ResultEvent::replay(&admitted, result.body().clone())?;
     assert_eq!(replayed.event_id(), result.event_id());
     let successors = replayed.successors(&admitted)?;
     let [successor] = successors.as_slice() else {
@@ -172,7 +164,6 @@ fn output_cannot_change_the_gateway_bound_source() -> Result<(), Box<dyn Error>>
     ] {
         let outcome = ResultEvent::completed(
             &command,
-            "original-admission",
             Duration::ZERO,
             observation(source, tenant),
         );
@@ -241,14 +232,8 @@ async fn native_steps_preserve_payload_and_persist_the_filter_decision_for_routi
     let output = filter.execute(command.payload()).await?;
     assert_eq!(output.get("filter_accepted"), Some(&json!(false)));
     assert_eq!(output.get("record"), command.payload().get("record"));
-    let result = ResultEvent::completed(
-        &command,
-        "calculation",
-        Duration::ZERO,
-        output,
-    )?;
-    let replayed =
-        ResultEvent::replay(&admitted, "calculation", result.body().clone())?;
+    let result = ResultEvent::completed(&command, Duration::ZERO, output)?;
+    let replayed = ResultEvent::replay(&admitted, result.body().clone())?;
     assert!(replayed.successors(&admitted)?.is_empty());
     Ok(())
 }

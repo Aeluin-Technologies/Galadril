@@ -245,7 +245,6 @@ pub(super) struct ResultEvent {
 impl ResultEvent {
     pub(super) fn completed(
         command: &PipelineCommand,
-        admission: &str,
         duration: Duration,
         output: Map<String, Value>,
     ) -> Result<Self, WorkerServiceError> {
@@ -266,7 +265,6 @@ impl ResultEvent {
             json!(duration.as_secs_f64()),
         );
         body.insert("output".to_owned(), Value::Object(output));
-        body.insert("admission".to_owned(), json!(admission));
         Ok(Self {
             event_id,
             attempt,
@@ -277,7 +275,6 @@ impl ResultEvent {
 
     pub(super) fn replay(
         admitted: &AdmittedCommand<'_>,
-        admission: &str,
         body: Value,
     ) -> Result<Self, WorkerServiceError> {
         let command = admitted.command();
@@ -297,7 +294,6 @@ impl ResultEvent {
             event.resource_class != command.resource_class() ||
             event.attempt < command.attempt() ||
             event.attempt > admitted.step().max_retries() ||
-            event.admission != admission ||
             !event.duration_seconds.is_finite() ||
             event.duration_seconds < 0.0
         {
@@ -406,7 +402,6 @@ struct CompletedEnvelope<'a> {
     duration_seconds: f64,
     #[serde(rename = "output")]
     _output: IgnoredAny,
-    admission: &'a str,
 }
 
 fn validate_record_scope(

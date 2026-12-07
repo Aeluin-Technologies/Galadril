@@ -12,6 +12,10 @@ use uuid::Uuid;
 
 use crate::publication::{PublicationId, valid_event_string};
 
+// Keep durable result frames within the Kafka publisher's message limit.
+const RESULT_WIRE_BYTES: usize = 1_048_576;
+const CHECKPOINT_BYTES: usize = 65_536;
+
 /// Ledger failures suitable for structured operational reporting.
 #[derive(Debug, Error)]
 pub enum LedgerError {
@@ -88,7 +92,7 @@ pub struct ExecutionCommand {
 
 #[derive(Clone, Debug)]
 struct SinkScope {
-    admission: [u8; 32],
+    admission: Option<[u8; 32]>,
     payload: [u8; 32],
 }
 
@@ -103,6 +107,27 @@ impl Write for PayloadDigest {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+fn payload_fingerprint(
+    payload: &Map<String, Value>,
+) -> Result<[u8; 32], LedgerError> {
+    let mut digest = PayloadDigest(Sha256::new());
+    serde_json::to_writer(&mut digest, payload)
+        .map_err(|_| LedgerError::InvalidCommand)?;
+    Ok(digest.0.finalize().into())
+}
+
+pub(crate) fn admission_fingerprint(
+    admission: &str,
+) -> Result<[u8; 32], LedgerError> {
+    if admission.is_empty()
+        || admission.trim() != admission
+        || admission.chars().count() > 4096
+    {
+        return Err(LedgerError::InvalidCommand);
+    }
+    Ok(Sha256::digest(admission.as_bytes()).into())
 }
 
 impl ExecutionCommand {
@@ -151,28 +176,40 @@ impl ExecutionCommand {
         admission: &str,
         payload: &Map<String, Value>,
     ) -> Result<Self, LedgerError> {
-        if admission.is_empty() ||
-            admission.trim() != admission ||
-            admission.chars().count() > 4096
-        {
-            return Err(LedgerError::InvalidCommand);
-        }
-
-        let mut digest = PayloadDigest(Sha256::new());
-        serde_json::to_writer(&mut digest, payload)
-            .map_err(|_| LedgerError::InvalidCommand)?;
         self.sink_scope = Some(Box::new(SinkScope {
-            admission: Sha256::digest(admission.as_bytes()).into(),
-            payload: digest.0.finalize().into(),
+            admission: Some(admission_fingerprint(admission)?),
+            payload: payload_fingerprint(payload)?,
         }));
 
         Ok(self)
     }
 
-    pub(crate) fn sink_admission_fingerprint(&self) -> Option<&[u8]> {
+    /// Binds a read-only sink lookup to the original payload without a handle.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the payload cannot be fingerprinted.
+    pub fn with_sink_lookup_payload(
+        mut self,
+        payload: &Map<String, Value>,
+    ) -> Result<Self, LedgerError> {
+        self.sink_scope = Some(Box::new(SinkScope {
+            admission: None,
+            payload: payload_fingerprint(payload)?,
+        }));
+        Ok(self)
+    }
+
+    pub(crate) fn can_claim(&self) -> bool {
         self.sink_scope
             .as_ref()
-            .map(|scope| scope.admission.as_slice())
+            .is_none_or(|scope| scope.admission.is_some())
+    }
+
+    pub(crate) fn sink_admission_fingerprint(&self) -> Option<&[u8]> {
+        self.sink_scope.as_ref().and_then(|scope| {
+            scope.admission.as_ref().map(<[u8; 32]>::as_slice)
+        })
     }
 
     pub(crate) fn sink_payload_fingerprint(&self) -> Option<&[u8]> {
@@ -234,19 +271,19 @@ impl ExecutionCommand {
                 .and_then(Value::as_str)
                 .and_then(|value| Uuid::parse_str(value).ok())
         };
-        if uuid_at("command_id") != Some(self.command_id) ||
-            uuid_at("correlation_id") != Some(self.correlation_id) ||
-            result.get("tenant_id").and_then(Value::as_str) !=
-                Some(self.publication.tenant_id()) ||
-            result.get("pipeline").and_then(Value::as_str) !=
-                Some(self.execution_identity()) ||
-            result.get("step").and_then(Value::as_str) != Some(self.step()) ||
-            result.get("attempt").and_then(Value::as_i64) !=
-                Some(i64::from(attempt)) ||
-            result.get("status").and_then(Value::as_str) !=
-                Some("completed") ||
-            result.get("output").and_then(Value::as_object).is_none() ||
-            result
+        if uuid_at("command_id") != Some(self.command_id)
+            || uuid_at("correlation_id") != Some(self.correlation_id)
+            || result.get("tenant_id").and_then(Value::as_str)
+                != Some(self.publication.tenant_id())
+            || result.get("pipeline").and_then(Value::as_str)
+                != Some(self.execution_identity())
+            || result.get("step").and_then(Value::as_str) != Some(self.step())
+            || result.get("attempt").and_then(Value::as_i64)
+                != Some(i64::from(attempt))
+            || result.get("status").and_then(Value::as_str)
+                != Some("completed")
+            || result.get("output").and_then(Value::as_object).is_none()
+            || result
                 .get("failure")
                 .is_some_and(|failure| !failure.is_null())
         {
@@ -284,12 +321,106 @@ impl ExecutionLease {
     }
 }
 
+/// Exact serialized bytes whose digest is bound by Gateway's replay checkpoint.
+pub struct ResultWire(String);
+
+impl ResultWire {
+    /// Serializes a completed result without transient authorization fields.
+    ///
+    /// # Errors
+    ///
+    /// Rejects authority fields, nonobjects, and results over the frame limit.
+    pub fn new(result: &Value) -> Result<Self, LedgerError> {
+        if !result.is_object() || has_transient_authority(result) {
+            return Err(LedgerError::InvalidResult);
+        }
+        let wire = serde_json::to_string(result)
+            .map_err(|_| LedgerError::InvalidResult)?;
+        Self::from_stored(wire).map_err(|_| LedgerError::InvalidResult)
+    }
+
+    pub(crate) fn from_stored(wire: String) -> Result<Self, LedgerError> {
+        if wire.is_empty() || wire.len() > RESULT_WIRE_BYTES {
+            return Err(LedgerError::InvalidState);
+        }
+        Ok(Self(wire))
+    }
+
+    /// Returns the exact result bytes as UTF-8.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Returns the SHA-256 digest of the bytes stored in the ledger.
+    pub fn digest(&self) -> [u8; 32] {
+        Sha256::digest(self.as_str().as_bytes()).into()
+    }
+
+    /// Decodes the wire without altering its preserved numeric types.
+    ///
+    /// # Errors
+    ///
+    /// Fails for invalid persisted JSON.
+    pub fn decode(&self) -> Result<Value, LedgerError> {
+        serde_json::from_str(self.as_str())
+            .map_err(|_| LedgerError::InvalidState)
+    }
+}
+
+pub(crate) fn has_transient_authority(result: &Value) -> bool {
+    ["admission", "checkpoint", "replay_checkpoint"]
+        .into_iter()
+        .any(|field| result.get(field).is_some_and(|value| !value.is_null()))
+}
+
+pub(crate) fn valid_checkpoint(checkpoint: &str) -> bool {
+    !checkpoint.is_empty()
+        && checkpoint.len() <= CHECKPOINT_BYTES
+        && !checkpoint.contains('\0')
+}
+
+/// Completed result and its opaque Gateway signature, when installed.
+pub struct CompletedResult {
+    wire: ResultWire,
+    checkpoint: Option<String>,
+}
+
+impl CompletedResult {
+    /// Pairs exact result bytes with an optional legacy checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// Fails for malformed or oversized checkpoint text.
+    pub fn new(
+        wire: ResultWire,
+        checkpoint: Option<String>,
+    ) -> Result<Self, LedgerError> {
+        if checkpoint
+            .as_deref()
+            .is_some_and(|value| !valid_checkpoint(value))
+        {
+            return Err(LedgerError::InvalidState);
+        }
+        Ok(Self { wire, checkpoint })
+    }
+
+    /// Returns the result with the exact bytes covered by the checkpoint.
+    pub const fn wire(&self) -> &ResultWire {
+        &self.wire
+    }
+
+    /// Returns the private signed checkpoint if this row was written with one.
+    pub fn checkpoint(&self) -> Option<&str> {
+        self.checkpoint.as_deref()
+    }
+}
+
 /// Durable outcome of a claim made after live GOL admission.
 pub enum Claim {
     /// The caller can dispatch one execution under this lease.
     Acquired(ExecutionLease),
     /// Replay the cached result after checking its full GOL scope.
-    Completed(Value),
+    Completed(CompletedResult),
     /// Replay the persisted next attempt or terminal failure publication.
     Failed(PersistedFailure),
     /// An execution owner still has a live write lease.
@@ -371,6 +502,18 @@ impl PersistedFailure {
 
 /// Durable ownership port for an at-least-once command transport.
 pub trait ExecutionLedger: Send + Sync {
+    /// Reads a completed result after Gateway authorizes its signed lineage.
+    ///
+    /// A lookup does not claim work or create write authority.
+    ///
+    /// # Errors
+    ///
+    /// Fails for invalid scope, corrupt replay data, or unavailable storage.
+    fn lookup_completed(
+        &self,
+        command: &ExecutionCommand,
+    ) -> impl Future<Output = Result<Option<CompletedResult>, LedgerError>> + Send;
+
     /// Acquires eligible work or recovers its durable publication outcome.
     ///
     /// # Errors
@@ -402,7 +545,41 @@ pub trait ExecutionLedger: Send + Sync {
         lease: &ExecutionLease,
     ) -> impl Future<Output = Result<bool, LedgerError>> + Send;
 
-    /// Commits the result before attempting downstream publication.
+    /// Reads the result journaled in the worker's fenced effect transaction.
+    ///
+    /// # Errors
+    ///
+    /// Fails for missing write authority, corrupt state, or unavailable storage.
+    fn effect_result(
+        &self,
+        lease: &ExecutionLease,
+    ) -> impl Future<Output = Result<Option<Map<String, Value>>, LedgerError>> + Send;
+
+    /// Persists an exact result before invoking Gateway's checkpoint issuer.
+    ///
+    /// # Errors
+    ///
+    /// Fails for conflicting staged bytes or admission, an invalid result, or
+    /// loss of the active write fence.
+    fn stage_completion(
+        &self,
+        lease: &ExecutionLease,
+        result: &ResultWire,
+        admission: &str,
+    ) -> impl Future<Output = Result<(), LedgerError>> + Send;
+
+    /// Recovers staged bytes only under the original admission and active lease.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a rotated admission, corrupt state, or an inactive lease.
+    fn prepared_completion(
+        &self,
+        lease: &ExecutionLease,
+        admission: &str,
+    ) -> impl Future<Output = Result<Option<ResultWire>, LedgerError>> + Send;
+
+    /// Commits the exact result and signed checkpoint before publication.
     ///
     /// # Errors
     ///
@@ -411,7 +588,8 @@ pub trait ExecutionLedger: Send + Sync {
     fn complete(
         &self,
         lease: ExecutionLease,
-        result: &Value,
+        result: &ResultWire,
+        checkpoint: &str,
     ) -> impl Future<Output = Result<(), LedgerError>> + Send;
 
     /// Publishes a durable retry or terminal decision for later broker
