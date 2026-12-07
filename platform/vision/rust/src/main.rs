@@ -42,13 +42,14 @@ use serde_json::{Map, Value};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::Instrument as _;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
-use vision_orchestration::pool::LocalOrchestrator;
+use vision_orchestration::pool::{LocalOrchestrator, LocalProfile};
 use vision_orchestration::ray::{DriverExit, RayError, RayOrchestrator};
 use vision_orchestration::supervisor::{Affinity, LifecycleError, Supervisor};
 use vision_orchestration::wire::{Requirements, RuntimeName};
 
 use crate::worker_config::{
-    CommandConcurrency, ConfigurationError, IngressConfig, PublicationConfig,
+    CommandConcurrency, ConfigurationError, ISOLATED_PLUGIN_LAUNCHER,
+    IngressConfig, PluginArtifactConfig, PublicationConfig,
     RAY_JOURNAL_DATABASE_ENV, ResolutionMode, RuntimeBackend, RuntimeConfig,
     VisionConfig, WorkerConfig,
 };
@@ -115,6 +116,10 @@ async fn run_worker(settings: WorkerConfig) -> RunResult {
     let bindings =
         Bindings::new(&catalogue, settings.lane, settings.publications)?;
     let profiles = bindings.scientific_profiles()?;
+    let plugin_profiles = bindings.plugin_profiles()?;
+    if !profiles.is_empty() && !plugin_profiles.is_empty() {
+        return Err(ConfigurationError::PluginIsolation.into());
+    }
     let lane = settings.lane;
 
     let lease_duration = Duration::from_secs(settings.lease_seconds.get());
@@ -144,7 +149,14 @@ async fn run_worker(settings: WorkerConfig) -> RunResult {
     )?;
     let publisher =
         WorkerPublisher(KafkaPublisher::connect(&settings.brokers)?);
-    let runtime = if profiles.is_empty() {
+    let runtime = if !plugin_profiles.is_empty() {
+        Runtime::start_plugin(
+            settings
+                .runtime
+                .ok_or(ConfigurationError::PluginIsolation)?,
+            plugin_profiles,
+        )?
+    } else if profiles.is_empty() {
         Runtime::Native
     } else {
         Runtime::start(
@@ -365,10 +377,31 @@ impl Bindings {
         }
         Ok(profiles)
     }
+
+    fn plugin_profiles(
+        &self,
+    ) -> Result<HashMap<RuntimeName, &PluginLaunch>, ConfigurationError> {
+        let mut profiles = HashMap::new();
+        for binding in self.0.values().flat_map(HashMap::values) {
+            if let ConfiguredBinding::Plugin {
+                profile, launch, ..
+            } = binding &&
+                profiles.insert(profile.clone(), launch).is_some()
+            {
+                return Err(ConfigurationError::DuplicateProfile);
+            }
+        }
+        Ok(profiles)
+    }
 }
 
 enum ConfiguredBinding {
     Native(NativeBinding),
+    Plugin {
+        profile: RuntimeName,
+        binding: ScientificBinding,
+        launch: PluginLaunch,
+    },
     Scientific {
         profile: RuntimeName,
         binding: ScientificBinding,
@@ -380,10 +413,48 @@ impl ConfiguredBinding {
     const fn as_ref(&self) -> WorkerBinding<'_> {
         match self {
             Self::Native(binding) => WorkerBinding::Native(binding),
-            Self::Scientific { binding, .. } => {
-                WorkerBinding::Scientific(binding)
-            },
+            Self::Scientific { binding, .. } |
+            Self::Plugin { binding, .. } => WorkerBinding::Scientific(binding),
         }
+    }
+}
+
+struct PluginLaunch {
+    artifact: PluginArtifactConfig,
+    step: RuntimeName,
+    capability_id: String,
+    capability_version: String,
+    publication_sha256: String,
+}
+
+impl PluginLaunch {
+    fn local_profile(&self, profile: &RuntimeName) -> RunResult<LocalProfile> {
+        let digest = &self.artifact.artifact_sha256;
+        Ok(LocalProfile::new(
+            PathBuf::from(ISOLATED_PLUGIN_LAUNCHER),
+            vec![
+                "--layout".into(),
+                self.artifact.oci_layout.clone().into_os_string(),
+                "--artifact-sha256".into(),
+                digest.into(),
+                "--parent-pid".into(),
+                std::process::id().to_string().into(),
+                "--".into(),
+                "--profile".into(),
+                profile.as_str().into(),
+                "--entrypoint".into(),
+                self.step.as_str().into(),
+                "--capability-id".into(),
+                self.capability_id.as_str().into(),
+                "--capability-version".into(),
+                self.capability_version.as_str().into(),
+                "--publication-sha256".into(),
+                self.publication_sha256.as_str().into(),
+                "--artifact-sha256".into(),
+                digest.into(),
+            ],
+            Default::default(),
+        )?)
     }
 }
 
@@ -399,8 +470,43 @@ fn binding(
     if config.resolution_mode.is_some() && kind != StepKind::Resolve {
         return Err(ConfigurationError::Publication.into());
     }
-    if kind == StepKind::Algorithm {
+    if (kind == StepKind::Algorithm) != config.plugin_artifact.is_some() {
         return Err(ConfigurationError::PluginIsolation.into());
+    }
+    if let Some(artifact) = config.plugin_artifact {
+        if !artifact.oci_layout.is_absolute() {
+            return Err(ConfigurationError::PluginIsolation.into());
+        }
+        let profile = config.profile.ok_or(ConfigurationError::Runtime)?;
+        let resources = config.resources.ok_or(ConfigurationError::Runtime)?;
+        let binding = ScientificBinding::plugin_algorithm(
+            publication,
+            config.step.clone(),
+            profile.clone(),
+            resources,
+            &artifact.artifact_sha256,
+        )?;
+        let launch = PluginLaunch {
+            artifact,
+            step: config.step,
+            capability_id: step
+                .capability_id()
+                .ok_or(ConfigurationError::PluginIsolation)?
+                .to_owned(),
+            capability_version: step
+                .capability_version()
+                .ok_or(ConfigurationError::PluginIsolation)?
+                .to_owned(),
+            publication_sha256: publication.definition_sha256().to_owned(),
+        };
+        return Ok((
+            ConfiguredBinding::Plugin {
+                profile,
+                binding,
+                launch,
+            },
+            lane,
+        ));
     }
     if matches!(kind, StepKind::Forward | StepKind::Filter) ||
         (kind == StepKind::Route &&
@@ -498,7 +604,10 @@ fn binding(
 
 enum Runtime {
     Native,
-    Local(LocalOrchestrator),
+    Local {
+        runtime: LocalOrchestrator,
+        plugin_artifacts: Option<HashMap<RuntimeName, String>>,
+    },
     Ray(RayOrchestrator),
 }
 
@@ -515,14 +624,17 @@ impl Runtime {
                     limits.tenant_capacity,
                     limits.worker_limit,
                 );
-                Ok(Self::Local(LocalOrchestrator::start(
-                    supervisor,
-                    names
-                        .into_iter()
-                        .map(|name| (name, profile.clone()))
-                        .collect(),
-                    policy,
-                )?))
+                Ok(Self::Local {
+                    runtime: LocalOrchestrator::start(
+                        supervisor,
+                        names
+                            .into_iter()
+                            .map(|name| (name, profile.clone()))
+                            .collect(),
+                        policy,
+                    )?,
+                    plugin_artifacts: None,
+                })
             },
             RuntimeBackend::Ray { mode, scope } => {
                 let mut command = profile.command();
@@ -543,10 +655,39 @@ impl Runtime {
         }
     }
 
+    fn start_plugin(
+        settings: RuntimeConfig,
+        launches: HashMap<RuntimeName, &PluginLaunch>,
+    ) -> RunResult<Self> {
+        settings.check_isolated_plugin_launcher()?;
+        if !cfg!(target_os = "linux") ||
+            !std::path::Path::new(ISOLATED_PLUGIN_LAUNCHER).is_file()
+        {
+            return Err(ConfigurationError::PluginIsolation.into());
+        }
+        let (_, _, policy, limits) = settings.profile()?;
+        let mut profiles = HashMap::with_capacity(launches.len());
+        let mut artifacts = HashMap::with_capacity(launches.len());
+        for (profile, launch) in launches {
+            profiles.insert(profile.clone(), launch.local_profile(&profile)?);
+            artifacts.insert(profile, launch.artifact.artifact_sha256.clone());
+        }
+
+        let supervisor = Supervisor::new(
+            limits.capacity,
+            limits.tenant_capacity,
+            limits.worker_limit,
+        );
+        Ok(Self::Local {
+            runtime: LocalOrchestrator::start(supervisor, profiles, policy)?,
+            plugin_artifacts: Some(artifacts),
+        })
+    }
+
     async fn shutdown(&mut self) -> RunResult {
         match self {
             Self::Native => Ok(()),
-            Self::Local(runtime) => Ok(runtime.shutdown().await?),
+            Self::Local { runtime, .. } => Ok(runtime.shutdown().await?),
             Self::Ray(runtime) => {
                 let report = runtime.shutdown().await?;
                 if !report.unconfirmed_workers().is_empty() ||
@@ -571,7 +712,10 @@ impl ScientificRuntime for Runtime {
     ) -> Result<Map<String, Value>, RuntimeDispatchError> {
         match self {
             Self::Native => Err(RuntimeDispatchError::Unavailable),
-            Self::Local(runtime) => {
+            Self::Local {
+                runtime,
+                plugin_artifacts: None,
+            } => {
                 ScientificRuntime::execute(
                     runtime,
                     affinity,
@@ -581,6 +725,7 @@ impl ScientificRuntime for Runtime {
                 )
                 .await
             },
+            Self::Local { .. } => Err(RuntimeDispatchError::Unavailable),
             Self::Ray(runtime) => runtime
                 .execute(affinity, requirements, entrypoint, input)
                 .await
@@ -600,6 +745,36 @@ impl ScientificRuntime for Runtime {
                     _ => RuntimeDispatchError::CessationUnconfirmed,
                 }),
         }
+    }
+
+    async fn execute_plugin(
+        &self,
+        affinity: Affinity,
+        requirements: Requirements,
+        entrypoint: RuntimeName,
+        approved_artifact_sha256: &str,
+        input: Map<String, Value>,
+    ) -> Result<Map<String, Value>, RuntimeDispatchError> {
+        let Self::Local {
+            runtime,
+            plugin_artifacts: Some(artifacts),
+        } = self
+        else {
+            return Err(RuntimeDispatchError::Unavailable);
+        };
+        if artifacts.get(affinity.profile()).map(String::as_str) !=
+            Some(approved_artifact_sha256)
+        {
+            return Err(RuntimeDispatchError::Unavailable);
+        }
+        ScientificRuntime::execute(
+            runtime,
+            affinity,
+            requirements,
+            entrypoint,
+            input,
+        )
+        .await
     }
 }
 

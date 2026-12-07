@@ -197,3 +197,109 @@ fn fenced_resolve_is_the_default_and_read_only_is_explicit()
     assert!(!read_only.requires_identity_schema());
     Ok(())
 }
+
+#[test]
+fn isolated_plugin_launcher_rejects_host_environment_and_nonlocal_modes()
+-> Result<(), Box<dyn Error>> {
+    let limits = json!({"cpu_millis":1000,"memory_bytes":1073741824,"gpu_millis":0,"vram_bytes":0});
+    let config = json!({
+        "mode":"local","program":"/usr/local/bin/isolated-plugin","args":[],"environment":{},
+        "capacity":limits,"tenant_capacity":limits,"worker_limit":1,"queue_capacity":1,
+        "idle_seconds":10,"lifecycle_seconds":30,"execution_seconds":60
+    });
+    let valid: RuntimeConfig = serde_json::from_value(config.clone())?;
+    valid.check_isolated_plugin_launcher()?;
+    for (field, value) in [
+        ("mode", json!("ray-managed")),
+        ("program", json!("/bin/sh")),
+        ("args", json!(["--dangerous-override"])),
+        ("environment", json!({"TOKEN":"fixture"})),
+    ] {
+        let mut invalid: Map<String, Value> =
+            serde_json::from_value(config.clone())?;
+        invalid.insert(field.to_owned(), value);
+        let invalid: RuntimeConfig =
+            serde_json::from_value(Value::Object(invalid))?;
+        assert!(matches!(
+            invalid.check_isolated_plugin_launcher(),
+            Err(super::ConfigurationError::PluginIsolation)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn isolated_plugin_is_bound_to_the_exact_registry_artifact_and_profile()
+-> Result<(), Box<dyn Error + Send + Sync>> {
+    use galadril_vision::publication::{
+        Publication, PublicationId, ResourceClass,
+    };
+    use vision_orchestration::wire::RuntimeName;
+
+    const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let digest = "a".repeat(64);
+    let publication = Publication::from_runtime_definition(
+        PublicationId::new("tenant", "fixture", REVISION)?,
+        &serde_json::to_vec(&json!({
+            "sources":[{"id":"source","topic":"raw","schema_path":"text.avsc"}],
+            "pipeline":[{"step":"count","type":"algorithm","input_from":["source"],
+                "capability_id":"signalprobe.algorithm.count","capability_version":"7.2.1+fixture",
+                "capability_binding":{"artifact_sha256":digest,"projection_version":1,
+                    "input_path":"record.raw_payload.content","output_key":"count"}}]
+        }))?,
+    )?;
+    let config = |layout: &str, artifact_sha256: &str| {
+        serde_json::from_value(json!({
+            "tenant":"tenant","pipeline":"fixture","revision":REVISION,
+            "step":"count","profile":"neutral-worker",
+            "resources":{"cpu_millis":1000,"memory_bytes":1073741824,"gpu_millis":0,"vram_bytes":0},
+            "plugin_artifact":{"oci_layout":layout,"artifact_sha256":artifact_sha256}
+        }))
+    };
+    assert!(
+        crate::binding(
+            &publication,
+            config("/approved/plugin", &"b".repeat(64))?
+        )
+        .is_err()
+    );
+    assert!(
+        crate::binding(&publication, config("relative/plugin", &digest)?)
+            .is_err()
+    );
+    let (binding, lane) =
+        crate::binding(&publication, config("/approved/plugin", &digest)?)?;
+    assert_eq!(lane, ResourceClass::Cpu);
+    let crate::ConfiguredBinding::Plugin { launch, .. } = binding else {
+        return Err("isolated plugin binding was not selected".into());
+    };
+
+    let profile =
+        launch.local_profile(&RuntimeName::try_from("neutral-worker")?)?;
+    let command = profile.command();
+    let command = command.as_std();
+    assert_eq!(command.get_program(), "/usr/local/bin/isolated-plugin");
+    assert_eq!(command.get_envs().count(), 0);
+    assert!(command.get_args().eq([
+        "--layout",
+        "/approved/plugin",
+        "--artifact-sha256",
+        digest.as_str(),
+        "--parent-pid",
+        &std::process::id().to_string(),
+        "--",
+        "--profile",
+        "neutral-worker",
+        "--entrypoint",
+        "count",
+        "--capability-id",
+        "signalprobe.algorithm.count",
+        "--capability-version",
+        "7.2.1+fixture",
+        "--publication-sha256",
+        publication.definition_sha256(),
+        "--artifact-sha256",
+        digest.as_str(),
+    ]));
+    Ok(())
+}

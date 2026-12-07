@@ -690,7 +690,9 @@ impl Publication {
         &self.identity
     }
 
-    pub(crate) fn definition_sha256(&self) -> &str {
+    /// Returns the fingerprint of the exact trusted Registry definition.
+    #[must_use]
+    pub fn definition_sha256(&self) -> &str {
         self.definition_sha256.as_str()
     }
 

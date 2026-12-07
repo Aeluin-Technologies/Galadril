@@ -19,6 +19,8 @@ const CONFIGURATION_BYTES: u64 = 65_536;
 pub(crate) const RAY_JOURNAL_DATABASE_ENV: &str =
     "VISION_RAY_JOURNAL_DATABASE_URL";
 const EXECUTION_FRAME_BYTES: usize = 1_048_576;
+pub(crate) const ISOLATED_PLUGIN_LAUNCHER: &str =
+    "/usr/local/bin/isolated-plugin";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,6 +120,14 @@ pub(crate) struct PublicationConfig {
     pub(crate) profile: Option<RuntimeName>,
     pub(crate) resources: Option<Requirements>,
     pub(crate) resolution_mode: Option<ResolutionMode>,
+    pub(crate) plugin_artifact: Option<PluginArtifactConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PluginArtifactConfig {
+    pub(crate) artifact_sha256: String,
+    pub(crate) oci_layout: PathBuf,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -152,6 +162,20 @@ pub(crate) struct RuntimeConfig {
 }
 
 impl RuntimeConfig {
+    pub(crate) fn check_isolated_plugin_launcher(
+        &self,
+    ) -> Result<(), ConfigurationError> {
+        if !matches!(self.mode, RuntimeMode::Local) ||
+            self.journal_scope.is_some() ||
+            self.program != Path::new(ISOLATED_PLUGIN_LAUNCHER) ||
+            !self.args.is_empty() ||
+            !self.environment.is_empty()
+        {
+            return Err(ConfigurationError::PluginIsolation);
+        }
+        Ok(())
+    }
+
     pub(crate) fn profile(
         self,
     ) -> Result<

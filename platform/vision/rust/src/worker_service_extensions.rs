@@ -3,7 +3,6 @@
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use vision_orchestration::wire::RuntimeName;
 
 use super::WorkerServiceError;
 use super::native::value_at;
@@ -13,8 +12,8 @@ use crate::publication::{Publication, StepKind, StepRoute};
 const RESULT_NAMESPACE: &str = "algorithm_results";
 
 pub(super) struct PluginCapability {
-    id: RuntimeName,
-    version: RuntimeName,
+    id: Box<str>,
+    version: Box<str>,
     publication_sha256: String,
     artifact_sha256: String,
     projection: PluginProjection,
@@ -44,16 +43,14 @@ impl PluginCapability {
             return Err(WorkerServiceError::UnsupportedStep);
         }
 
-        let id = RuntimeName::try_from(
-            route
-                .capability_id()
-                .ok_or(WorkerServiceError::UnsupportedStep)?,
-        )?;
-        let version = RuntimeName::try_from(
-            route
-                .capability_version()
-                .ok_or(WorkerServiceError::UnsupportedStep)?,
-        )?;
+        let id = route
+            .capability_id()
+            .filter(|id| valid_capability_id(id))
+            .ok_or(WorkerServiceError::UnsupportedStep)?;
+        let version = route
+            .capability_version()
+            .filter(|version| valid_capability_version(version))
+            .ok_or(WorkerServiceError::UnsupportedStep)?;
         let projection = PluginProjection::new(
             &policy.input_path,
             &policy.output_key,
@@ -61,8 +58,8 @@ impl PluginCapability {
         )?;
 
         Ok(Self {
-            id,
-            version,
+            id: id.into(),
+            version: version.into(),
             publication_sha256: publication.definition_sha256().to_owned(),
             artifact_sha256: approved_artifact_sha256.to_owned(),
             projection,
@@ -75,8 +72,8 @@ impl PluginCapability {
         step: &StepRoute,
     ) -> bool {
         step.kind() == StepKind::Algorithm &&
-            step.capability_id() == Some(self.id.as_str()) &&
-            step.capability_version() == Some(self.version.as_str()) &&
+            step.capability_id() == Some(self.id.as_ref()) &&
+            step.capability_version() == Some(self.version.as_ref()) &&
             publication.definition_sha256() == self.publication_sha256
     }
 
@@ -97,8 +94,8 @@ impl PluginCapability {
             (
                 "plugin_binding".to_owned(),
                 json!({
-                    "capability_id": self.id.as_str(),
-                    "capability_version": self.version.as_str(),
+                    "capability_id": self.id.as_ref(),
+                    "capability_version": self.version.as_ref(),
                     "publication_sha256": self.publication_sha256,
                     "artifact_sha256": self.artifact_sha256,
                 }),
@@ -115,6 +112,27 @@ impl PluginCapability {
     ) -> Result<Map<String, Value>, WorkerServiceError> {
         self.projection.project(original, proposal)
     }
+}
+
+fn valid_capability_id(id: &str) -> bool {
+    id.len() <= 128 &&
+        id.contains('.') &&
+        id.split('.').all(|segment| {
+            let mut bytes = segment.bytes();
+            bytes.next().is_some_and(|byte| byte.is_ascii_lowercase()) &&
+                bytes.all(|byte| {
+                    byte.is_ascii_lowercase() ||
+                        byte.is_ascii_digit() ||
+                        b"_-".contains(&byte)
+                })
+        })
+}
+
+fn valid_capability_version(version: &str) -> bool {
+    (1..=64).contains(&version.len()) &&
+        version.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || b"._+-".contains(&byte)
+        })
 }
 
 struct PluginProjection {
