@@ -125,6 +125,49 @@ Ray, large tensors, multi-tenant load or scientific kernels.
 
 ## Service lifecycle baseline
 
+### Paired CPU qualification
+
+The CPU scenario uses the same Gateway, Intake, Registry, Redpanda, GOL and
+PostgreSQL services in three fresh fixture projects. Each mode runs an ingress
+container and one inference-worker container. Docker verifies three CPUs and
+4 GiB per Vision role, with accelerator visibility disabled. The Ray Managed
+candidate starts its own driver and uses the CPU scientific image. A separate
+disposable owner database stores the managed controller's generation journal.
+The controller's journal URI is absent from the scientific child environment.
+
+The scenario projects the existing lifecycle fixture to one read-only inference
+step. It submits the first 37 pinned retail observations as small text objects
+through the public Gateway upload flow. All modes load `e2e_deterministic` and
+produce the same expected 1,024-dimensional embeddings. For each request, the
+observer reads the next result from the isolated Kafka partition and verifies
+its model output and the matching completed PostgreSQL lease. The final request
+also verifies accepted, running and completed lineage with a correlated Tempo
+trace across Intake and Vision.
+
+```sh
+bazel test --config=ci --config=ci-test --lockfile_mode=error --nocache_test_results \
+  //tests/e2e:vision_cpu_python \
+  //tests/e2e:vision_cpu_rust_local \
+  //tests/e2e:vision_cpu_rust_ray_managed
+```
+
+Each target has its own `vision-cpu-qualification.json` in the Bazel test
+outputs after successful fixture teardown. It reports startup through consumer
+readiness, the first upload through Kafka result, four warmup calls, and
+nearest-rank percentiles and serial throughput from 32 further uploads. The
+timings include Gateway staging and promotion, Intake, Vision and Kafka
+observation. With 32 samples the p99 is the slowest observed request. The last
+correlated Vision span has different scope between Python actor execution and
+Rust command handling and serves only as a diagnostic alongside wall-clock
+results. The scenario excludes sink effects, ensemble inference and GPU work.
+
+The scenario's fixture tests and offline Compose resolution have passed. A
+Docker-capable run is required for end-to-end results. The earlier, broader
+Python lifecycle run hit the BuildBuddy free-tier execution timeout, so it
+supplies no baseline timings for this comparison. [Python lifecycle invocation](https://app.buildbuddy.io/invocation/21784f4f-78cc-424c-b8d6-bc4aadf7d8bf)
+
+### Full lifecycle fixture
+
 Use the existing unmodified pipeline assertions for every deployment mode.
 The full test includes 240 retail observations and 205 randomized-trial
 observations, plus the single-record ingestion, authorization, causal,

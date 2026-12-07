@@ -19,6 +19,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import asynccontextmanager, suppress
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -38,6 +39,11 @@ from galadril_pipeline.telemetry_contract import (
     VisionPhase,
 )
 from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
+from vision_cpu_fixture import (
+    VISION_CPU_SERVICES,
+    NativeCpuFiles,
+    VisionCpuConfiguration,
+)
 
 from infrastructure.envoy.testing import identity_files
 
@@ -508,7 +514,7 @@ class ComposeEnvironment:
         """Loads the application images and bounded inference protocol fixture."""
         for service in self._images:
             target = f"tests/e2e/load_{service}.sh"
-            timeout_seconds = 1200.0 if service == "vision" else 600.0
+            timeout_seconds = 1200.0 if service.startswith("vision") else 600.0
             started = monotonic()
             print(f"E2E stage: loading {target}", flush=True)
             print(
@@ -718,6 +724,129 @@ class ComposeEnvironment:
             f"Vision restarted or exited: {state}"
         )
 
+    async def start_cpu_vision(self, settings: VisionCpuConfiguration) -> float:
+        """Prepare the common schema and start only the selected CPU services.
+
+        Returns the monotonic startup instant after configuration setup.
+        """
+        await _run(
+            (
+                *self._command,
+                "run",
+                "--rm",
+                "--no-deps",
+                "--no-TTY",
+                "vision",
+                "--bootstrap-config",
+                "/e2e/connectors.yaml",
+                "--prepare-database-only",
+            ),
+            environment=self._environment,
+        )
+        await _run(
+            (
+                *self._command,
+                "exec",
+                "--no-TTY",
+                "redpanda",
+                "rpk",
+                "topic",
+                "create",
+                "pipeline.commands.gpu.v1",
+                "pipeline.results.v1",
+                "pipeline.lineage.v1",
+                "--partitions",
+                "1",
+                "--replicas",
+                "1",
+            ),
+            environment=self._environment,
+        )
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            compose = deepcopy(settings.compose)
+            if settings.native is not None:
+                await self._install_native_cpu_configuration(
+                    root, settings.native
+                )
+            if settings.ray_journal is not None:
+                journal_env = root / "vision-journal.env"
+                journal_env.write_text(
+                    f"VISION_RAY_JOURNAL_DATABASE_URL={settings.ray_journal.controller_url}\n",
+                    encoding="utf-8",
+                )
+                compose["services"]["vision-cpu-worker"]["env_file"] = [
+                    str(journal_env)
+                ]
+            override_path = root / "vision-cpu-compose.json"
+            override_path.write_text(json.dumps(compose), encoding="utf-8")
+            started = monotonic()
+            await _run(
+                (
+                    *self._command,
+                    "--file",
+                    str(override_path),
+                    "up",
+                    "--detach",
+                    *VISION_CPU_SERVICES,
+                ),
+                environment=self._environment,
+            )
+        return started
+
+    async def _install_native_cpu_configuration(
+        self, root: Path, native: NativeCpuFiles
+    ) -> None:
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode="w") as archive:
+            for name, value in (
+                ("vision-cpu-ingress.json", native.ingress),
+                ("vision-cpu-worker.json", native.worker),
+                ("vision-cpu-profiles.json", native.profiles),
+            ):
+                source = root / name
+                source.write_text(json.dumps(value), encoding="utf-8")
+                _add_archive_file(archive, source, name)
+
+        await _run(
+            (
+                "docker",
+                "run",
+                "--rm",
+                "--interactive",
+                "--volume",
+                f"{self._config_volume}-application:/application",
+                CONFIGURATION_IMAGE,
+                "tar",
+                "-xf",
+                "-",
+                "-C",
+                "/application",
+            ),
+            input_bytes=output.getvalue(),
+        )
+
+    async def assert_cpu_vision_stable(self) -> None:
+        """Verify expected limits on both roles and reject hidden restarts."""
+        for service in VISION_CPU_SERVICES:
+            container = await _run(
+                (*self._command, "ps", "--all", "--quiet", service),
+                environment=self._environment,
+            )
+            actual = await _run(
+                (
+                    "docker",
+                    "inspect",
+                    "--format",
+                    "{{.State.Status}} {{.RestartCount}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}",
+                    container.strip(),
+                ),
+            )
+            assert actual.strip() == "running 0 3000000000 4294967296", (
+                f"Unexpected CPU qualification runtime state for {service}: {actual}"
+            )
+
     async def vision_waiting_for_publication(self) -> bool | None:
         """Observes the worker waiting without depending on the collector tail."""
         await self.assert_vision_did_not_restart()
@@ -737,6 +866,11 @@ class ComposeEnvironment:
 
     async def logs(self) -> str:
         """Returns bounded service state and logs for a failed test."""
+        vision_services = (
+            VISION_CPU_SERVICES
+            if os.environ.get("GALADRIL_E2E_VISION_CPU_MODE")
+            else ("vision",)
+        )
         state = await _run(
             (*self._command, "ps", "--all"),
             environment=self._environment,
@@ -760,7 +894,7 @@ class ComposeEnvironment:
                 "scribe",
                 "registry",
                 "intake",
-                "vision",
+                *vision_services,
             ),
             environment=self._environment,
             check=False,
@@ -867,7 +1001,7 @@ class ComposeEnvironment:
                 *self._command,
                 "exec",
                 "--no-TTY",
-                "vision",
+                vision_services[-1],
                 "/bin/sh",
                 "-c",
                 "for file in /tmp/ray/session_latest/logs/worker-*.err "

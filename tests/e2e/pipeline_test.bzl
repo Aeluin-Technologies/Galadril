@@ -1,9 +1,10 @@
 """Defines the per-scenario runfiles and Docker isolation contract."""
 
+load("@rules_oci//oci:defs.bzl", "oci_load")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES")
 
-def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False, vision = False, tags = []):
+def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False, vision = False, tags = [], extra_images = [], environment = {}):
     """Declares only the images the scenario can start."""
     images = ["gateway", "registry", "studio"]
     if intake:
@@ -12,6 +13,7 @@ def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False
         images.append("vision")
     if scribe:
         images += ["scribe", "mcp", "chat_model"]
+    images += extra_images
 
     streaming = intake or vision
     streaming_data = [
@@ -30,7 +32,7 @@ def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False
         main = src,
         data = [":compose_runtime_configuration"] + [":load_" + image for image in images] + streaming_data + data,
         deps = [":e2e_environment", "@pip//pytest"] + deps,
-        env = {"GALADRIL_E2E_IMAGES": " ".join(images)},
+        env = dict(environment, GALADRIL_E2E_IMAGES = " ".join(images)),
         # Kratos and Studio still need their cold-start budget without Vision.
         exec_properties = DOCKER_E2E_TEST_EXEC_PROPERTIES,
         legacy_create_init = False,
@@ -42,3 +44,43 @@ def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False
             "requires-docker",
         ] + tags,
     )
+
+def vision_cpu_e2e_tests():
+    """Run the same CPU scenario in independently isolated test actions."""
+    for profile in ["ingress", "local", "ray_cpu"]:
+        oci_load(
+            name = "load_vision_native_" + profile,
+            image = select({
+                "@platforms//cpu:arm64": "//platform/vision/rust:" + profile + "_arm64",
+                "@platforms//cpu:x86_64": "//platform/vision/rust:" + profile + "_amd64",
+                "//conditions:default": "//platform/vision/rust:" + profile + "_amd64",
+            }),
+            repo_tags = ["local/galadril-vision-native-" + profile.replace("_", "-") + ":e2e"],
+        )
+
+    for mode, extras in [
+        ("python", []),
+        ("rust-local", ["vision_native_ingress", "vision_native_local"]),
+        ("rust-ray-managed", ["vision_native_ingress", "vision_native_ray_cpu"]),
+    ]:
+        pipeline_e2e_test(
+            name = "vision_cpu_" + mode.replace("-", "_"),
+            src = "test_vision_cpu_lifecycle.py",
+            intake = True,
+            vision = True,
+            extra_images = extras,
+            data = ["//platform/vision/rust:sql/ray_runtime_journal.sql"] if mode == "rust-ray-managed" else [],
+            environment = {"GALADRIL_E2E_VISION_CPU_MODE": mode},
+            tags = ["benchmark", "manual"],
+            deps = [
+                ":e2e_assertions",
+                ":e2e_clients",
+                ":empirical_data_support",
+                ":gateway_scenario",
+                ":pipeline_ingestion",
+                ":pipeline_publication",
+                ":vision_cpu_fixture",
+                "//platform/pipeline/src/galadril_pipeline",
+                "@pip//psycopg",
+            ],
+        )

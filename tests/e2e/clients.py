@@ -44,6 +44,7 @@ from confluent_kafka import (
     KafkaError,
     KafkaException,
     Producer,
+    TopicPartition,
 )
 from confluent_kafka import (
     Message as KafkaMessage,
@@ -1062,19 +1063,18 @@ async def vision_database_ready() -> bool | None:
 
 def _vision_consumer_groups_have_members(
     member_counts: Mapping[str, int],
+    groups: tuple[str, ...],
 ) -> bool:
     """Requires every ingress and command group to have a live member."""
-    return all(
-        member_counts.get(group_id, 0) > 0
-        for group_id in _VISION_CONSUMER_GROUPS
-    )
+    return all(member_counts.get(group_id, 0) > 0 for group_id in groups)
 
 
-def _query_vision_members(admin: _ConsumerGroupAdmin) -> bool | None:
+def _query_vision_members(
+    admin: _ConsumerGroupAdmin,
+    groups: tuple[str, ...] = _VISION_CONSUMER_GROUPS,
+) -> bool | None:
     """Read live membership through the typed subset of the Kafka admin API."""
-    futures = admin.describe_consumer_groups(
-        list(_VISION_CONSUMER_GROUPS), request_timeout=3.0
-    )
+    futures = admin.describe_consumer_groups(list(groups), request_timeout=3.0)
     member_counts: dict[str, int] = {}
     try:
         for group_id, future in futures.items():
@@ -1087,10 +1087,16 @@ def _query_vision_members(admin: _ConsumerGroupAdmin) -> bool | None:
             member_counts[group_id] = len(cast(list[object], members))
     except KafkaException:
         return None
-    return True if _vision_consumer_groups_have_members(member_counts) else None
+    return (
+        True
+        if _vision_consumer_groups_have_members(member_counts, groups)
+        else None
+    )
 
 
-def _vision_consumers_ready() -> bool | None:
+def _vision_consumers_ready(
+    groups: tuple[str, ...] = _VISION_CONSUMER_GROUPS,
+) -> bool | None:
     """Query Redpanda for the live Vision consumer group membership."""
     return _query_vision_members(
         AdminClient(
@@ -1099,11 +1105,14 @@ def _vision_consumers_ready() -> bool | None:
                 "request.timeout.ms": 3000,
                 "socket.timeout.ms": 3000,
             }
-        )
+        ),
+        groups,
     )
 
 
-async def vision_runtime_ready() -> bool:
+async def vision_runtime_ready(
+    groups: tuple[str, ...] = _VISION_CONSUMER_GROUPS,
+) -> bool:
     """Confirms both Vision schema initialization and Kafka membership.
 
     Raises:
@@ -1116,7 +1125,7 @@ async def vision_runtime_ready() -> bool:
 
     if not database_ready:
         raise RuntimeError("Vision PostgreSQL schema is incomplete")
-    if not await asyncio.to_thread(_vision_consumers_ready):
+    if not await asyncio.to_thread(_vision_consumers_ready, groups):
         raise RuntimeError("Vision Kafka consumer groups are not ready")
 
     return True
@@ -1218,6 +1227,60 @@ def _consume_dead_letter(stopped: Event) -> StepResult:
 async def consume_dead_letter() -> StepResult:
     """Read the isolated tenant's terminal event and close on cancellation."""
     return await _run_kafka_consumer(_consume_dead_letter)
+
+
+def _consume_cpu_result(
+    offset: int, pipeline: str, stopped: Event
+) -> tuple[int, StepResult]:
+    consumer = Consumer(
+        {
+            "bootstrap.servers": "127.0.0.1:19092",
+            "group.id": f"galadril-e2e-cpu-output-{uuid4()}",
+            "enable.auto.commit": False,
+            "enable.auto.offset.store": False,
+        }
+    )
+    deadline = time.monotonic() + 120.0
+    try:
+        # The CPU fixture provisions a dedicated single-partition result topic.
+        consumer.assign([TopicPartition("pipeline.results.v1", 0, offset)])
+        while (
+            not stopped.is_set()
+            and (remaining := deadline - time.monotonic()) > 0
+        ):
+            message = consumer.poll(min(_KAFKA_POLL_SECONDS, remaining))
+            if message is None or message.error() is not None:
+                continue
+            body = message.value()
+            position = message.offset()
+            if not isinstance(body, bytes) or type(position) is not int:
+                raise PipelineExecutionError(
+                    "CPU fixture received an invalid Kafka result"
+                )
+            result = StepResult.model_validate_json(body)
+            if (
+                result.tenant_id != TENANT_ID
+                or result.pipeline != pipeline
+                or result.step != "infer"
+            ):
+                raise PipelineExecutionError(
+                    "Unexpected CPU fixture publication"
+                )
+            return position + 1, result
+    finally:
+        consumer.close()
+    raise PipelineExecutionError(
+        "CPU fixture did not publish its inference result"
+    )
+
+
+async def consume_cpu_result(
+    offset: int, pipeline: str
+) -> tuple[int, StepResult]:
+    """Starts at the exact next offset without waiting for a group rebalance."""
+    return await _run_kafka_consumer(
+        lambda stopped: _consume_cpu_result(offset, pipeline, stopped)
+    )
 
 
 def _consume_lineage(

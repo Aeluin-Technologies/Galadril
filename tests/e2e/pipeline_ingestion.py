@@ -117,7 +117,7 @@ async def _assert_upload_security_boundaries(
             )
 
 
-async def _upload_text(
+async def upload_fixture_text(
     scenario: GatewayScenario,
     content: bytes,
     target_name: str,
@@ -175,7 +175,7 @@ async def ingest_record(
 ) -> tuple[DerivedPipelineState, str, str]:
     """Waits for the committed state, draining the authorization outbox."""
     spicedb = scenario.spicedb
-    object_key = await _upload_text(
+    object_key = await upload_fixture_text(
         scenario,
         b"Galadril E2E record crossing the complete pipeline.\n",
         "e2e-record.txt",
@@ -369,7 +369,7 @@ def _has_correlated_failure(
 
 async def assert_failed_ingestion(scenario: GatewayScenario) -> None:
     """Joins the real Ray error event to the terminal message in Redpanda."""
-    await _upload_text(
+    await upload_fixture_text(
         scenario,
         b'{"unexpected":"private diagnostic fixture input"}',
         "e2e-failing-record.txt",

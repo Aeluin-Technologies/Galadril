@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
+from dataclasses import dataclass
 
 import pytest
 from assertions import (
@@ -179,6 +181,27 @@ async def provision_pipeline(
     scenario: GatewayScenario, *, review: AuthoringReview | None = None
 ) -> str:
     """Deploys the same immutable pipeline revision for every streaming scenario."""
+    publication = await publish_fixture_pipeline(
+        scenario, _pipeline(), review=review
+    )
+    return publication.head
+
+
+@dataclass(frozen=True, slots=True)
+class FixturePublication:
+    """Distinguishes the workspace head from the immutable runtime revision."""
+
+    head: str
+    revision: str
+
+
+async def publish_fixture_pipeline(
+    scenario: GatewayScenario,
+    definition: dict[str, object],
+    *,
+    review: AuthoringReview | None = None,
+) -> FixturePublication:
+    """Author, bind, approve and deploy the supplied fixture graph."""
     gateway = scenario.gateway
     spicedb = scenario.spicedb
     uploader_token = scenario.uploader_token
@@ -214,7 +237,7 @@ async def provision_pipeline(
             "pipelineId": PIPELINE_ID,
             "name": PIPELINE_ID,
             "definition": json.dumps(
-                _pipeline(), separators=(",", ":"), sort_keys=True
+                definition, separators=(",", ":"), sort_keys=True
             ),
             "message": "Create deterministic E2E pipeline",
         },
@@ -271,7 +294,7 @@ async def provision_pipeline(
                 "pipelineId": PIPELINE_ID,
                 "revisionId": head_revision,
                 "definition": json.dumps(
-                    _pipeline(), separators=(",", ":"), sort_keys=True
+                    definition, separators=(",", ":"), sort_keys=True
                 ),
             },
         )
@@ -297,15 +320,10 @@ async def provision_pipeline(
                     "revisionId": head_revision,
                 },
             )
-    for block_id in (
-        "infer",
-        "resolve",
-        "sink",
-        "causal",
-        "empirical_infer",
-        "empirical_resolve",
-        "empirical_sink",
-    ):
+    for step in require_sequence(definition["pipeline"], "fixture steps"):
+        block_id = require_nonempty_string_field(
+            require_mapping(step, "fixture step"), "step"
+        )
         bound = await gateway.execute(
             uploader_token,
             "mutation($ontology:String!,$pipeline:String!,$block:String!,$head:String!){bindGolOntology(ontologyId:$ontology,pipelineId:$pipeline,blockId:$block,expectedPipelineRevision:$head)}",
@@ -333,7 +351,7 @@ async def provision_pipeline(
             """,
             {
                 "id": PIPELINE_ID,
-                "definition": json.dumps(_pipeline()),
+                "definition": json.dumps(definition),
                 "command": json.dumps({"operation": operation}),
                 "head": head_revision,
             },
@@ -356,11 +374,11 @@ async def provision_pipeline(
         )
     finally:
         await registry.close()
-    expected_runtime = _pipeline()
+    expected_runtime = deepcopy(definition)
     for step in require_sequence(expected_runtime["pipeline"], "steps"):
         require_mapping(step, "bound step")["ontology_required"] = True
     assert json.loads(runtime_definition) == expected_runtime
-    return head_revision
+    return FixturePublication(head_revision, published_revision)
 
 
 async def start_streaming_pipeline(

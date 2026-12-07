@@ -5,7 +5,7 @@ load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@rules_oci//oci:defs.bzl", "oci_load")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES", "DOCKER_TEST_EXEC_PROPERTIES")
-load(":pipeline_test.bzl", "pipeline_e2e_test")
+load(":pipeline_test.bzl", "pipeline_e2e_test", "vision_cpu_e2e_tests")
 
 py_test(
     name = "official_memory_test",
@@ -317,6 +317,7 @@ py_library(
     imports = ["."],
     deps = [
         ":e2e_assertions",
+        ":vision_cpu_fixture",
         "//infrastructure/envoy:testing",
         "//platform/pipeline/src/galadril_pipeline",
         "@pip//pydantic",
@@ -637,6 +638,23 @@ py_library(
     srcs = ["pipeline_definition.py"],
     imports = ["."],
 )
+
+py_library(
+    name = "vision_cpu_fixture",
+    testonly = True,
+    srcs = ["vision_cpu_fixture.py"],
+    imports = ["."],
+    deps = [":e2e_assertions", ":pipeline_definition", "@pip//pydantic"],
+)
+
+py_test(
+    name = "vision_cpu_fixture_test",
+    srcs = ["test_vision_cpu_fixture.py"],
+    main = "test_vision_cpu_fixture.py",
+    deps = [":e2e_assertions", ":vision_cpu_fixture", "@pip//pytest"],
+)
+
+vision_cpu_e2e_tests()
 
 py_test(
     name = "pipeline_fixture_test",

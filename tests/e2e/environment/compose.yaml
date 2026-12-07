@@ -549,6 +549,14 @@ services:
         condition: service_started
     restart: on-failure
 
+  vision-cpu-ingress:
+    extends:
+      service: vision
+
+  vision-cpu-worker:
+    extends:
+      service: vision
+
   api-proxy:
     extends:
       file: ../../../infrastructure/docker/proxy.yaml

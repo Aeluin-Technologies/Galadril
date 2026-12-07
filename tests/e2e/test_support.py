@@ -922,7 +922,7 @@ def test_vision_runtime_reports_the_unready_dependency(
             raise e2e_clients.psycopg.errors.ConnectionTimeout("socket timeout")
         return True if database_state == "ready" else None
 
-    def probe_consumers() -> None:
+    def probe_consumers(_groups: tuple[str, ...]) -> None:
         kafka_probes.append("kafka")
 
     monkeypatch.setattr(e2e_clients, "vision_database_ready", probe_database)
