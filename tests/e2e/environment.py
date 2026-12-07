@@ -863,6 +863,8 @@ class ComposeEnvironment:
         topics = ("e2e.raw", "pipeline.results.v1", "pipeline.lineage.v1")
         if settings.cpu_command_topic:
             topics += ("pipeline.commands.cpu.v1",)
+        if settings.causal_command_topic:
+            topics += ("pipeline.commands.causal.v1",)
         command_topic = ("pipeline.commands.gpu.v1",)
         if settings.command_partitions == 1:
             topics += command_topic
@@ -877,10 +879,6 @@ class ComposeEnvironment:
         self, settings: VisionCpuConfiguration, *, skip_ingress: bool
     ) -> float:
         native = settings.native
-        if native is None:
-            raise AssertionError(
-                "The CPU scenario requires a Rust configuration"
-            )
         files = {
             "vision-cpu-worker.json": native.worker,
             "vision-cpu-profiles.json": native.profiles,
@@ -889,6 +887,8 @@ class ComposeEnvironment:
             files["vision-cpu-ingress.json"] = native.ingress
         if native.command_worker is not None:
             files["vision-cpu-command-worker.json"] = native.command_worker
+        if native.causal_worker is not None:
+            files["vision-cpu-causal-worker.json"] = native.causal_worker
         await self._install_native_cpu_configuration(files)
 
         with TemporaryDirectory() as directory:
