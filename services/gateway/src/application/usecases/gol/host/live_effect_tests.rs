@@ -292,13 +292,15 @@ fn open_fixture_worker(
     service: &GolService,
     actor: Actor,
     lease: Arc<Lease>,
+    source_revision: &str,
+    marker: &str,
 ) -> Result<(String, Arc<Worker>)> {
     let now = Instant::now();
     let admission = service.admissions.admit(
         actor,
         VerifiedInput {
             source_object_id: SOURCE.into(),
-            revision: "fixture_etag".into(),
+            revision: source_revision.into(),
             flow: Flow::new(Classification::Public),
         },
         now,
@@ -318,7 +320,7 @@ fn open_fixture_worker(
         leases: Mutex::new(BTreeMap::from([(CONTEXT.into(), lease)])),
         dependencies: Mutex::new(BTreeSet::new()),
         pins: Mutex::new(BTreeMap::new()),
-        source_marker: [53; 32],
+        source_marker: Sha256::digest(marker.as_bytes()).into(),
         resume: None,
         sealed: Mutex::new(None),
         expires: now
@@ -337,12 +339,34 @@ fn open_fixture_worker(
 #[tokio::test]
 async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_handoff()
 -> Result<()> {
+    use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+    use galadril_registry::domain::PutPipeline;
+    use galadril_registry::grpc::{RegistryGrpc, registry_client_with_key};
+    use galadril_registry::proto::registry_server::{
+        Registry as RegistryRpc, RegistryServer,
+    };
+    use galadril_registry::proto::{
+        ExecutableCapabilityState, SetExecutableCapabilityActivationRequest,
+    };
+    use galadril_registry::state::GolBindingRecord;
+
+    const CAPABILITY: &str = "fixture.algorithm.approved";
+    const VERSION: &str = "1.0.0";
     let authority: GolAuthorityConfig = serde_json::from_str(include_str!(
         "../../../../../../../infrastructure/gol/authorities.json"
     ))?;
     let storage = start_storage().await?;
     let (spice, engine, endpoint) = authority_fixture().await?;
-    let registry = publication_registry(&storage, authority.clone(), PACKAGE)?;
+    let approvals = ExecutableCapabilityCatalog::parse(&serde_json::to_vec(
+        &json!({"capabilities":[{
+            "capability_id": CAPABILITY, "capability_version": VERSION,
+            "capability_binding": {"artifact_sha256": "a".repeat(64), "projection_version":1,"input_path":"data","output_key":"proposal"}
+        }]}),
+    )?)?;
+    let registry = Arc::new(
+        publication_registry(&storage, authority.clone(), PACKAGE)?
+            .with_executable_capability_catalog(approvals),
+    );
     let publication = publish(&registry, None, PACKAGE).await?;
     assert!(
         !storage
@@ -355,10 +379,98 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
             .is_empty()
     );
 
+    let activation_request = |state: ExecutableCapabilityState,
+                              expected|
+     -> Result<_> {
+        let mut request =
+            tonic::Request::new(SetExecutableCapabilityActivationRequest {
+                tenant_id: TENANT.into(),
+                capability_id: CAPABILITY.into(),
+                capability_version: VERSION.into(),
+                desired_state: state.into(),
+                expected_activation_revision: expected,
+                actor_id: USER.into(),
+            });
+        request
+            .metadata_mut()
+            .insert("x-galadril-registry-key", "11".repeat(32).parse()?);
+        Ok(request)
+    };
+    let authority_service =
+        RegistryGrpc::new(Arc::clone(&registry)).with_gateway_key(&KEY)?;
+    let activation = authority_service
+        .set_executable_capability_activation(activation_request(
+            ExecutableCapabilityState::Active,
+            None,
+        )?)
+        .await?
+        .into_inner();
+    let fixture = registry.put_pipeline(PutPipeline {
+        tenant_id: TENANT, pipeline_id: PIPELINE, name: "Fixture", owner_id: USER,
+        definition: json!({"name":"Fixture","sources":[{"id":"source"}],"pipeline":[{
+            "step":BLOCK,"type":"algorithm","input_from":["source"],
+            "capability_id":CAPABILITY,"capability_version":VERSION
+        }]}),
+        author: USER, message: "Pin deployment", expected_revision_id: None, create_only: true,
+    }).await?;
+    let target = format!("{PACKAGE}::Record");
+    let (_, revision) = registry
+        .put_binding(
+            TENANT,
+            &fixture.head_revision_id,
+            GolBindingRecord {
+                pipeline_id: PIPELINE.into(),
+                block_id: BLOCK.into(),
+                ontology_id: PACKAGE.into(),
+                generation: String::new(),
+                source_revision: String::new(),
+                symbols: vec![target.clone()],
+                updated_at_ms: 0,
+            },
+        )
+        .await?;
+    registry
+        .publish_pipeline(TENANT, PIPELINE, &revision)
+        .await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let registry_endpoint = format!("http://{}", listener.local_addr()?);
+    let incoming = futures::stream::unfold(listener, |listener| async move {
+        let connection =
+            listener.accept().await.map(|(connection, _)| connection);
+        Some((connection, listener))
+    });
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(RegistryServer::new(
+                RegistryGrpc::new(Arc::clone(&registry))
+                    .with_gateway_key(&KEY)?,
+            ))
+            .serve_with_incoming_shutdown(incoming, async {
+                drop(stopped.await);
+            }),
+    );
+    let raw_key = SOURCE
+        .strip_prefix("raw:")
+        .context("Missing fixture raw scope")?;
+    let marker = "authenticated-fixture-upload";
+    let object = storage
+        .client
+        .put_object()
+        .bucket(BUCKET)
+        .key(raw_key)
+        .metadata("tenant", TENANT)
+        .metadata("owner", USER)
+        .metadata("authz-origin", "gateway")
+        .metadata("authz-gol-admission", marker)
+        .body(aws_sdk_s3::primitives::ByteStream::from_static(b"fixture"))
+        .send()
+        .await?;
+    let source_revision =
+        object.e_tag().context("missing fixture object revision")?;
+
     let service = GolService {
-        registry: galadril_registry::grpc::registry_client(
-            "http://127.0.0.1:9",
-        )?,
+        registry: registry_client_with_key(&registry_endpoint, &KEY)?,
         identity: identity(true),
         iam: Arc::new(MemoryIamStore::default()),
         auth: TestAuthorization::new(AuthorizationDecision::Allow),
@@ -403,12 +515,12 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
     let current = backend.open(TENANT, PACKAGE, None).await?;
     assert_eq!(current.generation().to_string(), replacement.generation);
     assert_ne!(archive.generation(), current.generation());
-    let target = format!("{PACKAGE}::Record");
     let lease = Arc::new(Lease {
         pipeline: PIPELINE.into(),
-        revision: REVISION.into(),
+        revision: revision.clone(),
         block: BLOCK.into(),
         binding_pipeline: PIPELINE.into(),
+        binding_block: BLOCK.into(),
         ontology: PACKAGE.into(),
         source_revision: publication.source_revision,
         archive,
@@ -429,6 +541,8 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
             clearance: Clearance::new(Classification::Restricted),
         },
         Arc::clone(&lease),
+        source_revision,
+        marker,
     )?;
     let mut batch = EffectBatch {
         worker: &worker,
@@ -489,20 +603,94 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
         .signer
         .as_ref()
         .context("Missing fixture signer")?
-        .verify_lineage(handoff, TENANT, SOURCE, PIPELINE, REVISION)?
+        .verify_lineage(handoff, TENANT, SOURCE, PIPELINE, &revision)?
         .verify_command(BLOCK, command)?;
+
+    drop(boundary);
+    let begin = || {
+        serde_json::from_value(json!({
+            "tenantId": TENANT, "pipelineId": PIPELINE, "pipelineRevisionId": revision,
+            "blockId": BLOCK, "sourceObjectId": SOURCE, "admission": admission,
+            "contextId": CONTEXT, "generationId": generation,
+            "effects": [{"operation":"transfer","target": target,"destination":"kafka","purpose":"pipeline_dispatch"}]
+        }))
+    };
+    let accepted = service
+        .runtime_effect(begin()?, EffectAuthority::Worker)
+        .await?;
+    let completion =
+        accepted.permit.context("Missing live transfer permit")?;
+    let revoked = authority_service
+        .set_executable_capability_activation(activation_request(
+            ExecutableCapabilityState::Revoked,
+            activation.activation_revision,
+        )?)
+        .await?
+        .into_inner();
+    assert!(worker.gate.try_lock().is_err());
+    let closed = service.runtime_effect(serde_json::from_value(json!({
+        "tenantId": TENANT, "pipelineId": PIPELINE, "pipelineRevisionId": revision,
+        "blockId": BLOCK, "sourceObjectId": SOURCE, "admission": admission,
+        "contextId": CONTEXT, "generationId": generation,
+        "completion": completion, "succeeded": true,
+    }))?, EffectAuthority::Worker).await?;
+    assert!(closed.allowed);
+    assert!(worker.gate.try_lock().is_ok());
+    assert!(!worker.invalid.load(Ordering::Acquire));
+    ensure!(
+        matches!(
+            service
+                .runtime_effect(begin()?, EffectAuthority::Worker)
+                .await,
+            Err(RuntimeError::Denied)
+        ),
+        "Revoked publication admitted a new effect on an existing lease"
+    );
+    let reactivated = authority_service
+        .set_executable_capability_activation(activation_request(
+            ExecutableCapabilityState::Active,
+            revoked.activation_revision.clone(),
+        )?)
+        .await?
+        .into_inner();
+    assert_ne!(reactivated.activation_revision, revoked.activation_revision);
+    ensure!(
+        matches!(
+            service
+                .runtime_effect(begin()?, EffectAuthority::Worker)
+                .await,
+            Err(RuntimeError::Denied)
+        ),
+        "Reactivating the artifact restored an old publication's authority"
+    );
+    assert!(
+        registry
+            .pipeline_revision(TENANT, PIPELINE, &revision)
+            .await
+            .is_ok()
+    );
+    drop(shutdown);
+    server.await??;
+    assert!(matches!(
+        service
+            .runtime_effect(begin()?, EffectAuthority::Worker)
+            .await,
+        Err(RuntimeError::Unavailable)
+    ));
+    assert!(worker.gate.try_lock().is_ok());
+    assert!(!worker.invalid.load(Ordering::Acquire));
 
     let completion = service.workers.permits.begin(
         TENANT,
         CONTEXT,
         Arc::clone(&worker.invalid),
-        boundary,
+        Arc::clone(&worker.gate).try_lock_owned()?,
         Instant::now(),
         None,
     )?;
     let complete = || {
         serde_json::from_value(json!({
-            "tenantId": TENANT, "pipelineId": PIPELINE, "pipelineRevisionId": REVISION,
+            "tenantId": TENANT, "pipelineId": PIPELINE, "pipelineRevisionId": revision,
             "blockId": BLOCK, "sourceObjectId": SOURCE, "admission": admission,
             "contextId": CONTEXT, "generationId": generation,
             "completion": completion, "succeeded": false,
@@ -654,6 +842,7 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
         revision: REVISION.into(),
         block: BLOCK.into(),
         binding_pipeline: PIPELINE.into(),
+        binding_block: BLOCK.into(),
         ontology: MAIL_PACKAGE.into(),
         source_revision: publication.source_revision,
         archive: backend

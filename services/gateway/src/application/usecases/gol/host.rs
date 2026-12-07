@@ -26,7 +26,7 @@ use galadril_ontology::export::{
     ExportError, ExportOptions, ExportRequest, IntegerEncoding, SchemaPart,
 };
 use galadril_ontology::{Name, Reference};
-use galadril_registry::proto::GetGolBindingRequest;
+use galadril_registry::proto::{GetGolBindingRequest, GolBinding};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
@@ -56,11 +56,26 @@ struct Lease {
     revision: String,
     block: String,
     binding_pipeline: String,
+    binding_block: String,
     ontology: String,
     source_revision: String,
     archive: RemoteArchive,
     targets: BTreeSet<String>,
     execution_metadata_opened: AtomicBool,
+}
+
+impl Lease {
+    fn matches_binding(&self, mut binding: GolBinding) -> bool {
+        binding.symbols.sort_unstable();
+        binding.symbols.dedup();
+        binding.head_revision_id == self.revision &&
+            binding.pipeline_id == self.binding_pipeline &&
+            binding.block_id == self.binding_block &&
+            binding.ontology_id == self.ontology &&
+            binding.generation == self.archive.generation().to_string() &&
+            binding.source_revision == self.source_revision &&
+            binding.symbols.iter().eq(self.targets.iter())
+    }
 }
 
 struct WorkerMetadata {
@@ -652,6 +667,10 @@ impl GolService {
             .await
             .context("GOL binding unavailable")?
             .into_inner();
+        ensure!(
+            binding.head_revision_id == request.pipeline_revision_id,
+            "GOL binding scope changed"
+        );
         if binding.pipeline_id != request.pipeline_id {
             self.verify_pipeline_execute(&worker, &binding.pipeline_id)
                 .await?;
@@ -671,14 +690,7 @@ impl GolService {
         };
         *phase = "lease";
         let (context_id, lease) = if let Some((id, lease)) = existing {
-            ensure!(
-                lease.ontology == binding.ontology_id &&
-                    lease.binding_pipeline == binding.pipeline_id &&
-                    lease.archive.generation().to_string() ==
-                        binding.generation &&
-                    lease.source_revision == binding.source_revision,
-                "GOL binding changed"
-            );
+            ensure!(lease.matches_binding(binding), "GOL binding changed");
             (id, lease)
         } else {
             let archive = self
@@ -729,6 +741,7 @@ impl GolService {
                 revision: request.pipeline_revision_id,
                 block: request.block_id,
                 binding_pipeline: binding.pipeline_id,
+                binding_block: binding.block_id,
                 ontology: binding.ontology_id,
                 source_revision: binding.source_revision,
                 targets,
@@ -982,6 +995,7 @@ impl GolService {
             revision: lease.revision.clone(),
             block: lease.block.clone(),
             binding_pipeline: lease.binding_pipeline.clone(),
+            binding_block: lease.binding_block.clone(),
             ontology: lease.ontology.clone(),
             source_revision: lease.source_revision.clone(),
             archive,
@@ -1593,6 +1607,34 @@ impl GolService {
             .ok_or(RuntimeError::Denied)
     }
 
+    async fn recheck_effect_binding(
+        &self,
+        tenant: &str,
+        lease: &Lease,
+    ) -> Result<()> {
+        let binding = self
+            .registry
+            .clone()
+            .get_gol_binding(GetGolBindingRequest {
+                tenant_id: tenant.to_owned(),
+                pipeline_id: lease.pipeline.clone(),
+                pipeline_revision_id: lease.revision.clone(),
+                block_id: lease.block.clone(),
+            })
+            .await
+            .map_err(|error| match error.code() {
+                tonic::Code::FailedPrecondition |
+                tonic::Code::NotFound |
+                tonic::Code::PermissionDenied |
+                tonic::Code::Unauthenticated |
+                tonic::Code::InvalidArgument => RuntimeError::Denied,
+                _ => RuntimeError::Unavailable,
+            })?
+            .into_inner();
+        ensure!(lease.matches_binding(binding), RuntimeError::Denied);
+        Ok(())
+    }
+
     async fn begin_effects(
         &self,
         request: BeginEffects,
@@ -1706,6 +1748,11 @@ impl GolService {
                 None,
             )
         };
+        // A new permit needs the current Registry decision for the original
+        // publication, including every pinned capability activation.
+        *phase = "live_binding";
+        self.recheck_effect_binding(&request.tenant_id, &lease)
+            .await?;
         let native_authorization = native_running
             .as_ref()
             .map(|attestation| {
