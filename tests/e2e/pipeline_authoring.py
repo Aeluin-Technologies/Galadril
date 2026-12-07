@@ -126,7 +126,7 @@ async def exercise_pipeline_authoring(
 async def exercise_gol_plugin_authoring(
     gateway: GatewayClient, token: str, outsider_token: str
 ) -> None:
-    """Publishes the real Utils GOL package and a typed dependent ontology."""
+    """Publishes Utils Mail source and pins a dependent ontology to a generic draft."""
     plugin_source = runfile(
         "plugins/src/galadril_plugins/utils/mail.gol"
     ).read_text()
@@ -207,7 +207,7 @@ async def exercise_gol_plugin_authoring(
                     "sources": [{"id": "input"}],
                     "pipeline": [
                         {
-                            "step": "reply",
+                            "step": "persist",
                             "type": "sink",
                             "input_from": ["input"],
                         }
@@ -224,7 +224,7 @@ async def exercise_gol_plugin_authoring(
     )
     bound = await gateway.execute(
         token,
-        'mutation($head:String!){bindGolOntology(ontologyId:"e2e.mail",pipelineId:"e2e_bound_mail",blockId:"reply",expectedPipelineRevision:$head)}',
+        'mutation($head:String!){bindGolOntology(ontologyId:"e2e.mail",pipelineId:"e2e_bound_mail",blockId:"persist",expectedPipelineRevision:$head)}',
         {"head": head},
     )
     assert isinstance(bound.get("bindGolOntology"), str)
@@ -235,7 +235,7 @@ async def exercise_gol_plugin_authoring(
     binding = require_mapping(
         require_sequence(data.get("ontologyBindings"), "bindings")[0], "binding"
     )
-    assert binding.get("blockId") == "reply"
+    assert binding.get("blockId") == "persist"
     assert binding.get("ontologyId") == "e2e.mail"
     assert binding.get("generation") == replacement.generation
     assert binding.get("sourceRevision") == replacement.source_revision
