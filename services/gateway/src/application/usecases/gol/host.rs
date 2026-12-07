@@ -90,6 +90,7 @@ enum EffectHistory {
     NativeRunning {
         context_id: String,
         transfer_target: String,
+        authorization_hash: [u8; 32],
     },
 }
 
@@ -131,6 +132,7 @@ impl Worker {
             EffectHistory::NativeRunning {
                 context_id,
                 transfer_target,
+                ..
             } => Ok(context_id == context && transfer_target == target),
             _ => Ok(true),
         }
@@ -1652,6 +1654,10 @@ impl GolService {
             .effects
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL effect history unavailable"))?;
+        let authorization_hash =
+            native_authorization.as_ref().map(|authorization| {
+                Sha256::digest(authorization.as_bytes()).into()
+            });
         let permit = self.workers.permits.begin(
             &request.tenant_id,
             &request.context_id,
@@ -1660,13 +1666,17 @@ impl GolService {
             Instant::now(),
             native_authorization,
         )?;
-        *history =
-            native_running.map_or(EffectHistory::Ordinary, |attestation| {
-                EffectHistory::NativeRunning {
-                    context_id: request.context_id.clone(),
-                    transfer_target: attestation.target.to_owned(),
-                }
-            });
+        if let Some((attestation, authorization_hash)) =
+            native_running.zip(authorization_hash)
+        {
+            *history = EffectHistory::NativeRunning {
+                context_id: request.context_id.clone(),
+                transfer_target: attestation.target.to_owned(),
+                authorization_hash,
+            };
+        } else if matches!(*history, EffectHistory::Pristine) {
+            *history = EffectHistory::Ordinary;
+        }
         Ok(EffectResponse {
             allowed: true,
             permit: Some(permit),
@@ -2706,6 +2716,7 @@ mod tests {
         set_history(EffectHistory::NativeRunning {
             context_id: "running-context".into(),
             transfer_target: "fixture::Source".into(),
+            authorization_hash: [3; 32],
         })?;
         assert!(!worker.accepts_effect(true)?);
         assert!(!worker.accepts_effect(false)?);
@@ -2717,6 +2728,127 @@ mod tests {
         );
         assert!(
             !worker.accepts_checkpoint("running-context", "fixture::Other")?
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_recovery_seals_only_the_matching_settled_live_owner()
+    -> Result<()> {
+        use super::super::receipts::{
+            CommandHandoff, StageCheckpointBinding, StageCheckpointEvidence,
+        };
+        use super::native_authorization::NativeOwnerSeal;
+
+        let (service, _, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let origin = LineageOrigin {
+            issuer: worker.admission.actor.issuer.to_string(),
+            subject_id: worker.admission.actor.subject_id.to_string(),
+            source_object_id: SOURCE.into(),
+            source_revision: worker.admission.input.revision.to_string(),
+            source_marker: worker.source_marker,
+            pipeline_id: PIPELINE.into(),
+            pipeline_revision_id: REVISION.into(),
+            pins: BTreeMap::new(),
+            handoff: None,
+        };
+        let command = CommandHandoff {
+            block_id: BLOCK.into(),
+            command_id: Uuid::from_u128(42),
+            input_digest: None,
+        };
+        let evidence = StageCheckpointEvidence {
+            origin: &origin,
+            flow: &Flow::new(Classification::Restricted),
+            dependencies: &BTreeSet::new(),
+        };
+        let seal = NativeOwnerSeal {
+            binding: StageCheckpointBinding {
+                tenant: TENANT,
+                source: SOURCE,
+                pipeline: PIPELINE,
+                revision: REVISION,
+                command: &command,
+                command_proof_hash: [1; 32],
+                result_hash: [6; 32],
+                transfer_target: "fixture::Source",
+            },
+            authorization_hash: [3; 32],
+            evidence,
+        };
+        let issue = |_: &Flow| Ok("signed-checkpoint".to_owned());
+        let now = Instant::now();
+        assert!(service.seal_live_native_owner(&seal, now, issue).is_err());
+        *worker
+            .effects
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Fixture effects unavailable"))? =
+            EffectHistory::NativeRunning {
+                context_id: "running-context".into(),
+                transfer_target: "fixture::Source".into(),
+                authorization_hash: [7; 32],
+            };
+        assert!(service.seal_live_native_owner(&seal, now, issue).is_err());
+        *worker
+            .effects
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Fixture effects unavailable"))? =
+            EffectHistory::NativeRunning {
+                context_id: "running-context".into(),
+                transfer_target: "fixture::Source".into(),
+                authorization_hash: [3; 32],
+            };
+        let (_, other_token, other_owner) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        {
+            let mut entries =
+                service.workers.entries.lock().map_err(|_| {
+                    anyhow::anyhow!("Fixture workers unavailable")
+                })?;
+            entries.insert(other_token.clone(), other_owner);
+        }
+        assert!(service.seal_live_native_owner(&seal, now, issue).is_err());
+        {
+            let mut entries =
+                service.workers.entries.lock().map_err(|_| {
+                    anyhow::anyhow!("Fixture workers unavailable")
+                })?;
+            assert!(entries.remove(&other_token).is_some());
+        }
+        worker.invalid.store(true, Ordering::Release);
+        assert!(service.seal_live_native_owner(&seal, now, issue).is_err());
+        worker.invalid.store(false, Ordering::Release);
+        let pending = worker.gate.lock().await;
+        assert!(service.seal_live_native_owner(&seal, now, issue).is_err());
+        assert!(
+            service
+                .seal_live_native_owner(&seal, worker.expires, issue)
+                .is_err()
+        );
+        drop(pending);
+
+        assert_eq!(
+            service.seal_live_native_owner(&seal, now, issue)?,
+            "signed-checkpoint"
+        );
+        assert_eq!(
+            worker.admission.context.current_label()?.classification,
+            Classification::Restricted
+        );
+        assert_eq!(
+            service.seal_live_native_owner(
+                &seal,
+                now,
+                |_| Ok("new".into())
+            )?,
+            "signed-checkpoint"
+        );
+        assert_eq!(
+            service.seal_live_native_owner(&seal, worker.expires, |_| Ok(
+                "without-expired-owner".into()
+            ))?,
+            "without-expired-owner"
         );
         Ok(())
     }

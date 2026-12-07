@@ -1,8 +1,11 @@
 //! Preserve the complete IFC context of a Native computation for exact replay.
 
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
+use galadril_ontology::authorization::Flow;
 use galadril_registry::proto::GetRuntimePipelineRequest;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -12,9 +15,13 @@ use super::super::receipts::{
     StageCheckpointBinding, StageCheckpointEvidence,
 };
 use super::super::runtime::{
-    BeginEffects, NativeRunning, ResumeRequest, SealNativeRecoveryRequest,
+    BeginEffects, NativeRunning, ResumeRequest, RuntimeError,
+    SealNativeRecoveryRequest,
 };
-use super::{GolService, Lease, Worker, worker_origin};
+use super::checkpoint::worker_is_retained;
+use super::{
+    EffectHistory, GolService, Lease, SealedStage, Worker, worker_origin,
+};
 
 pub(super) struct NativeRunningAttestation<'a> {
     request: &'a BeginEffects,
@@ -22,6 +29,12 @@ pub(super) struct NativeRunningAttestation<'a> {
     pub(super) target: &'a str,
     proof_hash: [u8; 32],
     command: CommandHandoff,
+}
+
+pub(super) struct NativeOwnerSeal<'a> {
+    pub binding: StageCheckpointBinding<'a>,
+    pub authorization_hash: [u8; 32],
+    pub evidence: StageCheckpointEvidence<'a>,
 }
 
 #[derive(Deserialize)]
@@ -94,9 +107,7 @@ impl GolService {
             .context("GOL Native admission unavailable")?;
         let digest: [u8; 32] = Sha256::digest(input.lineage.as_bytes()).into();
         ensure!(
-            lease
-                .execution_metadata_opened
-                .load(std::sync::atomic::Ordering::Acquire) &&
+            lease.execution_metadata_opened.load(Ordering::Acquire) &&
                 scope.exact_handoff &&
                 scope.proof_hash == digest &&
                 scope.pipeline == request.pipeline_id &&
@@ -243,8 +254,8 @@ impl GolService {
             ..command
         };
         origin.handoff = Some(command.clone());
-        signer.issue_stage_checkpoint(
-            &StageCheckpointBinding {
+        let seal = NativeOwnerSeal {
+            binding: StageCheckpointBinding {
                 tenant: &request.tenant_id,
                 source: &request.source_object_id,
                 pipeline: &request.pipeline_id,
@@ -254,12 +265,73 @@ impl GolService {
                 result_hash: request.result_hash,
                 transfer_target: &request.transfer_target,
             },
-            &StageCheckpointEvidence {
+            authorization_hash: Sha256::digest(
+                request.native_authorization.as_bytes(),
+            )
+            .into(),
+            evidence: StageCheckpointEvidence {
                 origin: &origin,
                 flow: &authority.input.flow,
                 dependencies: &authorization.dependencies,
             },
-        )
+        };
+        self.seal_live_native_owner(&seal, Instant::now(), |flow| {
+            signer.issue_stage_checkpoint(
+                &seal.binding,
+                &StageCheckpointEvidence {
+                    flow,
+                    ..seal.evidence
+                },
+            )
+        })
+    }
+
+    /// Join freshly authorized flow into the one existing Native owner. A
+    /// restart produces only a signed checkpoint and leaves owner allocation
+    /// to the ordinary sealed-stage restore gate.
+    pub(super) fn seal_live_native_owner(
+        &self,
+        recovery: &NativeOwnerSeal<'_>,
+        now: Instant,
+        issue: impl FnOnce(&Flow) -> Result<String>,
+    ) -> Result<String> {
+        self.workers.permits.reap(now)?;
+        let binding = &recovery.binding;
+        let owner = {
+            let entries = self.workers.entries.lock().map_err(|_| {
+                anyhow::anyhow!("GOL Native ownership unavailable")
+            })?;
+            let mut owners =
+                entries.values().filter(|worker| {
+                    worker.resume.as_ref().is_some_and(|scope| {
+                        scope.command_id == binding.command.command_id &&
+                            scope.block == binding.command.block_id &&
+                            scope.pipeline == binding.pipeline &&
+                            scope.revision == binding.revision
+                    }) && worker.admission.actor.tenant.as_ref() ==
+                        binding.tenant &&
+                        worker.admission.input.source_object_id.as_ref() ==
+                            binding.source &&
+                        worker_is_retained(worker, now)
+                });
+            let owner = owners.next().map(Arc::clone);
+            ensure!(
+                owners.next().is_none(),
+                "GOL Native ownership unavailable"
+            );
+            owner
+        };
+        let Some(owner) = owner else {
+            return issue(recovery.evidence.flow);
+        };
+        let _boundary = owner
+            .gate
+            .try_lock()
+            .map_err(|_| RuntimeError::Unavailable)?;
+        if Instant::now().max(now) >= owner.expires {
+            return issue(recovery.evidence.flow);
+        }
+        owner.seal_recovered_native(recovery, issue)
     }
 
     fn verify_native_handoff(
@@ -308,6 +380,72 @@ impl GolService {
             serde_json::from_slice(&response.definition_json)
                 .context("GOL Native publication unavailable")?;
         definition.check_native(block.block, block.capability, block.target)
+    }
+}
+
+impl Worker {
+    fn seal_recovered_native(
+        &self,
+        recovery: &NativeOwnerSeal<'_>,
+        issue: impl FnOnce(&Flow) -> Result<String>,
+    ) -> Result<String> {
+        let binding = &recovery.binding;
+        let origin = recovery.evidence.origin;
+        ensure!(
+            !self.invalid.load(Ordering::Acquire) &&
+                self.resume.as_ref().is_some_and(|scope| {
+                    scope.exact_handoff &&
+                        scope.proof_hash == binding.command_proof_hash
+                }) &&
+                self.admission.actor.issuer.as_ref() == origin.issuer &&
+                self.admission.actor.subject_id.as_ref() ==
+                    origin.subject_id &&
+                self.admission.input.revision.as_ref() ==
+                    origin.source_revision &&
+                self.source_marker == origin.source_marker,
+            "GOL Native ownership unavailable"
+        );
+        let mut sealed = self
+            .sealed
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?;
+        if let Some(existing) = sealed.as_ref() {
+            ensure!(
+                existing.result_hash == binding.result_hash &&
+                    existing.transfer_target == binding.transfer_target,
+                "GOL Native result unavailable"
+            );
+            self.admission
+                .context
+                .include_input(recovery.evidence.flow)?;
+            ensure!(
+                Instant::now() < self.expires,
+                "GOL Native ownership unavailable"
+            );
+            return Ok(existing.checkpoint.clone());
+        }
+        ensure!(
+            matches!(
+                &*self.effects.lock().map_err(|_| anyhow::anyhow!("GOL effect history unavailable"))?,
+                EffectHistory::NativeRunning { transfer_target, authorization_hash, .. }
+                    if transfer_target == binding.transfer_target && *authorization_hash == recovery.authorization_hash
+            ),
+            "GOL Native ownership unavailable"
+        );
+        self.admission
+            .context
+            .include_input(recovery.evidence.flow)?;
+        let checkpoint = issue(&self.admission.context.current_label()?)?;
+        ensure!(
+            Instant::now() < self.expires,
+            "GOL Native ownership unavailable"
+        );
+        *sealed = Some(SealedStage {
+            result_hash: binding.result_hash,
+            transfer_target: binding.transfer_target.to_owned(),
+            checkpoint: checkpoint.clone(),
+        });
+        Ok(checkpoint)
     }
 }
 
