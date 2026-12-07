@@ -21,6 +21,7 @@ from clients import (
     TENANT_ID,
     UPLOADER_ID,
     DerivedPipelineState,
+    PipelineExecutionError,
     canonical_spicedb_object_id,
     consume_cpu_result,
     prepare_ray_journal,
@@ -30,11 +31,11 @@ from clients import (
 from empirical_data import load_retail_rows
 from environment import runfile
 from galadril_pipeline.config import StepType
-from galadril_pipeline.events import EventStatus, StepResult
+from galadril_pipeline.events import EventStatus, Failure, StepResult
 from galadril_pipeline.telemetry_contract import VisionResourceClass
 from gateway_scenario import GatewayScenario, gateway_scenario
 from pipeline_publication import publish_fixture_pipeline
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 from vision_cpu_fixture import (
     VISION_DURABLE_CPU_GROUPS,
     VisionCpuMode,
@@ -65,15 +66,55 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+def _decode_durable_failure(row: Sequence[object] | None) -> Failure | None:
+    if row is None:
+        return None
+    (raw,) = row
+    if not isinstance(raw, str) or len(raw) > 512:
+        return None
+    try:
+        return Failure.model_validate_json(raw)
+    except ValidationError:
+        return None
+
+
+async def _read_durable_failure(publication: str, step: str) -> Failure | None:
+    try:
+        async with await psycopg.AsyncConnection.connect(
+            POSTGRES_DSN,
+            connect_timeout=3,
+            options="-c statement_timeout=3000",
+        ) as connection:
+            cursor = await connection.execute(
+                """SELECT error FROM pipeline_executions
+                   WHERE tenant_id = %s AND pipeline = %s AND step = %s
+                     AND status = 'failed'
+                   ORDER BY updated_at DESC LIMIT 1""",
+                (TENANT_ID, publication, step),
+            )
+            row: tuple[object, ...] | None = await cursor.fetchone()
+    except psycopg.Error:
+        return None
+    return _decode_durable_failure(row)
+
+
 async def _observe_results(
     publication: str, source_key: str
 ) -> tuple[StepResult, StepResult, StepResult]:
     results: list[StepResult] = []
     offset = 0
     for step, step_type, lane in _STAGES:
-        offset, result = await consume_cpu_result(
-            offset, publication, source_key, step=step
-        )
+        try:
+            offset, result = await consume_cpu_result(
+                offset, publication, source_key, step=step
+            )
+        except PipelineExecutionError as error:
+            failure = await _read_durable_failure(publication, step)
+            if failure is not None:
+                error.add_note(
+                    f"Vision {step} durable failure ({failure.phase.value}/{failure.code.value})"
+                )
+            raise
         if result.status is not EventStatus.COMPLETED:
             code = (
                 result.failure.code.value if result.failure else result.status
