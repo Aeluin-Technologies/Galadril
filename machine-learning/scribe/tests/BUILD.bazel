@@ -140,6 +140,9 @@ py_test(
         "//machine-learning/eru/src/eru:documents",
         "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
         "//machine-learning/scribe/python/galadril_scribe",
+        "@pip//fastapi",
+        "@pip//httpx",
+        "@pip//pydantic_ai_slim",
         "@pip//pytest",
     ],
 )
@@ -281,7 +284,7 @@ py_test(
     deps = [
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/pipeline/src/galadril_pipeline",
-        "@pip//anyio", "@pip//httpx", "@pip//pydantic", "@pip//pydantic_ai_slim", "@pip//pytest",
+        "@pip//anyio", "@pip//fastapi", "@pip//httpx", "@pip//pydantic", "@pip//pydantic_ai_slim", "@pip//pytest",
     ],
 )
 
