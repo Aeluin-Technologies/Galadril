@@ -445,8 +445,22 @@ fn binding(
                 resources,
             )
         },
+        StepKind::Sink => ScientificBinding::hipporag2_sink(
+            publication,
+            config.step,
+            profile.clone(),
+            resources,
+        )?,
         StepKind::Route if step.routing() == Some(RoutingStrategy::Regex) => {
             ScientificBinding::regex_route(
+                publication,
+                config.step,
+                profile.clone(),
+                resources,
+            )?
+        },
+        StepKind::Route if step.routing() == Some(RoutingStrategy::Slm) => {
+            ScientificBinding::slm_route(
                 publication,
                 config.step,
                 profile.clone(),

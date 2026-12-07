@@ -112,9 +112,11 @@ worker and private Ray overlay guides for launcher and cluster configuration.
 The Rust entry point is staged alongside the existing deployment. Only assign
 commands to a controller when it supports every step assigned to that consumer.
 The Rust bindings cover inference, native forwarding, filters and metadata routing,
-trusted regex classification with Rust-validated successors,
-the approved versioned email and legal dossier algorithms, the fenced built-in
-sink and built-in vector resolution. Built-in `resolve` uses fenced LI-ESKG
+regex and SLM classification with Rust-validated successors, the approved
+versioned email and legal dossier algorithms, the fenced built-in sink,
+HippoRAG2 indexing and built-in vector resolution. Fenced Scribe calls require
+a correlated terminal response. Losing the response withholds Gateway effect
+completion. Scribe retains its native work reservation until settlement. Built-in `resolve` uses fenced LI-ESKG
 by default and checks the database contract before subscribing. Specify
 `resolution_mode: "read-only"` for a profile whose trusted scientific
 connector disables identity effects. Native bindings require no runtime
