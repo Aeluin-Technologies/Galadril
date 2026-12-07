@@ -5,7 +5,9 @@ use std::future::Future;
 use std::time::Duration;
 
 use chrono::Utc;
-use galadril_telemetry::contract::{ErrorCode, VisionPhase};
+use galadril_telemetry::contract::{
+    ErrorCode, VisionPhase, emit_vision_step_failed,
+};
 use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio::time::{Instant, sleep};
@@ -778,7 +780,15 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
     ///
     /// Live admission, ownership, result validation, or release can fail.
     /// In these cases the caller retains delivery for recovery.
-    #[tracing::instrument(name = "vision.command.handle", skip_all, fields(resource_class = ?lane))]
+    #[tracing::instrument(
+        name = "vision.command.handle",
+        skip_all,
+        fields(
+            resource_class = ?lane,
+            messaging.message.id = %command.event_id(),
+            galadril.error.code = tracing::field::Empty
+        )
+    )]
     pub async fn handle<'binding>(
         &self,
         catalogue: &PublicationCatalog,
@@ -1064,7 +1074,7 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
                     delivery,
                     delivery.command().attempt(),
                     FailureDisposition::Terminal,
-                    diagnostic.wire_value(),
+                    diagnostic,
                 )
                 .await?;
                 return Ok(DeliveryOutcome::FailurePublished);
@@ -1570,9 +1580,8 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         let attempt = delivery.command().attempt();
         let disposition =
             disposition(code, attempt, delivery.admitted.step().max_retries());
-        let failure = diagnostic.wire_value();
         self.ledger.fail(lease, diagnostic, disposition).await?;
-        self.publish_failure(delivery, attempt, disposition, failure)
+        self.publish_failure(delivery, attempt, disposition, diagnostic)
             .await?;
         Ok(DeliveryOutcome::FailurePublished)
     }
@@ -1605,7 +1614,7 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             delivery,
             attempt,
             disposition,
-            persisted.diagnostic().clone(),
+            failure.diagnostic(),
         )
         .await
     }
@@ -1615,14 +1624,14 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         delivery: &Delivery<'_>,
         attempt: u32,
         disposition: FailureDisposition,
-        diagnostic: Value,
+        diagnostic: ExecutionDiagnostic,
     ) -> Result<(), WorkerServiceError> {
         let result_id = match disposition {
             FailureDisposition::Terminal => {
                 let result = ResultEvent::failed(
                     delivery.command(),
                     attempt,
-                    diagnostic,
+                    diagnostic.wire_value(),
                 );
                 let result_id = result.event_id();
                 self.release(
@@ -1655,7 +1664,28 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
             delivery,
             lineage_event(delivery.command(), "failed", attempt, result_id),
         )
-        .await
+        .await?;
+        let occurrence = diagnostic.occurrence_id().to_string();
+        let command = delivery.command().event_id().to_string();
+        tracing::Span::current()
+            .record("galadril.error.code", diagnostic.code().as_str());
+        emit_vision_step_failed(
+            diagnostic.code(),
+            &occurrence,
+            i64::from(attempt),
+            diagnostic.phase(),
+            None,
+            &command,
+        );
+        emit_vision_step_failed(
+            diagnostic.code(),
+            &occurrence,
+            i64::from(attempt),
+            VisionPhase::Result,
+            Some(matches!(disposition, FailureDisposition::Retry)),
+            &command,
+        );
+        Ok(())
     }
 
     async fn publish_result(

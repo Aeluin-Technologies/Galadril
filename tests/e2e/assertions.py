@@ -5,7 +5,14 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from typing import TypeGuard, TypeIs
 
 from galadril_pipeline.telemetry_contract import (
@@ -191,6 +198,100 @@ def require_tempo_ray_spans(
             f"Tempo matched {len(matched)} of {len(expected_commands)} commands "
             f"to a Ray span pair. {orphaned} execution spans lack their dispatch parent."
         )
+
+
+def _service_spans(
+    trace: Mapping[str, object], service: str
+) -> Iterator[dict[str, object]]:
+    for batch in _tempo_batches(trace):
+        resource = batch.get("resource")
+        if is_json_object(resource) and service in _attribute_strings(
+            resource, "service.name"
+        ):
+            for scope in iter_json_objects(batch.get("scopeSpans")):
+                yield from iter_json_objects(scope.get("spans"))
+
+
+def _span_links(
+    spans: Iterable[Mapping[str, object]], name: str
+) -> dict[str, str]:
+    return {
+        span_id: parent
+        for span in spans
+        if span.get("name") == name
+        and isinstance(span_id := span.get("spanId"), str)
+        and span_id
+        and isinstance(parent := span.get("parentSpanId", ""), str)
+    }
+
+
+def _children(links: Mapping[str, str], parents: set[str]) -> set[str]:
+    return {span_id for span_id, parent in links.items() if parent in parents}
+
+
+def require_tempo_native_spans(
+    trace: Mapping[str, object], expected_commands: Sequence[str]
+) -> None:
+    """Proves the ordered Kafka handoffs and a Gateway effect for each command."""
+    intake = tuple(_service_spans(trace, "galadril-intake"))
+    vision = tuple(_service_spans(trace, "galadril-vision"))
+    gateway = tuple(_service_spans(trace, "galadril-gateway"))
+    objects = _children(
+        _span_links(intake, "intake.process_object"),
+        set(_span_links(intake, "kafka.message.process")),
+    )
+    parents = _children(_span_links(vision, "vision.ingress.kafka"), objects)
+    consumes = _span_links(vision, "vision.command.consume")
+    handles = _span_links(vision, "vision.command.handle")
+    commands = {
+        span_id: command
+        for span in vision
+        if isinstance(span_id := span.get("spanId"), str)
+        and span_id in handles
+        and (
+            command := next(
+                _attribute_strings(span, "messaging.message.id"), None
+            )
+        )
+        is not None
+    }
+    requests = set(_span_links(gateway, "gol.http.effect").values())
+    confirmed_effects = {
+        parent
+        for span in gateway
+        if span.get("name") == "http.server.request"
+        and isinstance(span_id := span.get("spanId"), str)
+        and span_id in requests
+        and _successful_http_response(span)
+        and isinstance(parent := span.get("parentSpanId"), str)
+    }
+
+    matched = 0
+    for command in expected_commands:
+        deliveries = _children(consumes, parents)
+        parents = {
+            span_id
+            for span_id in _children(handles, deliveries) & confirmed_effects
+            if commands.get(span_id) == command
+        }
+        if not parents:
+            break
+        matched += 1
+    if matched != len(expected_commands):
+        raise AssertionError(
+            f"Tempo matched {matched} of {len(expected_commands)} commands "
+            "to the native Kafka and Gateway span chain."
+        )
+
+
+def _successful_http_response(span: Mapping[str, object]) -> bool:
+    for entry in iter_json_objects(span.get("attributes")):
+        value = entry.get("value")
+        if entry.get("key") == "http.response.status_code" and is_json_object(
+            value
+        ):
+            return value.get("intValue") in (200, "200")
+    return False
 
 
 def tempo_error_spans(trace: Mapping[str, object]) -> tuple[str, ...]:

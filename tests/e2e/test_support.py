@@ -1666,6 +1666,76 @@ def test_tempo_trace_requires_the_exact_dispatch_for_each_ray_execution() -> (
     require_tempo_ray_spans(trace, expected)
 
 
+def test_tempo_native_commands_require_kafka_and_gateway_parents() -> None:
+    """Rejects missing, misplaced, and reordered native command relationships."""
+    from assertions import require_tempo_native_spans
+
+    def span(
+        name: str, span_id: str, parent: str, command: str = ""
+    ) -> dict[str, object]:
+        attributes: list[dict[str, object]] = [
+            {"key": "messaging.message.id", "value": {"stringValue": command}}
+        ]
+        if name == "http.server.request":
+            attributes.append(
+                {
+                    "key": "http.response.status_code",
+                    "value": {"intValue": "200"},
+                }
+            )
+        return {
+            "name": name,
+            "spanId": span_id,
+            "parentSpanId": parent,
+            "attributes": attributes,
+        }
+
+    def batch(
+        service: str, spans: list[dict[str, object]]
+    ) -> dict[str, object]:
+        return {
+            "resource": {
+                "attributes": [
+                    {"key": "service.name", "value": {"stringValue": service}}
+                ]
+            },
+            "scopeSpans": [{"spans": spans}],
+        }
+
+    intake = [
+        span("kafka.message.process", "notification", ""),
+        span("intake.process_object", "intake", "notification"),
+    ]
+    vision = [span("vision.ingress.kafka", "ingress", "intake")]
+    gateway: list[dict[str, object]] = []
+    previous = "ingress"
+    ordered = ("infer", "resolve", "sink")
+    for command in ordered:
+        consume = f"consume-{command}"
+        vision.append(span("vision.command.consume", consume, previous))
+        vision.append(span("vision.command.handle", command, consume, command))
+        request = f"request-{command}"
+        gateway.append(span("http.server.request", request, command))
+        gateway.append(span("gol.http.effect", f"effect-{command}", request))
+        previous = command
+    trace = {
+        "batches": [
+            batch("galadril-intake", intake),
+            batch("galadril-vision", vision),
+            batch("galadril-gateway", gateway),
+        ]
+    }
+    require_tempo_native_spans(trace, ordered)
+    with pytest.raises(AssertionError, match="1 of 3 commands"):
+        require_tempo_native_spans(trace, ("infer", "sink", "resolve"))
+    parent = gateway.pop()
+    with pytest.raises(AssertionError, match="2 of 3 commands"):
+        require_tempo_native_spans(trace, ordered)
+    vision.append(parent)
+    with pytest.raises(AssertionError, match="2 of 3 commands"):
+        require_tempo_native_spans(trace, ordered)
+
+
 def test_tempo_failure_reports_only_error_span_names() -> None:
     """Keeps exported error details and trace payloads out of test failures."""
     from assertions import tempo_error_spans
@@ -2190,18 +2260,20 @@ def test_pipeline_diagnostics_retain_only_structured_failure_details(
     ]
 
 
-@pytest.mark.parametrize("case", ("complete", "missing-phase", "unrelated"))
+@pytest.mark.parametrize(
+    "case",
+    ("complete", "missing-phase", "unrelated", "split-trace", "private-trace"),
+)
 def test_pipeline_failure_correlation_accepts_otlp_trace_ids(
     monkeypatch: pytest.MonkeyPatch,
     case: str,
 ) -> None:
-    """The ingestion assertion joins all expected OTLP phases to the dead letter."""
+    """The ingestion assertion joins the native origin and confirmed result phases to the dead letter."""
     failure = Failure(code=ErrorCode.INTERNAL, phase=VisionPhase.EXECUTE)
     observed_id = uuid4() if case == "unrelated" else failure.occurrence_id
     entries: list[dict[str, object]] = []
     for phase in (
         VisionPhase.EXECUTE,
-        VisionPhase.DISPATCH,
         VisionPhase.RESULT,
     ):
         if case == "missing-phase" and phase is VisionPhase.RESULT:
@@ -2228,7 +2300,11 @@ def test_pipeline_failure_correlation_accepts_otlp_trace_ids(
         entries.append(
             {
                 "eventName": "galadril.vision.step.failed",
-                "traceId": "ab" * 16,
+                "traceId": (
+                    "cd" * 16
+                    if case == "split-trace" and phase is VisionPhase.RESULT
+                    else "ab" * 16
+                ),
                 "attributes": attributes,
             }
         )
@@ -2283,18 +2359,36 @@ def test_pipeline_failure_correlation_accepts_otlp_trace_ids(
             },
         )
 
-    async def wait_for_event(
-        operation: Callable[[], Awaitable[bool]],
+    async def wait_for_event[T](
+        operation: Callable[[], Awaitable[T | None]],
         *,
         timeout_seconds: float,
         description: str,
-    ) -> bool:
-        assert timeout_seconds == 45.0
+    ) -> T:
+        assert timeout_seconds in (45.0, 60.0)
         return await eventually(
             operation, timeout_seconds=0.1, description=description
         )
 
     monkeypatch.setattr(e2e_pipeline_ingestion, "eventually", wait_for_event)
+
+    async def failure_trace(
+        trace_id: str, services: frozenset[str], commands: tuple[str, ...]
+    ) -> dict[str, object]:
+        assert trace_id == "ab" * 16
+        assert services == frozenset(
+            {"galadril-intake", "galadril-vision", "galadril-gateway"}
+        )
+        assert commands == (str(terminal.command_id),)
+        return {
+            "fixture": "private diagnostic fixture input"
+            if case == "private-trace"
+            else "safe"
+        }
+
+    monkeypatch.setattr(
+        e2e_pipeline_ingestion, "_tempo_trace_with_services", failure_trace
+    )
 
     async def exercise() -> None:
         async with _gateway_client(monkeypatch, respond) as gateway:
@@ -2307,10 +2401,18 @@ def test_pipeline_failure_correlation_accepts_otlp_trace_ids(
             )
             if case == "complete":
                 await e2e_pipeline_ingestion.assert_failed_ingestion(scenario)
+            elif case == "private-trace":
+                with pytest.raises(
+                    AssertionError,
+                    match="Native failure trace exposed private input",
+                ):
+                    await e2e_pipeline_ingestion.assert_failed_ingestion(
+                        scenario
+                    )
             else:
                 with pytest.raises(
                     AssertionError,
-                    match="corresponding Ray and Vision OTLP failure events",
+                    match="corresponding native Vision OTLP failure events",
                 ):
                     await e2e_pipeline_ingestion.assert_failed_ingestion(
                         scenario

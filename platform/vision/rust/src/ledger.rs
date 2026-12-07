@@ -688,6 +688,18 @@ impl ExecutionDiagnostic {
         }
     }
 
+    pub(crate) const fn code(self) -> ErrorCode {
+        self.code
+    }
+
+    pub(crate) const fn phase(self) -> VisionPhase {
+        self.phase
+    }
+
+    pub(crate) const fn occurrence_id(self) -> Uuid {
+        self.occurrence_id
+    }
+
     /// Returns the existing structured failure payload without private
     /// diagnostics.
     pub fn wire_value(self) -> Value {

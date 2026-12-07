@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 
 import pytest
@@ -10,7 +11,7 @@ from assertions import (
     eventually,
     require_mapping,
     require_sequence,
-    require_tempo_ray_spans,
+    require_tempo_native_spans,
     tempo_service_names,
 )
 from clients import (
@@ -31,7 +32,7 @@ from clients import (
     upload_presigned,
 )
 from environment import PipelineFailureEvent
-from galadril_pipeline.events import Failure
+from galadril_pipeline.events import EventStatus, Failure
 from galadril_pipeline.telemetry_contract import (
     EVENT_VISION_STEP_FAILED,
     ErrorCode,
@@ -43,7 +44,12 @@ from gateway_scenario import (
     require_nonempty_string_field,
 )
 
-_EXPECTED_STEPS = frozenset({"infer", "resolve", "sink"})
+_STEP_ORDER = ("infer", "resolve", "sink")
+_EXPECTED_STEPS = frozenset(_STEP_ORDER)
+_PIPELINE_TRACE_SERVICES = frozenset(
+    {"galadril-gateway", "galadril-intake", "galadril-vision"}
+)
+_FAILURE_PROBE = "private diagnostic fixture input"
 _EXPECTED_LINEAGE_STATUSES = {
     "infer": frozenset({"accepted", "running", "completed"}),
     "resolve": frozenset({"running", "completed"}),
@@ -71,17 +77,17 @@ async def _gateway_search(
 async def _tempo_trace_with_services(
     trace_id: str,
     required_services: frozenset[str],
-    required_ray_commands: frozenset[str] = frozenset(),
+    required_commands: tuple[str, ...] = (),
 ) -> dict[str, object] | None:
-    """Waits until required service spans and Ray relationships are queryable."""
+    """Waits until native command, Kafka and Gateway spans are queryable."""
     trace = await read_tempo_trace(trace_id)
     if trace is not None and (
         missing := required_services - tempo_service_names(trace)
     ):
         raise AssertionError(f"Tempo trace {trace_id} lacks {sorted(missing)}")
     complete = complete_tempo_trace(trace, required_services)
-    if complete is not None and required_ray_commands:
-        require_tempo_ray_spans(complete, required_ray_commands)
+    if complete is not None and required_commands:
+        require_tempo_native_spans(complete, required_commands)
     return complete
 
 
@@ -318,21 +324,22 @@ async def assert_ingestion_lineage(state: DerivedPipelineState) -> None:
     }
     assert len(lineage_trace_ids) == 1
     lineage_trace_id = next(iter(lineage_trace_ids))
-    completed_commands = frozenset(
-        require_nonempty_string_field(event, "command_id")
+    completed_commands = {
+        require_nonempty_string_field(
+            event, "step"
+        ): require_nonempty_string_field(event, "command_id")
         for event in lineage
         if event.get("status") == "completed"
-    )
-    assert len(completed_commands) == len(_EXPECTED_STEPS)
+    }
+    assert completed_commands.keys() == _EXPECTED_STEPS
+    assert len(set(completed_commands.values())) == len(_EXPECTED_STEPS)
 
     print("E2E stage: verifying distributed traces", flush=True)
     await eventually(
         lambda: _tempo_trace_with_services(
             lineage_trace_id,
-            frozenset(
-                {"galadril-gateway", "galadril-intake", "galadril-vision"}
-            ),
-            completed_commands,
+            _PIPELINE_TRACE_SERVICES,
+            tuple(completed_commands[step] for step in _STEP_ORDER),
         ),
         timeout_seconds=60.0,
         description="Intake-to-Vision Tempo trace",
@@ -347,47 +354,74 @@ async def assert_ingestion_lineage(state: DerivedPipelineState) -> None:
     assert "galadril-gateway" in tempo_service_names(gateway_trace)
 
 
-def _has_correlated_failure(
-    records: Sequence[PipelineFailureEvent], failure: Failure
-) -> bool:
-    """Matches observations by the failure identity carried in the dead letter."""
+def _correlated_failure_trace(
+    records: Sequence[PipelineFailureEvent], failure: Failure, attempt: int
+) -> str | None:
+    """Joins origin and broker-confirmed result under one exact trace."""
     occurrence_id = str(failure.occurrence_id)
-    observed = {
-        (record.get("phase"), record.get("retry_scheduled"))
-        for record in records
-        if record["event"] == EVENT_VISION_STEP_FAILED
-        and record["code"] == failure.code
-        and record["occurrence_id"] == occurrence_id
-        and record.get("attempt") == 0
-    }
-    return {
-        (VisionPhase.EXECUTE, None),
-        (VisionPhase.DISPATCH, None),
-        (VisionPhase.RESULT, False),
-    }.issubset(observed)
+    observed: dict[str, set[tuple[VisionPhase | None, bool | None]]] = {}
+    for record in records:
+        if (
+            record["event"] == EVENT_VISION_STEP_FAILED
+            and record["code"] == failure.code
+            and record["occurrence_id"] == occurrence_id
+            and record.get("attempt") == attempt
+            and (trace_id := record.get("trace_id"))
+        ):
+            observed.setdefault(trace_id, set()).add(
+                (record.get("phase"), record.get("retry_scheduled"))
+            )
+    expected = {(failure.phase, None), (VisionPhase.RESULT, False)}
+    return next(
+        (
+            trace_id
+            for trace_id, phases in observed.items()
+            if expected <= phases
+        ),
+        None,
+    )
 
 
 async def assert_failed_ingestion(scenario: GatewayScenario) -> None:
-    """Joins the real Ray error event to the terminal message in Redpanda."""
+    """Joins the native execution failure to its committed dead letter and trace."""
     await upload_fixture_text(
         scenario,
-        b'{"unexpected":"private diagnostic fixture input"}',
+        json.dumps({"unexpected": _FAILURE_PROBE}).encode(),
         "e2e-failing-record.txt",
     )
     result = await consume_dead_letter()
     assert result.step == "infer"
+    assert result.status is EventStatus.FAILED
+    assert result.attempt == 0
     failure = result.failure
     assert failure is not None
     assert failure.code is ErrorCode.INTERNAL
-    assert result.admission is None
-    assert not result.output
+    assert failure.phase is VisionPhase.EXECUTE
+    if (
+        result.admission is not None
+        or result.output
+        or result.error_message is not None
+        or _FAILURE_PROBE in result.model_dump_json()
+    ):
+        raise AssertionError(
+            "Terminal failure exposed private input or execution output"
+        )
 
-    async def has_correlated_failures() -> bool:
+    async def correlated_trace() -> str | None:
         records = await scenario.environment.pipeline_failure_events()
-        return _has_correlated_failure(records, failure)
+        return _correlated_failure_trace(records, failure, result.attempt)
 
-    await eventually(
-        has_correlated_failures,
+    trace_id = await eventually(
+        correlated_trace,
         timeout_seconds=45.0,
-        description="corresponding Ray and Vision OTLP failure events",
+        description="corresponding native Vision OTLP failure events",
     )
+    trace = await eventually(
+        lambda: _tempo_trace_with_services(
+            trace_id, _PIPELINE_TRACE_SERVICES, (str(result.command_id),)
+        ),
+        timeout_seconds=60.0,
+        description="native failure trace with its Kafka and Gateway spans",
+    )
+    if _FAILURE_PROBE in json.dumps(trace, ensure_ascii=False):
+        raise AssertionError("Native failure trace exposed private input")
