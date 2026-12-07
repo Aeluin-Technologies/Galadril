@@ -9,6 +9,7 @@ import select
 import subprocess
 import tempfile
 import unittest
+from io import BufferedReader
 from pathlib import Path
 
 
@@ -98,7 +99,9 @@ class LauncherTest(unittest.TestCase):
 
                 ready, _, _ = select.select([child.stdout], [], [], 10)
                 self.assertTrue(ready, "sealed child did not report readiness")
-                pid_frame = child.stdout.readline()
+                stdout = child.stdout
+                assert isinstance(stdout, BufferedReader)
+                pid_frame = stdout.readline()
                 self.assertEqual(
                     pid_frame, f"{child.pid}\n".encode(), child.poll()
                 )
