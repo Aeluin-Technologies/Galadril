@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import asyncio
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Never
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 import torch
 from galadril_inference.common.types import (
@@ -18,9 +21,16 @@ from galadril_inference.common.types import (
 )
 from galadril_inference.loading.loader import ArtifactLoader
 from galadril_inference.models.base import BaseModel
-from galadril_ontology import GolDenied, GolLease, GolRequest, active_gol_lease
+from galadril_ontology import (
+    GolDenied,
+    GolEffect,
+    GolLease,
+    GolRequest,
+    active_gol_lease,
+)
 from galadril_pipeline.config import RoutingStrategy, StepType
 from galadril_pipeline.events import PipelineCommand, ResourceClass
+from galadril_scientific_worker import slm_branch
 from galadril_scientific_worker.profiles import WorkerProfile
 from galadril_scientific_worker.worker import (
     NO_MODEL,
@@ -137,8 +147,19 @@ class _Gateway:
     async def resume(self, *_args: object, **_kwargs: object) -> Never:
         raise AssertionError("Workers do not resume broker lineage")
 
-    def protected(self, *_args: object, **_kwargs: object) -> Never:
-        raise AssertionError("Unexpected protected effect")
+    @asynccontextmanager
+    async def protected(
+        self,
+        request: GolRequest,
+        selected: GolLease,
+        admission: str,
+        *,
+        effects: Sequence[GolEffect],
+    ) -> AsyncIterator[tuple[str | None, ...]]:
+        del request, selected, admission
+        if effects:
+            raise AssertionError("Unexpected protected effect")
+        yield ()
 
     def authorized_reads(self, *_args: object, **_kwargs: object) -> Never:
         raise AssertionError("Unexpected protected read")
@@ -583,14 +604,194 @@ def test_regex_worker_keeps_native_timeout(
         worker.drain()
 
 
-@pytest.mark.parametrize(
-    "strategy", [RoutingStrategy.METADATA, RoutingStrategy.SLM]
-)
-def test_worker_rejects_non_regex_router_profiles(
-    strategy: RoutingStrategy,
-) -> None:
+def test_worker_rejects_metadata_router_profiles() -> None:
     with pytest.raises(WorkerBindingError):
-        PublishedWorker(_PROFILE, _route_config(strategy), _Gateway())
+        PublishedWorker(
+            _PROFILE, _route_config(RoutingStrategy.METADATA), _Gateway()
+        )
+
+
+_ROUTING_TRANSFER = "vision.routing::RouteText"
+
+
+class _RoutingGateway(_Gateway):
+    def __init__(self) -> None:
+        super().__init__()
+        self.transfer_allowed = True
+        self.transferring = False
+        self.exits: list[bool] = []
+
+    async def open(self, request: GolRequest, admission: str) -> GolLease:
+        lease = await super().open(request, admission)
+        return GolLease.model_validate(
+            {
+                **lease.model_dump(by_alias=True),
+                "contextId": lease.context_id,
+                "symbols": [
+                    {
+                        "key": _ROUTING_TRANSFER,
+                        "name": "RouteText",
+                        "kind": "struct",
+                        "version": "1.0.0",
+                    }
+                ],
+            }
+        )
+
+    @asynccontextmanager
+    async def protected(
+        self,
+        request: GolRequest,
+        selected: GolLease,
+        admission: str,
+        *,
+        effects: Sequence[GolEffect],
+    ) -> AsyncIterator[tuple[str | None, ...]]:
+        assert request.tenant_id == _PROFILE.tenant_id
+        assert selected.context_id == "context"
+        assert admission == "accepted"
+        assert [
+            (
+                effect.operation,
+                effect.target,
+                effect.destination,
+                effect.purpose,
+            )
+            for effect in effects
+        ] == [("transfer", _ROUTING_TRANSFER, "llm", "classification")]
+        if not self.transfer_allowed:
+            raise GolDenied("Test fixture denies the transfer")
+        self.transferring = True
+        completed = False
+        try:
+            yield (None,)
+            completed = True
+        finally:
+            self.transferring = False
+            self.exits.append(completed)
+
+
+def _slm_config() -> VisionConfig:
+    config = _route_config(RoutingStrategy.SLM)
+    config.pipeline[0] = PipelineStepConfig.model_validate(
+        {
+            **config.pipeline[0].model_dump(),
+            "model": "classifier",
+            "params": {
+                "gol_transfer_symbol_key": _ROUTING_TRANSFER,
+                "instructions": "Classify the two fixture labels",
+                "metadata_fields": ["record.gol_value"],
+                "fallback_models": ["classifier_backup"],
+                "reasoning_effort": "minimal",
+                "timeout_seconds": 60,
+            },
+        }
+    )
+    return config
+
+
+def test_slm_worker_holds_transfer_until_scribe_returns_a_proposal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway = _RoutingGateway()
+    observed: list[httpx.Request] = []
+    branch = "legal"
+
+    def classify(request: httpx.Request) -> httpx.Response:
+        assert gateway.transferring
+        observed.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "branch": branch,
+                "model_alias": "classifier_backup",
+                "fallback": True,
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(classify))
+
+    def build_client(**_: object) -> httpx.AsyncClient:
+        return client
+
+    monkeypatch.setattr(routing.httpx, "AsyncClient", build_client)
+    worker = PublishedWorker(_PROFILE, _slm_config(), gateway)
+    worker.load(NO_MODEL)
+    try:
+        assert worker.execute("embed", _route_command("dossier")) == {
+            "type": "completed",
+            "output": {
+                "branch": "legal",
+                "routing_model": "classifier_backup",
+                "routing_fallback": True,
+            },
+        }
+        (request,) = observed
+        assert request.url == httpx.URL("http://127.0.0.1:8092/pipeline/route")
+        body = _JSON_OBJECT.validate_json(request.content)
+        assert _JSON_OBJECT.validate_json(str(body["text"])) == {
+            "content": "dossier",
+            "metadata": {"record.gol_value": {}},
+        }
+        assert body["labels"] == ["legal", "archive"]
+        assert body["model_alias"] == "classifier"
+        assert body["fallback_models"] == ["classifier_backup"]
+        assert body["reasoning_effort"] == "minimal"
+        budget = body["timeout_seconds"]
+        assert isinstance(budget, float)
+        assert 0 < budget <= 20
+        assert gateway.exits == [True]
+
+        branch = "undeclared"
+        assert (
+            worker.execute("embed", _route_command("undeclared"))["type"]
+            == "failed"
+        )
+        assert gateway.exits == [True, False]
+
+        gateway.transfer_allowed = False
+        assert (
+            worker.execute("embed", _route_command("denied"))["type"]
+            == "failed"
+        )
+        assert len(observed) == 2
+    finally:
+        worker.drain()
+    assert client.is_closed
+
+
+def test_slm_worker_expires_stalled_scribe_without_a_successful_transfer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway = _RoutingGateway()
+
+    async def stalled(_: httpx.Request) -> httpx.Response:
+        assert gateway.transferring
+        await asyncio.sleep(10)
+        raise AssertionError(
+            "The route must stop within its live transfer window"
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(stalled))
+
+    def build_client(**_: object) -> httpx.AsyncClient:
+        return client
+
+    monkeypatch.setattr(routing.httpx, "AsyncClient", build_client)
+    monkeypatch.setattr(routing, "_SCRIBE_TRANSPORT_MARGIN_SECONDS", 0.01)
+    monkeypatch.setattr(slm_branch, "_EFFECT_WINDOW_SECONDS", 0.05)
+    worker = PublishedWorker(_PROFILE, _slm_config(), gateway)
+    worker.load(NO_MODEL)
+    try:
+        failed = worker.execute("embed", _route_command("dossier"))
+        assert failed["type"] == "failed"
+        assert _JSON_OBJECT.validate_python(failed["failure"])["code"] == (
+            "deadline_exceeded"
+        )
+        assert gateway.exits == [False]
+        assert not gateway.transferring
+    finally:
+        worker.drain()
 
 
 def _algorithm_config(

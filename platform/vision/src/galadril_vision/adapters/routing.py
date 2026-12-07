@@ -27,6 +27,7 @@ from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.application.ontology import ontology_contract
 
 logger = get_logger(__name__)
+_SCRIBE_TRANSPORT_MARGIN_SECONDS = 2.0
 _GOL_PARAMETERS = frozenset(
     {
         "gol_transfer_symbol_key",
@@ -125,7 +126,7 @@ class SlmParams(BaseModel):
 class SlmRouter:
     """Reuses Scribe's provider pools instead of importing provider credentials."""
 
-    __slots__ = ("_params", "_request", "_endpoint", "_client")
+    __slots__ = ("_params", "_request", "_endpoint", "_client", "_owns_client")
 
     def __init__(
         self,
@@ -146,11 +147,42 @@ class SlmRouter:
         )
         self._endpoint = endpoint + "/pipeline/route"
         self._client = client
+        self._owns_client = client is None
+
+    async def close(self) -> None:
+        """Retire the actor-owned Scribe connections when the worker drains."""
+        if self._owns_client and self._client is not None:
+            await self._client.aclose()
+            self._client = None
 
     async def execute(
         self, command: PipelineCommand, step: PipelineStep
     ) -> dict[str, JsonValue]:
-        """Validate one decision while the command's GOL transfer is admitted."""
+        """Retain the original payload for the legacy processor."""
+        return {**command.payload, **await self.propose(command, step)}
+
+    async def propose(
+        self,
+        command: PipelineCommand,
+        step: PipelineStep,
+        *,
+        effect_window_seconds: float | None = None,
+    ) -> dict[str, JsonValue]:
+        """Return only a proposal, with the transfer held across the Scribe call."""
+        deadline = (
+            asyncio.get_running_loop().time() + effect_window_seconds
+            if effect_window_seconds is not None
+            else None
+        )
+        async with asyncio.timeout_at(deadline):
+            return await self._proposal(command, step, deadline)
+
+    async def _proposal(
+        self,
+        command: PipelineCommand,
+        step: PipelineStep,
+        deadline: float | None,
+    ) -> dict[str, JsonValue]:
         target = (step.params.model_extra or {}).get("gol_transfer_symbol_key")
         if not isinstance(target, str):
             raise GolDenied("GOL external transfer unavailable")
@@ -186,13 +218,25 @@ class SlmRouter:
                         "Routing content and metadata exceed limit"
                     )
 
-            request = self._request.model_copy(update={"text": text})
+            timeout = self._request.timeout_seconds
+            if deadline is not None:
+                available = (
+                    deadline
+                    - asyncio.get_running_loop().time()
+                    - _SCRIBE_TRANSPORT_MARGIN_SECONDS
+                )
+                if available <= 0:
+                    raise TimeoutError("Scribe transfer budget is exhausted")
+                timeout = min(timeout, available)
+
+            request = self._request.model_copy(
+                update={"text": text, "timeout_seconds": timeout}
+            )
             decision = await self._request_decision(request)
             if decision.branch not in request.labels:
                 raise ValueError("Scribe returned an undeclared branch")
 
             return {
-                **command.payload,
                 "branch": decision.branch,
                 "routing_model": decision.model_alias,
                 "routing_fallback": decision.fallback,
@@ -207,7 +251,7 @@ class SlmRouter:
             )
         headers: dict[str, str] = {"content-type": "application/json"}
         propagate.inject(headers)
-        timeout = request.timeout_seconds + 2
+        timeout = request.timeout_seconds + _SCRIBE_TRANSPORT_MARGIN_SECONDS
         data = bytearray()
 
         async with (

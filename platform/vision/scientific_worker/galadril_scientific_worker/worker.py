@@ -40,6 +40,7 @@ from structlog.contextvars import bound_contextvars
 
 from galadril_scientific_worker.profiles import WorkerProfile
 from galadril_scientific_worker.regex_branch import RegexBranchClassifier
+from galadril_scientific_worker.slm_branch import SlmBranchClassifier
 
 NO_MODEL = "no-model"
 
@@ -156,10 +157,10 @@ class PublishedWorker:
         )
         if step is None or step.type not in _SUPPORTED:
             raise WorkerBindingError("Profile step is unsupported")
-        if (
-            step.type is StepType.ROUTE
-            and step.routing is not RoutingStrategy.REGEX
-        ):
+        if step.type is StepType.ROUTE and step.routing not in {
+            RoutingStrategy.REGEX,
+            RoutingStrategy.SLM,
+        }:
             raise WorkerBindingError("Profile route is unsupported")
         if (
             step.type is not StepType.ALGORITHM
@@ -184,7 +185,14 @@ class PublishedWorker:
         if step.type is StepType.ALGORITHM:
             self._adapter = _bind_algorithm(profile, publication, step)
         elif step.type is StepType.ROUTE:
-            self._adapter = RegexBranchClassifier(step)
+            try:
+                self._adapter = (
+                    SlmBranchClassifier(step, config.connectors.scribe_endpoint)
+                    if step.routing is RoutingStrategy.SLM
+                    else RegexBranchClassifier(step)
+                )
+            except ValueError:
+                raise WorkerBindingError("Profile route is invalid") from None
         else:
             self._adapter = BuiltinStepAdapter(config)
         self._runner = asyncio.Runner()
@@ -349,7 +357,9 @@ class PublishedWorker:
         # Keep draining on a later request if any resource failed to close.
         async with AsyncExitStack() as stack:
             stack.push_async_callback(self._gateway.close)
-            if isinstance(self._adapter, BuiltinStepAdapter):
+            if isinstance(
+                self._adapter, (BuiltinStepAdapter, SlmBranchClassifier)
+            ):
                 stack.push_async_callback(self._adapter.close)
             if self._engine is not None and self._step.model is not None:
                 await asyncio.to_thread(
