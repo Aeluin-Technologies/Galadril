@@ -31,8 +31,7 @@ def skill_folders(provider: str) -> Iterator[Traversable]:
         for name in _LEGAL_METHODS:
             yield legal_root().joinpath(name)
     if provider in {"unified", "workspace"}:
-        for name in ("galadril-email", "galadril-latex"):
-            yield CLIENT_ROOT / "skills" / name
+        yield CLIENT_ROOT / "skills" / "galadril-latex"
 
 
 def skill_files(folder: Traversable) -> Iterator[tuple[str, Traversable]]:

@@ -2,12 +2,12 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "galadril",
   "version": "0.2.6",
-  "description": "Research French law, work with email, and compile LaTeX documents in Galadril.",
+  "description": "Research French law and compile LaTeX documents in Galadril.",
   "extensions": {
     "com.openai": {
       "interface": {
         "displayName": "Galadril",
-        "shortDescription": "Legal research, email and LaTeX documents",
+        "shortDescription": "Legal research and LaTeX documents",
         "composerIcon": "./assets/galadril.png",
         "logo": "./assets/galadril.png",
         "category": "Productivity",

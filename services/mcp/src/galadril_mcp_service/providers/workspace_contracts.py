@@ -3,7 +3,6 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from galadril_mcp_core.mail_draft import DraftInput
 from galadril_plugins.document_templates import TemplateDraft
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -15,35 +14,6 @@ class RequestModel(BaseModel):
     model_config = ConfigDict(
         extra="forbid", frozen=True, hide_input_in_errors=True
     )
-
-
-class MailRead(RequestModel):
-    operation: Literal[
-        "accounts",
-        "contacts",
-        "messages",
-        "message",
-        "thread",
-        "attachment",
-        "drafts",
-        "draft",
-        "proposal_status",
-    ]
-    account: Identifier | None = None
-    message: Identifier | None = None
-    draft: Identifier | None = None
-    query: str = Field(default="", max_length=512)
-    before: int = Field(default=0, ge=0)
-    offset: int = Field(default=0, ge=0, le=1024 * 1024)
-    attachment: int | None = Field(default=None, ge=0, le=31)
-
-
-class SaveDraft(RequestModel):
-    operation: Literal["save_draft"] = "save_draft"
-    account: Identifier
-    draft: Identifier | None = None
-    revision: int | None = Field(default=None, ge=1)
-    content: DraftInput
 
 
 class TemplateList(RequestModel):

@@ -6,7 +6,6 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Annotated
 
 import httpx
 from mcp.server.apps import Apps, ResourceCsp
@@ -24,7 +23,7 @@ from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import (
     TraceContextTextMapPropagator,
 )
-from pydantic import AnyHttpUrl, Field, JsonValue, TypeAdapter, ValidationError
+from pydantic import AnyHttpUrl, JsonValue, TypeAdapter, ValidationError
 
 from galadril_mcp_service.authorization import ToolScopeRequired
 from galadril_mcp_service.providers.response import ResponseTooLarge, read_json
@@ -32,15 +31,12 @@ from galadril_mcp_service.providers.workspace_contracts import (
     Compilation,
     Identifier,
     JobRequest,
-    MailRead,
     Revision,
-    SaveDraft,
     TemplatePut,
     TemplateQuery,
     TemplateWrite,
 )
 
-FileIds = Annotated[tuple[Identifier, ...], Field(max_length=16)]
 _JOB_VIEW_URI = "ui://galadril/document-job.html"
 _JSON_VALUE = TypeAdapter(JsonValue)
 _MAX_RESPONSE_BYTES = 262144
@@ -121,14 +117,8 @@ def _result(value: dict[str, JsonValue]) -> CallToolResult:
     return CallToolResult(content=content, structured_content=value)
 
 
-def register(
-    server: MCPServer[None], http: httpx.AsyncClient, *, unified: bool = False
-) -> None:
+def register(server: MCPServer[None], http: httpx.AsyncClient) -> None:
     """Keep transport identity separate from arguments accepted from any MCP client."""
-
-    email_read = "email:read" if unified else "mail:read"
-    draft_write = "email:write" if unified else "mail:draft"
-    send_write = "email:write" if unified else "mail:send"
 
     async def invoke(
         scope: str,
@@ -208,42 +198,6 @@ def register(
                 {"type": "oauth2", "scopes": ["workspace:use", scope]}
             ]
         }
-
-    @server.tool(annotations=annotations(True), meta=auth(email_read))
-    async def read_email(request: MailRead) -> CallToolResult:
-        """Read accessible mail. Start with accounts, then use contacts to identify recipients and messages with query to find earlier correspondence. Open the matching thread or message by ID before drafting a reply. This tool cannot send mail."""
-        return await invoke(
-            email_read,
-            "email",
-            {"request": request.model_dump(mode="json", exclude_unset=True)},
-        )
-
-    @server.tool(annotations=annotations(False), meta=auth(draft_write))
-    async def save_email_draft(
-        request: SaveDraft, file_ids: FileIds = ()
-    ) -> CallToolResult:
-        """Save a reviewable draft; never approve or send it. Attach generated files by file_ids with documents:read scope: bytes stay inside Galadril. Existing drafts require their current revision. Returned attachments are metadata only; retain their file_ids when revising."""
-        payload = request.model_dump(mode="json", exclude_none=True)
-        return await invoke(
-            draft_write,
-            "email_save_draft",
-            {"request": payload, "file_ids": list(file_ids)},
-        )
-
-    @server.tool(
-        annotations=annotations(False, True, True), meta=auth(send_write)
-    )
-    async def send_email(
-        account: Identifier,
-        draft: Identifier,
-        revision: Annotated[int, Field(ge=1)],
-    ) -> CallToolResult:
-        """Send an exact saved draft revision. Show the sender, recipients, content and attachments before asking for confirmation. Call only after user approval. If the account requires review in Galadril, return the review link and report the draft as unsent."""
-        return await invoke(
-            send_write,
-            "email_send",
-            {"account": account, "draft": draft, "revision": revision},
-        )
 
     @server.tool(annotations=annotations(True), meta=auth("data:read"))
     async def search_data(question: str, limit: int = 10) -> CallToolResult:
