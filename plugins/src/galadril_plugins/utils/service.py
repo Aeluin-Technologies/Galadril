@@ -1377,6 +1377,27 @@ class MailService:
                 message = await asyncio.to_thread(
                     self.store.message, actor, identifier, key, "use"
                 )
+                attachments: list[dict[str, str]] = []
+                for index, attachment in enumerate(message.attachments):
+                    content = base64.b64decode(
+                        attachment.content, validate=True
+                    )
+                    name = f"email-{identifier}-{key}-attachment-{index}"
+                    uploaded = await client.upload(
+                        content, name=name, content_type=attachment.content_type
+                    )
+                    attachments.append(
+                        {
+                            "name": attachment.name,
+                            "content_type": attachment.content_type,
+                            "source_name": name,
+                            "source_key": uploaded.key,
+                            "source_sha256": hashlib.sha256(
+                                content
+                            ).hexdigest(),
+                        }
+                    )
+
                 envelope = {
                     "content": message.body,
                     "metadata": {
@@ -1396,24 +1417,9 @@ class MailService:
                         "date": message.date,
                         "references": message.references,
                         "in_reply_to": message.in_reply_to,
-                        "attachments": [
-                            {
-                                "name": attachment.name,
-                                "content_type": attachment.content_type,
-                                "source_name": f"email-{identifier}-{key}-attachment-{index}",
-                            }
-                            for index, attachment in enumerate(
-                                message.attachments
-                            )
-                        ],
+                        "attachments": attachments,
                     },
                 }
-                for index, attachment in enumerate(message.attachments):
-                    await client.upload(
-                        base64.b64decode(attachment.content, validate=True),
-                        name=f"email-{identifier}-{key}-attachment-{index}",
-                        content_type=attachment.content_type,
-                    )
                 receipt = await client.upload(
                     json.dumps(envelope, ensure_ascii=False).encode(),
                     name=f"email-{identifier}-{key}.json",

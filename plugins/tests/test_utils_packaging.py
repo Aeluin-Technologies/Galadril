@@ -41,6 +41,14 @@ class Packaging(unittest.TestCase):
                 metadata
             )
         )
+        attachment_fields = _fields(
+            json_at(metadata["attachments"], "type", "items")
+        )
+        for field in ("source_key", "source_sha256"):
+            self.assertEqual(
+                json_at(attachment_fields[field], "type"), ["null", "string"]
+            )
+            self.assertIsNone(json_at(attachment_fields[field], "default"))
 
     def test_official_email_service_and_skill_are_discovered(self) -> None:
         registry = PluginRegistry.discover()

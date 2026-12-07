@@ -1,6 +1,7 @@
 """The production service binds identity to authenticated Gateway headers."""
 
 import asyncio
+import hashlib
 import tempfile
 import unittest
 from collections.abc import AsyncGenerator, Callable
@@ -761,6 +762,20 @@ class ServiceSecurity(unittest.TestCase):
                 )
                 self.assertEqual(
                     json_at(envelope, "metadata", "thread_number"), 1
+                )
+                self.assertEqual(
+                    json_at(envelope, "metadata", "attachments"),
+                    [
+                        {
+                            "name": "note.txt",
+                            "content_type": "text/plain",
+                            "source_name": committed[0],
+                            "source_key": f"t/raw/email/{'a' * 32}/{committed[0]}",
+                            "source_sha256": hashlib.sha256(
+                                contents[0]
+                            ).hexdigest(),
+                        }
+                    ],
                 )
                 self.assertEqual(
                     store.messages(actor, identifier, pending=True), []
