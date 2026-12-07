@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::error::Error;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
@@ -33,7 +34,8 @@ fn delivery(partition: i32, epoch: u64, id: u8) -> Delivery {
 }
 
 #[tokio::test]
-async fn keeps_partition_order_with_a_bounded_shared_inbox() {
+async fn keeps_partition_order_with_a_bounded_shared_inbox()
+-> Result<(), Box<dyn Error>> {
     timeout(Duration::from_secs(3), async {
         let (source, mut broker) = mpsc::channel(4);
         for item in [
@@ -42,7 +44,7 @@ async fn keeps_partition_order_with_a_bounded_shared_inbox() {
             delivery(1, 1, 3),
             delivery(2, 1, 4),
         ] {
-            source.send(item).await.expect("test delivery");
+            source.send(item).await?;
         }
 
         let started = Notify::new();
@@ -54,7 +56,7 @@ async fn keeps_partition_order_with_a_bounded_shared_inbox() {
         let stopped = Cell::new(false);
         let received = Cell::new(0);
         let acknowledged = RefCell::new(Vec::new());
-        let bound = NonZeroUsize::new(3).expect("positive inbox limit");
+        let bound = NonZeroUsize::try_from(3)?;
 
         let runner = async {
             let result = dispatch_commands(
@@ -119,18 +121,19 @@ async fn keeps_partition_order_with_a_bounded_shared_inbox() {
         let (result, ()) = tokio::join!(runner, observe);
         assert_eq!(result, Ok(()));
         assert_eq!(*acknowledged.borrow(), [3, 4, 1]);
+        Ok::<(), Box<dyn Error>>(())
     })
-    .await
-    .expect("dispatcher drained");
+    .await??;
+    Ok(())
 }
 
 #[tokio::test]
 async fn rebalance_discards_queued_generation_and_drains_inflight_without_commit()
- {
+-> Result<(), Box<dyn Error>> {
     timeout(Duration::from_secs(3), async {
         let (source, mut broker) = mpsc::channel(3);
-        source.send(delivery(0, 1, 1)).await.expect("test delivery");
-        source.send(delivery(0, 1, 2)).await.expect("test delivery");
+        source.send(delivery(0, 1, 1)).await?;
+        source.send(delivery(0, 1, 2)).await?;
 
         let epoch = Cell::new(1);
         let started = Notify::new();
@@ -138,7 +141,7 @@ async fn rebalance_discards_queued_generation_and_drains_inflight_without_commit
         let release = Notify::new();
         let committed = Notify::new();
         let acknowledged = RefCell::new(Vec::new());
-        let bound = NonZeroUsize::new(3).expect("positive inbox limit");
+        let bound = NonZeroUsize::try_from(3)?;
 
         let runner = dispatch_commands(
             bound,
@@ -174,32 +177,33 @@ async fn rebalance_discards_queued_generation_and_drains_inflight_without_commit
 
         let observe = async {
             started.notified().await;
-            source
-                .send(delivery(0, 2, 3))
-                .await
-                .expect("replay delivery");
+            source.send(delivery(0, 2, 3)).await?;
             reassigned.notified().await;
             assert!(acknowledged.borrow().is_empty());
             release.notify_one();
+            Ok::<(), mpsc::error::SendError<Delivery>>(())
         };
 
-        let (result, ()) = tokio::join!(runner, observe);
+        let (result, observation) = tokio::join!(runner, observe);
+        observation?;
         assert_eq!(result, Ok(()));
         assert_eq!(*acknowledged.borrow(), [3]);
+        Ok::<(), Box<dyn Error>>(())
     })
-    .await
-    .expect("dispatcher drained");
+    .await??;
+    Ok(())
 }
 
 #[tokio::test]
-async fn unresolved_handler_keeps_following_partition_offset_pending() {
+async fn unresolved_handler_keeps_following_partition_offset_pending()
+-> Result<(), Box<dyn Error>> {
     timeout(Duration::from_secs(3), async {
         let (source, mut broker) = mpsc::channel(2);
-        source.send(delivery(0, 1, 1)).await.expect("test delivery");
-        source.send(delivery(0, 1, 2)).await.expect("test delivery");
+        source.send(delivery(0, 1, 1)).await?;
+        source.send(delivery(0, 1, 2)).await?;
         let handled = RefCell::new(Vec::new());
         let acknowledged = RefCell::new(Vec::new());
-        let bound = NonZeroUsize::new(2).expect("positive inbox limit");
+        let bound = NonZeroUsize::try_from(2)?;
 
         let result = dispatch_commands(
             bound,
@@ -220,21 +224,23 @@ async fn unresolved_handler_keeps_following_partition_offset_pending() {
         assert_eq!(result, Err("handler outcome unconfirmed"));
         assert_eq!(*handled.borrow(), [1]);
         assert!(acknowledged.borrow().is_empty());
+        Ok::<(), Box<dyn Error>>(())
     })
-    .await
-    .expect("dispatcher drained");
+    .await??;
+    Ok(())
 }
 
 #[tokio::test]
-async fn advances_a_healthy_partition_after_acknowledging_its_head() {
+async fn advances_a_healthy_partition_after_acknowledging_its_head()
+-> Result<(), Box<dyn Error>> {
     timeout(Duration::from_secs(3), async {
         let (source, mut broker) = mpsc::channel(2);
-        source.send(delivery(0, 1, 1)).await.expect("test delivery");
-        source.send(delivery(0, 1, 2)).await.expect("test delivery");
+        source.send(delivery(0, 1, 1)).await?;
+        source.send(delivery(0, 1, 2)).await?;
         let queued = Notify::new();
         let complete = Notify::new();
         let acknowledged = RefCell::new(Vec::new());
-        let bound = NonZeroUsize::new(2).expect("positive inbox limit");
+        let bound = NonZeroUsize::try_from(2)?;
 
         let result = dispatch_commands(
             bound,
@@ -274,7 +280,8 @@ async fn advances_a_healthy_partition_after_acknowledging_its_head() {
 
         assert_eq!(result, Ok(()));
         assert_eq!(*acknowledged.borrow(), [1, 2]);
+        Ok::<(), Box<dyn Error>>(())
     })
-    .await
-    .expect("dispatcher drained");
+    .await??;
+    Ok(())
 }

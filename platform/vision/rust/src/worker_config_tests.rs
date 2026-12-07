@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use super::RuntimeConfig;
 
@@ -99,24 +99,28 @@ fn requires_a_scope_for_ray_and_keeps_controller_credentials_out_of_children()
     let limits = json!({
         "cpu_millis": 1000, "memory_bytes": 1073741824, "gpu_millis": 0, "vram_bytes": 0
     });
-    let mut config = json!({
+    let mut config: Map<String, Value> = serde_json::from_value(json!({
         "mode": "ray-managed", "program": "/usr/bin/python3", "args": [],
         "environment": {}, "capacity": limits, "tenant_capacity": limits,
         "worker_limit": 1, "queue_capacity": 1, "idle_seconds": 10,
         "lifecycle_seconds": 30, "execution_seconds": 60
-    });
-    let configuration = |value| serde_json::from_value::<RuntimeConfig>(value);
+    }))?;
+    let configuration = |document| {
+        serde_json::from_value::<RuntimeConfig>(Value::Object(document))
+    };
     let missing_scope = configuration(config.clone())?;
     assert!(matches!(
         missing_scope.profile(),
         Err(super::ConfigurationError::JournalScope)
     ));
-    config["journal_scope"] = json!("managed-fixture");
+    config.insert("journal_scope".to_owned(), json!("managed-fixture"));
     assert!(configuration(config.clone())?.profile().is_ok());
-    config["mode"] = json!("distributed");
+    config.insert("mode".to_owned(), json!("distributed"));
     assert!(configuration(config.clone())?.profile().is_ok());
-    config["environment"]["VISION_RAY_JOURNAL_DATABASE_URL"] =
-        json!("not-a-worker-setting");
+    config.insert(
+        "environment".to_owned(),
+        json!({"VISION_RAY_JOURNAL_DATABASE_URL": "not-a-worker-setting"}),
+    );
     assert!(matches!(
         configuration(config)?.profile(),
         Err(super::ConfigurationError::JournalCredentialInChild)
@@ -160,20 +164,18 @@ fn fenced_resolve_is_the_default_and_read_only_is_explicit()
         }))?,
     )?;
     let catalogue = PublicationCatalog::new([publication])?;
-    let mut config = json!({
+    let mut config: Map<String, Value> = serde_json::from_value(json!({
         "tenant": "tenant", "pipeline": "mail", "revision": REVISION,
         "step": "resolve", "profile": "local-cpu",
         "resources": { "cpu_millis": 1000, "memory_bytes": 1024, "gpu_millis": 0, "vram_bytes": 0 },
-    });
+    }))?;
+    let binding = |document| serde_json::from_value(Value::Object(document));
     let mut second = config.clone();
-    second["step"] = json!("resolve-again");
+    second.insert("step".to_owned(), json!("resolve-again"));
     let duplicate = crate::Bindings::new(
         &catalogue,
         ResourceClass::Cpu,
-        vec![
-            serde_json::from_value(config.clone())?,
-            serde_json::from_value(second)?,
-        ],
+        vec![binding(config.clone())?, binding(second)?],
     )?;
     assert!(matches!(
         duplicate.scientific_profiles(),
@@ -183,14 +185,14 @@ fn fenced_resolve_is_the_default_and_read_only_is_explicit()
     let fenced = crate::Bindings::new(
         &catalogue,
         ResourceClass::Cpu,
-        vec![serde_json::from_value(config.clone())?],
+        vec![binding(config.clone())?],
     )?;
     assert!(fenced.requires_identity_schema());
-    config["resolution_mode"] = json!("read-only");
+    config.insert("resolution_mode".to_owned(), json!("read-only"));
     let read_only = crate::Bindings::new(
         &catalogue,
         ResourceClass::Cpu,
-        vec![serde_json::from_value(config)?],
+        vec![binding(config)?],
     )?;
     assert!(!read_only.requires_identity_schema());
     Ok(())
