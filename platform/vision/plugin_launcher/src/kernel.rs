@@ -19,7 +19,9 @@ use nix::sys::prctl::{set_dumpable, set_pdeathsig};
 use nix::sys::resource::{Resource, setrlimit};
 use nix::sys::signal::Signal;
 use nix::sys::stat::Mode;
-use nix::unistd::{Pid, close, dup2_stderr, execveat, getppid, getuid};
+use nix::unistd::{
+    Pid, close, dup2_stderr, execveat, geteuid, getppid, getuid,
+};
 use serde_json::{Value, json};
 
 const SYSCALLS: &[&str] = &[
@@ -144,7 +146,7 @@ fn close_inherited_descriptors(executable: RawFd) -> Result<()> {
 
 pub(super) fn verify_parent(parent: Pid) -> Result<()> {
     ensure!(
-        !getuid().is_root() && parent.as_raw() > 1,
+        !getuid().is_root() && !geteuid().is_root() && parent.as_raw() > 0,
         "Unprivileged supervision required"
     );
     ensure!(getppid() == parent, "Unexpected plugin supervisor");
