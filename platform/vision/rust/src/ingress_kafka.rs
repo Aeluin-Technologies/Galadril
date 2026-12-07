@@ -43,7 +43,7 @@ use crate::ingress_observation::{NormalizationError, normalize_intake};
 use crate::kafka::{BrokerError, BrokerTarget, KafkaPublisher, trace_context};
 use crate::publication::{
     Publication, PublicationCatalog, PublicationId, ResourceClass,
-    RoutingStrategy, SourceRoute, StepKind,
+    RoutingStrategy, SourceRoute, StepKind, StepRoute,
 };
 
 const MAX_RECORD_BYTES: usize = 1_048_576;
@@ -651,14 +651,10 @@ async fn publish_entry(
         .authorize_before_claim(scope()?, CommandAdmission::Admission(token))
         .await?;
     let mut handoff = GolHandoff::new(&recipient, command.event_id());
-    if gate.has_handoff_issuer() &&
-        route.capability_id().is_none() &&
-        (matches!(route.kind(), StepKind::Forward | StepKind::Filter) ||
-            (route.kind() == StepKind::Route &&
-                route.routing() == Some(RoutingStrategy::Metadata)))
+    if let Some(input) =
+        entry_input_digest(route, &command, gate.has_handoff_issuer())?
     {
-        handoff = handoff
-            .with_input_digest(CommandInputDigest::calculate(&command)?);
+        handoff = handoff.with_input_digest(input);
     }
     let command_id = command.event_id();
     let correlation_id = command.correlation_id();
@@ -696,6 +692,25 @@ async fn publish_entry(
     .await?;
 
     Ok(())
+}
+
+fn entry_input_digest(
+    route: &StepRoute,
+    command: &PipelineCommand,
+    has_issuer: bool,
+) -> Result<Option<CommandInputDigest>, IngressError> {
+    let resolver = route.requires_resolver_input_attestation();
+    if resolver && !has_issuer {
+        return Err(GolError::Denied.into());
+    }
+    let native = route.capability_id().is_none() &&
+        (matches!(route.kind(), StepKind::Forward | StepKind::Filter) ||
+            (route.kind() == StepKind::Route &&
+                route.routing() == Some(RoutingStrategy::Metadata)));
+    if has_issuer && (resolver || native) {
+        return Ok(Some(CommandInputDigest::calculate(command)?));
+    }
+    Ok(None)
 }
 
 #[derive(Serialize)]

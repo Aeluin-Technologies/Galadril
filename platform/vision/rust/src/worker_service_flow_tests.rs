@@ -55,6 +55,7 @@ struct Fixture {
     reject_result: AtomicBool,
     result_delivery_unconfirmed: AtomicBool,
     reject_lookup: AtomicBool,
+    explicit_unverified_input: AtomicBool,
     reject_scheduled: AtomicBool,
     lose_issue: AtomicBool,
     lose_native_confirmation: AtomicBool,
@@ -102,6 +103,11 @@ impl Fixture {
                         request.get("inputDigest") == Some(expected);
                     return Ok(
                         json!({"allowed": verified, "inputVerified": verified}),
+                    );
+                }
+                if self.explicit_unverified_input.load(Ordering::Relaxed) {
+                    return Ok(
+                        json!({"allowed": true, "inputVerified": false}),
                     );
                 }
                 return Ok(
@@ -1875,4 +1881,91 @@ async fn gateway_exchange(
     );
     stream.get_mut().write_all(reply.as_bytes()).await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn resolver_entry_requires_exact_attestation_before_ledger_access()
+-> Result<(), TestError> {
+    let fixture = Fixture::default();
+    with_test_gateway(&fixture, |gate| async {
+        let identity = PublicationId::new("tenant", "mail", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?;
+        let definition = json!({
+            "sources": [{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+            "pipeline": [{
+                "step":"lookup", "type":"algorithm", "input_from":["mail"],
+                "capability_id":"utils.algorithm.email", "capability_version":"1.0.0",
+                "resource_resolver": {
+                    "capability_id":"fixture.resource.search", "capability_version":"1.0.0"
+                },
+                "params":{"gol_transfer_symbol_key":"mail::Document"}
+            }]
+        });
+        let publication = Publication::from_runtime_definition(
+            identity.clone(),
+            &serde_json::to_vec(&definition)?,
+        )?;
+        let binding = ScientificBinding::official_algorithm(
+            &publication,
+            RuntimeName::try_from("lookup".to_owned())?,
+            RuntimeName::try_from("cpu".to_owned())?,
+            Requirements::try_from(vision_orchestration::wire::ResourceVector::new(1_000, 1_024, 0, 0))?,
+        )?;
+        let catalogue = PublicationCatalog::new([publication])?;
+        let service = WorkerService::new(
+            &fixture,
+            &fixture,
+            &fixture,
+            gate,
+            LeaseDuration::new(Duration::from_secs(30))?,
+            Duration::from_secs(5),
+        )?;
+        let wire = json!({
+            "schema_version":1,
+            "event_id":"51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
+            "correlation_id":"7ff83e87-5017-40f3-b3d7-048ad68c89cd",
+            "causation_id":"7ff83e87-5017-40f3-b3d7-048ad68c89cd",
+            "occurred_at":"2026-12-05T10:00:00Z", "tenant_id":"tenant",
+            "pipeline":identity.execution_identity(), "step":"lookup",
+            "step_type":"algorithm", "resource_class":"cpu",
+            "lineage":"server-proof", "attributes":{"source_id":"mail"},
+            "payload":{"record":{"storage_path":"s3://lake/tenant/raw/file","tenant_id":"tenant","query":"expected"}}
+        });
+        let decode = |value: &Value| -> Result<_, TestError> {
+            Ok(PipelineCommand::decode(&serde_json::to_vec(value)?)?)
+        };
+        let genuine = decode(&wire)?;
+        attest_fixture_input(&fixture, &genuine)?;
+        let verified = service
+            .handle(&catalogue, ResourceClass::Cpu, genuine, &binding)
+            .await;
+        assert!(matches!(verified, Err(WorkerServiceError::UnsupportedStep)),
+            "An exact digest must be verified before classifying the missing resolver runtime: {verified:?}");
+
+        *fixture.attested_input.lock().map_err(|_| LedgerError::Storage)? = None;
+        for explicit_false in [false, true] {
+            fixture.explicit_unverified_input.store(explicit_false, Ordering::Relaxed);
+            let unsigned = service
+                .handle(&catalogue, ResourceClass::Cpu, decode(&wire)?, &binding)
+                .await;
+            assert!(matches!(
+                unsigned,
+                Err(WorkerServiceError::Authorization(GolError::Denied))
+            ), "Missing digest verification must deny before ledger access: {unsigned:?}");
+        }
+        attest_fixture_input(&fixture, &decode(&wire)?)?;
+
+        let mut tampered = wire;
+        let record = tampered
+            .pointer_mut("/payload/record")
+            .and_then(Value::as_object_mut)
+            .ok_or("Missing fixture payload")?;
+        record.insert("query".to_owned(), json!("altered"));
+        let denied = service
+            .handle(&catalogue, ResourceClass::Cpu, decode(&tampered)?, &binding)
+            .await;
+        assert!(matches!(denied, Err(WorkerServiceError::Authorization(GolError::Denied))));
+        assert_eq!(fixture.state()?.calls, ["authorize_lookup"; 4]);
+        Ok(())
+    })
+    .await
 }

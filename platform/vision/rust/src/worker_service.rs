@@ -774,6 +774,10 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
         binding: impl Into<WorkerBinding<'binding>> + Send,
     ) -> Result<DeliveryOutcome, WorkerServiceError> {
         let admitted = admit_command(catalogue, &command, lane)?;
+        if admitted.step().requires_resolver_input_attestation() {
+            self.verify_resolver_entry(&admitted).await?;
+            return Err(WorkerServiceError::UnsupportedStep);
+        }
         let work = binding.into().select(&admitted)?;
         let scope =
             transfer_scope(admitted.publication(), admitted.step(), &command)?;
@@ -896,6 +900,41 @@ impl<L: ExecutionLedger, R: ScientificRuntime, P: CommandPublisher>
                     .await
             },
         }
+    }
+
+    async fn verify_resolver_entry(
+        &self,
+        admitted: &AdmittedCommand<'_>,
+    ) -> Result<(), WorkerServiceError> {
+        let command = admitted.command();
+        let publication = admitted.publication();
+        let step = admitted.step();
+        let source = command
+            .attributes()
+            .get("source_id")
+            .and_then(Value::as_str)
+            .and_then(|id| publication.source(id));
+        if admitted.is_scheduled() ||
+            !source.is_some_and(|source| {
+                source
+                    .entry_steps()
+                    .iter()
+                    .any(|entry| entry == command.step_id())
+            })
+        {
+            return Err(GolError::Denied.into());
+        }
+
+        let proof = command.lineage().ok_or(GolError::Denied)?;
+        let scope = transfer_scope(publication, step, command)?;
+        let checkpoint_command =
+            CheckpointCommand::new(command.event_id(), proof)?;
+        let digest = CommandInputDigest::calculate(command)?;
+        self.gate
+            .authorize_native_lookup(&scope, checkpoint_command, digest)
+            .await?
+            .ok_or(GolError::Denied)?;
+        Ok(())
     }
 
     async fn replay_completed(

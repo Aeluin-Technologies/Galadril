@@ -326,3 +326,70 @@ fn exact_installed_schema_is_selected_only_for_its_published_source()
     );
     Ok(())
 }
+
+#[test]
+fn resolver_entry_attests_the_exact_kafka_envelope()
+-> Result<(), Box<dyn Error>> {
+    let identity = PublicationId::new("tenant", "mail", REVISION)?;
+    for published_role in [false, true] {
+        let mut step = json!({
+            "step":"lookup", "type":"algorithm", "input_from":["mail"],
+            "capability_id":"utils.algorithm.email", "capability_version":"1.0.0"
+        });
+        if published_role {
+            step.as_object_mut().ok_or("Missing fixture step")?.insert(
+                "resource_resolver".to_owned(),
+                json!({"capability_id":"fixture.resource.search","capability_version":"1.0.0"}),
+            );
+        }
+        let definition = json!({
+            "sources": [{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+            "pipeline": [step]
+        });
+        let publication = Publication::from_runtime_definition(
+            identity.clone(),
+            &serde_json::to_vec(&definition)?,
+        )?;
+        let catalogue = PublicationCatalog::new([publication])?;
+        let source =
+            admit_source(&catalogue, &identity, "tenant", "mail", "raw")?;
+        let route = source
+            .publication()
+            .step("lookup")
+            .ok_or("Missing fixture route")?;
+        let record = json!({
+            "tenant_id":"tenant", "record_id":"record", "query":"needle",
+            "storage_path":"s3://lake/tenant/raw/file",
+            "resource_resolver":{"capability_id":"untrusted.requested.role"}
+        });
+        let record = record
+            .as_object()
+            .cloned()
+            .ok_or("Missing fixture record")?;
+        let commands = entry_commands(
+            &source,
+            record,
+            Some("live-token".into()),
+            Utc::now(),
+        )?;
+        let [mut command] =
+            commands.try_into().map_err(|_| "Expected a single entry")?;
+        let digest = entry_input_digest(route, &command, true)?;
+        if !published_role {
+            assert!(digest.is_none());
+            continue;
+        }
+
+        let digest =
+            digest.ok_or("A published resolver needs an input digest")?;
+        assert!(matches!(
+            entry_input_digest(route, &command, false),
+            Err(IngressError::Authorization(GolError::Denied))
+        ));
+        command.release("server-proof".to_owned())?;
+        let kafka_wire = serde_json::to_vec(&command)?;
+        let delivered = PipelineCommand::decode(&kafka_wire)?;
+        assert!(CommandInputDigest::calculate(&delivered)? == digest);
+    }
+    Ok(())
+}

@@ -319,6 +319,13 @@ impl StepRoute {
         self.definition.capability_version.as_deref()
     }
 
+    /// Identifies an algorithm with a resolver selected in its publication.
+    /// Gateway still verifies the exact live Registry role and command proof.
+    pub(crate) fn requires_resolver_input_attestation(&self) -> bool {
+        self.kind() == StepKind::Algorithm &&
+            self.definition.resource_resolver.is_some()
+    }
+
     /// Returns the published model artifact path.
     pub fn artifact_path(&self) -> Option<&str> {
         self.definition.artifact_path.as_deref()
@@ -428,8 +435,26 @@ struct StepDefinition {
     model: Option<String>,
     capability_id: Option<String>,
     capability_version: Option<String>,
+    #[serde(default, deserialize_with = "published_resolver")]
+    resource_resolver: Option<PublishedResolver>,
     artifact_path: Option<String>,
     routing: Option<RoutingStrategy>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishedResolver {
+    capability_id: String,
+    capability_version: String,
+}
+
+fn published_resolver<'de, D>(
+    deserializer: D,
+) -> Result<Option<PublishedResolver>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    PublishedResolver::deserialize(deserializer).map(Some)
 }
 
 #[derive(Default, Deserialize)]
@@ -486,6 +511,10 @@ impl StepDefinition {
                 .cron
                 .as_ref()
                 .is_some_and(|cron| cron.trim().is_empty()) ||
+            self.resource_resolver.as_ref().is_some_and(|selection| {
+                !valid_event_string(&selection.capability_id) ||
+                    !valid_event_string(&selection.capability_version)
+            }) ||
             (self.kind == StepKind::Algorithm &&
                 self.capability_id
                     .as_ref()
