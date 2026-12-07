@@ -355,7 +355,8 @@ async def test_broken_plugin_never_enters_runtime_catalogs(
         return factory
 
     def plugin_resources(package: str) -> Path:
-        return tmp_path / package.rsplit(".", 1)[-1]
+        assert package == "galadril_plugins"
+        return tmp_path
 
     monkeypatch.setattr(module, "_load", load)
     monkeypatch.setattr(module, "files", plugin_resources)

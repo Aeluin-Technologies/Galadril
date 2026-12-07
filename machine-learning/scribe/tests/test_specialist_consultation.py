@@ -86,7 +86,11 @@ class ConsultationRuntime(Runtime):
     __slots__ = ()
 
     def toolsets(
-        self, request: RunRequest, alias: str
+        self,
+        request: RunRequest,
+        alias: str,
+        *,
+        allow_registered_mcp: bool = True,
     ) -> list[AbstractToolset[Dependencies]]:
         return []
 
