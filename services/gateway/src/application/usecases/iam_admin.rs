@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::json;
 
 use crate::application::ports::access_store::{AccessStore, AccessTuple};
+use crate::application::ports::capability_activation::CapabilityActivation;
 use crate::application::ports::iam_store::{
     CedarPolicy, IamRole, IamStore, IamUser, RoleAssignment,
 };
@@ -23,6 +24,8 @@ use crate::domain::directory_label::{
     DirectorySubject, validate_display_name,
 };
 use crate::domain::key::sanitize_upload_group;
+
+mod capability_activation;
 
 /// Narrow data-domain privileges that a tenant administrator may delegate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +114,7 @@ pub struct IamAdminService {
     auth: Arc<dyn Authorization>,
     audit: Arc<AuditService>,
     access: Option<Arc<dyn AccessStore>>,
+    capability_activation: Option<Arc<dyn CapabilityActivation>>,
 }
 
 #[cfg(test)]
@@ -1178,12 +1182,22 @@ impl IamAdminService {
             auth,
             audit,
             access: None,
+            capability_activation: None,
         }
     }
 
     /// Shares the existing SpiceDB endpoint for bounded administration reads.
     pub fn with_access_store(mut self, access: Arc<dyn AccessStore>) -> Self {
         self.access = Some(access);
+        self
+    }
+
+    /// Connects the authoritative Registry activation port.
+    pub fn with_capability_activation(
+        mut self,
+        authority: Arc<dyn CapabilityActivation>,
+    ) -> Self {
+        self.capability_activation = Some(authority);
         self
     }
 

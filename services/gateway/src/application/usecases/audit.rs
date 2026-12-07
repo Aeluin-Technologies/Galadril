@@ -61,6 +61,7 @@ pub enum AuditAction {
     RequestStagingUpload,
     CompleteUpload,
     SetDataDomainGrant,
+    SetExecutableCapabilityActivation,
     SetRoleParent,
     SetResourceAccess,
     ConfigureSso,
@@ -108,6 +109,9 @@ impl AuditAction {
             Self::RequestStagingUpload => "request_staging_upload",
             Self::CompleteUpload => "complete_upload",
             Self::SetDataDomainGrant => "set_data_domain_grant",
+            Self::SetExecutableCapabilityActivation => {
+                "set_executable_capability_activation"
+            },
             Self::SetRoleParent => "set_role_parent",
             Self::SetResourceAccess => "set_resource_access",
             Self::ConfigureSso => "configure_sso",
@@ -301,6 +305,18 @@ impl AuditOperation {
     /// The domain operation may already have committed when this fails.
     pub async fn succeeded(mut self) -> Result<()> {
         self.record(AuditOutcome::Succeeded, None).await
+    }
+
+    /// Persists success with the exact revision confirmed by the operation.
+    ///
+    /// # Errors
+    /// Returns an error if the terminal event cannot be appended after commit.
+    pub async fn succeeded_with_revision_id(
+        mut self,
+        revision_id: String,
+    ) -> Result<()> {
+        self.event.revision_id = Some(revision_id);
+        self.succeeded().await
     }
 
     /// Persists a dependency or domain failure without sensitive payloads.

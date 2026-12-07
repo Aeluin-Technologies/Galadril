@@ -473,6 +473,7 @@ async fn build_services(
     let access_store = Arc::new(
         SpiceDbAccessStore::connect(spicedb_endpoint, spicedb_token).await?,
     );
+    let registry_client = startup.registry.connect_lazy()?;
     let iam_admin = Arc::new(
         IamAdminService::new(
             Arc::clone(&iam_store),
@@ -480,10 +481,10 @@ async fn build_services(
             Arc::clone(&authorization),
             Arc::clone(&audit),
         )
-        .with_access_store(access_store.clone()),
+        .with_access_store(access_store.clone())
+        .with_capability_activation(Arc::new(registry_client.clone())),
     );
 
-    let registry_client = startup.registry.connect_lazy()?;
     let sso_admin = if let Some(PolisConfig {
         endpoint,
         api_key,
