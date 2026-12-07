@@ -102,6 +102,67 @@ async def test_background_document_work_cannot_block_interactive_admission() -> 
             await asyncio.gather(*pending)
 
 
+@pytest.mark.anyio
+async def test_protected_document_rpc_expires_without_publishing_a_result() -> (
+    None
+):
+    import asyncio
+    import time
+
+    import httpx
+    from fastapi import FastAPI
+    from galadril_scribe.retrieval_api import install_documents
+
+    calls: list[str] = []
+    joined = asyncio.Event()
+
+    class Runtime(DocumentRuntime):
+        async def embed(self, request: EmbedTexts) -> EmbeddedTexts:
+            (text,) = request.texts
+            calls.append(text)
+            if text == "stalled":
+                try:
+                    await asyncio.sleep(10)
+                finally:
+                    joined.set()
+            return EmbeddedTexts(profile_id="a" * 64, vectors=((1.0,),))
+
+    app = FastAPI()
+    install_documents(app, Runtime())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://scribe"
+    ) as client:
+        for header, status in (
+            ("invalid", 422),
+            (str(time.time_ns() // 1_000_000 - 1), 408),
+        ):
+            response = await client.post(
+                "/documents/embed",
+                json={"texts": ["forbidden"]},
+                headers={"x-galadril-effect-deadline": header},
+            )
+            assert response.status_code == status
+        assert calls == []
+
+        response = await client.post(
+            "/documents/embed",
+            json={"texts": ["stalled"]},
+            headers={
+                "x-galadril-effect-deadline": str(
+                    time.time_ns() // 1_000_000 + 100
+                )
+            },
+        )
+        assert response.status_code == 408
+        assert joined.is_set()
+
+        response = await client.post(
+            "/documents/embed", json={"texts": ["other"]}
+        )
+        assert response.status_code == 200
+        assert calls == ["stalled", "other"]
+
+
 def test_recognition_anchors_distinctive_names_without_matching_substrings() -> (
     None
 ):

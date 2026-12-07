@@ -10,6 +10,10 @@ from typing import Protocol, cast
 import httpx
 import regex
 from galadril_ontology import GolDenied, protected_gol_effect
+from galadril_ontology.effect_deadline import (
+    EFFECT_DEADLINE_HEADER,
+    effect_deadline_headers,
+)
 from galadril_pipeline.branching import (
     ModelAlias,
     ReasoningEffort,
@@ -232,7 +236,14 @@ class SlmRouter:
             request = self._request.model_copy(
                 update={"text": text, "timeout_seconds": timeout}
             )
-            decision = await self._request_decision(request)
+            headers = (
+                effect_deadline_headers(
+                    deadline, reserve_seconds=_SCRIBE_TRANSPORT_MARGIN_SECONDS
+                )
+                if deadline is not None
+                else None
+            )
+            decision = await self._request_decision(request, headers=headers)
             if decision.branch not in request.labels:
                 raise ValueError("Scribe returned an undeclared branch")
 
@@ -243,13 +254,13 @@ class SlmRouter:
             }
 
     async def _request_decision(
-        self, request: RoutingRequest
+        self, request: RoutingRequest, *, headers: dict[str, str] | None = None
     ) -> RoutingDecision:
         if self._client is None:
             self._client = httpx.AsyncClient(
                 follow_redirects=False, trust_env=False
             )
-        headers: dict[str, str] = {"content-type": "application/json"}
+        headers = {"content-type": "application/json", **(headers or {})}
         propagate.inject(headers)
         timeout = request.timeout_seconds + _SCRIBE_TRANSPORT_MARGIN_SECONDS
         data = bytearray()
@@ -264,6 +275,11 @@ class SlmRouter:
                 timeout=timeout,
             ) as response,
         ):
+            if (
+                response.status_code == 408
+                and EFFECT_DEADLINE_HEADER in headers
+            ):
+                raise TimeoutError("Scribe classification transfer expired")
             response.raise_for_status()
             async for part in response.aiter_bytes():
                 if len(data) + len(part) > 4096:

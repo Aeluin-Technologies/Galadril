@@ -24,6 +24,7 @@ from galadril_pipeline.events import Failure, PipelineCommand
 from galadril_pipeline.telemetry_contract import ErrorCode, VisionPhase
 from galadril_plugins import PluginRegistry, PluginScope
 from galadril_vision.adapters.builtin import BuiltinStepAdapter
+from galadril_vision.adapters.memory import MemorySink
 from galadril_vision.application.errors import execution_failure
 from galadril_vision.application.execution import (
     StepHandler,
@@ -171,7 +172,6 @@ class PublishedWorker:
             and not (
                 step.capability_id.startswith("core.")
                 and PluginRegistry.discover().validate_builtin(step)
-                and step.capability_id != "core.output.hipporag2"
             )
         ):
             raise WorkerBindingError("Profile capability is unsupported")
@@ -193,6 +193,8 @@ class PublishedWorker:
             self._adapter = _bind_algorithm(profile, publication, step)
         elif step.type is StepType.CAUSAL:
             self._adapter = CausalStep(config)
+        elif step.capability_id == "core.output.hipporag2":
+            self._adapter = MemorySink(config)
         elif step.type is StepType.ROUTE:
             try:
                 self._adapter = (
@@ -294,7 +296,9 @@ class PublishedWorker:
             [PipelineCommand, PipelineStep], Awaitable[dict[str, JsonValue]]
         ]
         if fenced is not None:
-            if not isinstance(self._adapter, (BuiltinStepAdapter, CausalStep)):
+            if not isinstance(
+                self._adapter, (BuiltinStepAdapter, CausalStep, MemorySink)
+            ):
                 raise WorkerBindingError("Profile has no fenced adapter")
             if command.admission is None:
                 raise WorkerBindingError(
@@ -372,7 +376,12 @@ class PublishedWorker:
             stack.push_async_callback(self._gateway.close)
             if isinstance(
                 self._adapter,
-                (BuiltinStepAdapter, CausalStep, SlmBranchClassifier),
+                (
+                    BuiltinStepAdapter,
+                    CausalStep,
+                    MemorySink,
+                    SlmBranchClassifier,
+                ),
             ):
                 stack.push_async_callback(self._adapter.close)
             if self._engine is not None and self._step.model is not None:

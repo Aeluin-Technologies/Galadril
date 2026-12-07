@@ -61,7 +61,11 @@ py_library(
     name = "memory",
     srcs = ["memory.py"],
     imports = ["../.."],
-    visibility = ["//platform/vision/src:__subpackages__", "//platform/vision/tests:__subpackages__"],
+    visibility = [
+        "//platform/vision/scientific_worker:__pkg__",
+        "//platform/vision/src:__subpackages__",
+        "//platform/vision/tests:__subpackages__",
+    ],
     deps = [
         "//platform/ontology/src/galadril_ontology",
         "//platform/pipeline/src/galadril_pipeline",
@@ -70,6 +74,7 @@ py_library(
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/compute",
         "//platform/vision/src/galadril_vision/compute:helpers",
+        "//platform/vision/src/galadril_vision/connectors/postgres",
         "@pip//httpx", "@pip//opentelemetry_api", "@pip//orjson",
         "@pip//pydantic", "@pip//structlog",
     ],

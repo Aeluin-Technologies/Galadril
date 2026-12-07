@@ -20,6 +20,8 @@ from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.usage import UsageLimits
 from structlog.stdlib import get_logger
 
+from galadril_scribe.gol_transport import scientific_effect_window
+
 if TYPE_CHECKING:
     from galadril_scribe.runtime import Runtime
 
@@ -146,15 +148,16 @@ def install_pipeline_routes(app: FastAPI, runtime: Runtime) -> None:
     async def route(incoming: Request) -> RoutingDecision:
         body = bytearray()
         try:
-            async with asyncio.timeout(10):
-                async for part in incoming.stream():
-                    if len(body) + len(part) > 350000:
-                        raise HTTPException(
-                            413, "Routing request exceeds limit"
-                        )
-                    body.extend(part)
-            request = RoutingRequest.model_validate_json(body)
-            return await classify(runtime, request)
+            async with scientific_effect_window(incoming):
+                async with asyncio.timeout(10):
+                    async for part in incoming.stream():
+                        if len(body) + len(part) > 350000:
+                            raise HTTPException(
+                                413, "Routing request exceeds limit"
+                            )
+                        body.extend(part)
+                request = RoutingRequest.model_validate_json(body)
+                return await classify(runtime, request)
         except ValidationError:
             raise HTTPException(422, "Routing request rejected") from None
         except HTTPException:

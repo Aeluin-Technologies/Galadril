@@ -4,6 +4,7 @@ py_library(
     name = "galadril_ontology",
     srcs = [
         "__init__.py",
+        "effect_deadline.py",
         "errors.py",
         "identity.py",
         "contracts.py",

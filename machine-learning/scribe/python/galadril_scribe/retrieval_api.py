@@ -8,6 +8,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ValidationError
 from structlog.stdlib import get_logger
 
+from galadril_scribe.gol_transport import scientific_effect_window
 from galadril_scribe.retrieval_contracts import (
     EmbedTexts,
     ExtractFacts,
@@ -92,13 +93,17 @@ def install_documents(app: FastAPI, runtime: DocumentRuntime) -> None:
 
     @app.post("/documents/embed")
     async def embed(incoming: Request) -> Response:
-        return await execute(
-            "embed", await payload(incoming, EmbedTexts, 36_000_000)
-        )
+        async with scientific_effect_window(incoming):
+            return await execute(
+                "embed", await payload(incoming, EmbedTexts, 36_000_000)
+            )
 
     @app.post("/documents/extract")
     async def extract(incoming: Request) -> Response:
-        return await execute("extract", await payload(incoming, ExtractFacts))
+        async with scientific_effect_window(incoming):
+            return await execute(
+                "extract", await payload(incoming, ExtractFacts)
+            )
 
     @app.post("/documents/rank")
     async def rank(incoming: Request) -> Response:

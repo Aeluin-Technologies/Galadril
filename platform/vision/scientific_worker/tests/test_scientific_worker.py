@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Never
@@ -40,6 +40,7 @@ from galadril_scientific_worker.worker import (
 )
 from galadril_vision.adapters import builtin, inference, routing
 from galadril_vision.adapters.builtin import BuiltinStepAdapter
+from galadril_vision.adapters.memory import MemorySink
 from galadril_vision.common.config import PipelineStepConfig, VisionConfig
 from galadril_vision.compute import tasks
 from galadril_vision.compute.tasks import PostgresStores
@@ -157,7 +158,7 @@ class _Gateway:
         admission: str,
         *,
         effects: Sequence[GolEffect],
-    ) -> AsyncIterator[tuple[str | None, ...]]:
+    ) -> AsyncGenerator[tuple[str | None, ...]]:
         del request, selected, admission
         if effects:
             raise AssertionError("Unexpected protected effect")
@@ -707,7 +708,7 @@ class _RoutingGateway(_Gateway):
         admission: str,
         *,
         effects: Sequence[GolEffect],
-    ) -> AsyncIterator[tuple[str | None, ...]]:
+    ) -> AsyncGenerator[tuple[str | None, ...]]:
         assert request.tenant_id == _PROFILE.tenant_id
         assert selected.context_id == "context"
         assert admission == "accepted"
@@ -730,6 +731,72 @@ class _RoutingGateway(_Gateway):
         finally:
             self.transferring = False
             self.exits.append(completed)
+
+
+def test_published_hipporag_uses_the_fenced_evidence_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(StepType.SINK)
+    config.pipeline = [
+        PipelineStepConfig.model_validate(
+            {
+                **config.pipeline[0].model_dump(),
+                "capability_id": "core.output.hipporag2",
+                "capability_version": "1.0.0",
+                "params": {
+                    "gol_transfer_symbol_key": _ROUTING_TRANSFER,
+                    "gol_derived_symbol_key": _ROUTING_TRANSFER,
+                },
+            }
+        )
+    ]
+    gateway = _RoutingGateway()
+    worker = PublishedWorker(_PROFILE, config, gateway)
+    worker.load(NO_MODEL)
+    command = _command(step_type=StepType.SINK)
+    token = uuid4()
+    called = False
+
+    async def index(
+        _adapter: MemorySink,
+        scoped: PipelineCommand,
+        step: PipelineStep,
+        *,
+        execution_fence: ExecutionFence,
+    ) -> dict[str, JsonValue]:
+        nonlocal called
+        assert step.capability_id == "core.output.hipporag2"
+        assert execution_fence == ExecutionFence.for_command(
+            tenant_id=_PROFILE.tenant_id,
+            pipeline_identity=_PROFILE.execution_id,
+            publication_revision=_PROFILE.revision_id,
+            step=_PROFILE.step_id,
+            command_id=scoped.event_id,
+            attempt=scoped.attempt,
+            lease_token=token,
+            admission="accepted",
+        )
+        lease = active_gol_lease()
+        assert lease is not None and lease.symbol(_ROUTING_TRANSFER) is not None
+        called = True
+        return {"indexed_units": 2}
+
+    monkeypatch.setattr(MemorySink, "execute", index)
+    try:
+        with pytest.raises(ValueError):
+            worker.execute("embed", command)
+        assert not gateway.requests and not called
+
+        assert worker.execute(
+            "embed",
+            {
+                "command": command,
+                "execution_fence": {"lease_token": str(token)},
+            },
+        ) == {"type": "completed", "output": {"indexed_units": 2}}
+        assert called
+    finally:
+        worker.drain()
 
 
 def _slm_config() -> VisionConfig:
@@ -789,6 +856,7 @@ def test_slm_worker_holds_transfer_until_scribe_returns_a_proposal(
         }
         (request,) = observed
         assert request.url == httpx.URL("http://127.0.0.1:8092/pipeline/route")
+        assert request.headers.get("x-galadril-effect-deadline")
         body = _JSON_OBJECT.validate_json(request.content)
         assert _JSON_OBJECT.validate_json(str(body["text"])) == {
             "content": "dossier",
@@ -840,7 +908,7 @@ def test_slm_worker_expires_stalled_scribe_without_a_successful_transfer(
 
     monkeypatch.setattr(routing.httpx, "AsyncClient", build_client)
     monkeypatch.setattr(routing, "_SCRIBE_TRANSPORT_MARGIN_SECONDS", 0.01)
-    monkeypatch.setattr(slm_branch, "_EFFECT_WINDOW_SECONDS", 0.05)
+    monkeypatch.setattr(slm_branch, "EFFECT_WINDOW_SECONDS", 0.05)
     worker = PublishedWorker(_PROFILE, _slm_config(), gateway)
     worker.load(NO_MODEL)
     try:

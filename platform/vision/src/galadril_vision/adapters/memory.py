@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, cast
@@ -15,10 +15,15 @@ import orjson
 from galadril_ontology import (
     GolDenied,
     GolEffect,
+    GolError,
     GolLease,
     active_gol_lease,
     protected_gol_effects,
     scoped_instance_id,
+)
+from galadril_ontology.effect_deadline import (
+    EFFECT_WINDOW_SECONDS,
+    effect_deadline_headers,
 )
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
@@ -41,6 +46,10 @@ from galadril_vision.compute.helpers import (
     source_metadata,
 )
 from galadril_vision.compute.tasks import PostgresRuntimeState, get_pg_stores
+from galadril_vision.connectors.postgres.fence import (
+    ExecutionFence,
+    ExecutionFenceLost,
+)
 
 logger = get_logger(__name__)
 _OBJECT = TypeAdapter(dict[str, JsonValue])
@@ -141,6 +150,12 @@ def evidence_units(
     return units
 
 
+@dataclass(frozen=True, slots=True)
+class _Transfer:
+    tenant_id: str
+    effects: tuple[GolEffect, ...]
+
+
 class MemorySink:
     """Keeps Scribe connections actor-local and releases idle connection pools."""
 
@@ -186,7 +201,9 @@ class MemorySink:
 
         if self._owned_http is None:
             self._owned_http = httpx.AsyncClient(
-                timeout=httpx.Timeout(120), follow_redirects=False
+                timeout=httpx.Timeout(120),
+                follow_redirects=False,
+                trust_env=False,
             )
         client = self._owned_http
         self._http_users += 1
@@ -212,16 +229,55 @@ class MemorySink:
         finally:
             self._idle_http_close = None
 
+    async def close(self) -> None:
+        """Close the connections owned by a drained memory worker."""
+        async with AsyncExitStack() as stack:
+            if (stores := self._state.stores) is not None:
+                stack.push_async_callback(stores.client.close)
+            if (closing := self._idle_http_close) is not None:
+                if self._owned_http is not None:
+                    closing.cancel()
+                    await asyncio.gather(closing, return_exceptions=True)
+                else:
+                    await asyncio.shield(closing)
+                self._idle_http_close = None
+            if (http := self._owned_http) is not None:
+                await http.aclose()
+                self._owned_http = None
+        self._state.stores = None
+
     async def _operation(
         self,
         http: httpx.AsyncClient,
         operation: str,
         payload: dict[str, JsonValue],
+        transfer: _Transfer | None,
     ) -> bytes:
         endpoint = self._config.connectors.scribe_endpoint.rstrip("/")
-        async with http.stream(
-            "POST", f"{endpoint}/documents/{operation}", json=payload
-        ) as response:
+        async with AsyncExitStack() as scope:
+            headers = None
+            if transfer is not None:
+                deadline = (
+                    asyncio.get_running_loop().time() + EFFECT_WINDOW_SECONDS
+                )
+                await scope.enter_async_context(asyncio.timeout_at(deadline))
+                await scope.enter_async_context(
+                    protected_gol_effects(
+                        transfer.effects, tenant_id=transfer.tenant_id
+                    )
+                )
+                headers = effect_deadline_headers(deadline)
+
+            response = await scope.enter_async_context(
+                http.stream(
+                    "POST",
+                    f"{endpoint}/documents/{operation}",
+                    json=payload,
+                    headers=headers,
+                )
+            )
+            if transfer is not None and response.status_code == 408:
+                raise TimeoutError("Scribe evidence transfer expired")
             response.raise_for_status()
             body = bytearray()
             async for chunk in response.aiter_bytes():
@@ -233,16 +289,20 @@ class MemorySink:
             return bytes(body)
 
     async def execute(
-        self, command: PipelineCommand, step: PipelineStep
+        self,
+        command: PipelineCommand,
+        step: PipelineStep,
+        *,
+        execution_fence: ExecutionFence | None = None,
     ) -> dict[str, JsonValue]:
-        """Commit only complete bound extraction; the ESKG branch owns visibility grants."""
+        """Commit complete extraction with evidence and its native receipt together."""
         with trace.get_tracer(__name__).start_as_current_span(
             "pipeline.memory.index",
             record_exception=False,
             set_status_on_exception=False,
         ) as span:
             try:
-                return await self._index(command, step)
+                return await self._index(command, step, execution_fence)
             except Exception as error:
                 span.set_status(
                     Status(StatusCode.ERROR, "evidence_indexing_failed")
@@ -251,12 +311,21 @@ class MemorySink:
                     "pipeline.memory.unavailable",
                     error_type=type(error).__name__,
                 )
+                if execution_fence is not None and isinstance(
+                    error, (ExecutionFenceLost, GolError, TimeoutError)
+                ):
+                    raise
                 raise CommandProcessingError(
                     "Evidence indexing unavailable"
                 ) from None
 
     async def _extract_features(
-        self, ontology: GolLease, tenant_id: str, units: list[dict[str, str]]
+        self,
+        ontology: GolLease,
+        tenant_id: str,
+        units: list[dict[str, str]],
+        *,
+        fenced: bool,
     ) -> list[_PassageFeatures]:
         """Collect and correlate every passage before any persistence begins."""
         features: list[_PassageFeatures] = []
@@ -270,10 +339,13 @@ class MemorySink:
             )
             for symbol in ontology.symbols
         )
-        async with (
-            protected_gol_effects(transfers, tenant_id=tenant_id),
-            self._inference_client() as http,
-        ):
+        transfer = _Transfer(tenant_id, transfers) if fenced else None
+        async with AsyncExitStack() as scope:
+            if transfer is None:
+                await scope.enter_async_context(
+                    protected_gol_effects(transfers, tenant_id=tenant_id)
+                )
+            http = await scope.enter_async_context(self._inference_client())
             projection = ontology.projection().model_dump(mode="json")
             for start in range(0, len(units), 8):
                 batch = units[start : start + 8]
@@ -285,6 +357,7 @@ class MemorySink:
                             "passages": cast(list[JsonValue], batch),
                             "ontology": projection,
                         },
+                        transfer,
                     )
                 )
                 facts = {
@@ -300,6 +373,7 @@ class MemorySink:
                         http,
                         "embed",
                         {"texts": [unit["text"] for unit in batch]},
+                        transfer,
                     )
                 )
                 if len(embedded.vectors) != len(batch):
@@ -314,9 +388,17 @@ class MemorySink:
         return features
 
     async def _index(
-        self, command: PipelineCommand, step: PipelineStep
+        self,
+        command: PipelineCommand,
+        step: PipelineStep,
+        execution_fence: ExecutionFence | None,
     ) -> dict[str, JsonValue]:
         """Index a complete source under one admitted write scope."""
+        if (
+            execution_fence is not None
+            and execution_fence.tenant_id != command.tenant_id
+        ):
+            raise ExecutionFenceLost()
         source = _EvidenceSource.parse(command.payload.get("record"))
         ontology = active_gol_lease()
         if ontology is not None and ontology.tenant_id != command.tenant_id:
@@ -349,7 +431,10 @@ class MemorySink:
 
         units = evidence_units(command.tenant_id, source.record_id, source.raw)
         features = await self._extract_features(
-            ontology, command.tenant_id, units
+            ontology,
+            command.tenant_id,
+            units,
+            fenced=execution_fence is not None,
         )
 
         unit_ids = {
@@ -381,9 +466,18 @@ class MemorySink:
             )
             for (unit_id, _, _, _), value in zip(features, values, strict=True)
         )
-        async with protected_gol_effects(
-            writes, tenant_id=command.tenant_id
-        ) as receipts:
+        async with AsyncExitStack() as scope:
+            effect_deadline = None
+            if execution_fence is not None:
+                effect_deadline = (
+                    asyncio.get_running_loop().time() + EFFECT_WINDOW_SECONDS
+                )
+                await scope.enter_async_context(
+                    asyncio.timeout_at(effect_deadline)
+                )
+            receipts = await scope.enter_async_context(
+                protected_gol_effects(writes, tenant_id=command.tenant_id)
+            )
             unit_proofs: dict[str, dict[str, JsonValue]] = {}
             for (unit_id, _, _, _), value, receipt in zip(
                 features, values, receipts, strict=True
@@ -434,9 +528,17 @@ class MemorySink:
             client, _, _ = await get_pg_stores(
                 self._config.postgres, self._state
             )
-            async with client.tenant_connection(
-                command.tenant_id
-            ) as connection:
+            transaction = (
+                client.tenant_connection(
+                    command.tenant_id,
+                    execution_fence=execution_fence,
+                    effect_deadline=effect_deadline,
+                )
+                if execution_fence is not None
+                else client.tenant_connection(command.tenant_id)
+            )
+            result: dict[str, JsonValue] = {"indexed_units": len(rows)}
+            async with transaction as connection:
                 async with connection.cursor() as cursor:
                     await cursor.executemany(
                         """
@@ -449,5 +551,12 @@ class MemorySink:
                     """,
                         rows,
                     )
-            logger.info("pipeline.memory.indexed", units=len(rows))
-            return {**command.payload, "indexed_units": len(rows)}
+                if execution_fence is not None:
+                    await execution_fence.record_result(connection, result)
+
+        logger.info("pipeline.memory.indexed", units=len(rows))
+        return (
+            result
+            if execution_fence is not None
+            else {**command.payload, **result}
+        )

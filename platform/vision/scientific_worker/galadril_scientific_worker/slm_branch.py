@@ -1,12 +1,10 @@
 """Scribe proposals within the live Gateway transfer window."""
 
+from galadril_ontology.effect_deadline import EFFECT_WINDOW_SECONDS
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
 from galadril_vision.adapters.routing import SlmRouter
 from pydantic import JsonValue
-
-# Gateway expires effect permits after 30 seconds. Leave time to finish.
-_EFFECT_WINDOW_SECONDS = 20.0
 
 
 class SlmBranchClassifier:
@@ -22,7 +20,7 @@ class SlmBranchClassifier:
     ) -> dict[str, JsonValue]:
         """Classify in the bound GOL context using the operator's Scribe URL."""
         return await self._router.propose(
-            command, step, effect_window_seconds=_EFFECT_WINDOW_SECONDS
+            command, step, effect_window_seconds=EFFECT_WINDOW_SECONDS
         )
 
     async def close(self) -> None:
