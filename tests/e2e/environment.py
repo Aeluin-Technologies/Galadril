@@ -851,6 +851,24 @@ class ComposeEnvironment:
             input_bytes=output.getvalue(),
         )
 
+    async def cpu_vision_container_ids(self) -> tuple[str, ...]:
+        """Resolve only the two container IDs owned by this CPU fixture."""
+        containers = []
+        for service in VISION_CPU_SERVICES:
+            result = await _run(
+                (*self._command, "ps", "--all", "--quiet", service),
+                environment=self._environment,
+            )
+            identifier = result.strip()
+            if not 12 <= len(identifier) <= 64 or not all(
+                character in "0123456789abcdef" for character in identifier
+            ):
+                raise ValueError(
+                    f"Expected one isolated CPU container for {service}"
+                )
+            containers.append(identifier)
+        return tuple(containers)
+
     async def assert_cpu_vision_stable(self) -> None:
         """Verify expected limits on both roles and reject hidden restarts."""
         for service in VISION_CPU_SERVICES:

@@ -655,6 +655,34 @@ py_test(
     deps = [":e2e_assertions", ":vision_cpu_fixture", "@pip//pytest"],
 )
 
+py_library(
+    name = "vision_cpu_load",
+    testonly = True,
+    srcs = ["vision_cpu_load.py"],
+    imports = ["."],
+    deps = [
+        ":e2e_assertions",
+        ":empirical_data_support",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//confluent_kafka",
+        "@pip//httpx",
+        "@pip//psycopg",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "vision_cpu_load_test",
+    srcs = ["test_vision_cpu_load.py"],
+    legacy_create_init = False,
+    main = "test_vision_cpu_load.py",
+    deps = [
+        ":vision_cpu_load",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pytest",
+    ],
+)
+
 vision_cpu_e2e_tests()
 
 py_test(

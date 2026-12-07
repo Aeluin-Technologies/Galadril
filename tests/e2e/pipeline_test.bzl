@@ -63,24 +63,29 @@ def vision_cpu_e2e_tests():
         ("rust-local", ["vision_native_ingress", "vision_native_local"]),
         ("rust-ray-managed", ["vision_native_ingress", "vision_native_ray_cpu"]),
     ]:
-        pipeline_e2e_test(
-            name = "vision_cpu_" + mode.replace("-", "_"),
-            src = "test_vision_cpu_lifecycle.py",
-            intake = True,
-            vision = True,
-            extra_images = extras,
-            data = ["//platform/vision/rust:sql/ray_runtime_journal.sql"] if mode == "rust-ray-managed" else [],
-            environment = {"GALADRIL_E2E_VISION_CPU_MODE": mode},
-            tags = ["benchmark", "manual"],
-            deps = [
-                ":e2e_assertions",
-                ":e2e_clients",
-                ":empirical_data_support",
-                ":gateway_scenario",
-                ":pipeline_ingestion",
-                ":pipeline_publication",
-                ":vision_cpu_fixture",
-                "//platform/pipeline/src/galadril_pipeline",
-                "@pip//psycopg",
-            ],
-        )
+        for prefix, environment in [
+            ("vision_cpu_", {}),
+            ("vision_cpu_load_", {"GALADRIL_E2E_VISION_CPU_LOAD": "1"}),
+        ]:
+            pipeline_e2e_test(
+                name = prefix + mode.replace("-", "_"),
+                src = "test_vision_cpu_lifecycle.py",
+                intake = True,
+                vision = True,
+                extra_images = extras,
+                data = ["//platform/vision/rust:sql/ray_runtime_journal.sql"] if mode == "rust-ray-managed" else [],
+                environment = dict(environment, GALADRIL_E2E_VISION_CPU_MODE = mode),
+                tags = ["benchmark", "manual"],
+                deps = [
+                    ":e2e_assertions",
+                    ":e2e_clients",
+                    ":empirical_data_support",
+                    ":gateway_scenario",
+                    ":pipeline_ingestion",
+                    ":pipeline_publication",
+                    ":vision_cpu_fixture",
+                    ":vision_cpu_load",
+                    "//platform/pipeline/src/galadril_pipeline",
+                    "@pip//psycopg",
+                ],
+            )

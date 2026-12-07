@@ -42,6 +42,11 @@ from vision_cpu_fixture import (
     cpu_pipeline_fixture,
     vision_cpu_configuration,
 )
+from vision_cpu_load import (
+    CPU_LOAD_CONCURRENCY,
+    CPU_LOAD_REQUESTS,
+    exercise_cpu_load,
+)
 
 pytestmark = pytest.mark.anyio
 _WARMUP = 4
@@ -186,8 +191,16 @@ async def _trace_seconds(mode: VisionCpuMode, result: StepResult) -> float:
 async def test_cpu_vision_published_inference() -> None:
     """Verify equivalent released results on each selected Vision engine."""
     mode = VisionCpuMode(os.environ["GALADRIL_E2E_VISION_CPU_MODE"])
-    rows = load_retail_rows()[: 1 + _WARMUP + _MEASURED]
-    assert len(rows) == 1 + _WARMUP + _MEASURED
+    load = os.environ.get("GALADRIL_E2E_VISION_CPU_LOAD") == "1"
+    count = CPU_LOAD_REQUESTS if load else 1 + _WARMUP + _MEASURED
+    rows = load_retail_rows()[:count]
+    assert len(rows) == count
+    if load:
+        print(
+            f"Vision CPU load: {mode.value}, {count} requests, "
+            f"{CPU_LOAD_CONCURRENCY} concurrent clients, one execution slot",
+            flush=True,
+        )
 
     async with gateway_scenario() as scenario:
         publication = await publish_fixture_pipeline(
@@ -206,6 +219,42 @@ async def test_cpu_vision_published_inference() -> None:
         )
         startup_seconds = monotonic() - started
         pipeline = f"{TENANT_ID}/{PIPELINE_ID}/{publication.revision}"
+        if load:
+
+            async def upload(row: RetailRow, index: int) -> str:
+                content = json.dumps(
+                    {
+                        "customer_id": row.customer_id,
+                        "source_row": row.source_row,
+                    }
+                ).encode("ascii")
+                return await upload_fixture_text(
+                    scenario, content, f"e2e-record-{index % 100:02}.txt"
+                )
+
+            def report(sample: dict[str, object]) -> None:
+                sample["startup_seconds"] = startup_seconds
+                body = json.dumps(sample, sort_keys=True)
+                print(f"Vision CPU load qualification: {body}", flush=True)
+                if output := os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR"):
+                    (Path(output) / "vision-cpu-load.json").write_text(
+                        body + "\n", encoding="utf-8"
+                    )
+
+            await exercise_cpu_load(
+                rows,
+                mode=mode.value,
+                tenant=TENANT_ID,
+                pipeline=pipeline,
+                dsn=POSTGRES_DSN,
+                containers=await scenario.environment.cpu_vision_container_ids(),
+                upload=upload,
+                verify=_assert_model_output,
+                report=report,
+            )
+            await scenario.environment.assert_cpu_vision_stable()
+            return
+
         offset, cold_result, cold_seconds = await _sample(
             scenario, rows[0], 0, 0, pipeline
         )
