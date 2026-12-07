@@ -808,7 +808,10 @@ mod tests {
                     execution.result.as_ref(),
                     Some(&serde_json::json!({"private": "synthetic"})),
                 );
-                assert_eq!(execution.error.as_deref(), Some("synthetic error"));
+                assert_eq!(
+                    execution.error.as_deref(),
+                    Some("synthetic error")
+                );
             } else {
                 assert!(execution.result.is_none());
                 assert!(execution.error.is_none());
