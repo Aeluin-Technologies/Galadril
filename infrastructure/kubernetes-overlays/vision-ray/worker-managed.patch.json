@@ -1,5 +1,6 @@
 {
   "runtime": {
+    "journal_scope": "vision-managed-qualification",
     "mode": "ray-managed",
     "environment": {"RAY_AUTH_MODE": "token"}
   }

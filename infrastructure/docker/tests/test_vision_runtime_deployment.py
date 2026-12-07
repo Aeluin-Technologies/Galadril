@@ -212,6 +212,18 @@ class VisionRayDeploymentTest(unittest.TestCase):
         self.assertIs(pod["automountServiceAccountToken"], False)
         (controller,) = records(pod["containers"])
         self.assertEqual(controller["args"], ["/etc/galadril/vision.json"])
+        environment = {
+            entry["name"]: entry for entry in records(controller["env"])
+        }
+        journal = mapping(environment["VISION_RAY_JOURNAL_DATABASE_URL"])
+        self.assertEqual(
+            mapping(journal["valueFrom"])["secretKeyRef"],
+            {
+                "name": "vision-native-ray-journal",
+                "key": "url",
+                "optional": True,
+            },
+        )
         for mount in records(controller["volumeMounts"]):
             if mount["name"] not in {"tmp", "shm"}:
                 self.assertIs(mount["readOnly"], True)
@@ -239,6 +251,8 @@ class VisionRayDeploymentTest(unittest.TestCase):
             load_json(RAY / "worker-external.patch.json")["runtime"]
         )
         self.assertEqual(external["mode"], "distributed")
+        self.assertNotEqual(managed["journal_scope"], external["journal_scope"])
+        self.assertNotIn("journal_scope", local)
         self.assertEqual(strings(external["args"])[:4], strings(local["args"]))
         self.assertEqual(
             strings(external["args"])[4:],
@@ -251,6 +265,7 @@ class VisionRayDeploymentTest(unittest.TestCase):
         self.assertEqual(environment["RAY_USE_TLS"], "1")
         self.assertEqual(environment["RAY_AUTH_MODE"], "token")
         self.assertNotIn("RAY_AUTH_TOKEN", environment)
+        self.assertNotIn("VISION_RAY_JOURNAL_DATABASE_URL", environment)
 
     def _policy(self, name: str) -> dict[str, object]:
         for doc in load_yaml_documents(RAY / "network-policy.yaml"):
