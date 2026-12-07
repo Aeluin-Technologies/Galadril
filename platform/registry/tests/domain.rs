@@ -261,18 +261,42 @@ async fn published_algorithm_preserves_the_registry_binding_through_a_transfer()
                 .pointer("/pipeline/1/origin/revision_id") ==
                 Some(&json!(child.head_revision_id))
     );
-    service
+    let revoked = service
         .set_executable_capability_activation(transition(
             ExecutableCapabilityState::Revoked,
             activation.activation_revision,
         )?)
-        .await?;
+        .await?
+        .into_inner();
     ensure!(
         registry
             .runtime_pipeline("tenant_a", "root", &root.head_revision_id)
             .await
             .is_err(),
         "A linked immutable revision cannot retain a revoked tenant's execution authority"
+    );
+    service
+        .set_executable_capability_activation(transition(
+            ExecutableCapabilityState::Active,
+            revoked.activation_revision,
+        )?)
+        .await?;
+    let mut request =
+        tonic::Request::new(galadril_registry::proto::GetGolBindingRequest {
+            tenant_id: "tenant_a".into(),
+            pipeline_id: "root".into(),
+            pipeline_revision_id: root.head_revision_id,
+            block_id: "__linked_1".into(),
+        });
+    request
+        .metadata_mut()
+        .insert("x-galadril-registry-key", "07".repeat(32).parse()?);
+    let status = service.get_gol_binding(request).await.err().context(
+        "Old linked GOL block regained authority after reactivation",
+    )?;
+    ensure!(
+        status.code() == tonic::Code::FailedPrecondition,
+        "An exact linked revision with a retired epoch must be denied before looking up its GOL binding"
     );
     Ok(())
 }
@@ -513,6 +537,43 @@ async fn registered_source_exposes_only_its_activated_immutable_avro_schema()
     );
     ensure!(
         registry
+            .runtime_pipeline(
+                "tenant_a",
+                "signal",
+                &candidate.head_revision_id
+            )
+            .await
+            .is_err(),
+        "A new activation epoch must not reopen an existing publication"
+    );
+    ensure!(
+        registry
+            .list_published_pipelines("tenant_a", 2)
+            .await?
+            .len() ==
+            1
+    );
+
+    let latest = registry.current_pipeline("tenant_a", "signal").await?;
+    let renewed = registry
+        .put_pipeline(PutPipeline {
+            tenant_id: "tenant_a",
+            pipeline_id: "signal",
+            name: "Signal",
+            owner_id: "owner",
+            definition: definition.clone(),
+            author: "owner",
+            message: "Republish with current activation",
+            expected_revision_id: Some(&latest.head_revision_id),
+            create_only: false,
+        })
+        .await?;
+    ensure!(renewed.head_revision_id != candidate.head_revision_id);
+    registry
+        .publish_pipeline("tenant_a", "signal", &renewed.head_revision_id)
+        .await?;
+    ensure!(
+        registry
             .list_published_pipelines("tenant_a", 2)
             .await?
             .len() ==
@@ -520,14 +581,22 @@ async fn registered_source_exposes_only_its_activated_immutable_avro_schema()
     );
     ensure!(
         registry
-            .runtime_pipeline(
+            .runtime_pipeline("tenant_a", "signal", &renewed.head_revision_id)
+            .await?
+            .definition ==
+            compiled.definition
+    );
+    ensure!(
+        registry
+            .pipeline_revision(
                 "tenant_a",
                 "signal",
                 &candidate.head_revision_id
             )
             .await?
+            .record
             .definition ==
-            compiled.definition
+            definition
     );
     Ok(())
 }

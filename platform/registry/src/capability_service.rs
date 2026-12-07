@@ -98,18 +98,19 @@ impl std::fmt::Display for ActivationConflict {
 impl std::error::Error for ActivationConflict {}
 
 #[derive(Debug)]
-pub(crate) struct PipelineReleaseRevoked;
+pub(crate) struct PipelineReleaseRetired;
 
-impl std::fmt::Display for PipelineReleaseRevoked {
+impl std::fmt::Display for PipelineReleaseRetired {
     fn fmt(
         &self,
         formatter: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
-        formatter.write_str("Pipeline executable capability revoked")
+        formatter
+            .write_str("Pipeline executable capability activation retired")
     }
 }
 
-impl std::error::Error for PipelineReleaseRevoked {}
+impl std::error::Error for PipelineReleaseRetired {}
 
 impl ExecutableCapabilityCatalog {
     fn resolution<'catalog>(
@@ -160,6 +161,8 @@ impl ExecutableCapabilityCatalog {
     pub(crate) fn verify_activation(
         &self,
         definition: &Value,
+        pinned: &CapabilityActivations,
+        linked: &BTreeMap<String, CapabilityActivations>,
         current: &CapabilityActivations,
     ) -> Result<()> {
         let algorithms = definition
@@ -171,11 +174,19 @@ impl ExecutableCapabilityCatalog {
                 step.get("capability_binding")
                     .is_some_and(|binding| !binding.is_null())
             });
-        // Finish validating every binding before classifying a revoked
-        // pipeline.
-        let mut revoked = false;
+        // A retired epoch cannot mask another invalid binding in the graph.
+        let mut retired = false;
         for node in algorithms {
-            revoked |= self.release_revoked(node, current)?;
+            let origins = match node
+                .pointer("/origin/revision_id")
+                .and_then(Value::as_str)
+            {
+                Some(revision) => linked.get(revision).context(
+                    "Linked executable activation snapshot unavailable",
+                )?,
+                None => pinned,
+            };
+            retired |= self.release_retired(node, origins, current)?;
         }
         for source in definition
             .get("sources")
@@ -184,18 +195,19 @@ impl ExecutableCapabilityCatalog {
             .flatten()
         {
             if self.source_selection(source)?.is_some() {
-                revoked |= self.release_revoked(source, current)?;
+                retired |= self.release_retired(source, pinned, current)?;
             }
         }
-        if revoked {
-            return Err(PipelineReleaseRevoked.into());
+        if retired {
+            return Err(PipelineReleaseRetired.into());
         }
         Ok(())
     }
 
-    fn release_revoked(
+    fn release_retired(
         &self,
         node: &Value,
+        pinned: &CapabilityActivations,
         current: &CapabilityActivations,
     ) -> Result<bool> {
         let id = node
@@ -219,7 +231,17 @@ impl ExecutableCapabilityCatalog {
             activation.binding.matches(approved),
             "Executable capability activation does not match the approved release"
         );
-        Ok(!activation.active)
+        let origin = pinned
+            .get(id)
+            .and_then(|versions| versions.get(version))
+            .context(
+                "Published executable capability activation is missing",
+            )?;
+        ensure!(
+            origin.active && origin.binding.matches(approved),
+            "Published executable capability activation is invalid"
+        );
+        Ok(!activation.active || activation.revision != origin.revision)
     }
 }
 

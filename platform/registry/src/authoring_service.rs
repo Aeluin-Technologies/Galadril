@@ -9,7 +9,9 @@ use crate::authoring::{
     PipelineRelease, definition_hash, merge_definitions, valid_branch,
     validate_draft, validate_executable,
 };
-use crate::domain::{PipelineValidation, PipelineView, PutPipeline, Registry};
+use crate::domain::{
+    CompilationInput, PipelineValidation, PipelineView, PutPipeline, Registry,
+};
 use crate::state::{GolBindingRecord, PipelineRecord, TenantState};
 use crate::storage::{RevisionStore, valid_tenant};
 
@@ -352,8 +354,7 @@ impl<S: RevisionStore> Registry<S> {
                     input.tenant_id,
                     input.pipeline_id,
                     &snapshot.revision_id,
-                    &record.definition,
-                    &record.source_pins,
+                    CompilationInput::from_record(&record, &state),
                     PipelineValidation::Draft,
                 )
                 .await?;
@@ -386,8 +387,7 @@ impl<S: RevisionStore> Registry<S> {
                     input.tenant_id,
                     input.pipeline_id,
                     &snapshot.revision_id,
-                    &record.definition,
-                    &record.source_pins,
+                    CompilationInput::from_record(&record, &state),
                     PipelineValidation::Release,
                 )
                 .await?;

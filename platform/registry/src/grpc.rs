@@ -14,7 +14,7 @@ use tonic::{Code, Request, Response, Status};
 use crate::capabilities::{ExecutableBinding, ReleaseKind};
 use crate::capability_service::{
     ActivationConflict, CapabilityResolution, CapabilityState,
-    PipelineReleaseRevoked, SetCapabilityActivation,
+    PipelineReleaseRetired, SetCapabilityActivation,
 };
 use crate::domain::{PipelineView, PutPipeline, Registry, TenantView};
 use crate::gol::{GolDiagnostic, GolFile};
@@ -1055,7 +1055,7 @@ fn json_bytes(value: &Value) -> Result<Vec<u8>, Status> {
 }
 
 fn domain_status(error: anyhow::Error) -> Status {
-    if error.is::<PipelineReleaseRevoked>() {
+    if error.is::<PipelineReleaseRetired>() {
         return Status::failed_precondition(error.to_string());
     }
     if error.is::<ActivationConflict>() {

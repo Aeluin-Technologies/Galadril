@@ -5,7 +5,9 @@ use chrono::Utc;
 use serde_json::Value;
 
 use crate::capabilities::{ExecutableCapabilityCatalog, SourcePins};
-use crate::capability_service::PipelineReleaseRevoked;
+use crate::capability_service::{
+    CapabilityActivations, PipelineReleaseRetired,
+};
 use crate::semantics::{
     PipelineBinding, validate_pipeline, validate_pipeline_structure,
 };
@@ -23,6 +25,25 @@ pub(crate) enum PipelineValidation {
     Draft,
     Release,
     Runtime,
+}
+
+pub(crate) struct CompilationInput<'a> {
+    pub(crate) definition: &'a Value,
+    pub(crate) source_pins: &'a SourcePins,
+    pub(crate) activation_epochs: &'a CapabilityActivations,
+}
+
+impl<'a> CompilationInput<'a> {
+    pub(crate) fn from_record(
+        record: &'a PipelineRecord,
+        state: &'a TenantState,
+    ) -> Self {
+        Self {
+            definition: &record.definition,
+            source_pins: &record.source_pins,
+            activation_epochs: &state.capability_activations,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -237,8 +258,11 @@ where
             input.tenant_id,
             input.pipeline_id,
             &snapshot.revision_id,
-            &input.definition,
-            &source_pins,
+            CompilationInput {
+                definition: &input.definition,
+                source_pins: &source_pins,
+                activation_epochs: &state.capability_activations,
+            },
             PipelineValidation::Draft,
         )
         .await?;
@@ -387,8 +411,7 @@ where
             tenant_id,
             pipeline_id,
             revision_id,
-            &candidate.definition,
-            &candidate.source_pins,
+            CompilationInput::from_record(candidate, &pinned.state),
             PipelineValidation::Release,
         )
         .await?;
@@ -536,8 +559,7 @@ where
                 tenant_id,
                 pipeline_id,
                 revision_id,
-                &record.definition,
-                &record.source_pins,
+                CompilationInput::from_record(&record, &snapshot.state),
                 validation,
             )
             .await?;
@@ -551,10 +573,15 @@ where
         tenant_id: &str,
         pipeline_id: &str,
         revision_id: &str,
-        definition: &Value,
-        source_pins: &SourcePins,
+        input: CompilationInput<'_>,
         validation: PipelineValidation,
     ) -> Result<Value> {
+        let CompilationInput {
+            definition,
+            source_pins,
+            activation_epochs,
+        } = input;
+        let mut linked_activations = std::collections::BTreeMap::new();
         let mut pending = crate::composition::references(definition)?;
         let mut definitions = std::collections::BTreeMap::new();
         let mut child_sources: std::collections::BTreeMap<
@@ -613,6 +640,9 @@ where
                     validation,
                 )
                 .await?;
+                linked_activations
+                    .entry(child_revision.clone())
+                    .or_insert(snapshot.state.capability_activations);
             }
             pending.extend(crate::composition::references(&child.definition)?);
             child_sources.insert(
@@ -644,6 +674,8 @@ where
             let current = self.store.load(tenant_id, None).await?;
             self.executable_capabilities.verify_activation(
                 &compiled,
+                activation_epochs,
+                &linked_activations,
                 &current.state.capability_activations,
             )?;
             let mut projected_bytes = 0usize;
@@ -672,7 +704,8 @@ where
 
     /// Resolves production pipelines to their immutable published revisions.
     ///
-    /// Releases with a revoked capability are omitted from runtime discovery.
+    /// Releases pinned to retired activation epochs are omitted from runtime
+    /// discovery.
     ///
     /// # Errors
     ///
@@ -715,7 +748,7 @@ where
                     head_revision_id: revision,
                     record,
                 }),
-                Err(error) if error.is::<PipelineReleaseRevoked>() => {},
+                Err(error) if error.is::<PipelineReleaseRetired>() => {},
                 Err(error) => return Err(error),
             }
         }
