@@ -466,7 +466,7 @@ impl DriverOwner {
         let worker = match self.supervisor.warm_worker(&affinity, requirements)
         {
             Some(worker) => worker,
-            None => self.start_worker(affinity, requirements).await?,
+            None => self.start_worker(affinity, requirements, reply).await?,
         };
         if reply.is_closed() {
             return Err(RayError::Cancelled);
@@ -609,17 +609,66 @@ impl DriverOwner {
         }
     }
 
+    async fn reserve_worker(
+        &mut self,
+        affinity: &Affinity,
+        resources: Requirements,
+        reply: &oneshot::Sender<Result<Payload, RayError>>,
+    ) -> Result<WorkerId, RayError> {
+        let rejected =
+            match self.supervisor.reserve(affinity.clone(), resources) {
+                Ok(worker) => return Ok(worker),
+                Err(rejected) => rejected,
+            };
+        if !matches!(
+            rejected,
+            LifecycleError::WorkerLimit |
+                LifecycleError::GlobalBudget |
+                LifecycleError::TenantBudget
+        ) {
+            return Err(RayError::Admission(rejected));
+        }
+
+        let oldest = self
+            .workers
+            .iter()
+            .filter_map(|(&worker, generation)| {
+                generation.expiry.map(|expiry| (worker, expiry))
+            })
+            .filter(|(worker, _)| {
+                self.supervisor
+                    .can_replace_idle(*worker, affinity, resources)
+            })
+            .min_by_key(|(_, expiry)| *expiry);
+        let Some((worker, _)) = oldest else {
+            return Err(RayError::Admission(rejected));
+        };
+        if reply.is_closed() {
+            return Err(RayError::Cancelled);
+        }
+
+        if let Err(error) = self.destroy_worker(worker).await {
+            self.schedule_retirement(worker, &error);
+            return Err(RayError::Admission(rejected));
+        }
+        if reply.is_closed() {
+            return Err(RayError::Cancelled);
+        }
+
+        self.supervisor
+            .reserve(affinity.clone(), resources)
+            .map_err(RayError::Admission)
+    }
+
     async fn start_worker(
         &mut self,
         affinity: Affinity,
         resources: Requirements,
+        reply: &oneshot::Sender<Result<Payload, RayError>>,
     ) -> Result<WorkerId, RayError> {
         let profile = affinity.profile().clone();
         let model = affinity.model().clone();
-        let worker = self
-            .supervisor
-            .reserve(affinity.clone(), resources)
-            .map_err(RayError::Admission)?;
+        let worker = self.reserve_worker(&affinity, resources, reply).await?;
         self.workers.insert(worker, Generation::default());
 
         let result =

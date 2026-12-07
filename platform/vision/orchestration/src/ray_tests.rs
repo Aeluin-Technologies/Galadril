@@ -196,6 +196,129 @@ async fn reuses_warm_worker_only_inside_the_same_tenant()
 }
 
 #[tokio::test]
+async fn cold_affinity_replaces_a_confirmed_idle_actor_before_idle_expiry()
+-> Result<(), Box<dyn Error>> {
+    let (mut driver, requirements, entrypoint) =
+        fixtures(None, false, NonZeroUsize::MIN)?;
+    let first = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+    let replacement = driver
+        .execute(affinity("tenant-b")?, requirements, entrypoint, Map::new())
+        .await?;
+
+    assert_ne!(first.get("worker"), replacement.get("worker"));
+    assert_eq!(replacement.get("loads"), Some(&Value::from(2)));
+    assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cold_affinity_keeps_unconfirmed_and_unhelpful_idle_reservations()
+-> Result<(), Box<dyn Error>> {
+    let (mut driver, requirements, entrypoint) =
+        fixtures(None, true, NonZeroUsize::MIN)?;
+    let original = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+
+    let oversized =
+        Requirements::try_from(ResourceVector::new(300, 2048, 0, 0))?;
+    let rejected = driver
+        .execute(
+            affinity("tenant-b")?,
+            oversized,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await;
+    assert!(matches!(rejected, Err(RayError::Admission(_))));
+    let warm = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+    assert_eq!(warm.get("worker"), original.get("worker"));
+
+    let uncertain = driver
+        .execute(
+            affinity("tenant-b")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await;
+    assert!(matches!(uncertain, Err(RayError::Admission(_))));
+    let still_reserved = driver
+        .execute(affinity("tenant-a")?, requirements, entrypoint, Map::new())
+        .await;
+    assert!(matches!(still_reserved, Err(RayError::Admission(_))));
+    assert_eq!(driver.shutdown().await?.unconfirmed_workers().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cold_affinity_replaces_the_least_recently_used_eligible_actor()
+-> Result<(), Box<dyn Error>> {
+    let (mut driver, requirements, entrypoint) =
+        fixtures(None, false, NonZeroUsize::try_from(2)?)?;
+    let first = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+    let second = driver
+        .execute(
+            affinity("tenant-b")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+    driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+    let replacement = driver
+        .execute(
+            affinity("tenant-c")?,
+            requirements,
+            entrypoint.clone(),
+            Map::new(),
+        )
+        .await?;
+    let retained = driver
+        .execute(affinity("tenant-a")?, requirements, entrypoint, Map::new())
+        .await?;
+
+    assert_ne!(replacement.get("worker"), second.get("worker"));
+    assert_eq!(retained.get("worker"), first.get("worker"));
+    assert_eq!(retained.get("loads"), Some(&Value::from(3)));
+    assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn lost_driver_link_quarantines_all_connected_generations()
 -> Result<(), Box<dyn Error>> {
     let worker_count = NonZeroUsize::new(2).ok_or("invalid worker count")?;
@@ -854,22 +977,41 @@ async fn rust_drives_the_managed_cpu_ray_actor_to_confirmed_exit()
         .arg("--run-managed-ray")
         .env("RAY_AUTH_TOKEN", Uuid::new_v4().to_string());
     let limits = ray_fixture_limits(NonZeroUsize::MIN)?;
-    let mut driver = RayOrchestrator::spawn(command, limits)?;
+    let journal = TestJournal::default();
+    let mut driver = RayOrchestrator::spawn_recoverable(
+        command,
+        limits,
+        Box::new(journal.clone()),
+    )
+    .await?;
+    let requirements =
+        Requirements::try_from(ResourceVector::new(100, 1024, 0, 0))?;
+    let entrypoint = RuntimeName::try_from("predict")?;
+    let input = Map::from_iter([
+        ("batch".to_owned(), Value::from(1)),
+        ("check_affinity".to_owned(), Value::Bool(true)),
+    ]);
     let output = driver
         .execute(
             affinity("tenant-a")?,
-            Requirements::try_from(ResourceVector::new(100, 1024, 0, 0))?,
-            RuntimeName::try_from("predict")?,
-            Map::from_iter([("batch".to_owned(), Value::from(1))]),
+            requirements,
+            entrypoint.clone(),
+            input.clone(),
         )
+        .await?;
+    let replacement = driver
+        .execute(affinity("tenant-b")?, requirements, entrypoint, input)
         .await?;
 
     assert_eq!(output.get("model"), Some(&Value::from("model-1")));
     assert_eq!(output.get("entrypoint"), Some(&Value::from("predict")));
     assert_eq!(output.get("batch"), Some(&Value::from(1)));
+    assert_ne!(replacement.get("instance_id"), output.get("instance_id"));
+    assert_eq!(journal.claims()?.len(), 1);
     let report = driver.shutdown().await?;
     assert!(report.unconfirmed_workers().is_empty());
     assert_eq!(report.driver_exit(), DriverExit::Graceful);
+    assert!(journal.claims()?.is_empty());
 
     Ok(())
 }

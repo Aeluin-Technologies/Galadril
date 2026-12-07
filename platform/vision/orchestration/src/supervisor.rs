@@ -175,7 +175,11 @@ impl Supervisor {
             return Err(LifecycleError::WorkerLimit);
         }
 
-        self.check_budget(&affinity.tenant, requirements)?;
+        self.check_budget(
+            &affinity.tenant,
+            requirements,
+            self.reservations.values(),
+        )?;
 
         let worker = WorkerId::fresh();
         let Entry::Vacant(reservation) = self.reservations.entry(worker)
@@ -221,14 +225,38 @@ impl Supervisor {
         Ok(())
     }
 
-    fn check_budget(
+    /// Checks whether one confirmed idle retirement would allow admission.
+    pub(crate) fn can_replace_idle(
+        &self,
+        retired: WorkerId,
+        affinity: &Affinity,
+        requirements: Requirements,
+    ) -> bool {
+        if self.reservations.len() > self.worker_limit.get() ||
+            self.state(retired) != Some(WorkerState::Idle)
+        {
+            return false;
+        }
+
+        let retained =
+            self.reservations
+                .iter()
+                .filter_map(|(&worker, reservation)| {
+                    (worker != retired).then_some(reservation)
+                });
+        self.check_budget(&affinity.tenant, requirements, retained)
+            .is_ok()
+    }
+
+    fn check_budget<'a>(
         &self,
         tenant: &RuntimeName,
         requirements: Requirements,
+        reservations: impl Iterator<Item = &'a Reservation>,
     ) -> Result<(), LifecycleError> {
         let mut available = self.capacity;
         let mut tenant_available = self.tenant_capacity;
-        for reservation in self.reservations.values() {
+        for reservation in reservations {
             available = available
                 .after_reserving(reservation.requirements)
                 .ok_or(LifecycleError::GlobalBudget)?;

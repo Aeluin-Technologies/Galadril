@@ -34,6 +34,7 @@ from galadril_execution_adapter.wire import (
 from pydantic import JsonValue
 
 _FIXTURE = "--run-managed-ray"
+_SINGLE_FIXTURE = "--run-managed-single-ray"
 _DISTRIBUTED_FIXTURE = "--run-distributed-ray"
 
 
@@ -88,41 +89,50 @@ def _requests(operations: list[Operation]) -> bytes:
 
 class ManagedRayTest(unittest.TestCase):
     def test_scientific_work_and_confirmed_actor_exit(self) -> None:
-        operations: list[Operation] = [
-            Start(
-                type="start",
-                worker="fixture-1",
-                profile="fixture",
-                resources=Resources(
-                    cpu_millis=100,
-                    memory_bytes=1024,
-                    gpu_millis=0,
-                    vram_bytes=0,
-                ),
-            ),
-            Load(type="load", worker="fixture-1", model="model.v1"),
-            Execute(
-                type="execute",
-                worker="fixture-1",
-                entrypoint="predict",
-                input={"batch": 1},
-            ),
-            Destroy(type="destroy", worker="fixture-1"),
-            Status(type="status", worker="fixture-1"),
-        ]
-        expected: list[Outcome] = [
-            Ack(),
-            Ack(),
-            Result(
-                output={
-                    "entrypoint": "predict",
-                    "model": "model.v1",
-                    "batch": 1,
-                }
-            ),
-            Ack(),
-            StatusResult(state="absent"),
-        ]
+        operations: list[Operation] = []
+        expected: list[Outcome] = []
+        for batch, model in enumerate(("model.v1", "model.v2"), start=1):
+            worker = f"fixture-{batch}"
+            operations.extend(
+                (
+                    Start(
+                        type="start",
+                        worker=worker,
+                        profile="fixture",
+                        resources=Resources(
+                            cpu_millis=100,
+                            memory_bytes=1024,
+                            gpu_millis=0,
+                            vram_bytes=0,
+                        ),
+                    ),
+                    Load(type="load", worker=worker, model=model),
+                    Execute(
+                        type="execute",
+                        worker=worker,
+                        entrypoint="predict",
+                        input={"batch": batch},
+                    ),
+                    Destroy(type="destroy", worker=worker),
+                    Status(type="status", worker=worker),
+                )
+            )
+            expected.extend(
+                (
+                    Ack(),
+                    Ack(),
+                    Result(
+                        output={
+                            "entrypoint": "predict",
+                            "model": model,
+                            "batch": batch,
+                        }
+                    ),
+                    Ack(),
+                    StatusResult(state="absent"),
+                )
+            )
+
         environment = dict(os.environ)
         environment.update(
             PYTHONPATH=os.pathsep.join(sys.path),
@@ -133,7 +143,7 @@ class ManagedRayTest(unittest.TestCase):
         )
 
         process = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), _FIXTURE],
+            [sys.executable, str(Path(__file__).resolve()), _SINGLE_FIXTURE],
             input=_requests(operations),
             capture_output=True,
             env=environment,
@@ -227,9 +237,14 @@ class ExternalRayReconciliationTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == [_FIXTURE]:
+    if sys.argv[1:] in ([_FIXTURE], [_SINGLE_FIXTURE]):
+        worker_limit = 1 if sys.argv[1:] == [_SINGLE_FIXTURE] else 2
         run_ray_bridge(
-            RaySettings(mode="managed", call_timeout_seconds=20, max_workers=2),
+            RaySettings(
+                mode="managed",
+                call_timeout_seconds=20,
+                max_workers=worker_limit,
+            ),
             {"fixture": FixtureWorker},
         )
     elif len(sys.argv) == 3 and sys.argv[1] == _DISTRIBUTED_FIXTURE:
