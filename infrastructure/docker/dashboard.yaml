@@ -148,7 +148,6 @@ services:
       UTILS_SERVICE_KEY_FILE: /run/galadril-utils/service-key
       SCRIBE_HOST: "127.0.0.1"
       SCRIBE_GATEWAY_TOOLS_URL: http://127.0.0.1:8082/internal/chat/tools
-      SCRIBE_LEGACY_CHAT_MCP: '${SCRIBE_LEGACY_CHAT_MCP-{"utils.mcp.email":"1.0.0"}}'
       SCRIBE_WORKSPACE_MCP_URL: http://127.0.0.1:8097/workspace/mcp
       SCRIBE_WORKSPACE_MCP_RESOURCE: https://mcp.gravitalia.com/workspace/mcp
       SCRIBE_MODELS: '${SCRIBE_MODELS:-{"local":{"model":"local","base_url":"http://host.docker.internal:8080/v1"}}}'

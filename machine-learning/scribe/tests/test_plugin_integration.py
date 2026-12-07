@@ -424,7 +424,7 @@ _LAW_TEAM = {
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("context", [None, "law.administratif"])
-async def test_pengolo_exposes_mail_and_public_legal_research_without_a_team(
+async def test_pengolo_exposes_public_legal_research_without_mail_tools_or_a_team(
     context: str | None,
 ) -> None:
     from collections.abc import AsyncIterator
@@ -446,18 +446,20 @@ async def test_pengolo_exposes_mail_and_public_legal_research_without_a_team(
             settings(), client, model=FunctionModel(stream_function=respond)
         )
         request = RunRequest(
-            prompt="List my recent email and find the relevant public law.",
+            prompt="Find the relevant public law.",
             capability=SecretStr("a" * 64),
             execution_context=context,
         )
         chunks = [chunk async for chunk in runtime.stream(request)]
     assert chunks[-1].kind == "completed"
+    assert "law_mcp_research_search_official_law" in offered
     assert {
+        "search_contacts",
         "search_emails",
         "read_email",
         "propose_email",
-        "law_mcp_research_search_official_law",
-    } <= offered
+        "utils_mcp_email_email",
+    }.isdisjoint(offered)
     assert "law_algorithm_dossier_validate_dossier" not in offered
 
 

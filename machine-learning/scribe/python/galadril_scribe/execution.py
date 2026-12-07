@@ -259,8 +259,6 @@ def safe_to_replay(
     retryable = {
         "web_search",
         "date_interval",
-        "search_emails",
-        "read_email",
         "document_search",
         "search",
         "search_evidence",

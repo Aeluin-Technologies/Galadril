@@ -43,8 +43,6 @@ spec:
           value: ambient
         - name: SCRIBE_GATEWAY_TOOLS_URL
           value: http://gateway:8081/internal/chat/tools
-        - name: SCRIBE_LEGACY_CHAT_MCP
-          value: '{"utils.mcp.email":"1.0.0"}'
         securityContext:
           runAsNonRoot: true
           allowPrivilegeEscalation: false
