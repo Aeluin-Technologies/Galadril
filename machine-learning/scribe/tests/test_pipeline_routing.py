@@ -1,6 +1,7 @@
 """Native routing shares Scribe models and bounds failures without tool access."""
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
 from typing import Never
 
@@ -65,12 +66,36 @@ def payload(**updates: object) -> dict[str, object]:
     }
 
 
-async def request(service: Runtime, body: dict[str, object]) -> httpx.Response:
+async def request(
+    service: Runtime,
+    body: dict[str, object],
+    *,
+    headers: dict[str, str] | None = None,
+) -> httpx.Response:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=create_app(service)),
         base_url="http://scribe",
     ) as api:
-        return await api.post("/pipeline/route", json=body)
+        return await api.post("/pipeline/route", json=body, headers=headers)
+
+
+async def test_expired_transfer_never_admits_a_routing_model(
+    service: Runtime,
+) -> None:
+    primary = service.models["local"]
+    fallback = service.models["api"]
+    assert isinstance(primary, TestModel)
+    assert isinstance(fallback, TestModel)
+
+    expired = str(time.time_ns() // 1_000_000 - 1)
+    result = await request(
+        service, payload(), headers={"x-galadril-effect-deadline": expired}
+    )
+
+    assert result.status_code == 408
+    assert service.active == 0
+    assert primary.last_model_request_parameters is None
+    assert fallback.last_model_request_parameters is None
 
 
 @pytest.mark.parametrize("alias", ["local", "api"])
