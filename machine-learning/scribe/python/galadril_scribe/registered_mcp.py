@@ -17,6 +17,7 @@ from pydantic_ai import RunContext, Tool
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.messages import NativeToolReturnPart, ToolReturnPart
 from pydantic_ai.toolsets.abstract import ToolsetTool
+from structlog.stdlib import get_logger
 
 from galadril_scribe.contracts import (
     GenerationRequest,
@@ -28,6 +29,7 @@ from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.extensions import AvailableToolset, MediatedToolset
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+logger = get_logger(__name__)
 
 
 def _has_unreleased_evidence(ctx: RunContext[Dependencies]) -> bool:
@@ -151,8 +153,16 @@ def registered_mcp_toolsets(
     result: list[AvailableToolset] = []
     for binding in request.registered_mcp:
         route = routes.get(binding.workload_alias)
-        if route is None or route.audience != binding.audience:
-            raise ValueError("Registered MCP workload route unavailable")
+        if (
+            route is None
+            or route.audience != binding.audience
+            or route.artifact_sha256 != binding.artifact_sha256
+        ):
+            logger.warning(
+                "scribe.registered_mcp.route_unavailable",
+                capability_id=binding.capability_id,
+            )
+            continue
         result.append(
             AvailableToolset(
                 _RegisteredToolset(binding, route),

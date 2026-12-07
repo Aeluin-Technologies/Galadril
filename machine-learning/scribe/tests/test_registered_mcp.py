@@ -116,6 +116,7 @@ class RegisteredMcpTest(unittest.IsolatedAsyncioTestCase):
                 "observations-712": RegisteredMcpRoute(
                     audience=_AUDIENCE,
                     endpoint=_ENDPOINT,
+                    artifact_sha256="c" * 64,
                 )
             },
         )
@@ -160,22 +161,23 @@ class RegisteredMcpTest(unittest.IsolatedAsyncioTestCase):
                 "observations-712": RegisteredMcpRoute(
                     audience=_AUDIENCE,
                     endpoint=_ENDPOINT,
+                    artifact_sha256="c" * 64,
                 )
             },
         )
-        with self.assertRaises(ValueError):
-            registered_mcp_toolsets(request, {})
-        with self.assertRaises(ValueError):
-            mismatched = Settings(
-                gateway_tools_url=settings.gateway_tools_url,
-                registered_mcp_routes={
-                    "observations-712": RegisteredMcpRoute(
-                        audience="https://different.example/mcp",
-                        endpoint=_ENDPOINT,
-                    )
-                },
-            )
-            registered_mcp_toolsets(request, mismatched.registered_mcp_routes)
+        self.assertEqual(registered_mcp_toolsets(request, {}), [])
+        for audience, artifact in (
+            ("https://different.example/mcp", "c" * 64),
+            (_AUDIENCE, "d" * 64),
+        ):
+            mismatched = {
+                "observations-712": RegisteredMcpRoute(
+                    audience=audience,
+                    endpoint=_ENDPOINT,
+                    artifact_sha256=artifact,
+                )
+            }
+            self.assertEqual(registered_mcp_toolsets(request, mismatched), [])
 
         (toolset,) = registered_mcp_toolsets(
             request, settings.registered_mcp_routes

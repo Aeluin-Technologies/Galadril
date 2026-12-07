@@ -181,6 +181,7 @@ McpUrl = Annotated[
     str, Field(min_length=1, max_length=2048), AfterValidator(_secure_mcp_url)
 ]
 McpWorkloadAlias = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
+McpArtifactDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 
 class RegisteredMcpRoute(BaseModel):
@@ -191,6 +192,7 @@ class RegisteredMcpRoute(BaseModel):
     )
     audience: McpUrl
     endpoint: McpUrl
+    artifact_sha256: McpArtifactDigest
 
 
 class RegisteredMcpDescriptor(BaseModel):
@@ -201,7 +203,7 @@ class RegisteredMcpDescriptor(BaseModel):
     )
     capability_id: CapabilityId
     capability_version: str = Field(pattern=r"^[A-Za-z0-9.+_-]{1,64}$")
-    artifact_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    artifact_sha256: McpArtifactDigest
     activation_revision: str = Field(
         pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
     )
