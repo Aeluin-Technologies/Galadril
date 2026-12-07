@@ -8,9 +8,10 @@ use galadril_registry::grpc::RegistryClient;
 use galadril_registry::proto;
 use tokio::time::{Instant, timeout, timeout_at};
 
-use crate::application::usecases::mcp_delegation::McpReleasePin;
+use crate::application::ports::capability_activation::parse_activation_revision;
 use crate::application::usecases::pengolo::{
     McpAuthority, McpAuthorityDecision, McpBindingApproval,
+    RegisteredMcpDescriptor, RegisteredMcpTool,
 };
 
 const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -151,22 +152,25 @@ fn decision(
                 .activation_revision
                 .as_deref()
                 .context("Missing MCP activation revision")?;
-            let revision = uuid::Uuid::parse_str(revision)?;
+            let revision = parse_activation_revision(revision)
+                .context("Invalid MCP activation revision")?;
             ensure!(
-                !revision.is_nil() &&
-                    binding.artifact_sha256.len() == 64 &&
+                binding.artifact_sha256.len() == 64 &&
                     binding.artifact_sha256.bytes().all(|byte| {
                         byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
                     }),
                 "Invalid MCP release identity"
             );
             Ok(McpAuthorityDecision::Active(McpBindingApproval {
-                release: McpReleasePin {
-                    version: release.capability_version,
+                descriptor: RegisteredMcpDescriptor {
+                    capability_id: release.capability_id,
+                    capability_version: release.capability_version,
                     artifact_sha256: binding.artifact_sha256,
                     activation_revision: revision,
+                    workload_alias: binding.workload_alias,
+                    audience: binding.audience,
+                    tools: registered_tools(binding.tools)?,
                 },
-                audience: binding.audience,
                 scopes: binding.required_scopes,
             }))
         },
@@ -177,6 +181,53 @@ fn decision(
             Ok(McpAuthorityDecision::Denied)
         },
     }
+}
+
+fn registered_tools(
+    contracts: Vec<proto::McpToolContract>,
+) -> Result<Vec<RegisteredMcpTool>> {
+    ensure!(
+        (1..=64).contains(&contracts.len()),
+        "Invalid MCP release tool count"
+    );
+    let mut names = BTreeSet::new();
+    ensure!(
+        contracts
+            .iter()
+            .all(|tool| names.insert(tool.name.as_str())),
+        "Repeated MCP release tool identifier"
+    );
+    contracts
+        .into_iter()
+        .map(|tool| {
+            ensure!(
+                (1..=128).contains(&tool.name.len()) &&
+                    (1..=4096).contains(&tool.description.len()) &&
+                    tool.input_schema_json.len() <= 16 * 1024 &&
+                    tool.output_schema_json
+                        .as_ref()
+                        .is_none_or(|schema| schema.len() <= 16 * 1024),
+                "Invalid MCP release tool schema"
+            );
+            let input_schema: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_slice(&tool.input_schema_json)?;
+            ensure!(
+                input_schema.get("type").and_then(serde_json::Value::as_str) ==
+                    Some("object"),
+                "Invalid MCP input schema"
+            );
+            Ok(RegisteredMcpTool {
+                name: tool.name,
+                description: tool.description,
+                input_schema,
+                output_schema: tool
+                    .output_schema_json
+                    .as_deref()
+                    .map(serde_json::from_slice)
+                    .transpose()?,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -204,7 +255,15 @@ mod tests {
                             audience: "https://mcp.example/signalprobe/mcp"
                                 .into(),
                             required_scopes: vec!["signals:read".into()],
-                            tools: vec![],
+                            tools: vec![proto::McpToolContract {
+                                name: "count_signals".into(),
+                                description: "Count signals.".into(),
+                                input_schema_json: br#"{"type":"object"}"#
+                                    .to_vec(),
+                                output_schema_json: Some(
+                                    br#"{"type":"object"}"#.to_vec(),
+                                ),
+                            }],
                         },
                     ),
                 ),
@@ -221,7 +280,26 @@ mod tests {
             anyhow::bail!("Expected a live Registry approval");
         };
         assert_eq!(approval.scopes, ["signals:read"]);
-        assert_eq!(approval.release.activation_revision, revision);
+        assert_eq!(approval.descriptor.activation_revision, revision);
+        assert_eq!(approval.descriptor.workload_alias, "signalprobe-v721");
+        let descriptor = serde_json::to_value(&approval.descriptor)?;
+        assert_eq!(
+            descriptor,
+            serde_json::json!({
+                "capability_id": "signalprobe.mcp.find",
+                "capability_version": "7.2.1",
+                "artifact_sha256": "a".repeat(64),
+                "activation_revision": revision,
+                "workload_alias": "signalprobe-v721",
+                "audience": "https://mcp.example/signalprobe/mcp",
+                "tools": [{
+                    "name": "count_signals",
+                    "description": "Count signals.",
+                    "input_schema": {"type": "object"},
+                    "output_schema": {"type": "object"},
+                }],
+            }),
+        );
         assert!(
             decision(response.clone(), "signalprobe.mcp.find", "7.2.2")
                 .is_err()
