@@ -470,27 +470,59 @@ pub struct SourceReleaseBinding {
     #[prost(string, tag = "6")]
     pub schema_sha256: ::prost::alloc::string::String,
 }
+/// Operator-owned tool contract available only over the Gateway channel.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct McpToolBinding {
+    #[prost(string, tag = "1")]
+    pub artifact_sha256: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub workload_alias: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub audience: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "4")]
+    pub required_scopes:
+        ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(message, repeated, tag = "5")]
+    pub tools: ::prost::alloc::vec::Vec<McpToolContract>,
+}
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct McpToolContract {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub description: ::prost::alloc::string::String,
+    #[prost(bytes = "vec", tag = "3")]
+    pub input_schema_json: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", optional, tag = "4")]
+    pub output_schema_json:
+        ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ExecutableCapabilityRelease {
     #[prost(string, tag = "1")]
     pub capability_id: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
     pub capability_version: ::prost::alloc::string::String,
-    #[prost(oneof = "executable_capability_release::Binding", tags = "3, 4")]
+    #[prost(
+        oneof = "executable_capability_release::Binding",
+        tags = "3, 4, 5"
+    )]
     pub binding:
         ::core::option::Option<executable_capability_release::Binding>,
 }
 /// Nested message and enum types in `ExecutableCapabilityRelease`.
 pub mod executable_capability_release {
-    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
     pub enum Binding {
         #[prost(message, tag = "3")]
         AlgorithmProposal(super::AlgorithmProposalBinding),
         #[prost(message, tag = "4")]
         Source(super::SourceReleaseBinding),
+        #[prost(message, tag = "5")]
+        McpTool(super::McpToolBinding),
     }
 }
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ExecutableCapabilityResolution {
     #[prost(string, tag = "1")]
     pub capability_id: ::prost::alloc::string::String,

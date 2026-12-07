@@ -500,7 +500,7 @@ where
                 .capabilities
                 .into_iter()
                 .map(capability_message)
-                .collect(),
+                .collect::<Result<Vec<_>, _>>()?,
             next_page_token: page.next_page_token,
         }))
     }
@@ -519,7 +519,7 @@ where
             )
             .await
             .map_err(domain_status)?;
-        Ok(Response::new(capability_message(decision)))
+        Ok(Response::new(capability_message(decision)?))
     }
 
     async fn set_executable_capability_activation(
@@ -562,7 +562,7 @@ where
             })
             .await
             .map_err(domain_status)?;
-        Ok(Response::new(capability_message(decision)))
+        Ok(Response::new(capability_message(decision)?))
     }
 
     async fn save_gol_ontology(
@@ -930,7 +930,7 @@ fn pipeline_message(view: PipelineView) -> Result<proto::Pipeline, Status> {
 
 fn capability_message(
     resolution: CapabilityResolution<'_>,
-) -> proto::ExecutableCapabilityResolution {
+) -> Result<proto::ExecutableCapabilityResolution, Status> {
     let state = match resolution.state {
         CapabilityState::Unmanaged => {
             proto::ExecutableCapabilityState::Unmanaged
@@ -944,8 +944,10 @@ fn capability_message(
             proto::ExecutableCapabilityState::Unapproved
         },
     };
-    let release = resolution.binding.zip(resolution.version.as_ref()).map(
-        |(binding, version)| {
+    let release = resolution
+        .binding
+        .zip(resolution.version.as_ref())
+        .map(|(binding, version)| {
             use proto::executable_capability_release::Binding;
             let binding = match binding {
                 ExecutableBinding::Algorithm(binding) => {
@@ -976,15 +978,40 @@ fn capability_message(
                             .to_owned(),
                     })
                 },
+                ExecutableBinding::McpTool(binding) => {
+                    let tools = binding
+                        .tools()
+                        .iter()
+                        .map(|tool| {
+                            Ok(proto::McpToolContract {
+                                name: tool.name().to_owned(),
+                                description: tool.description().to_owned(),
+                                input_schema_json: tool
+                                    .input_schema_json()
+                                    .map_err(internal_status)?,
+                                output_schema_json: tool
+                                    .output_schema_json()
+                                    .map_err(internal_status)?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, Status>>()?;
+                    Binding::McpTool(proto::McpToolBinding {
+                        artifact_sha256: binding.artifact_sha256().to_owned(),
+                        workload_alias: binding.workload_alias().to_owned(),
+                        audience: binding.audience().to_owned(),
+                        required_scopes: binding.scopes().to_vec(),
+                        tools,
+                    })
+                },
             };
-            proto::ExecutableCapabilityRelease {
+            Ok::<_, Status>(proto::ExecutableCapabilityRelease {
                 capability_id: resolution.capability_id.clone(),
                 capability_version: version.clone(),
                 binding: Some(binding),
-            }
-        },
-    );
-    proto::ExecutableCapabilityResolution {
+            })
+        })
+        .transpose()?;
+    Ok(proto::ExecutableCapabilityResolution {
         capability_id: resolution.capability_id,
         capability_version: resolution.version,
         state: state.into(),
@@ -992,7 +1019,7 @@ fn capability_message(
         activation_revision: resolution
             .revision
             .map(|revision| revision.to_string()),
-    }
+    })
 }
 
 fn json_from_bytes(payload: &[u8]) -> Result<Value, Status> {

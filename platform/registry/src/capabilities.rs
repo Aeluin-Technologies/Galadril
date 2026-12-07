@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::mcp_capability::McpToolBinding;
 use crate::source_release::SourceRelease;
 
 const MAX_CATALOG_BYTES: usize = 256 * 1024;
@@ -37,6 +38,7 @@ struct Approval {
     capability_version: String,
     capability_binding: Option<CapabilityBinding>,
     source_binding: Option<SourceRelease>,
+    mcp_binding: Option<McpToolBinding>,
 }
 
 pub(crate) type ReleaseDigest = [u8; 32];
@@ -47,6 +49,7 @@ pub(crate) type SourcePins = BTreeMap<String, ReleaseDigest>;
 pub(crate) enum ExecutableBinding {
     Algorithm(CapabilityBinding),
     Source(SourceRelease),
+    McpTool(McpToolBinding),
 }
 
 pub(crate) struct ApprovedRelease {
@@ -68,17 +71,15 @@ impl ApprovedRelease {
     fn algorithm(&self) -> Result<&CapabilityBinding> {
         match &self.binding {
             ExecutableBinding::Algorithm(binding) => Ok(binding),
-            ExecutableBinding::Source(_) => {
-                anyhow::bail!("Capability release is for an ingestion source")
-            },
+            _ => anyhow::bail!("Capability release is not an algorithm step"),
         }
     }
 
     pub(crate) fn source(&self) -> Result<&SourceRelease> {
         match &self.binding {
             ExecutableBinding::Source(binding) => Ok(binding),
-            ExecutableBinding::Algorithm(_) => {
-                anyhow::bail!("Capability release is for an algorithm step")
+            _ => {
+                anyhow::bail!("Capability release is not an ingestion source")
             },
         }
     }
@@ -189,17 +190,26 @@ impl ExecutableCapabilityCatalog {
                     valid_capability_version(&entry.capability_version),
                 "Invalid executable capability identity"
             );
-            let binding =
-                match (entry.capability_binding, entry.source_binding) {
-                    (Some(algorithm), None) => {
-                        algorithm.validate()?;
-                        ExecutableBinding::Algorithm(algorithm)
-                    },
-                    (None, Some(source)) => ExecutableBinding::Source(source),
-                    _ => anyhow::bail!(
-                        "One approved capability binding is required"
-                    ),
-                };
+            let binding = match (
+                entry.capability_binding,
+                entry.source_binding,
+                entry.mcp_binding,
+            ) {
+                (Some(algorithm), None, None) => {
+                    algorithm.validate()?;
+                    ExecutableBinding::Algorithm(algorithm)
+                },
+                (None, Some(source), None) => {
+                    ExecutableBinding::Source(source)
+                },
+                (None, None, Some(mcp)) => {
+                    mcp.validate()?;
+                    ExecutableBinding::McpTool(mcp)
+                },
+                _ => anyhow::bail!(
+                    "One approved capability binding is required"
+                ),
+            };
             let versions =
                 catalog.approvals.entry(entry.capability_id).or_default();
             ensure!(

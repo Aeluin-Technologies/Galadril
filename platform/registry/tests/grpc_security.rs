@@ -320,3 +320,87 @@ async fn executable_activation_requires_gateway_and_is_tenant_version_fenced()
     assert_ne!(reactivated.activation_revision, revoked.activation_revision);
     Ok(())
 }
+
+#[tokio::test]
+async fn registered_mcp_release_exposes_only_active_operator_tool_contract()
+-> Result<()> {
+    use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+    use proto::ExecutableCapabilityState as State;
+
+    const ID: &str = "fixture.mcp.signal";
+    let config = serde_json::json!({"capabilities": [{
+        "capability_id": ID, "capability_version": "1.0.0",
+        "mcp_binding": {
+            "artifact_sha256": "a".repeat(64), "workload_alias": "fixture-mcp",
+            "audience": "https://mcp.example/fixture/mcp",
+            "scopes": ["signals:read"],
+            "tools": [{
+                "name": "count_signals", "description": "Count admitted signal observations.",
+                "input_schema": {"type":"object","additionalProperties":false}
+            }]
+        }
+    }]});
+    let catalog =
+        ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&config)?)?;
+    let registry = Registry::new(memory::MemoryStore::default())
+        .with_executable_capability_catalog(catalog);
+    registry.put_tenant("tenant_a").await?;
+    registry.put_tenant("tenant_b").await?;
+    let service =
+        RegistryGrpc::new(Arc::new(registry)).with_gateway_key(&[7u8; 32])?;
+    let selection = |tenant: &str| proto::ResolveExecutableCapabilityRequest {
+        tenant_id: tenant.into(),
+        capability_id: ID.into(),
+        capability_version: Some("1.0.0".into()),
+    };
+
+    let before = service
+        .resolve_executable_capability(gateway_request(selection("tenant_a"))?)
+        .await?
+        .into_inner();
+    assert_eq!(before.state, State::Inactive as i32);
+    assert!(before.release.is_none());
+    let activated = service
+        .set_executable_capability_activation(gateway_request(
+            proto::SetExecutableCapabilityActivationRequest {
+                tenant_id: "tenant_a".into(),
+                capability_id: ID.into(),
+                capability_version: "1.0.0".into(),
+                desired_state: State::Active.into(),
+                expected_activation_revision: None,
+                actor_id: "authorized-user".into(),
+            },
+        )?)
+        .await?
+        .into_inner();
+    let other = service
+        .resolve_executable_capability(gateway_request(selection("tenant_b"))?)
+        .await?
+        .into_inner();
+    assert_eq!(other.state, State::Inactive as i32);
+    assert!(other.release.is_none());
+    assert_eq!(activated.state, State::Active as i32);
+    assert!(activated.activation_revision.is_some());
+    let release = activated
+        .release
+        .ok_or_else(|| anyhow::anyhow!("MCP approval unavailable"))?;
+    assert_eq!(release.capability_id, ID);
+    let Some(proto::executable_capability_release::Binding::McpTool(tool)) =
+        release.binding
+    else {
+        anyhow::bail!("Missing approved MCP tool contract");
+    };
+    assert_eq!(tool.workload_alias, "fixture-mcp");
+    assert_eq!(tool.required_scopes, ["signals:read"]);
+    let [contract] = tool.tools.as_slice() else {
+        anyhow::bail!("Missing exact approved tool schema");
+    };
+    assert_eq!(contract.name, "count_signals");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(
+            &contract.input_schema_json
+        )?,
+        serde_json::json!({"type":"object","additionalProperties":false})
+    );
+    Ok(())
+}

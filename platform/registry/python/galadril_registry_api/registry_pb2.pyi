@@ -512,17 +512,45 @@ class SourceReleaseBinding(_message.Message):
     schema_sha256: str
     def __init__(self, artifact_sha256: _Optional[str] = ..., schema_path: _Optional[str] = ..., parser: _Optional[str] = ..., source_kind: _Optional[str] = ..., schema_fullname: _Optional[str] = ..., schema_sha256: _Optional[str] = ...) -> None: ...
 
+class McpToolBinding(_message.Message):
+    __slots__ = ("artifact_sha256", "workload_alias", "audience", "required_scopes", "tools")
+    ARTIFACT_SHA256_FIELD_NUMBER: _ClassVar[int]
+    WORKLOAD_ALIAS_FIELD_NUMBER: _ClassVar[int]
+    AUDIENCE_FIELD_NUMBER: _ClassVar[int]
+    REQUIRED_SCOPES_FIELD_NUMBER: _ClassVar[int]
+    TOOLS_FIELD_NUMBER: _ClassVar[int]
+    artifact_sha256: str
+    workload_alias: str
+    audience: str
+    required_scopes: _containers.RepeatedScalarFieldContainer[str]
+    tools: _containers.RepeatedCompositeFieldContainer[McpToolContract]
+    def __init__(self, artifact_sha256: _Optional[str] = ..., workload_alias: _Optional[str] = ..., audience: _Optional[str] = ..., required_scopes: _Optional[_Iterable[str]] = ..., tools: _Optional[_Iterable[_Union[McpToolContract, _Mapping]]] = ...) -> None: ...
+
+class McpToolContract(_message.Message):
+    __slots__ = ("name", "description", "input_schema_json", "output_schema_json")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
+    INPUT_SCHEMA_JSON_FIELD_NUMBER: _ClassVar[int]
+    OUTPUT_SCHEMA_JSON_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    description: str
+    input_schema_json: bytes
+    output_schema_json: bytes
+    def __init__(self, name: _Optional[str] = ..., description: _Optional[str] = ..., input_schema_json: _Optional[bytes] = ..., output_schema_json: _Optional[bytes] = ...) -> None: ...
+
 class ExecutableCapabilityRelease(_message.Message):
-    __slots__ = ("capability_id", "capability_version", "algorithm_proposal", "source")
+    __slots__ = ("capability_id", "capability_version", "algorithm_proposal", "source", "mcp_tool")
     CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
     CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
     ALGORITHM_PROPOSAL_FIELD_NUMBER: _ClassVar[int]
     SOURCE_FIELD_NUMBER: _ClassVar[int]
+    MCP_TOOL_FIELD_NUMBER: _ClassVar[int]
     capability_id: str
     capability_version: str
     algorithm_proposal: AlgorithmProposalBinding
     source: SourceReleaseBinding
-    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., algorithm_proposal: _Optional[_Union[AlgorithmProposalBinding, _Mapping]] = ..., source: _Optional[_Union[SourceReleaseBinding, _Mapping]] = ...) -> None: ...
+    mcp_tool: McpToolBinding
+    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., algorithm_proposal: _Optional[_Union[AlgorithmProposalBinding, _Mapping]] = ..., source: _Optional[_Union[SourceReleaseBinding, _Mapping]] = ..., mcp_tool: _Optional[_Union[McpToolBinding, _Mapping]] = ...) -> None: ...
 
 class ExecutableCapabilityResolution(_message.Message):
     __slots__ = ("capability_id", "capability_version", "state", "release", "activation_revision")

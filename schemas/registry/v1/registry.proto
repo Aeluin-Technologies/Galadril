@@ -317,12 +317,29 @@ message SourceReleaseBinding {
   string schema_sha256 = 6;
 }
 
+// Operator-owned tool contract available only over the Gateway channel.
+message McpToolBinding {
+  string artifact_sha256 = 1;
+  string workload_alias = 2;
+  string audience = 3;
+  repeated string required_scopes = 4;
+  repeated McpToolContract tools = 5;
+}
+
+message McpToolContract {
+  string name = 1;
+  string description = 2;
+  bytes input_schema_json = 3;
+  optional bytes output_schema_json = 4;
+}
+
 message ExecutableCapabilityRelease {
   string capability_id = 1;
   string capability_version = 2;
   oneof binding {
     AlgorithmProposalBinding algorithm_proposal = 3;
     SourceReleaseBinding source = 4;
+    McpToolBinding mcp_tool = 5;
   }
 }
 
