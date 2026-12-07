@@ -13,13 +13,13 @@ from galadril_ontology import (
     GolRequest,
     GolUnavailable,
 )
-from galadril_pipeline.config import PipelineStep, StepType
+from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand, ResourceClass
 from galadril_pipeline.telemetry_contract import ErrorCode, VisionPhase
+from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.application.execution import (
-    CommandProcessingError,
-    ExecutionRoute,
-    PipelineExecutor,
+    OntologyAdmission,
+    execute_bound_step,
 )
 from galadril_vision.application.ontology import ontology_contract
 from pydantic import JsonValue
@@ -95,17 +95,6 @@ def _command(
     return PipelineCommand.model_validate(values)
 
 
-def _route(name: str, tenant: str, handler: RecordingHandler) -> ExecutionRoute:
-    return ExecutionRoute(
-        execution_id=name,
-        tenant_id=tenant,
-        pipeline_id="daily",
-        revision_id="rev1",
-        steps=(_step(),),
-        handlers={"save": handler},
-    )
-
-
 class Admitted:
     def __init__(self) -> None:
         self.requests: list[GolRequest] = []
@@ -123,50 +112,21 @@ class Admitted:
         yield
 
 
-def test_selects_backend_by_published_route() -> None:
-    first = RecordingHandler("postgres")
-    second = RecordingHandler("alternative")
-    executor = PipelineExecutor(
-        (
-            _route("tenant-a/daily/rev1", "tenant-a", first),
-            _route("tenant-b/daily/rev1", "tenant-b", second),
-        ),
-        ontology_runtime=Admitted(),
+async def _execute(
+    command: PipelineCommand,
+    handler: RecordingHandler,
+    ontology: OntologyAdmission,
+    *,
+    step: PipelineStep | None = None,
+) -> dict[str, JsonValue]:
+    return await execute_bound_step(
+        command,
+        step=_step() if step is None else step,
+        invoke=handler.execute,
+        ontology=ontology,
+        pipeline_id="daily",
+        revision_id="rev1",
     )
-    result = asyncio.run(
-        executor.process(_command("tenant-b/daily/rev1", tenant_id="tenant-b"))
-    )
-    assert result == {"backend": "alternative", "model": None}
-    assert not first.commands
-    assert len(second.commands) == 1
-
-
-@pytest.mark.parametrize(
-    ("updates", "message"),
-    [
-        ({"tenant_id": "tenant-b"}, "does not match a loaded tenant"),
-        (
-            {"pipeline": "tenant-a/daily/stale"},
-            "does not match a loaded tenant",
-        ),
-        ({"step": "unpublished"}, "Unknown configured step"),
-        ({"step_type": StepType.RESOLVE}, "does not match 'sink'"),
-    ],
-)
-def test_rejects_invalid_command_before_handler(
-    updates: dict[str, object], message: str
-) -> None:
-    handler = RecordingHandler("unused")
-    admission = Admitted()
-    executor = PipelineExecutor(
-        (_route("tenant-a/daily/rev1", "tenant-a", handler),),
-        ontology_runtime=admission,
-    )
-
-    with pytest.raises(CommandProcessingError, match=message):
-        asyncio.run(executor.process(_command(**updates)))
-    assert not admission.requests
-    assert not handler.commands
 
 
 @pytest.mark.parametrize(
@@ -183,10 +143,6 @@ def test_rejects_a_missing_or_mismatched_source_before_admission(
 ) -> None:
     handler = RecordingHandler("unused")
     admission = Admitted()
-    executor = PipelineExecutor(
-        (_route("tenant-a/daily/rev1", "tenant-a", handler),),
-        ontology_runtime=admission,
-    )
     command = PipelineCommand.model_validate(
         _command().model_dump() | {"payload": payload}
     )
@@ -194,22 +150,8 @@ def test_rejects_a_missing_or_mismatched_source_before_admission(
     with pytest.raises(
         CommandProcessingError, match="GOL source object unavailable"
     ):
-        asyncio.run(executor.process(command))
+        asyncio.run(_execute(command, handler, admission))
     assert not admission.requests
-    assert not handler.commands
-
-
-def test_unavailable_runtime_is_reported_at_admission() -> None:
-    handler = RecordingHandler("unused")
-    executor = PipelineExecutor(
-        (_route("tenant-a/daily/rev1", "tenant-a", handler),)
-    )
-
-    with pytest.raises(CommandProcessingError) as raised:
-        asyncio.run(executor.process(_command()))
-
-    assert raised.value.failure.code is ErrorCode.UNAVAILABLE
-    assert raised.value.failure.phase is VisionPhase.RUNTIME_OPEN
     assert not handler.commands
 
 
@@ -261,86 +203,14 @@ def test_gol_failure_preserves_phase_and_upstream_correlation(
             raise error
 
     handler = Handler("unused")
-    executor = PipelineExecutor(
-        (_route("tenant-a/daily/rev1", "tenant-a", handler),),
-        ontology_runtime=Admission(),
-    )
-
     with pytest.raises(CommandProcessingError) as raised:
-        asyncio.run(executor.process(_command()))
+        asyncio.run(_execute(_command(), handler, Admission()))
 
     assert raised.value.failure.code is code
     assert raised.value.failure.phase is phase
     if occurrence_id is not None:
         assert raised.value.failure.occurrence_id == occurrence_id
     assert len(handler.commands) == int(phase is VisionPhase.HANDLER)
-
-
-def test_snapshots_step_definitions_and_bindings() -> None:
-    handler = RecordingHandler("trusted")
-    step = _step()
-    bindings = {"save": handler}
-    route = ExecutionRoute(
-        execution_id="tenant-a/daily/rev1",
-        tenant_id="tenant-a",
-        pipeline_id="daily",
-        revision_id="rev1",
-        steps=(step,),
-        handlers=bindings,
-    )
-    executor = PipelineExecutor((route,), ontology_runtime=Admitted())
-    bindings.clear()
-    assert step.params.model_extra is not None
-    step.params.model_extra["marker"] = "changed"
-    result = asyncio.run(executor.process(_command()))
-    assert result == {"backend": "trusted", "model": None}
-    assert "marker" not in (handler.steps[0].params.model_extra or {})
-
-
-def test_rejects_duplicate_routes() -> None:
-    route = _route(
-        "tenant-a/daily/rev1", "tenant-a", RecordingHandler("unused")
-    )
-    with pytest.raises(ValueError, match="unique"):
-        PipelineExecutor((route, route))
-
-
-@pytest.mark.parametrize(
-    "binding", [{}, {"unknown": RecordingHandler("unused")}]
-)
-def test_requires_exact_handler_bindings(
-    binding: dict[str, RecordingHandler],
-) -> None:
-    with pytest.raises(ValueError, match="bindings"):
-        PipelineExecutor(
-            (
-                ExecutionRoute(
-                    "route", "tenant-a", "daily", "rev1", (_step(),), binding
-                ),
-            )
-        )
-
-
-def test_rejects_duplicate_steps() -> None:
-    handler = RecordingHandler("unused")
-    with pytest.raises(ValueError, match="unique"):
-        PipelineExecutor(
-            (
-                ExecutionRoute(
-                    "route",
-                    "tenant-a",
-                    "daily",
-                    "rev1",
-                    (_step(), _step()),
-                    {"save": handler},
-                ),
-            )
-        )
-
-
-def test_requires_at_least_one_route() -> None:
-    with pytest.raises(ValueError, match="At least one"):
-        PipelineExecutor(())
 
 
 def test_compiled_child_requests_ontology_through_deployed_root() -> None:
@@ -372,24 +242,14 @@ def test_compiled_child_requests_ontology_through_deployed_root() -> None:
             },
         }
     )
-    executor = PipelineExecutor(
-        (
-            ExecutionRoute(
-                "tenant-a/daily/rev1",
-                "tenant-a",
-                "daily",
-                "rev1",
-                (child,),
-                {"__linked_1": handler},
-            ),
-        ),
-        ontology_runtime=ontology,
-    )
     asyncio.run(
-        executor.process(
+        _execute(
             _command(
                 step="__linked_1", payload={"origin": {"pipeline_id": "forged"}}
-            )
+            ),
+            handler,
+            ontology,
+            step=child,
         )
     )
     assert ontology.requests[0].pipeline_id == "daily"
@@ -445,20 +305,9 @@ def test_email_blocks_preserve_their_ontology_requirements(
         }
     )
     handler = RecordingHandler("mail")
-    executor = PipelineExecutor(
-        (
-            ExecutionRoute(
-                "tenant-a/daily/rev1",
-                "tenant-a",
-                "daily",
-                "rev1",
-                (step,),
-                {"save": handler},
-            ),
-        ),
-        ontology_runtime=ontology,
+    asyncio.run(
+        _execute(_command(step_type=step.type), handler, ontology, step=step)
     )
-    asyncio.run(executor.process(_command(step_type=step.type)))
     assert ontology.calls == 1
     assert len(handler.commands) == 1
 
@@ -487,21 +336,8 @@ def test_explicit_mail_ontology_flag_keeps_required_binding() -> None:
         }
     )
     handler = RecordingHandler("mail")
-    executor = PipelineExecutor(
-        (
-            ExecutionRoute(
-                "tenant-a/daily/rev1",
-                "tenant-a",
-                "daily",
-                "rev1",
-                (step,),
-                {"save": handler},
-            ),
-        ),
-        ontology_runtime=Ontologies(),
-    )
     with pytest.raises(
         CommandProcessingError, match="required binding unavailable"
     ):
-        asyncio.run(executor.process(_command()))
+        asyncio.run(_execute(_command(), handler, Ontologies(), step=step))
     assert not handler.commands

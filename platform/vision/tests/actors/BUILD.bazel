@@ -13,24 +13,3 @@ py_test(
         "@pip//pytest",
     ],
 )
-
-py_test(
-    name = "test_actor_processor",
-    srcs = ["test_actor_processor.py"],
-    legacy_create_init = False,
-    deps = [
-        "//machine-learning/galadril-inference/src/galadril_inference/common",
-        "//platform/ontology/src/galadril_ontology",
-        "//platform/pipeline/src/galadril_pipeline",
-        "//platform/pipeline/src/galadril_pipeline/config",
-        "//platform/vision/src/galadril_vision/actors",
-        "//platform/vision/src/galadril_vision/adapters",
-        "//platform/vision/src/galadril_vision/application",
-        "//platform/vision/src/galadril_vision/common",
-        "//platform/vision/src/galadril_vision/identity",
-        "//plugins:galadril_plugins",
-        "@pip//pydantic",
-        "@pip//pytest",
-        "@pip//structlog",
-    ],
-)

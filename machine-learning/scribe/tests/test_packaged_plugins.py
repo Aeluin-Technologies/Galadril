@@ -27,16 +27,15 @@ import asyncio
 import sys
 from uuid import uuid4
 import httpx
-from galadril_ontology import GolLease, GolRequest, GolRuntimeManager
+from galadril_ontology import GolLease, GolRequest, GolRuntimeManager, active_gol_lease
 from galadril_plugins import PluginRegistry, PluginScope
 from galadril_plugins.worker import serve
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
 from galadril_scribe.contracts import Settings
 from galadril_scribe.runtime import Runtime, create_app
-from galadril_vision.actors.processor import VisionCommandProcessor
 from galadril_vision.application.errors import CommandProcessingError
-from galadril_vision.common.config import VisionConfig
+from galadril_vision.application.execution import execute_bound_step
 
 class FixtureGateway:
     async def open(self, request: GolRequest, admission: str) -> GolLease:
@@ -76,24 +75,25 @@ async def main():
     handler = registry.handler(PluginScope("tenant","pipeline","revision","execution"),step)
     command = PipelineCommand(correlation_id=uuid4(),tenant_id="tenant",pipeline="execution",step="count",step_type="algorithm",resource_class="cpu")
     assert await handler.execute(command,step) == {"count":2,"tenant":"tenant"}
-    config = VisionConfig.model_validate({"name":"execution","runtime_tenant_id":"tenant","runtime_pipeline_id":"pipeline","runtime_revision_id":"r"*32,"connectors":{
-      "kafka":{"brokers":["localhost:9092"],"schema_registry":"http://localhost:8081","consumer_group":"test"},
-      "s3":{"endpoint":"http://localhost:9000","access_key":"test","secret_key":"test","region":"us-east-1","bucket":"raw"},
-      "postgres":{"database":"test","host":"localhost:5432","user":"test","password":"test"},
-      "spicedb":{"endpoint":"localhost:50051","token":"test"}},
-      "sources":[{"id":"input","topic":"raw","schema_path":"text.avsc","match_pattern":".*","capability_id":"fixture.input.text","capability_version":"1.0.0"}],"pipeline":[step.model_dump(mode="json")]})
-    processor = VisionCommandProcessor(config, ontology_runtime=GolRuntimeManager(FixtureGateway()))
+    ontology = GolRuntimeManager(FixtureGateway())
+    async def execute(command):
+        return await execute_bound_step(
+            command, step=step, invoke=handler.execute, ontology=ontology,
+            pipeline_id="pipeline", revision_id="r" * 32,
+        )
     scoped = command.model_copy(update={
         "payload": {"record": {"storage_path": "s3://raw/tenant/source/object"}},
     })
     try:
-        await processor.process(scoped)
+        await execute(scoped)
     except CommandProcessingError:
         pass
     else:
         raise AssertionError("A packaged plugin ran without GOL admission")
+    assert active_gol_lease() is None
     admitted = scoped.model_copy(update={"admission": "bundle-admission"})
-    assert await processor.process(admitted) == {"count":2,"tenant":"tenant"}
+    assert await execute(admitted) == {"count":2,"tenant":"tenant"}
+    assert active_gol_lease() is None
     async with httpx.AsyncClient() as http:
         runtime = Runtime(Settings(gateway_tools_url="http://gateway/internal/chat/tools",default_model="fixture.model.text"),http)
         assert not runtime.plugins.unavailable, runtime.plugins.unavailable

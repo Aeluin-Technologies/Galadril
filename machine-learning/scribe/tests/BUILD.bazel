@@ -330,8 +330,7 @@ py_test(
     deps = [
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/ontology/src/galadril_ontology",
-        "//platform/vision/src/galadril_vision/actors",
-        "//platform/vision/src/galadril_vision/common",
+        "//platform/vision/src/galadril_vision/application",
         "//plugins:galadril_plugins",
         "@pip//pytest",
     ],
