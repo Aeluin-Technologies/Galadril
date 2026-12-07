@@ -220,6 +220,22 @@ Build the standalone Linux image with
 `//platform/vision/src/galadril_vision/connectors/authz:relay_amd64` or
 `//platform/vision/src/galadril_vision/connectors/authz:relay_arm64`.
 
+## Scoped mail attachment settlement
+
+Gateway authorizes one attachment against the exact admitted mail trigger,
+immutable raw key, byte digest, and current access policy. Its grant binds one
+receiver request to the live effect permit and its deadline. The Scribe receiver
+claims the grant once, verifies the attachment bytes and settles the effect after
+the parser finishes.
+
+The optional receiver uses a dedicated 32-byte key configured through
+`GOL_SCRIBE_ATTACHMENT_KEY_PATH` and `SCRIBE_GOL_ATTACHMENT_KEY_FILE`.
+`SCRIBE_GOL_ATTACHMENT_AUTHORITY_URL` identifies Gateway's private receiver
+route. Activation requires an authorized sender that carries the exact grant
+and verifies the terminal response, plus workload-scoped routing and secret
+mounts. The full mail context also requires evidence for thread membership,
+neighbor messages and outbound delivery.
+
 ## Verification
 
 The shared lifecycle tests cover scoped warm reuse, admission saturation,
