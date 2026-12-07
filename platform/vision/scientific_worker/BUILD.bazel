@@ -60,6 +60,23 @@ py_binary(
 )
 
 py_binary(
+    name = "ray_onnx_gpu_worker",
+    srcs = ["galadril_scientific_worker/__main__.py"],
+    main = "galadril_scientific_worker/__main__.py",
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    visibility = ["//platform/vision/rust:__pkg__", "//tests/architecture:__pkg__"],
+    deps = [
+        ":worker_lib",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:embedding",  # keep: model discovery
+        "//machine-learning/galadril-inference/src/galadril_inference/models/text:text",  # keep: model discovery and CUDA libraries
+        "//platform/vision/execution_adapter/galadril_execution_adapter:ray_backend",
+    ],
+)
+
+py_binary(
     name = "local_fixture_worker",
     testonly = True,
     srcs = [

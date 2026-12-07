@@ -1,6 +1,8 @@
 """Builds opt-in Vision controller images from the existing pinned bases."""
 
 load("//build:oci_test.bzl", "multiarch_index_test")
+load("//machine-learning/galadril-inference/src/galadril_inference/models:onnx_runtime.bzl", "onnx_cuda_layer")
+load("//platform/vision/scientific_worker:cpu_dependencies.bzl", "onnx_dependencies_test")
 load("@aspect_rules_py//py:defs.bzl", "py_image_layer")
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_load")
@@ -20,10 +22,12 @@ def vision_images():
         ("local", "//platform/vision/scientific_worker:local_worker"),
         ("ray", "//platform/vision/scientific_worker:worker"),
         ("ray_cpu", "//platform/vision/scientific_worker:ray_cpu_worker"),
+        ("ray_onnx_gpu", "//platform/vision/scientific_worker:ray_onnx_gpu_worker"),
         ("local_fixture", "//platform/vision/scientific_worker:local_fixture_worker"),
         ("ray_cpu_fixture", "//platform/vision/scientific_worker:ray_cpu_fixture_worker"),
     ]:
         fixture = profile.endswith("_fixture")
+        onnx_gpu = profile == "ray_onnx_gpu"
         layers = [":native_image_layer"]
         if child != None:
             py_image_layer(
@@ -33,7 +37,11 @@ def vision_images():
                 layer_tier = "//platform/vision/src/galadril_vision:vision_layer_tier",
                 warn_remote_cache_threshold_mb = 1024,
             )
-            layers.append(":" + profile + "_scientific_layer")
+            scientific_layer = ":" + profile + "_scientific_layer"
+            if onnx_gpu:
+                onnx_cuda_layer(name = "ray_onnx_cuda_layer", srcs = [scientific_layer])
+                scientific_layer = ":ray_onnx_cuda_layer"
+            layers.append(scientific_layer)
 
         oci_image(
             name = profile + "_linux",
@@ -41,10 +49,11 @@ def vision_images():
             cmd = ["/etc/galadril/vision.json"],
             entrypoint = ["/usr/local/bin/worker"],
             tars = layers,
+            target_compatible_with = ["@platforms//cpu:x86_64", "@platforms//os:linux"] if onnx_gpu else [],
             user = "1000:1000",
             testonly = fixture,
         )
-        for arch in ["amd64", "arm64"]:
+        for arch in (["amd64"] if onnx_gpu else ["amd64", "arm64"]):
             platform_transition_filegroup(
                 name = profile + "_" + arch,
                 srcs = [":" + profile + "_linux"],
@@ -53,7 +62,23 @@ def vision_images():
                 visibility = ["//tests/e2e:__pkg__"],
             )
 
-        if fixture:
+            if profile in ["local", "ray", "ray_cpu", "ray_onnx_gpu"]:
+                name = profile + "_" + arch
+                onnx_dependencies_test(
+                    name = name + "_onnx_dependencies_test",
+                    target_under_test = ":" + name,
+                    expected_runtime = "onnxruntime_gpu" if onnx_gpu else "onnxruntime",
+                )
+
+        if onnx_gpu:
+            oci_load(
+                name = "ray_onnx_gpu_load",
+                image = ":ray_onnx_gpu_amd64",
+                repo_tags = ["galadril-vision-native-ray_onnx_gpu:local"],
+                tags = ["manual"],
+            )
+
+        if fixture or onnx_gpu:
             continue
 
         oci_image_index(

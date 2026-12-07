@@ -1,9 +1,9 @@
-"""Guards the configured CPU scientific workers' Linux dependencies."""
+"""Guards the configured scientific image and worker dependency closures."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 
-_ScientificDependencies = provider(fields = ["accelerators", "cpu_torch"])
-_RUNTIME_EDGES = ["deps", "data", "actual", "venv", "resolutions"]
+_ScientificDependencies = provider(fields = ["accelerators", "cpu_torch", "onnx_runtimes"])
+_RUNTIME_EDGES = ["actual", "binaries", "data", "deps", "resolutions", "srcs", "tars", "venv"]
 
 def _dependencies_impl(target, ctx):
     label = target.label
@@ -42,6 +42,10 @@ def _dependencies_impl(target, ctx):
         cpu_torch = depset(
             direct = [str(label)] if cpu_torch else [],
             transitive = [dep.cpu_torch for dep in dependencies],
+        ),
+        onnx_runtimes = depset(
+            direct = [package] if package in ["onnxruntime", "onnxruntime_gpu"] else [],
+            transitive = [dep.onnx_runtimes for dep in dependencies],
         ),
     )]
 
@@ -99,3 +103,23 @@ def scientific_cpu_dependencies_tests(name, worker):
         name = name + "_dependencies_arm64_test",
         target_under_test = worker,
     )
+
+def _onnx_dependencies_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    dependencies = analysistest.target_under_test(env)[_ScientificDependencies]
+    asserts.equals(
+        env,
+        [ctx.attr.expected_runtime],
+        sorted(dependencies.onnx_runtimes.to_list()),
+        "The scientific image must package exactly one ONNX Runtime distribution",
+    )
+    return analysistest.end(env)
+
+onnx_dependencies_test = analysistest.make(
+    _onnx_dependencies_test_impl,
+    attrs = {"expected_runtime": attr.string(mandatory = True)},
+    config_settings = {
+        "//command_line_option:extra_execution_platforms": _EXECUTION_PLATFORMS,
+    },
+    extra_target_under_test_aspects = [_dependencies],
+)
