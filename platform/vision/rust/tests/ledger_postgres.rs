@@ -610,7 +610,9 @@ async fn verify_identity_crash_recovery(
     admin: &PgPool,
     ledger: &PostgresExecutionLedger,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let source = Map::from_iter([("data".to_owned(), json!([1.0, 0.0]))]);
+    let source: Map<String, Value> = serde_json::from_str(
+        r#"{"record":{"spatial":{"latitude":0.000000001}},"data":[1.0,0.0]}"#,
+    )?;
     let command = command_for("identity", 0)?
         .with_sink_scope("identity-admission", &source)?;
     let Claim::Acquired(first) = ledger.claim(&command).await? else {
@@ -633,7 +635,7 @@ async fn verify_identity_crash_recovery(
     .await?;
     assert!(entered);
 
-    let wire = r#"{"data":[{"resolution_probability":0.000099999999999}],"record":{}}"#;
+    let wire = r#"{"data":[{"resolution_probability":0.000099999999999}]}"#;
     let committed: bool = sqlx::query_scalar(
         "SELECT public.vision_finish_identity_work(
              idempotency_key, lease_token, tenant_id, publication_revision,
@@ -666,6 +668,15 @@ async fn verify_identity_crash_recovery(
         .with_sink_scope("different-admission", &source)?;
     assert!(matches!(
         ledger.claim(&different_admission).await,
+        Err(LedgerError::ScopeConflict)
+    ));
+    let reencoded_source: Map<String, Value> = serde_json::from_str(
+        r#"{"record":{"spatial":{"latitude":1e-9}},"data":[1.0,0.0]}"#,
+    )?;
+    let reencoded_command = command_for("identity", 0)?
+        .with_sink_scope("identity-admission", &reencoded_source)?;
+    assert!(matches!(
+        ledger.claim(&reencoded_command).await,
         Err(LedgerError::ScopeConflict)
     ));
     let Claim::Acquired(recovered) = ledger.claim(&command).await? else {

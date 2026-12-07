@@ -51,6 +51,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 _MAX_PROTOTYPES = 4096
+_MAX_IDENTITY_OUTPUT_BYTES = 1 << 20
 # Reserve ten seconds of Gateway's retained effect TTL for transport and release.
 _IDENTITY_COMMIT_SECONDS = 20.0
 _MAX_READ_BATCH = 32
@@ -387,10 +388,12 @@ class VectorStore:
         Keep the worker's transaction open while computing without locking the
         execution row. Check the current claim again immediately before commit.
         Reacquire live permits for every staged prototype to cover commit itself.
+        Journal the computed observations. The controller owns the original record.
 
         Raises:
             ExecutionFenceLost: The claim cannot acquire or commit this work.
             GolDenied: The exact staged proposals no longer have permission.
+            VectorSearchError: The result shape or size exceeds its contract.
         """
         tenant_id = fence.tenant_id
         async with AsyncExitStack() as transaction:
@@ -401,7 +404,29 @@ class VectorStore:
 
             work = IdentityWork(connection=connection, tenant_id=tenant_id)
             output = await resolve(work)
-            output_wire = orjson.dumps(output).decode()
+            record = output.get("record")
+            if len(output) != 2 or not isinstance(record, dict):
+                raise VectorSearchError("Invalid identity source record")
+            observations = output.get("data")
+            if not isinstance(observations, list) or not all(
+                isinstance(observation, dict) for observation in observations
+            ):
+                raise VectorSearchError("Invalid identity observations")
+
+            observation_wire = orjson.dumps({"data": observations})
+            # Keep the existing size bound for the complete result, including
+            # the record that Rust restores from the admitted input.
+            if (
+                len(observation_wire)
+                + len(b',"record":')
+                + len(orjson.dumps(record))
+                > _MAX_IDENTITY_OUTPUT_BYTES
+            ):
+                raise VectorSearchError(
+                    "Identity result exceeds the journal limit"
+                )
+
+            output_wire = observation_wire.decode()
             effects = work.prototype_effects or [
                 make_gol_state_effect(
                     operation="transfer",

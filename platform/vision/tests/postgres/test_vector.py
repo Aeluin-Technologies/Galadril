@@ -30,11 +30,11 @@ from pydantic import JsonValue, TypeAdapter
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("authorized", [True, False])
+@pytest.mark.parametrize("rejection", [None, "permission", "shape", "size"])
 async def test_identity_worker_requires_live_permission_at_commit(
     mock_postgres_client: _ClientMock,
     postgres_config: PostgresConnectorConfig,
-    authorized: bool,
+    rejection: str | None,
 ) -> None:
     """The journal and prototypes share one commit inside the fresh permit."""
     revision = "a" * 32
@@ -58,6 +58,12 @@ async def test_identity_worker_requires_live_permission_at_commit(
         proposal={"entity_id": "entity-a"},
     )
     events: list[str] = []
+    output: dict[str, JsonValue] = {
+        "record": {"spatial": {"latitude": 0.000000001}},
+        "data": [None] if rejection == "shape" else [{"entity_id": "entity-a"}],
+    }
+    if rejection == "size":
+        output["record"] = {"source": "a" * (1 << 20)}
 
     async def execute(
         statement: str, arguments: tuple[object, ...]
@@ -69,7 +75,7 @@ async def test_identity_worker_requires_live_permission_at_commit(
             assert statement.startswith(
                 "SELECT public.vision_finish_identity_work"
             )
-            assert arguments[-1] == '{"entity_id":"entity-a"}'
+            assert arguments[-1] == '{"data":[{"entity_id":"entity-a"}]}'
             events.append("finish")
         return SimpleNamespace(fetchone=AsyncMock(return_value=(True,)))
 
@@ -83,7 +89,7 @@ async def test_identity_worker_requires_live_permission_at_commit(
         events.append("transaction")
         try:
             yield connection
-        except GolDenied:
+        except (GolDenied, VectorSearchError):
             events.append("rollback")
             raise
         else:
@@ -94,7 +100,7 @@ async def test_identity_worker_requires_live_permission_at_commit(
         assert work.tenant_id == "tenant-a"
         work.prototype_effects.append(effect)
         events.append("staged")
-        return {"entity_id": "entity-a"}
+        return output
 
     @asynccontextmanager
     async def retain(
@@ -103,7 +109,7 @@ async def test_identity_worker_requires_live_permission_at_commit(
         assert effects == [effect]
         assert tenant_id == "tenant-a"
         events.append("permission")
-        if not authorized:
+        if rejection == "permission":
             raise GolDenied("Test permission revoked")
         try:
             yield ("verified",)
@@ -122,7 +128,18 @@ async def test_identity_worker_requires_live_permission_at_commit(
             new=AsyncMock(),
         ),
     ):
-        if not authorized:
+        if rejection in {"shape", "size"}:
+            match = (
+                "Invalid identity observations"
+                if rejection == "shape"
+                else "Identity result exceeds the journal limit"
+            )
+            with pytest.raises(VectorSearchError, match=match):
+                await store.run_identity_work(fence, resolve)
+            assert events == ["transaction", "enter", "staged", "rollback"]
+            return
+
+        if rejection == "permission":
             with pytest.raises(GolDenied, match="Test permission revoked"):
                 await store.run_identity_work(fence, resolve)
             assert events == [
@@ -134,9 +151,7 @@ async def test_identity_worker_requires_live_permission_at_commit(
             ]
             return
 
-        assert await store.run_identity_work(fence, resolve) == {
-            "entity_id": "entity-a"
-        }
+        assert await store.run_identity_work(fence, resolve) == output
 
     assert events == [
         "transaction",

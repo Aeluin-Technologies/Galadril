@@ -152,19 +152,36 @@ pub(super) fn fenced_command_payload(
 
 pub(super) fn identity_outcome(
     command: &PipelineCommand,
-    output: Map<String, Value>,
+    mut output: Map<String, Value>,
 ) -> Result<ScientificOutcome, WorkerServiceError> {
-    let source_matches = output.get("record").is_some_and(|record| {
-        record.is_object() && Some(record) == command.payload().get("record")
-    });
-    let valid_data = output
-        .get("data")
-        .and_then(Value::as_array)
-        .is_some_and(|data| data.iter().all(Value::is_object));
-    if output.len() != 2 || !source_matches || !valid_data {
+    let record = command
+        .payload()
+        .get("record")
+        .filter(|record| record.is_object())
+        .ok_or(WorkerServiceError::InvalidResult)?;
+    let observations = output
+        .remove("data")
+        .filter(|data| {
+            data.as_array()
+                .is_some_and(|items| items.iter().all(Value::is_object))
+        })
+        .ok_or(WorkerServiceError::InvalidResult)?;
+
+    // Earlier journal rows duplicated the Python-decoded record. The
+    // execution fence already binds the exact input payload. Replay that
+    // record so Python's number encoding cannot change its admitted form.
+    if output
+        .remove("record")
+        .is_some_and(|prior| !prior.is_object()) ||
+        !output.is_empty()
+    {
         return Err(WorkerServiceError::InvalidResult);
     }
 
+    let output = Map::from_iter([
+        ("record".to_owned(), record.clone()),
+        ("data".to_owned(), observations),
+    ]);
     Ok(ScientificOutcome::Completed { output })
 }
 

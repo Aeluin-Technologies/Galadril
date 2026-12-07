@@ -502,10 +502,12 @@ impl ScientificRuntime for &Fixture {
                     .and_then(|fence| fence.get("lease_token")),
                 Some(&json!(state.token)),
             );
-            let record = input
-                .get("command")
-                .and_then(|command| command.pointer("/payload/record"))
-                .ok_or(RuntimeDispatchError::Unavailable)?;
+            assert!(
+                input
+                    .get("command")
+                    .and_then(|command| command.pointer("/payload/record"))
+                    .is_some_and(Value::is_object)
+            );
             if self.identity_busy.load(Ordering::Relaxed) {
                 return Ok(Map::from_iter([
                     ("type".to_owned(), json!("failed")),
@@ -520,7 +522,8 @@ impl ScientificRuntime for &Fixture {
                 ]));
             }
             state.sink_effect_committed = true;
-            state.identity_output = Some(identity_result(record));
+            state.identity_output =
+                Some(Map::from_iter([("data".to_owned(), identity_data())]));
             return Err(RuntimeDispatchError::CessationUnconfirmed);
         }
         assert_eq!(entrypoint.as_str(), "embed");
@@ -938,7 +941,7 @@ async fn authenticated_native_retry_reuses_exact_prepared_wire()
 async fn identity_uses_fenced_output_and_defers_if_a_tenant_owner_is_busy()
 -> Result<(), TestError> {
     for (already_committed, busy) in
-        [(false, false), (true, false), (false, true)]
+        [(true, false), (false, false), (false, true)]
     {
         let fixture = Fixture::default();
         fixture.identity_busy.store(busy, Ordering::Relaxed);
@@ -950,14 +953,35 @@ async fn identity_uses_fenced_output_and_defers_if_a_tenant_owner_is_busy()
             envelope.insert("step".to_owned(), json!("resolve"));
             envelope.insert("step_type".to_owned(), json!("resolve"));
             envelope.insert("resource_class".to_owned(), json!("cpu"));
-            let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
-            let result = identity_result(
-                command.payload().get("record").ok_or("no original record")?,
+            let record = envelope
+                .get_mut("payload")
+                .and_then(|payload| payload.get_mut("record"))
+                .and_then(Value::as_object_mut)
+                .ok_or("no original record")?;
+            record.insert(
+                "spatial".to_owned(),
+                serde_json::from_str(r#"{"latitude":0.000000001}"#)?,
             );
+            let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+            let record = command.payload().get("record").ok_or("no original record")?;
+            let result = Map::from_iter([
+                ("record".to_owned(), record.clone()),
+                ("data".to_owned(), identity_data()),
+            ]);
             if already_committed {
+                let mut journal_record = record.as_object().ok_or("invalid record")?.clone();
+                journal_record.insert(
+                    "spatial".to_owned(),
+                    serde_json::from_str(r#"{"latitude":1e-9}"#)?,
+                );
+                assert_ne!(record, &Value::Object(journal_record.clone()));
+
                 let mut state = fixture.state()?;
                 state.sink_effect_committed = true;
-                state.identity_output = Some(result.clone());
+                state.identity_output = Some(Map::from_iter([
+                    ("record".to_owned(), Value::Object(journal_record)),
+                    ("data".to_owned(), identity_data()),
+                ]));
             }
 
             let publication = Publication::from_runtime_definition(
@@ -1011,11 +1035,8 @@ async fn identity_uses_fenced_output_and_defers_if_a_tenant_owner_is_busy()
     Ok(())
 }
 
-fn identity_result(record: &Value) -> Map<String, Value> {
-    Map::from_iter([
-        ("record".to_owned(), record.clone()),
-        ("data".to_owned(), json!([{"resolution_probability":0.95}])),
-    ])
+fn identity_data() -> Value {
+    json!([{"resolution_probability":0.95}])
 }
 
 #[tokio::test]
