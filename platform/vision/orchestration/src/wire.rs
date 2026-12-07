@@ -179,6 +179,49 @@ impl From<Requirements> for ResourceVector {
     }
 }
 
+/// The concrete Ray actor and the cluster and job that created it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RayActorIdentity {
+    session: RuntimeName,
+    job: RuntimeName,
+    actor: RuntimeName,
+}
+
+impl RayActorIdentity {
+    /// Binds the three identity components reported by Ray.
+    #[must_use]
+    pub const fn new(
+        session: RuntimeName,
+        job: RuntimeName,
+        actor: RuntimeName,
+    ) -> Self {
+        Self {
+            session,
+            job,
+            actor,
+        }
+    }
+
+    /// Returns the original Ray cluster session.
+    #[must_use]
+    pub const fn session(&self) -> &RuntimeName {
+        &self.session
+    }
+
+    /// Returns the actor's original Ray job.
+    #[must_use]
+    pub const fn job(&self) -> &RuntimeName {
+        &self.job
+    }
+
+    /// Returns the assigned Ray actor ID.
+    #[must_use]
+    pub const fn actor(&self) -> &RuntimeName {
+        &self.actor
+    }
+}
+
 /// The metadata and arguments of a single worker control operation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -191,6 +234,33 @@ pub enum Operation {
         profile: RuntimeName,
         /// Capacity reserved for the generation.
         resources: Requirements,
+    },
+    /// Creates a recoverable named actor for a previously journaled claim.
+    StartRecoverable {
+        /// Generation allocated by the controller.
+        worker: WorkerId,
+        /// Unique creation fence recorded before launching the actor.
+        nonce: WorkerId,
+        /// Name of the configured scientific environment.
+        profile: RuntimeName,
+        /// Capacity reserved for the generation.
+        resources: Requirements,
+    },
+    /// Identifies a prepared actor without accepting any scientific work.
+    Inspect {
+        /// Generation whose creation was journaled.
+        worker: WorkerId,
+        /// The exact creation fence persisted by the controller.
+        nonce: WorkerId,
+    },
+    /// Retires a concrete previously identified actor.
+    Reconcile {
+        /// Generation whose resources remain reserved.
+        worker: WorkerId,
+        /// The exact creation fence persisted by the controller.
+        nonce: WorkerId,
+        /// Actor, job and cluster identity persisted for this claim.
+        identity: RayActorIdentity,
     },
     /// Loads a model from the runtime's approved profile.
     Load {
@@ -317,6 +387,11 @@ pub enum Outcome {
         /// State observed by the adapter.
         state: WorkerStatus,
     },
+    /// Identity evidence for a journaled actor.
+    Identity {
+        /// Concrete Ray identity tied to the requested worker and nonce.
+        identity: RayActorIdentity,
+    },
     /// The requested operation failed.
     Error {
         /// Stable category of adapter failure.
@@ -357,11 +432,16 @@ impl Response {
             (
                 Operation::Start { .. } |
                 Operation::Load { .. } |
-                Operation::Destroy { .. },
+                Operation::Destroy { .. } |
+                Operation::Reconcile { .. },
                 Outcome::Ack,
             ) |
             (Operation::Execute { .. }, Outcome::Result { .. }) |
             (Operation::Status { .. }, Outcome::Status { .. }) |
+            (
+                Operation::Inspect { .. } | Operation::StartRecoverable { .. },
+                Outcome::Identity { .. },
+            ) |
             (_, Outcome::Error { .. }) => Ok(self.outcome),
             _ => Err(WireError::UnexpectedOutcome),
         }

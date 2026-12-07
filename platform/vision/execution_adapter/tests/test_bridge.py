@@ -5,16 +5,25 @@ from __future__ import annotations
 import io
 import unittest
 
-from galadril_execution_adapter.ray_backend import BackendUnavailable, RayBridge
+from galadril_execution_adapter.ray_backend import (
+    ActorLocator,
+    BackendUnavailable,
+    RayBridge,
+)
 from galadril_execution_adapter.wire import (
     Ack,
     Destroy,
     Error,
     Execute,
+    IdentityResult,
+    Inspect,
     Load,
+    RayActorIdentity,
+    Reconcile,
     Resources,
     Result,
     Start,
+    StartRecoverable,
     Status,
     StatusResult,
     WireError,
@@ -23,6 +32,7 @@ from galadril_execution_adapter.wire import (
 from galadril_execution_adapter.worker import WorkerFactory
 from pydantic import JsonValue
 
+_IDENTITY = RayActorIdentity(session="session-a", job="job-a", actor="actor-a")
 _TEST_RESOURCES = Resources(
     cpu_millis=1000, memory_bytes=1024, gpu_millis=0, vram_bytes=0
 )
@@ -38,9 +48,13 @@ class FakeActor:
         self.stopped = False
         self.terminate_calls = 0
         self.models: list[str] = []
+        self.nonce: str | None = None
 
     def ready(self) -> bool:
         return self.started
+
+    def identify(self, nonce: str) -> RayActorIdentity | None:
+        return _IDENTITY if nonce == self.nonce else None
 
     def load(self, model: str) -> None:
         self.models.append(model)
@@ -64,9 +78,27 @@ class FakeFactory:
     def __init__(self) -> None:
         self.actor = FakeActor()
         self.placement: list[Resources] = []
+        self.locator: ActorLocator | None = None
 
-    def start(self, resources: Resources, _factory: WorkerFactory) -> FakeActor:
+    def start(
+        self,
+        resources: Resources,
+        _factory: WorkerFactory,
+        locator: ActorLocator | None,
+        /,
+    ) -> FakeActor:
         self.placement.append(resources)
+        self.locator = locator
+        self.actor.nonce = None if locator is None else locator.nonce
+        return self.actor
+
+    def recover(self, locator: ActorLocator) -> FakeActor | None:
+        if (
+            self.locator is None
+            or self.locator.worker != locator.worker
+            or self.actor.stopped
+        ):
+            return None
         return self.actor
 
 
@@ -285,6 +317,80 @@ class RayBridgeTest(unittest.TestCase):
         self.assertEqual(
             self.bridge.dispatch(Status(type="status", worker="w1")),
             StatusResult(state="unknown"),
+        )
+
+    def test_restart_retires_only_the_original_generation(self) -> None:
+        start = StartRecoverable(
+            type="start_recoverable",
+            worker="w1",
+            nonce="nonce-1",
+            profile="cpu",
+            resources=_TEST_RESOURCES,
+        )
+        self.assertEqual(
+            self.bridge.dispatch(start), IdentityResult(identity=_IDENTITY)
+        )
+        replacement = RayBridge(
+            self.factory, {"cpu": EmptyWorker}, max_workers=1
+        )
+        self.assertEqual(
+            replacement.dispatch(
+                Inspect(type="inspect", worker="w1", nonce="wrong")
+            ),
+            Error(code="unavailable"),
+        )
+        self.assertEqual(
+            replacement.dispatch(
+                Inspect(type="inspect", worker="w1", nonce="nonce-1")
+            ),
+            IdentityResult(identity=_IDENTITY),
+        )
+        mismatch = RayActorIdentity(
+            session="other", job="job-a", actor="actor-a"
+        )
+        self.assertEqual(
+            replacement.dispatch(
+                Reconcile(
+                    type="reconcile",
+                    worker="w1",
+                    nonce="nonce-1",
+                    identity=mismatch,
+                )
+            ),
+            Error(code="termination_unconfirmed"),
+        )
+        self.assertEqual(self.factory.actor.terminate_calls, 0)
+        self.assertEqual(
+            replacement.dispatch(
+                Load(type="load", worker="w1", model="model.v1")
+            ),
+            Error(code="unknown_worker"),
+        )
+
+        self.factory.actor.completed = False
+        retire = Reconcile(
+            type="reconcile", worker="w1", nonce="nonce-1", identity=_IDENTITY
+        )
+        self.assertEqual(
+            replacement.dispatch(retire), Error(code="termination_unconfirmed")
+        )
+        self.assertEqual(
+            replacement.dispatch(
+                Load(type="load", worker="w1", model="model.v1")
+            ),
+            Error(code="invalid_state"),
+        )
+        self.factory.actor.completed = True
+        self.assertEqual(replacement.dispatch(retire), Ack())
+        self.assertEqual(replacement.dispatch(retire), Ack())
+        self.assertEqual(self.factory.actor.terminate_calls, 2)
+
+        restarted_again = RayBridge(
+            self.factory, {"cpu": EmptyWorker}, max_workers=1
+        )
+        self.assertEqual(
+            restarted_again.dispatch(retire),
+            Error(code="termination_unconfirmed"),
         )
 
 

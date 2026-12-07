@@ -13,15 +13,20 @@ from galadril_execution_adapter.ray_backend import RaySettings, run_ray_bridge
 from galadril_execution_adapter.wire import (
     Ack,
     Destroy,
+    Error,
     Execute,
+    IdentityResult,
+    Inspect,
     Load,
     Operation,
     Outcome,
+    Reconcile,
     Request,
     Resources,
     Response,
     Result,
     Start,
+    StartRecoverable,
     Status,
     StatusResult,
 )
@@ -130,6 +135,81 @@ class ManagedRayTest(unittest.TestCase):
             [reply.id for reply in replies], list(range(len(operations)))
         )
         self.assertEqual([reply.outcome for reply in replies], expected)
+
+
+class ExternalRayReconciliationTest(unittest.TestCase):
+    def test_detached_actor_can_be_retired_after_driver_restart(self) -> None:
+        address = os.getenv("VISION_RAY_TEST_ADDRESS")
+        if address is None:
+            self.skipTest("requires a dedicated external loopback Ray head")
+
+        worker = str(uuid4())
+        nonce = str(uuid4())
+        start = StartRecoverable(
+            type="start_recoverable",
+            worker=worker,
+            nonce=nonce,
+            profile="fixture",
+            resources=Resources(
+                cpu_millis=100, memory_bytes=1024, gpu_millis=0, vram_bytes=0
+            ),
+        )
+        load = Load(type="load", worker=worker, model="model.v1")
+        create = self.exchange(address, [start, load])
+        self.assertEqual(len(create), 2)
+        identity = next(
+            (
+                outcome.identity
+                for outcome in create
+                if isinstance(outcome, IdentityResult)
+            ),
+            None,
+        )
+        if identity is None:
+            self.fail(f"recoverable actor did not report identity: {create!r}")
+        self.assertIn(Ack(), create)
+
+        inspect = Inspect(type="inspect", worker=worker, nonce=nonce)
+        wrong_nonce = Inspect(type="inspect", worker=worker, nonce=str(uuid4()))
+        reconcile = Reconcile(
+            type="reconcile", worker=worker, nonce=nonce, identity=identity
+        )
+        self.assertEqual(
+            self.exchange(address, [wrong_nonce, inspect, reconcile]),
+            [
+                Error(code="unavailable"),
+                IdentityResult(identity=identity),
+                Ack(),
+            ],
+        )
+        self.assertEqual(
+            self.exchange(address, [reconcile]),
+            [Error(code="termination_unconfirmed")],
+        )
+
+    def exchange(
+        self, address: str, operations: list[Operation]
+    ) -> list[Outcome]:
+        environment = dict(os.environ)
+        environment.update(PYTHONPATH=os.pathsep.join(sys.path))
+        process = subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                _DISTRIBUTED_FIXTURE,
+                address,
+            ],
+            input=_requests(operations),
+            capture_output=True,
+            env=environment,
+            check=False,
+            timeout=90,
+        )
+        self.assertEqual(process.returncode, 0)
+        return [
+            Response.model_validate_json(frame).outcome
+            for frame in process.stdout.splitlines()
+        ]
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from galadril_execution_adapter.wire import (
     Ack,
     Destroy,
     Error,
+    Execute,
     Load,
     Operation,
     Outcome,
@@ -50,6 +51,8 @@ class LocalWorkerSession:
             return Error(code="unknown_worker")
         if isinstance(operation, Destroy):
             return self._destroy()
+        if not isinstance(operation, (Load, Execute)):
+            return Error(code="invalid_request")
         if self._phase is not _Phase.READY or self._worker is None:
             return Error(code="invalid_state")
 

@@ -40,9 +40,24 @@ reserved. An operator can retry termination.
 | Actor exit is confirmed | Destroy acknowledges. Recent confirmed stops remain in bounded driver memory. | Persist the confirmation before releasing the lease. |
 | Driver restarts | Unknown worker IDs yield unknown status. | Reconcile using durable leases and evidence from the prior execution backend. |
 
-The bridge's actor handles are non-detached. Ray treats the driver as their
-owner. Driver exit and the absence of an actor handle are insufficient
-evidence for the controller to release a reservation.
+## Controller restart
+
+The controller records a generation and unique creation nonce before starting
+a recoverable actor. Ray keeps that named actor alive across driver exits.
+Vision records the actor ID, originating Ray job and Ray cluster session
+before sending scientific work.
+
+A replacement driver can inspect a prepared generation through its reserved
+name and creation nonce. It can retire an actor after confirming the recorded
+identity. Retirement-only actor handles cannot accept scientific requests.
+The definitive acknowledgement requires a native drain and the distinct
+intentional exit report for that actor ID. Missing names, mismatches and
+unavailable runtimes leave reservations in quarantine, including after a
+managed cluster restart. A bounded driver-local cache supports acknowledgement
+replay while that same driver retains the confirmed exit.
+
+Smoke tests that do not use the journal create ordinary driver-owned actors.
+Driver exit never substitutes for the required durable actor exit evidence.
 
 ## Checks
 

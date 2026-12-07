@@ -22,12 +22,17 @@ from .wire import (
     Destroy,
     Error,
     Execute,
+    IdentityResult,
+    Inspect,
     Load,
     Operation,
     Outcome,
+    RayActorIdentity,
+    Reconcile,
     Resources,
     Result,
     Start,
+    StartRecoverable,
     StatusResult,
     protocol_stdout,
     serve,
@@ -43,11 +48,27 @@ class BackendUnavailable(Exception):
     """Ray could not prove an operation completed."""
 
 
+@dataclass(frozen=True, slots=True)
+class ActorLocator:
+    """Trusted generation and its unique journaled creation nonce."""
+
+    worker: str
+    nonce: str
+
+    def name(self) -> str:
+        """Derive the only Ray name used to locate this generation."""
+        return f"vision-worker-{self.worker}"
+
+
 class Actor(Protocol):
     """Transport for one actor owned by this Ray driver."""
 
     def ready(self) -> bool:
         """Check startup and actor reachability."""
+        ...
+
+    def identify(self, nonce: str) -> RayActorIdentity | None:
+        """Verify the creation nonce and return the concrete Ray identity."""
         ...
 
     def load(self, model: str) -> None:
@@ -68,8 +89,18 @@ class Actor(Protocol):
 class ActorFactory(Protocol):
     """Provision one actor with Vision-selected placement requirements."""
 
-    def start(self, resources: Resources, factory: WorkerFactory, /) -> Actor:
-        """Submit a worker without waiting for its constructor."""
+    def start(
+        self,
+        resources: Resources,
+        factory: WorkerFactory,
+        locator: ActorLocator | None,
+        /,
+    ) -> Actor:
+        """Submit a normal actor or a journaled recoverable actor."""
+        ...
+
+    def recover(self, locator: ActorLocator) -> Actor | None:
+        """Locate an actor by name without creating or replacing it."""
         ...
 
 
@@ -84,6 +115,8 @@ class _State(Enum):
 class _Slot:
     actor: Actor | None = None
     state: _State = _State.STARTING
+    locator: ActorLocator | None = None
+    identity: RayActorIdentity | None = None
 
 
 class RayBridge:
@@ -109,12 +142,22 @@ class RayBridge:
         self._factories = dict(factories)
         self._max_workers = max_workers
         self._slots: dict[str, _Slot] = {}
-        self._confirmed_stops: dict[str, None] = {}
+        self._confirmed_stops: dict[
+            str, tuple[ActorLocator | None, RayActorIdentity | None]
+        ] = {}
 
     def dispatch(self, operation: Operation) -> Outcome:
         """Apply one validated operation in the caller's supplied order."""
-        if isinstance(operation, Start):
+        if isinstance(operation, (Start, StartRecoverable)):
             return self._start(operation)
+        if isinstance(operation, Inspect):
+            locator = ActorLocator(operation.worker, operation.nonce)
+            identified = self._find(locator)
+            if identified is None:
+                return Error(code="unavailable")
+            return IdentityResult(identity=identified[1])
+        if isinstance(operation, Reconcile):
+            return self._reconcile(operation)
 
         slot = self._slots.get(operation.worker)
         if isinstance(operation, (Load, Execute)):
@@ -126,7 +169,7 @@ class RayBridge:
             return StatusResult(state="absent")
         return self._status(slot)
 
-    def _start(self, start: Start) -> Outcome:
+    def _start(self, start: Start | StartRecoverable) -> Outcome:
         if start.worker in self._slots or start.worker in self._confirmed_stops:
             return Error(code="worker_exists")
         factory = self._factories.get(start.profile)
@@ -138,17 +181,72 @@ class RayBridge:
         if len(self._slots) >= self._max_workers:
             return Error(code="worker_busy")
 
-        slot = _Slot()
+        locator = (
+            ActorLocator(start.worker, start.nonce)
+            if isinstance(start, StartRecoverable)
+            else None
+        )
+        slot = _Slot(locator=locator)
         self._slots[start.worker] = slot
         try:
-            slot.actor = self._actor_factory.start(start.resources, factory)
+            slot.actor = self._actor_factory.start(
+                start.resources, factory, locator
+            )
             if slot.actor.ready():
-                slot.state = _State.READY
-                return Ack()
+                if locator is None:
+                    slot.state = _State.READY
+                    return Ack()
+                identity = slot.actor.identify(locator.nonce)
+                if identity is not None:
+                    slot.identity = identity
+                    slot.state = _State.READY
+                    return IdentityResult(identity=identity)
         except BackendUnavailable:
             pass
 
         return Error(code="unavailable")
+
+    def _find(
+        self, locator: ActorLocator
+    ) -> tuple[Actor, RayActorIdentity] | None:
+        try:
+            actor = self._actor_factory.recover(locator)
+            identity = None if actor is None else actor.identify(locator.nonce)
+        except (BackendUnavailable, WorkerFailure):
+            return None
+
+        if actor is None or identity is None:
+            return None
+        return actor, identity
+
+    def _reconcile(self, operation: Reconcile) -> Outcome:
+        locator = ActorLocator(operation.worker, operation.nonce)
+        confirmed = self._confirmed_stops.get(operation.worker)
+        if confirmed == (locator, operation.identity):
+            return Ack()
+
+        slot = self._slots.get(operation.worker)
+        if (
+            slot is not None
+            and slot.actor is not None
+            and slot.identity is not None
+        ):
+            if slot.locator != locator or slot.identity != operation.identity:
+                return Error(code="termination_unconfirmed")
+            return self._destroy(operation.worker, slot)
+
+        found = self._find(locator)
+        if found is None:
+            return Error(code="termination_unconfirmed")
+        actor, identity = found
+        if identity != operation.identity or (
+            slot is None and len(self._slots) >= self._max_workers
+        ):
+            return Error(code="termination_unconfirmed")
+
+        retiring = _Slot(actor, _State.TERMINATING, locator, identity)
+        self._slots[operation.worker] = retiring
+        return self._destroy(operation.worker, retiring)
 
     @staticmethod
     def _run(operation: Load | Execute, slot: _Slot | None) -> Outcome:
@@ -179,7 +277,7 @@ class RayBridge:
         slot.state = _State.TERMINATING
         if slot.actor is not None and slot.actor.terminate():
             del self._slots[worker]
-            self._confirmed_stops[worker] = None
+            self._confirmed_stops[worker] = (slot.locator, slot.identity)
             if len(self._confirmed_stops) > self._max_workers:
                 del self._confirmed_stops[next(iter(self._confirmed_stops))]
             return Ack()
@@ -210,23 +308,33 @@ class RayBridge:
 class _ScientificActor:
     """Serializes operations and drains trusted scientific work before exiting."""
 
-    def __init__(self, factory: WorkerFactory) -> None:
+    def __init__(self, factory: WorkerFactory, nonce: str | None) -> None:
         try:
             self._worker = factory()
         except Exception:
             raise WorkerFailure("Worker initialization failed") from None
 
-        identity = get_runtime_context().get_actor_id()
-        if identity is None:
+        context = get_runtime_context()
+        actor_id = context.get_actor_id()
+        if actor_id is None:
             raise WorkerFailure("Missing Ray actor identity")
 
-        self._identity = identity
+        self._identity = RayActorIdentity(
+            session=context.get_session_name(),
+            job=context.get_job_id(),
+            actor=actor_id,
+        )
+        self._nonce = nonce
         self._accepting_work = True
         self._drained = False
 
-    def ready(self) -> str | None:
+    def ready(self) -> RayActorIdentity | None:
         """Return the actor identity while the worker accepts work."""
         return self._identity if self._accepting_work else None
+
+    def identify(self, nonce: str) -> RayActorIdentity | None:
+        """Return identity only for the original journaled nonce."""
+        return self._identity if self._nonce == nonce else None
 
     def load(self, model: str) -> None:
         """Apply Vision's model load request."""
@@ -250,7 +358,7 @@ class _ScientificActor:
         except Exception:
             raise WorkerFailure("Worker execution failed") from None
 
-    def drain(self) -> str:
+    def drain(self) -> RayActorIdentity:
         """Stop admission and join worker-owned native resources."""
         self._accepting_work = False
         if not self._drained:
@@ -298,6 +406,8 @@ class _RayRuntime(Protocol):
 
     def get(self, ref: object, /, *, timeout: float) -> object: ...
 
+    def get_actor(self, name: str, *, namespace: str) -> object: ...
+
     def shutdown(self) -> None: ...
 
 
@@ -324,7 +434,7 @@ class _RayActor:
         self._handle = handle
         self._timeout_seconds = timeout_seconds
         self._drained = False
-        self._actor_id: str | None = None
+        self._identity: RayActorIdentity | None = None
         self._exit_ref: object | None = None
 
     def _submit(self, name: str, *args: object) -> object:
@@ -355,12 +465,17 @@ class _RayActor:
         except WorkerFailure:
             return False
 
+    def identify(self, nonce: str) -> RayActorIdentity | None:
+        """Read the actor identity even when it is already draining."""
+        identity = self._call("identify", nonce)
+        return self._identity if self._record_identity(identity) else None
+
     def _record_identity(self, identity: object) -> bool:
-        if not isinstance(identity, str) or not identity:
+        if not isinstance(identity, RayActorIdentity):
             return False
-        if self._actor_id is not None and self._actor_id != identity:
+        if self._identity is not None and self._identity != identity:
             return False
-        self._actor_id = identity
+        self._identity = identity
         return True
 
     def load(self, model: str) -> None:
@@ -396,8 +511,8 @@ class _RayActor:
             # Other death reports may reflect node loss rather than process exit.
             return (
                 self._exit_ref is not None
-                and self._actor_id is not None
-                and error.actor_id == self._actor_id
+                and self._identity is not None
+                and error.actor_id == self._identity.actor
                 and "INTENDED_USER_EXIT" in error.error_msg
                 and "exit_actor() is called." in error.error_msg
             )
@@ -410,13 +525,22 @@ class _RayActor:
 class _RayActorFactory:
     """Apply Ray's logical placement options without retries or restarts."""
 
-    def __init__(self, runtime: _RayRuntime, timeout_seconds: float) -> None:
+    def __init__(
+        self, runtime: _RayRuntime, timeout_seconds: float, namespace: str
+    ) -> None:
         self._runtime = runtime
+        self._namespace = namespace
         self._actor_class = ray.remote(_ScientificActor)
         self._timeout_seconds = timeout_seconds
 
-    def start(self, resources: Resources, factory: WorkerFactory, /) -> Actor:
-        """Create a non-detached serialized actor with bounded pending work."""
+    def start(
+        self,
+        resources: Resources,
+        factory: WorkerFactory,
+        locator: ActorLocator | None,
+        /,
+    ) -> Actor:
+        """Create a serialized actor, detached only for a journaled generation."""
         try:
             handle: object = self._actor_class.options(
                 num_cpus=resources.cpu_millis / 1000,
@@ -426,11 +550,24 @@ class _RayActorFactory:
                 max_task_retries=0,
                 max_concurrency=1,
                 max_pending_calls=1,
-            ).remote(factory)
+                name=None if locator is None else locator.name(),
+                lifetime=None if locator is None else "detached",
+            ).remote(factory, None if locator is None else locator.nonce)
         except Exception:
             raise BackendUnavailable(
                 "Ray worker startup outcome is unknown"
             ) from None
+
+        return _RayActor(handle, self._runtime, self._timeout_seconds)
+
+    def recover(self, locator: ActorLocator) -> Actor | None:
+        """Look up a named actor without treating lookup failure as cessation."""
+        try:
+            handle = self._runtime.get_actor(
+                locator.name(), namespace=self._namespace
+            )
+        except Exception:
+            return None
 
         return _RayActor(handle, self._runtime, self._timeout_seconds)
 
@@ -520,7 +657,9 @@ def run_ray_bridge(
                 )
 
             bridge = RayBridge(
-                _RayActorFactory(runtime, settings.call_timeout_seconds),
+                _RayActorFactory(
+                    runtime, settings.call_timeout_seconds, settings.namespace
+                ),
                 factories,
                 max_workers=settings.max_workers,
             )

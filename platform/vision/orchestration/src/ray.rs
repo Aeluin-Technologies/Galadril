@@ -16,9 +16,13 @@ use tokio::time::{Instant, sleep_until};
 use crate::session::{ProcessLink, SessionError};
 use crate::supervisor::{Affinity, LifecycleError, Supervisor};
 use crate::wire::{
-    AdapterError, Operation, Outcome, Requirements, ResourceVector,
-    RuntimeName, WireError, WorkerId,
+    AdapterError, Operation, Outcome, RayActorIdentity, Requirements,
+    ResourceVector, RuntimeName, WireError, WorkerId,
 };
+
+#[path = "ray_journal.rs"]
+mod journal;
+pub use journal::{RayClaim, RayJournal, RayJournalError, RayJournalFuture};
 
 /// Admission and transport bounds for one trusted Ray driver.
 pub struct RayLimits {
@@ -105,6 +109,9 @@ pub enum RayError {
     /// Execution failed locally or returned a completed worker failure.
     #[error("Ray execution failed with a settled invocation")]
     Settled(#[source] SessionError),
+    /// Durable generation state or owner liveness could not be confirmed.
+    #[error(transparent)]
+    Journal(#[from] RayJournalError),
     /// The correlated session or an operation in the worker failed.
     #[error(transparent)]
     Session(#[from] SessionError),
@@ -165,6 +172,33 @@ impl RayOrchestrator {
         command: Command,
         limits: RayLimits,
     ) -> Result<Self, RayError> {
+        Self::spawn_with_journal(command, limits, None, Vec::new())
+    }
+
+    /// Starts a Ray owner after loading all outstanding durable reservations.
+    ///
+    /// The journal must already hold its exclusive writer epoch. Prior
+    /// generations are quarantined and may only be retired. They never
+    /// become warm workers of the replacement owner.
+    ///
+    /// # Errors
+    /// Fails if owner liveness, historical claims or driver launch fails.
+    pub async fn spawn_recoverable(
+        command: Command,
+        limits: RayLimits,
+        mut journal: Box<dyn RayJournal>,
+    ) -> Result<Self, RayError> {
+        journal.ensure_owner().await?;
+        let outstanding = journal.outstanding().await?;
+        Self::spawn_with_journal(command, limits, Some(journal), outstanding)
+    }
+
+    fn spawn_with_journal(
+        command: Command,
+        limits: RayLimits,
+        journal: Option<Box<dyn RayJournal>>,
+        outstanding: Vec<RayClaim>,
+    ) -> Result<Self, RayError> {
         let runtime = Handle::try_current().map_err(RayError::NoRuntime)?;
         let now = Instant::now();
         if limits.operation_timeout.is_zero() ||
@@ -174,16 +208,28 @@ impl RayOrchestrator {
             return Err(RayError::InvalidTimeout);
         }
 
+        let mut supervisor = Supervisor::new(
+            limits.capacity,
+            limits.tenant_capacity,
+            limits.worker_limit,
+        );
+        let mut workers = HashMap::new();
+        for claim in outstanding {
+            supervisor.restore_quarantined(
+                claim.worker,
+                claim.affinity.clone(),
+                claim.requirements,
+            )?;
+            workers.insert(claim.worker, Generation::durable(claim));
+        }
+
         let link = ProcessLink::spawn(command, limits.max_frame_bytes)?;
         let state = DriverOwner {
             link,
             available: true,
-            supervisor: Supervisor::new(
-                limits.capacity,
-                limits.tenant_capacity,
-                limits.worker_limit,
-            ),
-            workers: HashMap::new(),
+            supervisor,
+            workers,
+            journal,
             idle_timeout: limits.idle_timeout,
             operation_timeout: limits.operation_timeout,
         };
@@ -265,11 +311,27 @@ impl RayOrchestrator {
     }
 }
 
+#[derive(Default)]
+struct Generation {
+    expiry: Option<Instant>,
+    claim: Option<RayClaim>,
+}
+
+impl Generation {
+    fn durable(claim: RayClaim) -> Self {
+        Self {
+            expiry: None,
+            claim: Some(claim),
+        }
+    }
+}
+
 struct DriverOwner {
     link: ProcessLink,
     available: bool,
     supervisor: Supervisor,
-    workers: HashMap<WorkerId, Option<Instant>>,
+    workers: HashMap<WorkerId, Generation>,
+    journal: Option<Box<dyn RayJournal>>,
     idle_timeout: Duration,
     operation_timeout: Duration,
 }
@@ -280,6 +342,7 @@ impl DriverOwner {
         mut waiting: mpsc::Receiver<Invocation>,
         mut stop: oneshot::Receiver<()>,
     ) -> RayShutdown {
+        self.retire_tracked().await;
         loop {
             let next_expiry = self.next_expiry();
             let invocation = tokio::select! {
@@ -305,8 +368,8 @@ impl DriverOwner {
     fn next_expiry(&self) -> Option<(WorkerId, Instant)> {
         self.workers
             .iter()
-            .filter_map(|(&worker, &deadline)| {
-                deadline.map(|deadline| (worker, deadline))
+            .filter_map(|(&worker, generation)| {
+                generation.expiry.map(|deadline| (worker, deadline))
             })
             .min_by_key(|(_, deadline)| *deadline)
     }
@@ -355,6 +418,7 @@ impl DriverOwner {
             return Err(RayError::Cancelled);
         }
 
+        self.ensure_owner().await?;
         let ticket = self.supervisor.begin(worker)?;
         self.set_expiry(worker, None)?;
 
@@ -400,21 +464,16 @@ impl DriverOwner {
         let model = affinity.model().clone();
         let worker = self
             .supervisor
-            .reserve(affinity, resources)
+            .reserve(affinity.clone(), resources)
             .map_err(RayError::Admission)?;
-        self.workers.insert(worker, None);
+        self.workers.insert(worker, Generation::default());
 
-        if let Err(error) = self
-            .ack(Operation::Start {
-                worker,
-                profile,
-                resources,
-            })
-            .await
-        {
+        let result =
+            self.provision(worker, affinity, resources, profile).await;
+        if let Err(error) = result {
             if provisioning_rejected(&error) {
                 self.supervisor.retire(worker)?;
-                self.release(worker)?;
+                self.release(worker).await?;
             } else {
                 self.supervisor.quarantine(worker)?;
             }
@@ -434,6 +493,80 @@ impl DriverOwner {
         Ok(worker)
     }
 
+    async fn provision(
+        &mut self,
+        worker: WorkerId,
+        affinity: Affinity,
+        resources: Requirements,
+        profile: RuntimeName,
+    ) -> Result<(), RayError> {
+        let Some(journal) = &mut self.journal else {
+            return self
+                .ack(Operation::Start {
+                    worker,
+                    profile,
+                    resources,
+                })
+                .await;
+        };
+
+        let nonce = WorkerId::fresh();
+        let claim = RayClaim {
+            worker,
+            nonce,
+            affinity,
+            requirements: resources,
+            identity: None,
+        };
+        let prepared = journal.prepare(&claim).await;
+        *self.generation(worker)? = Generation::durable(claim);
+        prepared?;
+
+        let operation = Operation::StartRecoverable {
+            worker,
+            nonce,
+            profile,
+            resources,
+        };
+        let identity = self.identify(operation).await?;
+        self.record_identity(worker, nonce, identity).await
+    }
+
+    async fn ensure_owner(&mut self) -> Result<(), RayError> {
+        if let Some(journal) = &mut self.journal {
+            journal.ensure_owner().await?;
+        }
+        Ok(())
+    }
+
+    async fn identify(
+        &mut self,
+        operation: Operation,
+    ) -> Result<RayActorIdentity, RayError> {
+        match self.call(operation).await? {
+            Outcome::Identity { identity } => Ok(identity),
+            _ => self.protocol_failure(),
+        }
+    }
+
+    async fn record_identity(
+        &mut self,
+        worker: WorkerId,
+        nonce: WorkerId,
+        identity: RayActorIdentity,
+    ) -> Result<(), RayError> {
+        let journal =
+            self.journal.as_mut().ok_or(RayJournalError::InvalidClaim)?;
+        journal.record_identity(worker, nonce, &identity).await?;
+        let claim = self
+            .generation(worker)?
+            .claim
+            .as_mut()
+            .ok_or(RayJournalError::InvalidClaim)?;
+        claim.identity = Some(identity);
+        Ok(())
+    }
+
     fn mark_warm(&mut self, worker: WorkerId) -> Result<(), RayError> {
         let deadline = Instant::now()
             .checked_add(self.idle_timeout)
@@ -447,13 +580,18 @@ impl DriverOwner {
         worker: WorkerId,
         deadline: Option<Instant>,
     ) -> Result<(), RayError> {
-        let expiry = self
-            .workers
-            .get_mut(&worker)
-            .ok_or(LifecycleError::UnknownWorker)?;
-        *expiry = deadline;
+        self.generation(worker)?.expiry = deadline;
 
         Ok(())
+    }
+
+    fn generation(
+        &mut self,
+        worker: WorkerId,
+    ) -> Result<&mut Generation, RayError> {
+        self.workers
+            .get_mut(&worker)
+            .ok_or(LifecycleError::UnknownWorker.into())
     }
 
     async fn destroy_worker(
@@ -462,16 +600,55 @@ impl DriverOwner {
     ) -> Result<(), RayError> {
         self.set_expiry(worker, None)?;
         self.supervisor.retire(worker)?;
-        match self.ack(Operation::Destroy { worker }).await {
-            Ok(()) => self.release(worker),
-            Err(error) => {
-                self.supervisor.quarantine(worker)?;
-                Err(error)
-            },
+        let result = self.retire_on_ray(worker).await;
+        if result.is_err() {
+            self.supervisor.quarantine(worker)?;
         }
+        result
     }
 
-    fn release(&mut self, worker: WorkerId) -> Result<(), RayError> {
+    async fn retire_on_ray(
+        &mut self,
+        worker: WorkerId,
+    ) -> Result<(), RayError> {
+        self.ensure_owner().await?;
+        let operation = if let Some(claim) = &self.generation(worker)?.claim {
+            let nonce = claim.nonce;
+            let identity = match &claim.identity {
+                Some(identity) => identity.clone(),
+                None => {
+                    let identity = self
+                        .identify(Operation::Inspect { worker, nonce })
+                        .await?;
+                    self.record_identity(worker, nonce, identity.clone())
+                        .await?;
+                    identity
+                },
+            };
+            Operation::Reconcile {
+                worker,
+                nonce,
+                identity,
+            }
+        } else {
+            Operation::Destroy { worker }
+        };
+        self.ack(operation).await?;
+        self.release(worker).await
+    }
+
+    async fn release(&mut self, worker: WorkerId) -> Result<(), RayError> {
+        let nonce = self
+            .generation(worker)?
+            .claim
+            .as_ref()
+            .map(|claim| claim.nonce);
+        if let Some(nonce) = nonce {
+            let journal =
+                self.journal.as_mut().ok_or(RayJournalError::InvalidClaim)?;
+            journal.confirm_retired(worker, nonce).await?;
+        }
+
         self.supervisor.confirm_terminated(worker)?;
         self.workers.remove(&worker);
 
@@ -511,15 +688,15 @@ impl DriverOwner {
 
     fn quarantine_all(&mut self) -> Result<(), RayError> {
         self.available = false;
-        for (&worker, expiry) in &mut self.workers {
+        for (&worker, generation) in &mut self.workers {
             self.supervisor.quarantine(worker)?;
-            *expiry = None;
+            generation.expiry = None;
         }
 
         Ok(())
     }
 
-    async fn drain(mut self) -> RayShutdown {
+    async fn retire_tracked(&mut self) {
         let workers: Vec<_> = self.workers.keys().copied().collect();
         for worker in workers {
             if !self.available {
@@ -527,7 +704,10 @@ impl DriverOwner {
             }
             let _settled = self.destroy_worker(worker).await;
         }
+    }
 
+    async fn drain(mut self) -> RayShutdown {
+        self.retire_tracked().await;
         let driver_exit =
             match self.link.stop_gracefully(self.operation_timeout).await {
                 Ok(exit) if !exit.forced && exit.status.success() => {

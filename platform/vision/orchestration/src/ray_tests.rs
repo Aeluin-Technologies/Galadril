@@ -4,6 +4,7 @@ use std::future::ready;
 use std::net::{SocketAddr, TcpStream};
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -11,9 +12,14 @@ use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use super::{DriverExit, RayError, RayLimits, RayOrchestrator};
+use super::{
+    DriverExit, RayClaim, RayError, RayJournal, RayJournalError,
+    RayJournalFuture, RayLimits, RayOrchestrator,
+};
 use crate::supervisor::Affinity;
-use crate::wire::{Requirements, ResourceVector, RuntimeName};
+use crate::wire::{
+    RayActorIdentity, Requirements, ResourceVector, RuntimeName, WorkerId,
+};
 
 const FIXTURE: &str = r#"
 loads=0
@@ -345,6 +351,177 @@ async fn dropping_a_caller_does_not_cancel_native_work_or_relaunch_the_driver()
     assert_eq!(output.get("loads"), Some(&Value::from(1)));
     assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
 
+    Ok(())
+}
+
+const JOURNALED_FIXTURE: &str = r#"
+while IFS= read -r request; do
+    id=${request#*\"id\":}
+    id=${id%%,*}
+    identity='{"type":"identity","identity":{"session":"session-1","job":"job-1","actor":"actor-1"}}'
+    case "$request" in
+        *'"type":"inspect"'*)
+            if [ "$1" = "missing" ]; then
+                outcome='{"type":"error","code":"unavailable"}'
+            else
+                outcome="$identity"
+            fi ;;
+        *'"type":"start_recoverable"'*) outcome="$identity" ;;
+        *'"type":"reconcile"'* | *'"type":"load"'*) outcome='{"type":"ack"}' ;;
+        *'"type":"execute"'*) outcome='{"type":"result","output":{"position":1}}' ;;
+        *) exit 2 ;;
+    esac
+    printf '{"version":1,"id":%s,"outcome":%s}\n' "$id" "$outcome"
+done
+"#;
+
+#[derive(Clone, Default)]
+struct TestJournal(Arc<Mutex<Vec<RayClaim>>>);
+
+impl TestJournal {
+    fn seed(claim: RayClaim) -> Self {
+        Self(Arc::new(Mutex::new(vec![claim])))
+    }
+
+    fn claims(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Vec<RayClaim>>, RayJournalError>
+    {
+        self.0.lock().map_err(|_| RayJournalError::Unavailable)
+    }
+}
+
+impl RayJournal for TestJournal {
+    fn outstanding(&mut self) -> RayJournalFuture<'_, Vec<RayClaim>> {
+        Box::pin(async move { Ok(self.claims()?.clone()) })
+    }
+
+    fn ensure_owner(&mut self) -> RayJournalFuture<'_, ()> {
+        Box::pin(ready(Ok(())))
+    }
+
+    fn prepare<'a>(
+        &'a mut self,
+        claim: &'a RayClaim,
+    ) -> RayJournalFuture<'a, ()> {
+        Box::pin(async move {
+            self.claims()?.push(claim.clone());
+            Ok(())
+        })
+    }
+
+    fn record_identity<'a>(
+        &'a mut self,
+        worker: WorkerId,
+        nonce: WorkerId,
+        identity: &'a RayActorIdentity,
+    ) -> RayJournalFuture<'a, ()> {
+        Box::pin(async move {
+            let mut claims = self.claims()?;
+            let claim = claims
+                .iter_mut()
+                .find(|claim| claim.worker == worker && claim.nonce == nonce)
+                .ok_or(RayJournalError::InvalidClaim)?;
+            claim.identity = Some(identity.clone());
+            Ok(())
+        })
+    }
+
+    fn confirm_retired(
+        &mut self,
+        worker: WorkerId,
+        nonce: WorkerId,
+    ) -> RayJournalFuture<'_, ()> {
+        Box::pin(async move {
+            self.claims()?.retain(|claim| {
+                claim.worker != worker || claim.nonce != nonce
+            });
+            Ok(())
+        })
+    }
+}
+
+fn journal_fixture(
+    actor_missing: bool,
+) -> Result<(Command, RayLimits, TestJournal, RayClaim), Box<dyn Error>> {
+    let claim = RayClaim {
+        worker: WorkerId::fresh(),
+        nonce: WorkerId::fresh(),
+        affinity: affinity("tenant-a")?,
+        requirements: Requirements::try_from(ResourceVector::new(
+            100, 1024, 0, 0,
+        ))?,
+        identity: None,
+    };
+    let journal = TestJournal::seed(claim.clone());
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", JOURNALED_FIXTURE, "vision-fixture"])
+        .arg(if actor_missing { "missing" } else { "ready" });
+    let limits = ray_fixture_limits(NonZeroUsize::MIN)?;
+    Ok((command, limits, journal, claim))
+}
+
+#[tokio::test]
+async fn missing_prepared_actor_stays_quarantined_across_restart()
+-> Result<(), Box<dyn Error>> {
+    let (command, limits, journal, claim) = journal_fixture(true)?;
+    let mut driver = RayOrchestrator::spawn_recoverable(
+        command,
+        limits,
+        Box::new(journal.clone()),
+    )
+    .await?;
+    let result = driver
+        .execute(
+            affinity("tenant-b")?,
+            claim.requirements,
+            RuntimeName::try_from("predict")?,
+            Map::new(),
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(RayError::Admission(
+            crate::supervisor::LifecycleError::WorkerLimit
+        ))
+    ));
+    assert_eq!(
+        driver.shutdown().await?.unconfirmed_workers(),
+        &[claim.worker]
+    );
+    assert_eq!(journal.claims()?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn restarted_driver_retires_a_prepared_actor_before_reusing_capacity()
+-> Result<(), Box<dyn Error>> {
+    let (command, limits, journal, claim) = journal_fixture(false)?;
+    let mut driver = RayOrchestrator::spawn_recoverable(
+        command,
+        limits,
+        Box::new(journal.clone()),
+    )
+    .await?;
+    driver
+        .execute(
+            affinity("tenant-a")?,
+            claim.requirements,
+            RuntimeName::try_from("predict")?,
+            Map::new(),
+        )
+        .await?;
+
+    {
+        let claims = journal.claims()?;
+        let running = claims.first().ok_or("missing running actor claim")?;
+        assert_eq!(claims.len(), 1);
+        assert_ne!(running.worker, claim.worker);
+        assert!(running.identity.is_some());
+    }
+    assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
+    assert!(journal.claims()?.is_empty());
     Ok(())
 }
 

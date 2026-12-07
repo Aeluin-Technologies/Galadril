@@ -56,6 +56,38 @@ class Start(_WorkerOperation):
     resources: Resources
 
 
+class StartRecoverable(_WorkerOperation):
+    """Provision one named generation recorded in the recovery journal."""
+
+    type: Literal["start_recoverable"]
+    nonce: Identifier
+    profile: Identifier
+    resources: Resources
+
+
+class RayActorIdentity(_Message):
+    """Identity assigned by Ray to the concrete actor and originating cluster."""
+
+    session: Identifier
+    job: Identifier
+    actor: Identifier
+
+
+class Inspect(_WorkerOperation):
+    """Discover an actor only if its creation nonce matches the prepared claim."""
+
+    type: Literal["inspect"]
+    nonce: Identifier
+
+
+class Reconcile(_WorkerOperation):
+    """Retire an exact previously journaled actor without accepting new work."""
+
+    type: Literal["reconcile"]
+    nonce: Identifier
+    identity: RayActorIdentity
+
+
 class Load(_WorkerOperation):
     """Load one identified model into a worker."""
 
@@ -84,7 +116,15 @@ class Status(_WorkerOperation):
 
 
 type Operation = Annotated[
-    Start | Load | Execute | Destroy | Status, Field(discriminator="type")
+    Start
+    | StartRecoverable
+    | Inspect
+    | Reconcile
+    | Load
+    | Execute
+    | Destroy
+    | Status,
+    Field(discriminator="type"),
 ]
 
 
@@ -123,6 +163,13 @@ class StatusResult(_Message):
     state: Literal["absent", "ready", "unknown"]
 
 
+class IdentityResult(_Message):
+    """Return positively identified Ray generation evidence."""
+
+    type: Literal["identity"] = "identity"
+    identity: RayActorIdentity
+
+
 class Error(_Message):
     """Return a bounded error code without worker or payload details."""
 
@@ -131,7 +178,8 @@ class Error(_Message):
 
 
 type Outcome = Annotated[
-    Ack | Result | StatusResult | Error, Field(discriminator="type")
+    Ack | Result | StatusResult | IdentityResult | Error,
+    Field(discriminator="type"),
 ]
 
 
