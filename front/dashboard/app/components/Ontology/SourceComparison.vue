@@ -11,6 +11,14 @@ const emit = defineEmits<{ keep: [] }>();
 const files = computed(() =>
   open.value ? compareSources(props.latest, props.draft) : [],
 );
+const scrollToEdge = (event: KeyboardEvent) => {
+  const pane = event.currentTarget;
+  if (pane instanceof HTMLElement)
+    pane.scrollTo({
+      top: event.key === "Home" ? 0 : pane.scrollHeight,
+      behavior: "instant",
+    });
+};
 </script>
 
 <template>
@@ -30,6 +38,8 @@ const files = computed(() =>
         :aria-label="pane.title"
         tabindex="0"
         class="source-comparison__pane"
+        @keydown.home.self.prevent="scrollToEdge"
+        @keydown.end.self.prevent="scrollToEdge"
       >
         <h3>{{ pane.title }}</h3>
         <article v-for="file in files" :key="file.path">
