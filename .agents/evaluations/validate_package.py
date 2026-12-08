@@ -1,15 +1,19 @@
 """Offline structural validation of the Galadril skills overlay (stdlib only)."""
-from pathlib import Path
+
 import json
 import re
 import sys
+from pathlib import Path
 
 agents = Path(__file__).resolve().parents[1]
 errors = []
 skills = {}
 for path in sorted((agents / "skills").glob("*/SKILL.md")):
     content = path.read_text(encoding="utf-8")
-    match = re.match(r"^---\nname: ([a-z0-9-]+)\ndescription: >-\n  (.+)\nmetadata:\n  version: \"2\.0\.0\"\n---\n", content)
+    match = re.match(
+        r"^---\nname: ([a-z0-9-]+)\ndescription: >-\n  (.+)\nmetadata:\n  version: \"2\.0\.0\"\n---\n",
+        content,
+    )
     if not match:
         errors.append(f"Invalid generated frontmatter: {path}")
         continue
@@ -34,16 +38,23 @@ readme = (agents / "README.md").read_text(encoding="utf-8")
 for name in skills:
     if f"skills/{name}/SKILL.md" not in readme:
         errors.append(f"Missing catalog entry: {name}")
-data = json.loads((agents / "evaluations" / "cases.json").read_text(encoding="utf-8"))
+data = json.loads(
+    (agents / "evaluations" / "cases.json").read_text(encoding="utf-8")
+)
 ids = set()
 for case in data["cases"]:
     if case["id"] in ids or not case["acceptance"]:
         errors.append(f"Invalid case: {case['id']}")
     ids.add(case["id"])
-    if case["expected_lead"] is not None and case["expected_lead"] not in skills:
+    if (
+        case["expected_lead"] is not None
+        and case["expected_lead"] not in skills
+    ):
         errors.append(f"Unknown lead: {case['id']}")
 for error in errors:
     print(error, file=sys.stderr)
 if errors:
     sys.exit(1)
-print(f"PASS: {len(skills)} skills; {len(ids)} unexecuted evaluation scenarios; relative links and catalog valid.")
+print(
+    f"PASS: {len(skills)} skills; {len(ids)} unexecuted evaluation scenarios; relative links and catalog valid."
+)
