@@ -254,7 +254,7 @@ const saveDashboard = () => {
 
               <div class="builder-widget__preview">
                 <WidgetCard v-if="item.type === 'Card'" v-bind="item.config" />
-                <WidgetMap
+                <LazyWidgetMap
                   v-else-if="item.type === 'Map'"
                   :points="[]"
                   preview

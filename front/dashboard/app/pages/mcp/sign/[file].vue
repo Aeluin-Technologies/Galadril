@@ -10,7 +10,7 @@ const file = computed(() => {
   <main class="mx-auto max-w-3xl space-y-3 p-6">
     <h1 class="text-xl font-semibold">{{ $t("documentSigning.title") }}</h1>
     <NuxtLink to="/pengolo/library">{{ $t("documentSigning.back") }}</NuxtLink>
-    <AiDocumentPreview
+    <LazyAiDocumentPreview
       v-if="file"
       :file="file"
       start-signing

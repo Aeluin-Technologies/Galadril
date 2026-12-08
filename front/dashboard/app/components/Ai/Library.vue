@@ -437,18 +437,15 @@ async function download(file: FileRecord) {
     >
       Load more files
     </UiButton>
-    <AiDocumentPreview
-      :file="
-        preview
-          ? {
-              id: preview.file.id,
-              name: preview.file.data.name,
-              mime: preview.file.data.mime,
-              size: preview.file.data.size,
-            }
-          : null
-      "
-      :start-signing="preview?.signing"
+    <LazyAiDocumentPreview
+      v-if="preview"
+      :file="{
+        id: preview.file.id,
+        name: preview.file.data.name,
+        mime: preview.file.data.mime,
+        size: preview.file.data.size,
+      }"
+      :start-signing="preview.signing"
       @close="preview = null"
     />
     <UiDialog

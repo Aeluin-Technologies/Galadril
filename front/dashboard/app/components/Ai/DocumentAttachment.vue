@@ -105,7 +105,8 @@ onBeforeUnmount(clear);
       $t(loading ? "documents.attachmentLoading" : "documents.attachmentLabel")
     }}</span>
   </UiButton>
-  <AiDocumentPreview
+  <LazyAiDocumentPreview
+    v-if="preview"
     :file="preview"
     :temporary-session="temporarySession"
     @close="opened = false"

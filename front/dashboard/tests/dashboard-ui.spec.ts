@@ -2234,6 +2234,18 @@ test("Measure the production CSS loaded by Studio pages", async ({
         ),
       ],
       linked: Array.from(document.styleSheets, (sheet) => sheet.href),
+      scripts: [
+        ...new Set(
+          performance
+            .getEntriesByType("resource")
+            .map(({ name }) => new URL(name))
+            .filter(
+              ({ origin, pathname }) =>
+                origin === location.origin && /\.m?js$/.test(pathname),
+            )
+            .map(({ href }) => href),
+        ),
+      ],
       inlineCss: Array.from(
         document.querySelectorAll("style"),
         (style) => style.textContent,
@@ -2256,7 +2268,24 @@ test("Measure the production CSS loaded by Studio pages", async ({
         };
       }),
     );
-    return { label, assets, inlineRaw: Buffer.byteLength(snapshot.inlineCss) };
+    const scripts = await Promise.all(
+      snapshot.scripts.map(async (url) => {
+        const response = await page.request.get(url);
+        expect(response.ok()).toBe(true);
+        const body = await response.body();
+        return {
+          asset: new URL(url).pathname,
+          raw: body.byteLength,
+          gzip: gzipSync(body).byteLength,
+        };
+      }),
+    );
+    return {
+      label,
+      assets,
+      scripts,
+      inlineRaw: Buffer.byteLength(snapshot.inlineCss),
+    };
   };
 
   const pages = [];
@@ -2278,6 +2307,15 @@ test("Measure the production CSS loaded by Studio pages", async ({
     page.getByText("No data to display.", { exact: true }),
   ).toBeVisible();
   pages.push(await measure("Builder with a chart"));
+  await page.getByRole("button", { name: "Add a widget" }).click();
+  await page.getByRole("menuitem", { name: "World Map", exact: true }).click();
+  await expect(
+    page
+      .getByRole("region", { name: "Global Supply Chain" })
+      .locator("canvas")
+      .first(),
+  ).toBeVisible();
+  pages.push(await measure("Builder with a chart and map"));
 
   await page.goto("/pengolo/" + chatFixtureId);
   const figure = page.getByRole("figure", { name: deliveryChart.title });
