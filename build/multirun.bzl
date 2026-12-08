@@ -33,5 +33,6 @@ def define_multirun():
             "//plugins:push",
             "//front/dashboard:image_push",
         ],
-        jobs = 0,
+        # Serialize uploads to stay within the shared GHCR request budget.
+        jobs = 1,
     )
