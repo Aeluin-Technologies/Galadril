@@ -370,6 +370,7 @@ define_nuxt_oci_image(
     build_subdir = "dashboard",
     image_repository = "ghcr.io/aeluin-technologies/galadril-studio",
     image_title = "galadril-studio",
+    layer_exec_properties = {"EstimatedFreeDiskBytes": "40GB"},
     source_repository = "https://github.com/aeluin-technologies/galadril",
     source_root = "front",
     version_tags = "//:stamped_tags",

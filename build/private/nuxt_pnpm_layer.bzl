@@ -124,8 +124,12 @@ docker run \
 
         pnpm --version
 
-        pnpm install \
-            --frozen-lockfile
+        pnpm install --frozen-lockfile || {
+            install_status="$?"
+            df -h . || true
+            df -i . || true
+            exit "$install_status"
+        }
 
         cd "${BUILD_SUBDIR}"
 

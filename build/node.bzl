@@ -30,6 +30,7 @@ def define_nuxt_oci_image(
         pnpm_version = "11.6.0",
         source_root = "",
         build_subdir = ".",
+        layer_exec_properties = {},
         port = 3000,
         workdir = "/src",
         visibility = ["//visibility:public"]):
@@ -42,7 +43,7 @@ def define_nuxt_oci_image(
         build_subdir = build_subdir,
         builder_image = "docker.io/library/node:26.10.0-trixie@sha256:9965105b7a4e201d7f07268402bb4971670592b46c9b9058cc643961199a1ab6",
         container_platform = "linux/amd64",
-        exec_properties = _DOCKER_BUILD_EXEC_PROPERTIES,
+        exec_properties = _DOCKER_BUILD_EXEC_PROPERTIES | layer_exec_properties,
         package_dir = package_dir,
         pnpm_version = pnpm_version,
         srcs = srcs,
